@@ -264,7 +264,7 @@ func TestExecIndexBuildOutlivingCancelRebuildsAndRestoresAfterCancellation(t *te
 	defer endCtx()
 	locking := Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}
 	sent := 0
-	if err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() {
+	if err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, func() {
 		sent++
 		endCtx()
 	}); err != nil {
@@ -284,7 +284,7 @@ func TestExecIndexBuildOutlivingCancelRebuildsAndRestoresAfterCancellation(t *te
 	if lockTimeout != "123ms" {
 		t.Fatalf("lock_timeout after the build = %q, want the session's own 123ms given back", lockTimeout)
 	}
-	if err := locking.ExecIndexBuildOutlivingCancel(background, conn, build, nil, func() { sent++ }); err != nil {
+	if err := locking.ExecIndexBuildOutlivingCancel(background, conn, build, func() { sent++ }); err != nil {
 		t.Fatalf("rerun the build: %v", err)
 	}
 	if got := indexState(t, background, conn, "things_kind"); got != built || sent != 2 {

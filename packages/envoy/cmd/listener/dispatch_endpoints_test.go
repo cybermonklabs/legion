@@ -467,22 +467,21 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || len(listed) != 3 {
 			t.Fatalf("control: GET /v1/sessions answers %d %s, want three sessions: %v", recorder.Code, recorder.Body.String(), err)
 		}
-		held, unregistered := []listenerwire.SessionRoles{}, []listenerwire.UnregisteredSession{}
+		registered, unregistered := []listenerwire.SessionRoles{}, []listenerwire.UnregisteredSession{}
 		for _, row := range listed {
-			if len(row.Roles) > 0 {
-				held = append(held, listenerwire.SessionRoles{SessionID: row.SessionID, Roles: row.Roles})
-			}
 			if row.FromRecord {
-				unregistered = append(unregistered, listenerwire.UnregisteredSession{SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen})
+				unregistered = append(unregistered, listenerwire.UnregisteredSession{SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen, Roles: row.Roles})
+				continue
 			}
+			registered = append(registered, listenerwire.SessionRoles{SessionID: row.SessionID, Roles: row.Roles})
 		}
-		if len(held) != 2 || len(unregistered) != 1 || unregistered[0].SessionID != running {
-			t.Fatalf("control: the route lists the roles %v and %v from their record, want roles of %s and %s and the record of %s", held, unregistered, two, running, running)
+		if len(registered) != 2 || len(unregistered) != 1 || unregistered[0].SessionID != running || len(unregistered[0].Roles) != 1 {
+			t.Fatalf("control: the route lists %v and %v from their record, want %s and %s, and %s from its record with its role", registered, unregistered, none, two, running)
 		}
 		require := func() {
 			t.Helper()
 			requireSameJSON(t, "the roles of all sessions", rig.ask(t, roles, nil), map[string]any{
-				"outcome": listenerwire.DispatchOutcomeRoles, "sessions": held, "unregistered": unregistered,
+				"outcome": listenerwire.DispatchOutcomeRoles, "registered": registered, "unregistered": unregistered,
 			})
 		}
 		require()
@@ -491,6 +490,80 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
 		refilled()
 		require()
+	})
+
+	for what, known := range map[string]*session.KnownSessions{"never opened": new(session.KnownSessions), "was not built": nil} {
+		t.Run("where the store of the records "+what, func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t)
+			rig.deps.known = known
+			rig.serve(t)
+			requireRefusal(t, "the roles where the store of the records "+what, rig.ask(t, roles, nil),
+				listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+		})
+	}
+
+	t.Run("where the bucket of the records is missing", func(t *testing.T) {
+		t.Parallel()
+		rig := newEndpointsRig(t)
+		if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+			t.Fatalf("delete the known-session bucket: %v", err)
+		}
+		rig.deps.known = recordsWithNoBucket(t, rig.url)
+		rig.serve(t)
+		got := rig.ask(t, roles, nil)
+		requireRefusal(t, "the roles where the bucket of the records is missing", got, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+		if text, _ := got["error"].(string); !strings.Contains(text, bus.KnownSessionBucket) {
+			t.Errorf("the roles where the bucket of the records is missing answer %q, want the name of the bucket %s", text, bus.KnownSessionBucket)
+		}
+	})
+
+	t.Run("while the copy of the records refills", func(t *testing.T) {
+		t.Parallel()
+		const registered, running = "ses_endpoint_registered_unread", "ses_endpoint_running_unread"
+		rig := newEndpointsRig(t)
+		rig.register(t, registered, deliveryModes(nil))
+		rig.standIn(t, registered)
+		rig.register(t, running, deliveryModes(nil))
+		recordKnown(t, rig.known, session.KnownSession{SessionID: running, Title: "at work", Capabilities: []string{"btw"}})
+		rig.stop(t, running)
+		rig.standIn(t, running)
+		rig.serve(t)
+		serve := closeRecords(t, rig.known)
+		get := func(path string) func() int {
+			return func() int {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+				return recorder.Code
+			}
+		}
+		send := func(target string) func() int {
+			return func() int { return rig.send(t, target, nil).status }
+		}
+		routes := map[string]struct {
+			ask             func() int
+			refilling, then int
+		}{
+			"the list":                         {get("/v1/sessions?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of a session at work":    {get("/v1/registry/" + running + "?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of its registration":     {get("/v1/registry/" + running + "?view=registration"), http.StatusNotFound, http.StatusNotFound},
+			"the read of it as a live session": {get("/v1/registry/" + running), http.StatusNotFound, http.StatusNotFound},
+			"a send to it":                     {send(running), http.StatusServiceUnavailable, http.StatusOK},
+			"a send to a registered session":   {send(registered), http.StatusOK, http.StatusOK},
+		}
+		for what, route := range routes {
+			if got := route.ask(); got != route.refilling {
+				t.Errorf("%s answers %d while nobody knows which sessions have a record, want %d", what, got, route.refilling)
+			}
+		}
+		requireRefusal(t, "the roles while the copy of the records refills", rig.ask(t, roles, nil),
+			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+		serve()
+		for what, route := range routes {
+			if got := route.ask(); got != route.then {
+				t.Errorf("%s answers %d once the copy is refilled, want %d", what, got, route.then)
+			}
+		}
 	})
 }
 
@@ -581,15 +654,15 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		}
 	})
 
-	t.Run("room beside a broadcast", func(t *testing.T) {
+	t.Run("room beside two broadcasts", func(t *testing.T) {
 		t.Parallel()
-		const target = "ses_broadcast_held"
+		const target, held = "ses_broadcast_held", 2 * contracts.MaxBroadcastRecipients
 		rig := newEndpointsRig(t)
 		rig.register(t, target, deliveryModes(nil))
 		rig.serve(t)
-		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), contracts.MaxBroadcastRecipients)
+		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), held)
 		if answer := rig.ask(t, native.DispatchEndpointSessionsRoles, nil); answer["outcome"] != listenerwire.DispatchOutcomeRoles {
-			t.Fatalf("a request beside a broadcast to %d sessions is answered %v, want roles", contracts.MaxBroadcastRecipients, answer)
+			t.Fatalf("a request beside %d requests of two broadcasts is answered %v, want roles", held, answer)
 		}
 	})
 }

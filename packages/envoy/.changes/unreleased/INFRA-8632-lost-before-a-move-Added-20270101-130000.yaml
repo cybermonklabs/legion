@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Envoy's read service tells a session that has moved to it which mail ended unread on the old path. The
+  record of the move names that mail in `lost`, and the first page of `mail` after the move has one gap
+  for it, from the earliest time of what the session may know of. Until a page has judged the losses,
+  the session's record in `envoy_session_records` holds the number of the move as `move_lost`. Where the
+  record of the move is gone by then, the gap begins 72 hours before the page, or earlier.
+  A replica of an earlier release keeps that field and does not act on it, so each replica needs this
+  release before any program writes `lost`. None does yet.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-8632

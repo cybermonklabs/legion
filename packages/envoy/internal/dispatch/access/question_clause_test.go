@@ -23,7 +23,8 @@ func TestAQuestionOutsideAnyProjectPassesItsPersonAtTheSignInAndTheSessionThatAs
 		{"a session that is named like the login of the person who asked", "interaction", byPerson, `{"person": "alice@example.com", "session": "alice@example.com", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, false},
 		{"a token that lists nothing", "interaction", bySession, listsNone, false},
 		{"a token that lists nothing, of a node that is no question,", "lens", bySession, listsNone, true},
-		{"a restricted member's token while every project is public", "interaction", bySession, `{"person": "bob@other.example", "open": false, "sees": ["PUB"], "private": false, "lists": ["PUB"]}`, true},
+		{"a restricted member's token while every project is public", "interaction", bySession, `{"person": "bob@other.example", "open": false, "sees": ["PUB"], "private": false, "lists": ["PUB"]}`, false},
+		{"a full member's token while every project is public", "interaction", bySession, `{"person": "alice@example.com", "open": true, "sees": ["PUB"], "private": false, "lists": []}`, true},
 		{"the server", "interaction", bySession, `{"all": true, "sees": [], "private": true}`, true},
 		{"a viewer that says nothing", "interaction", bySession, `{}`, false},
 	} {

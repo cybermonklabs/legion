@@ -1,4 +1,9 @@
-import { agentStreamControlSubject } from "@legion/contracts";
+import {
+  type AgentStreamHistoryPage,
+  type AgentStreamImagePiece,
+  type AgentStreamReplay,
+  agentStreamControlSubject,
+} from "@legion/contracts";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 
@@ -16,8 +21,8 @@ export async function stackBusConnection(): Promise<NatsConnection> {
 }
 
 interface AgentStreamAnswers {
-  readonly replay: Record<string, unknown>;
-  readonly history: Readonly<Record<string, Record<string, unknown>>>;
+  readonly replay: AgentStreamReplay;
+  readonly history: Readonly<Record<string, AgentStreamHistoryPage | AgentStreamImagePiece>>;
 }
 
 export async function answerAgentStream(

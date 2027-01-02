@@ -257,10 +257,11 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 		position.boundary = max(position.boundary, start.LastSeq, start.PriorDelivered)
 	}
 	made, recreations := m.looks.relayStarts(record.looks, start)
+	replacing := start
 	for _, create := range made {
 		kept := create.CreatedAt.Equal(start.CreatedAt)
 		if kept {
-			start.PriorCreated, start.PriorSent = create.PriorCreated, create.PriorSent
+			replacing.PriorCreated, replacing.PriorSent = create.PriorCreated, create.PriorSent
 		}
 		switch {
 		case create.StreamID == start.StreamID:
@@ -285,12 +286,12 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 	m.looks.relayRan(record.looks, ran)
 	if first {
 		record.started = true
-		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)
+		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, replacing)
 		if record.move.kind != "" {
 			m.outcomes().moved(record.move.kind)
 		}
 	}
-	record.startExpiryLocked(start, m.clk().Now())
+	record.startExpiryLocked(replacing, m.clk().Now())
 	for other := range m.records {
 		if other.sessionID == record.sessionID {
 			other.superseded = other != record
@@ -782,6 +783,7 @@ func (m *sessionRelays) messageIdentityLocked(run *relayRun, streamID string, ms
 
 func (m *sessionRelays) forgetFrameLocked(token string, frame *relayFrame) {
 	m.dropTokensLocked(token, frame)
+	m.gaps.topicGapLeaves(frame.run.sessionID, frame, false)
 	if !m.forgetsLocked(frame) {
 		return
 	}

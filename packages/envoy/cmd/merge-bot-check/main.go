@@ -55,6 +55,15 @@ type subcommand struct {
 	prepare      func(any, options, *flag.FlagSet) error
 	check        func(any, options) result
 	failFirst    bool
+	// noRepo marks a command that reads no GitHub repository, so it takes no --repo.
+	noRepo bool
+	// liveOnlyFlags name the flags that select evidence a live run reads from a file or an API,
+	// which a record cannot confirm because it holds the parsed evidence rather than its source.
+	// A replay refuses them instead of taking them and answering about something else.
+	liveOnlyFlags []string
+	// replayArgs refuses a flag whose supplied value a replay can never honour, before the record
+	// is read. prepare answers UNKNOWN about a record; this answers about the command line.
+	replayArgs func(*options, *flag.FlagSet) error
 }
 
 func failingFirst(command subcommand) subcommand {
@@ -74,7 +83,16 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
+var usage = "usage: merge-bot-check <" + strings.Join(subcommandNames(), "|") + "|failed-targets|executed-inputs> [flags]"
+
+func subcommandNames() []string {
+	names := make([]string, 0, len(subcommands))
+	for _, command := range subcommands {
+		names = append(names, command.name)
+	}
+	return names
+}
+
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
@@ -118,11 +136,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	var o options
-	defaultRepo := productionRepo
-	if command.name == "required-set" {
-		defaultRepo = ""
+	if !command.noRepo {
+		fs.StringVar(&o.repo, "repo", "", "GitHub owner/repository; required for a live run")
 	}
-	fs.StringVar(&o.repo, "repo", defaultRepo, "GitHub owner/repository")
 	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")
 	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
 	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
@@ -139,7 +155,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if (o.fromFile == "" || o.repo != "" || defaultRepo != "") && !repoName.MatchString(o.repo) {
+	if !command.noRepo && (o.fromFile == "" || suppliedFlag(fs, "repo")) && !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
@@ -149,11 +165,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if o.fault != "" && o.fromFile != "" {
+	if o.fromFile != "" && (o.fault != "" || suppliedFlag(fs, "fault")) {
 		_, _ = fmt.Fprintln(stderr, "a fault applies to a live run, not to --from-file: the record names its own fault")
 		return 2
 	}
-	if o.sourceManifest != "" && o.fromFile != "" {
+	if o.fromFile != "" && (o.sourceManifest != "" || suppliedFlag(fs, "source-manifest")) {
 		_, _ = fmt.Fprintln(stderr, "--source-manifest applies to a live run, not to --from-file: the record contains its own source manifest")
 		return 2
 	}
@@ -164,9 +180,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 		}
-		if fs.Lookup("main-ref") != nil && (o.mainRef == "" || strings.HasPrefix(o.mainRef, "-")) {
+		if ref := fs.Lookup("main-ref"); ref != nil && (ref.Value.String() == "" || strings.HasPrefix(ref.Value.String(), "-")) {
 			_, _ = fmt.Fprintln(stderr, "--main-ref must name a git ref")
 			return 2
+		}
+	}
+	if o.fromFile != "" {
+		for _, name := range command.liveOnlyFlags {
+			if suppliedFlag(fs, name) {
+				_, _ = fmt.Fprintf(stderr, "--%s applies to a live run, not to --from-file: the record holds the evidence that file was read for, not its source\n", name)
+				return 2
+			}
+		}
+		if command.replayArgs != nil {
+			if err := command.replayArgs(&o, fs); err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 2
+			}
 		}
 	}
 	data := command.newRecord()

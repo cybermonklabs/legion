@@ -25,6 +25,7 @@
       "type": "string"
     },
     "team_run": {
+      "description": "The run of the team that took the task, a UUID. The team can be one of another project.",
       "type": "string"
     },
     "text": {
@@ -37,6 +38,7 @@
     "attempt",
     "launch",
     "binding_id",
+    "team_run",
     "text",
     "read_at"
   ],

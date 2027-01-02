@@ -1,11 +1,12 @@
 import { sessionServiceReplyPrefix, sessionServiceSubject } from "@legion/contracts/envoy-native";
 import { Calls } from "./calls";
 import type { Ledger } from "./ledger";
+import { READ_AGAIN_MS, READ_MS } from "./stored-read";
 import type { Call, Delivery, Fault, Frame, Pending, Verb } from "./types";
 import { requestIdOf } from "./wire";
 
 const bytes = new TextEncoder();
-const VERBS: readonly Verb[] = ["list", "mail", "receipt", "refuse", "heartbeat"];
+const VERBS: readonly Verb[] = ["list", "mail", "receipt", "refuse", "read", "heartbeat"];
 
 export class Transport {
   readonly listeners = new Map<string, (frame: Delivery) => void>();
@@ -86,9 +87,21 @@ export class Transport {
     call.arrivals.push(clock.now());
     const request_id = requestIdOf(call.request.body);
     if (request_id === undefined) return;
+    const caller = state.connections[call.connection];
+    if (caller === undefined) throw new Error("unknown connection");
     const answerFault = typeof fault.answer === "object" ? fault.answer : undefined;
+    let lateBy = answerFault !== undefined && "lateBy" in answerFault ? answerFault.lateBy : 0;
     let body: string;
-    if (answerFault !== undefined && "tryAgain" in answerFault)
+    const isBusy =
+      call.verb === "read" && clock.now() < (state.reading.get(caller.session) ?? -Infinity);
+    const isSilent = call.verb === "read" && state.settings.isCiStoreSilent === true;
+    if (isBusy || isSilent) {
+      lateBy = isBusy ? 0 : READ_MS;
+      body = this.#calls.refusal("read", request_id, {
+        code: "unavailable",
+        retry_after_ms: READ_AGAIN_MS,
+      });
+    } else if (answerFault !== undefined && "tryAgain" in answerFault)
       body = this.#calls.refusal(call.verb, request_id, {
         code: "unavailable",
         retry_after_ms: answerFault.tryAgain,
@@ -108,11 +121,9 @@ export class Transport {
       if (answerFault !== undefined && "raw" in answerFault)
         body = answerFault.raw.replaceAll("$request_id", request_id);
     }
+    if (call.verb === "read" && !isBusy) state.reading.set(caller.session, clock.now() + lateBy);
     if (fault.answer === "lost") return;
-    const caller = state.connections[call.connection];
-    if (caller === undefined) throw new Error("unknown connection");
-    const at =
-      clock.now() + (answerFault !== undefined && "lateBy" in answerFault ? answerFault.lateBy : 0);
+    const at = clock.now() + lateBy;
     const frame: Delivery = {
       kind: "answer",
       connection: call.connection,

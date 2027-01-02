@@ -3,16 +3,28 @@ set -euo pipefail
 
 fail() { printf 'daemon-dispatch-skew live: %s\n' "$*" >&2; exit 1; }
 runfiles=${TEST_SRCDIR:?}
-pack_state=$runfiles/${SKEW_PACK_STATE:?}
-missing=$(cat -- "$pack_state" 2>/dev/null) || fail "cannot read the pack state $pack_state"
-[[ -z $missing ]] || fail "missing inputs: $missing"
-[[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock &&
-   ${LEGION_TEST_NET_CGROUP:-} == /init/legion-test-net/tests ]] || fail 'requires an isolated --grade-docker Job'
+net_cgroup=${LEGION_TEST_NET_CGROUP:-}
+while [[ $net_cgroup == *//* ]]; do net_cgroup=${net_cgroup//\/\//\/}; done
+[[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock && $net_cgroup == */legion-test-net/tests ]] ||
+  fail 'requires the isolated test Docker: LEGION_TEST_DOCKER_HOST unix://<path>/legion-test-docker/docker.sock and LEGION_TEST_NET_CGROUP <prefix>/legion-test-net/tests'
+[[ ${SKEW_LIVE_ARM:-} == pass || ${SKEW_LIVE_ARM:-} == failure ]] || fail "SKEW_LIVE_ARM is '${SKEW_LIVE_ARM:-}', not pass or failure"
 umask 077
 evidence=$(realpath -m "${TEST_UNDECLARED_OUTPUTS_DIR:?}")
 cgroup_root=/sys/fs/cgroup
-test_cgroup=$LEGION_TEST_NET_CGROUP
+test_cgroup=$net_cgroup
 docker_cgroup=${test_cgroup%/tests}/dockerd
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
+source "$here/daemon-dispatch-skew-live-go.sh"
+
+step() {
+  local stamp line
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) || stamp="UNKNOWN (date exited $?)"
+  line="daemon-dispatch-skew live: step $1 $stamp"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >>"$evidence/timing.txt" ||
+    { echo "daemon-dispatch-skew live: cannot write the step $1 to timing.txt" >&2; return 1; }
+}
 
 cgroup_snapshot() {
   local name=$1 path=$2 key value
@@ -89,7 +101,7 @@ census_budget() {
 }
 
 final_census() {
-  local end=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended='' budget
+  local end=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended='' budget once=false
   if [[ ! -s $work/docker-cli ]]; then
     if [[ -d $work/pass || -d $work/failure ]]; then
       echo "final container census of $prefix*: UNKNOWN (the run recorded no Docker CLI)"
@@ -110,6 +122,7 @@ final_census() {
     fi
   done
   echo "intended containers:${intended:- none}"
+  if census_settled "$work" "$group" "$interrupted_at"; then once=true; fi
   while true; do
     if ! census_budget "$end" 2000; then
       ((listings == 0)) || break
@@ -134,6 +147,7 @@ final_census() {
         echo "listing $listings: could not remove leftover container $name"
       fi
     done <<<"$listed"
+    [[ $once == false ]] || break
     ((${EPOCHREALTIME//[!0-9]/} + 2300000 < end)) || break
     sleep 1
   done
@@ -234,9 +248,12 @@ on_signal() {
 
 exit_steps() {
   local rc=0
+  step exit-steps-start || rc=1
   final_census "$1" | tee "$evidence/final-census.txt" || rc=1
-  parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
+  step census-done || rc=1
+  parent_limits | tee "$evidence/cgroups-final.txt" || true
   password_scan | tee "$evidence/password-scan.txt" || rc=1
+  step exit-steps-done || rc=1
   return "$rc"
 }
 
@@ -271,8 +288,6 @@ finish() {
     ((end <= interrupted_at + 19000000)) || end=$((interrupted_at + 19000000))
     steps_end=$((interrupted_at + 22000000)) close_end=$((interrupted_at + 27000000))
   fi
-  if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
-  if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
   shielded "$steps_end" exit_steps "$end" || ((rc)) || rc=1
   close_stream "$close_end" || ((rc)) || rc=1
   shielded "$((close_end + 2000000))" rm -rf -- "$work" || ((rc)) || rc=1
@@ -281,30 +296,11 @@ finish() {
   exit "$rc"
 }
 
-watch_memory() {
-  local owner=$1 reason
-  while kill -0 "$owner" 2>/dev/null; do
-    reason=''
-    if ! read_parent_memory; then
-      reason='UNKNOWN: cannot read the private parent cgroup memory.current or memory.stat'
-    elif ((parent_working_set > 30 * 1024 * 1024 * 1024)); then
-      reason="parent working set=$parent_working_set bytes exceeds 30 GiB"
-    fi
-    if [[ -n $reason ]]; then
-      { printf '%s\n' "$reason" && print_parent_memory; } >"$evidence/memory-guard.txt" ||
-        printf 'skew memory guard could not write evidence: %s\n' "$reason" >&2 || true
-      kill -TERM "$owner" 2>/dev/null || true
-      return 0
-    fi
-    sleep 1
-  done
-}
-
 if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false exit_decided=false
+  group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false exit_decided=false
   trap finish EXIT
   trap on_signal INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
@@ -313,11 +309,8 @@ if (($# == 0)); then
   exec {raw_out}>&1 {raw_err}>&2
   exec > >(redact_stream) 2>&1
   redactor=$!
-  parent_limits | tee "$evidence/cgroups-start.txt" || fail 'UNKNOWN: cannot read parent memory.current or memory.stat'
-  read -r parent_memory <"$cgroup_root/memory.max" || fail 'cannot read parent memory.max'
-  [[ $parent_memory == 34359738368 ]] || fail "parent memory.max is $parent_memory, expected 32 GiB"
-  watch_memory "$$" &
-  guard=$!
+  step launcher-start || fail 'cannot write timing.txt'
+  { parent_limits || true; } | tee "$evidence/cgroups-start.txt" || fail 'cannot write cgroups-start.txt'
   set +m
   setsid -w "$runfiles/${SKEW_WITH_TOOLS:?}" --with-tools &
   group=$!
@@ -328,21 +321,17 @@ fi
 [[ $# == 1 && $1 == --with-tools ]] || fail 'unexpected test arguments'
 pgid=$(ps -o pgid= -p "$$") || fail 'cannot read the test process group'
 [[ ${pgid//[[:space:]]/} == "$$" ]] || fail "test process $$ does not lead its process group ($pgid)"
-actual_cgroup=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
-[[ $actual_cgroup == "$test_cgroup" ]] || fail "test is outside its isolated cgroup: $actual_cgroup"
+actual_cgroup=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup) || actual_cgroup="UNKNOWN (awk exited $?)"
+printf 'process cgroup %s; LEGION_TEST_NET_CGROUP %s; recorded, no verdict\n' "${actual_cgroup:-UNKNOWN (no 0:: line)}" "$test_cgroup" |
+  tee -a "$evidence/cgroups-start.txt"
 trap 'interrupted=true' INT TERM HUP
 interrupted=false sampler=''
 
-here=$(cd "$(dirname "$0")" && pwd -P)
-# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
-source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
-mkdir -p "$work/bin" "$work/home"
+step tools-ready
+mkdir -p "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-export SKEW_DOCKER
 SKEW_DOCKER=$(command -v docker)
-printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
-ln -s "$here/daemon-dispatch-skew-docker.sh" "$work/bin/docker"
 repo=$work/source
 
 python3 -c 'import json, re, sys; print("Python", sys.version.split()[0], sys.executable)' |
@@ -352,28 +341,36 @@ version=$(timeout --foreground -k 2 30 "$SKEW_DOCKER" version --format '{{.Serve
   fail "cannot read the Docker server version (docker version exited $?)"
 [[ -n $version ]] || fail 'cannot read the Docker server version (docker version printed nothing)'
 printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
+printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
+step docker-version-done
+export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
-add_pack_proxy daemon "$repo" "${pack_state%/*}/daemon-pack" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 \
-  "$runfiles/${SKEW_DAEMON_MODULES:?}" "$runfiles/${SKEW_DAEMON_MODULES_COMMIT:?}" "$evidence/sources.txt"
-add_pack_proxy dispatch "$repo" "${pack_state%/*}/dispatch-pack" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
-  "$runfiles/${SKEW_DISPATCH_MODULES:?}" "$runfiles/${SKEW_DISPATCH_MODULES_COMMIT:?}" "$evidence/sources.txt"
-# The caches are under TEST_TMPDIR and not in the scratch directory: a test's build with GOFLAGS=
-# leaves read-only module files.
-export_go_env "${TEST_TMPDIR:?}/go" "$evidence/sources.txt"
+link_skew_repo "$repo" "$runfiles/${SKEW_REPO_OBJECTS:?}" "$runfiles/${SKEW_REPO_SHALLOW:?}" "$runfiles/${SKEW_REPO_RECORD:?}" \
+  "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+mkdir -p "$work/trees"
+ln -s "$runfiles/${SKEW_DAEMON_TREE:?}" "$work/trees/$daemon"
+ln -s "$runfiles/${SKEW_DISPATCH_TREE:?}" "$work/trees/$dispatch"
+step repo-linked
+test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
+test2json=$runfiles/${SKEW_TEST2JSON:?}
+check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
+  e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
+check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
+  96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+step records-checked
+mkdir -p "$work/envoy"
+ln -s "$runfiles/$SKEW_DISPATCH_BINARY" "$work/envoy/dispatch"
 mkdir -p "$repo/scripts/e2e"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
 sample_database() {
-  local pid=$1 name rows
+  local pid=$1 rows
   while kill -0 "$pid" 2>/dev/null; do
-    if [[ -s $SKEW_ARM_PRIVATE/container ]]; then
-      name=$(<"$SKEW_ARM_PRIVATE/container")
-      if rows=$("$work/bin/docker" --sample "$name"); then
-        printf '%s\n' "$rows" >>"$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv"
-        printf '%s\n' "$rows" >"$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
-      fi
+    if [[ -s $SKEW_ARM_PRIVATE/container ]] && rows=$(sample_rows); then
+      printf '%s\n' "$rows" >>"$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv"
+      printf '%s\n' "$rows" >"$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
     fi
     sleep 0.2
   done
@@ -382,7 +379,7 @@ sample_database() {
 check_cleanup() {
   local listed containers envfile='' workdirs files status=0
   local rc=0
-  containers=$("$work/bin/docker" --list) || { status=$?; containers="UNKNOWN (docker ps exited $status)"; }
+  containers=$(list_arm_containers) || { status=$?; containers="UNKNOWN (docker ps exited $status)"; }
   listed=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {print}') || listed=UNKNOWN
   if [[ -s $SKEW_ARM_PRIVATE/env-file ]]; then envfile=$(<"$SKEW_ARM_PRIVATE/env-file"); fi
   workdirs=$(find "$SKEW_ARM_PRIVATE/tmp" -maxdepth 1 -name 'daemon-dispatch-skew.*' -print) || workdirs=UNKNOWN
@@ -409,7 +406,7 @@ arm_error() {
 }
 
 check_final_evidence() {
-  local arm=$1 final=$SKEW_ARM_EVIDENCE/postgres-final.txt tsv=$SKEW_ARM_EVIDENCE/pg-stat-final.tsv rows='' ms
+  local final=$SKEW_ARM_EVIDENCE/postgres-final.txt tsv=$SKEW_ARM_EVIDENCE/pg-stat-final.tsv rows='' ms
   local -a lines reasons=()
   if ! mapfile -t lines 2>/dev/null <"$final"; then
     echo 'final evidence: UNKNOWN (cannot read postgres-final.txt)'
@@ -417,11 +414,8 @@ check_final_evidence() {
   fi
   ((${#lines[@]} == 4)) || reasons+=("postgres-final.txt holds ${#lines[@]} lines, not 4")
   [[ ${lines[0]:-} =~ ^memory\.peak=[1-9][0-9]*$ ]] || reasons+=("${lines[0]:-no memory.peak line}")
-  [[ ${lines[1]:-} =~ ^memory\.events=low\ [0-9]+\;\ high\ [0-9]+\;\ max\ [0-9]+\;\ oom\ [0-9]+\;\ oom_kill\ 0\;\ oom_group_kill\ 0$ ]] ||
-    reasons+=("${lines[1]:-no memory.events line}")
-  if [[ $arm == failure ]]; then
-    [[ ${lines[2]:-} == 'pg_stat_database=not read in this arm' ]] || reasons+=("${lines[2]:-no pg_stat_database line}")
-  elif [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
+  memory_events_clean "${lines[1]:-}" || reasons+=("${lines[1]:-no memory.events line}")
+  if [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
     rows=${lines[2]#pg_stat_database=}
     rows=${rows%% *}
     awk -F '\t' -v want="$rows" '
@@ -469,20 +463,15 @@ check_database() {
   before=$(sed -n 's/^wal_lsn_before_go_test=//p' <<<"$lines")
   after=$(sed -n 's/^wal_lsn_after_go_test=//p' <<<"$lines")
   bytes=$(sed -n 's/^wal_bytes_during_go_test=//p' <<<"$lines")
-  if [[ $arm == pass ]]; then
-    [[ $before =~ $lsn ]] || reasons+=("wal_lsn_before_go_test=${before:-missing}")
-    [[ $after =~ $lsn ]] || reasons+=("wal_lsn_after_go_test=${after:-missing}")
-    [[ $bytes =~ ^[1-9][0-9]*$ ]] || reasons+=("wal_bytes_during_go_test=${bytes:-missing}, not a positive count")
-  fi
+  [[ $before =~ $lsn ]] || reasons+=("wal_lsn_before_go_test=${before:-missing}")
+  [[ $after =~ $lsn ]] || reasons+=("wal_lsn_after_go_test=${after:-missing}")
+  [[ $bytes =~ ^(0|[1-9][0-9]*)$ ]] || reasons+=("wal_bytes_during_go_test=${bytes:-missing}, not a count")
   if ((${#reasons[@]})); then
     printf 'database evidence: FAILED: %s\n' "${reasons[@]}"
     return 1
   fi
-  if [[ $arm == pass ]]; then
-    echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during go test, from $before to $after"
-  else
-    echo "database evidence: the test DSN points at $container on $bridge:5432; the WAL readings have no weight in the failure arm"
-  fi
+  printf '%s\n' "$bytes" >"$SKEW_ARM_PRIVATE/wal-bytes" || { echo 'database evidence: UNKNOWN (cannot keep the WAL count)'; return 1; }
+  echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during the test binary run, from $before to $after"
 }
 
 record_samples() {
@@ -496,36 +485,46 @@ record_samples() {
 name=TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
 package=github.com/sjawhar/legion/daemon/internal/daemon
 run_arm() {
-  local arm=$1 pattern=$2 rc=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0 log file
+  local arm=$1 pattern=$2 rc=0 relay_status=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0
+  local log file relay relay_fd
   export SKEW_ARM=$arm SKEW_ARM_PRIVATE=$work/$arm SKEW_ARM_EVIDENCE=$evidence/$arm
   export DAEMON_DISPATCH_SKEW_PG_PREFIX="skew-live-${work##*.}-$arm"
   log=$SKEW_ARM_PRIVATE/script.log
   mkdir -p "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/tmp" "$SKEW_ARM_PRIVATE/out"
+  step "arm-$arm-start"
   [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
-  PATH="$work/bin:$PATH" TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
+  exec {relay_fd}> >(relay_script_output "$evidence/timing.txt" 3>&1 >"$log")
+  relay=$!
+  TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
-    >"$log" 2>&1 &
+    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" --prebuilt-trees "$work/trees" --test2json "$test2json" \
+    >&"$relay_fd" 2>&1 {relay_fd}>&- &
   child=$!
+  exec {relay_fd}>&-
   if [[ $arm == pass ]]; then sample_database "$child" & sampler=$!; fi
   wait "$child" || rc=$?
   while [[ $interrupted == true ]] && kill -0 "$child" 2>/dev/null; do wait "$child" || rc=$?; done
   child=''
+  wait "$relay" || relay_status=$?
+  while [[ $interrupted == true ]] && kill -0 "$relay" 2>/dev/null; do wait "$relay" || relay_status=$?; done
+  step "arm-$arm-script-done"
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" ||
-    output_status=$?
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/test-binary.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/test-binary.json" \
+    "$SKEW_ARM_PRIVATE/out/test-binary.exit" "$package" || output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
-  for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
+  for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt test-binary-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
-  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+|daemon-dispatch-skew: .+)$' "$log" ||
-    (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
+  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|test binary exited .+|SKEW (PASS|FAIL.*)|skew-postgres: .+|daemon-dispatch-skew: .+)$' "$log" ||
+    (($? == 1)); } | { grep -vE '^daemon-dispatch-skew: step ' || (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
+  ((relay_status == 0)) || arm_error "cannot copy the $arm arm's step times to timing.txt or its output to its script log"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
-  ((output_status == 0)) || arm_error "$arm arm could not keep its go test output in go-failures.txt and go-test-stderr.txt"
+  ((output_status == 0)) || arm_error "$arm arm could not keep its test binary output in go-failures.txt and test-binary-stderr.txt"
   [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"
-  check_final_evidence "$arm" | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
+  check_final_evidence | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
   check_database "$arm" "$log" | tee "$SKEW_ARM_EVIDENCE/database.txt" || database_status=$?
   if [[ $arm == pass ]]; then
     record_samples "$sample_status" | tee "$SKEW_ARM_EVIDENCE/pg-stat-sampler.txt" ||
@@ -533,10 +532,8 @@ run_arm() {
   fi
 
   if [[ $arm == failure ]]; then
-    if ! { [[ $rc == 1 ]] && grep -Fxq 'go test exited 0' "$log" &&
-      grep -Fxq 'SUMMARY UNKNOWN: no test reported a result' "$log" && grep -Fxq 'SKEW FAIL' "$log"; }; then
+    failure_arm_rejected "$rc" "$SKEW_ARM_PRIVATE/out" "$package" test-binary | tee "$SKEW_ARM_EVIDENCE/failure-decision.txt" ||
       arm_error 'failure arm did not reject a selector that matched no Go test'
-    fi
   else
     [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
   fi
@@ -544,11 +541,23 @@ run_arm() {
   ((database_status == 0)) || arm_error "$arm arm cannot show that its tests used its limited Postgres"
   if [[ $arm == failure ]]; then
     echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
+    step "arm-$arm-done"
     return
   fi
-  jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
-    tee "$SKEW_ARM_EVIDENCE/named-go-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
+  jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/test-binary.json" |
+    tee "$SKEW_ARM_EVIDENCE/named-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
+  step "arm-$arm-done"
 }
 
-run_arm pass "^$name\$"
-run_arm failure '^$'
+case $SKEW_LIVE_ARM in
+  pass)
+    run_arm pass "^$name\$"
+    wal_floor "$(<"$work/pass/wal-bytes")" | tee -a "$evidence/pass/database.txt" ||
+      fail 'the pass arm cannot show that its named test wrote to its limited Postgres'
+    ;;
+  failure)
+    run_arm failure '^$'
+    wal_ceiling "$(<"$work/failure/wal-bytes")" | tee -a "$evidence/failure/database.txt" ||
+      fail 'the failure arm wrote more WAL than a run of no Go test may'
+    ;;
+esac

@@ -1,7 +1,6 @@
+import type { DisplayTree } from "@legion/contracts";
 import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-
-import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
@@ -167,7 +166,7 @@ function BriefRow({
       onClick={() => navigate(presetPath(issueKey, filter))}
     >
       <span
-        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-has-focus-visible:decoration-page-ink ${pageInkText}`}
+        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink [[data-brief-row]:focus-visible_&]:decoration-page-ink ${pageInkText}`}
         id={`${id}-label`}
         {...pageChrome}
       >

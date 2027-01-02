@@ -1,6 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { render, renderHook, waitFor } from "@testing-library/react";
-import { createElement } from "react";
 import type {
   Artifact,
   ArtifactBlock,
@@ -23,7 +21,9 @@ import type {
   MessageRead,
   ReferenceTarget,
   RequirementCoverage,
-} from "../../api/types";
+} from "@legion/contracts";
+import { render, renderHook, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -113,7 +113,19 @@ if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXX
   printf 'runner.sh: TMPDIR must name an absolute directory this user can write: %s\n' "$supplied_tmpdir" >&2
   exit 2
 fi
-trap 'rm -rf -- "$run_tmpdir"' EXIT
+remove_run_tmpdir() {
+  local status=$? end=$((SECONDS + 3)) why left
+  until why=$(rm -rf -- "$run_tmpdir" 2>&1); do
+    if ((SECONDS >= end)) || ! sleep 0.1; then
+      left=$(ls -AmQw0 -- "$run_tmpdir/" 2>/dev/null) || left='an unreadable directory'
+      printf 'runner.sh: could not remove the TMPDIR of the command (%q): %q; it holds: %s\n' "$run_tmpdir" "${why##*$'\n'}" "$left" >&2 || :
+      if [ "$tmpdir_left_empty" = true ] && [ "$status" -eq 0 ]; then status=1; fi
+      break
+    fi
+  done
+  exit "$status"
+}
+trap remove_run_tmpdir EXIT
 
 checkout_root() {
   local pins
@@ -341,9 +353,8 @@ for output_file in "${output_files[@]}"; do
   [ "$status" -ne 0 ] || status=1
 done
 
-if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$run_tmpdir/")" ]; then
-  echo "runner.sh: the command left these in its TMPDIR ($run_tmpdir):" >&2
-  ls -A "$run_tmpdir/" >&2
+if [ "$tmpdir_left_empty" = true ] && { ! left=$(ls -A "$run_tmpdir/") || [ -n "$left" ]; }; then
+  printf 'runner.sh: the command left these in its TMPDIR (%s):\n%s\n' "$run_tmpdir" "${left:-an unreadable directory}" >&2
   [ "$status" -ne 0 ] || status=1
 fi
 exit "$status"

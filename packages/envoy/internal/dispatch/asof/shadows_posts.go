@@ -290,7 +290,11 @@ func commentsShadow(cut string) string {
 		c.project_key,
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
-		c.broadcast_position as broadcast_position
+		c.broadcast_position as broadcast_position,
+		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
+		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
+		c.recipient_project, c.recipient_person, c.recipient_decided
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -364,7 +368,7 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery_reply.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,
@@ -396,7 +400,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.project_key,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		d.owner, d.parties
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

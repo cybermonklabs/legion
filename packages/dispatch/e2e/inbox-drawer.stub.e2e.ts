@@ -70,7 +70,7 @@ shortcutTest(
   "`i` toggles the drawer, is listed in ?, and is not offered on the Inbox page itself",
   async ({ page, scene }, testInfo) => {
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
     await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();

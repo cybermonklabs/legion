@@ -21,6 +21,7 @@ func inboxForCase(t *testing.T, slots int) *inbox {
 	b := newInbox(me, limits)
 	b.connect(boxStart)
 	b.opens(1, listNumber{logOne, 1})
+	b.isSignedIn = true
 	b.next(boxStart)
 	return b
 }
@@ -3226,8 +3227,8 @@ func TestInbox_RD3_APageOfAFullRecordHasItsGapsAlone(t *testing.T) {
 				t.Errorf("the reading is %+v, %d, %d after the page, want %+v, %d, %d as before it", w.b.number, w.b.reading, w.b.reach, number, reading, reach)
 			}
 			w.saysKey(gapKey(g.GapID), boxHandled)
-			if first && (w.receipt != nil || w.b.isReadToTheEnd()) {
-				t.Fatalf("before the first page the receipt %+v goes, or the record counts as read to its end %t", w.receipt, w.b.isReadToTheEnd())
+			if first && (w.receipt == nil || len(w.receipt.Places) != 0 || len(w.receipt.Gaps) != 1 || w.b.isReadToTheEnd()) {
+				t.Fatalf("before the first page the receipt is %+v, or the record counts as read to its end %t, want the gap alone", w.receipt, w.b.isReadToTheEnd())
 			}
 			w.after(7*time.Second - time.Nanosecond)
 			if w.mail != nil {
@@ -7549,7 +7550,7 @@ func TestInbox_RC4_OfTwoMessagesWithOneNumberTheNewerOneGivesThePlace(t *testing
 				w.receiptsAt(want)
 				w.confirms()
 			}
-			w.b.forgets(map[*messages]uint64{w.b.messages: 41}, w.b.isHeld)
+			w.b.forgets(map[*messages]uint64{w.b.messages: 41}, true, w.b.isHeld)
 			if at := w.b.placeBelow(42); at != want {
 				t.Fatalf("the remembered place below 42 is %+v, want the one of the second message %+v", at, want)
 			}
@@ -8216,7 +8217,7 @@ func TestInbox_RD14_ANumberWithoutAnIdIsForgottenByItself(t *testing.T) {
 	for _, seq := range []uint64{3, 4, 9} {
 		m.isTold(withoutID, storeTwo, spot{Seq: seq}, 2)
 	}
-	m.forgets(map[*messages]uint64{m: 5}, func(string) bool { return false })
+	m.forgets(map[*messages]uint64{m: 5}, true, func(string) bool { return false })
 	var kept []string
 	for _, c := range m.known[withoutID].copies {
 		kept = append(kept, fmt.Sprint(c.store, ":", c.Seq))
@@ -8974,7 +8975,7 @@ func TestInbox_RC4_ALiveWordOfANewerMessageTakesThePlaceOfItsNumber(t *testing.T
 			w.says(1, boxHandled)
 			if isForgotten {
 				w.confirms()
-				w.b.forgets(map[*messages]uint64{w.b.messages: 1}, w.b.isHeld)
+				w.b.forgets(map[*messages]uint64{w.b.messages: 1}, true, w.b.isHeld)
 			}
 			if isKnown := w.b.known[nameOf(1)] != nil; isKnown == isForgotten {
 				t.Fatalf("the library knows the older one: %t, want %t", isKnown, !isForgotten)
@@ -9901,4 +9902,332 @@ func TestInbox_RC7_NoRefusalGoesUnderANumberInDoubtAfterThePageOfAnEarlierRead(t
 	w.saysKey("Y", boxHandled)
 	w.receiptNames(map[string]spot{me: ofY})
 	w.hears("X; Y")
+}
+
+func TestInbox_ASavedNoticeAsksForTheNumberThatItsRefusalLacks(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.b.limits.judge = func(c native.SessionMailCopy) *mailFault {
+		if c.MessageID != nameOf(1) {
+			return nil
+		}
+		return &mailFault{format: 9}
+	}
+	w.page(pageOf(1, 1))
+	w.hears("copy 1")
+	w.b.disconnect()
+	w.b.connect(w.now)
+	w.mail, w.receipt = nil, nil
+	w.pump()
+	w.livesAs(1, 2, nameOf(1), storeOne)
+	w.page(pageOf(2))
+	w.says(1, boxHandled)
+	if w.mail == nil {
+		t.Fatalf("the notice is saved, its refusal has no number, and no read asks for one: %q", w.calls)
+	}
+	w.page(pageOf(2))
+	w.settles(map[string]spot{me: spotOf(2)})
+}
+
+func TestInbox_ReadsFromTheStartKeepNoMoreThanAPage(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(0))
+	for seq := uint64(1); seq <= 16; seq++ {
+		w.live(seq-1, seq)
+	}
+	w.b.readsAgain(w.now)
+	w.pump()
+	rounds, newest := 0, uint64(16)
+	for range 400 {
+		if w.mail == nil {
+			break
+		}
+		rounds++
+		w.live(newest, newest+1)
+		w.live(newest+1, newest+2)
+		newest += 2
+		w.page(pageOf(newest, newest-1))
+	}
+	t.Logf("%d rounds, %d items", rounds, len(w.b.items))
+	if most := 16 + native.SessionMailPageMaxCopies; len(w.b.items) > most {
+		t.Fatalf("after %d reads from the start %d messages wait, want %d at most", rounds, len(w.b.items), most)
+	}
+}
+
+func TestInbox_RC22_WhatTheHostPutsOffComesAgainAlsoWhereTheNewPageLacksIt(t *testing.T) {
+	t.Parallel()
+	other, moved := pageOf(2, 2), pageOf(1)
+	other.Copies[0].MessageID, moved.MailboxID = "another message", storeTwo
+	for _, run := range []struct {
+		name    string
+		page    native.SessionMailPage
+		happens func(w *inboxCase)
+		heard   string
+		place   uint64
+	}{
+		{"the mailbox ends below it", pageOf(1), nil, "copy 1; copy 2; copy 2", 1},
+		{"the page passes its number", pageOf(2), nil, "copy 1; copy 2; copy 2", 2},
+		{"the page shows it", pageOf(2, 2), nil, "copy 1; copy 2; copy 2", 2},
+		{"another message has its number", other, nil, "copy 1; copy 2; copy 2; another message", 2},
+		{"another mailbox lacks it", moved, nil, "copy 1; copy 2", 1},
+		{"the connection changes", pageOf(1), (*inboxCase).reconnect, "copy 1; copy 2", 1},
+		{"a sign-in is owed", pageOf(1), func(w *inboxCase) {
+			w.b.shuts()
+			w.opens()
+		}, "copy 1; copy 2", 1},
+	} {
+		for _, isLate := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, put off after it %t", run.name, isLate), func(t *testing.T) {
+				t.Parallel()
+				w := newInboxCase(t, 16)
+				w.page(pageOf(1, 1))
+				w.says(1, boxHandled)
+				w.live(1, 2)
+				w.b.readsAgain(w.now)
+				w.pump()
+				if !isLate {
+					w.says(2, boxNotNow)
+				}
+				if run.happens != nil {
+					run.happens(w)
+				}
+				if isLate {
+					w.says(2, boxNotNow)
+				}
+				for range 6 {
+					if w.mail != nil {
+						w.pageElsewhere(run.page)
+					}
+					w.after(5 * time.Second)
+				}
+				w.hears(run.heard)
+				for _, key := range []string{nameOf(2), "another message"} {
+					if w.b.isHeld(key) {
+						w.saysKey(key, boxHandled)
+					}
+				}
+				w.settles(nil)
+				if at, _ := w.b.place(); at.Seq != run.place {
+					t.Errorf("the place is %d, want %d", at.Seq, run.place)
+				}
+			})
+		}
+	}
+}
+
+func TestInbox_RD3_ADroppedPageLosesNoMessageThatTheServiceHasLostSince(t *testing.T) {
+	t.Parallel()
+	other, moved := pageOf(2, 2), pageOf(1)
+	other.Copies[0].MessageID, moved.MailboxID = "another message", storeTwo
+	for _, run := range []struct {
+		name  string
+		page  native.SessionMailPage
+		heard string
+	}{
+		{"the mailbox ends below it", pageOf(1), "copy 1; copy 2"},
+		{"the next page shows it", pageOf(2, 2), "copy 1; copy 2"},
+		{"another program has confirmed it", pageOf(2), "copy 1"},
+		{"another message has its number", other, "copy 1; another message; copy 2"},
+		{"another mailbox lacks it", moved, "copy 1"},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(1, 1))
+			w.says(1, boxHandled)
+			w.b.readsAgain(w.now)
+			w.pump()
+			w.b.read.stale = true
+			w.page(pageOf(2, 2))
+			w.hears("copy 1")
+			for range 4 {
+				if w.mail != nil {
+					w.pageElsewhere(run.page)
+				}
+				w.after(5 * time.Second)
+			}
+			w.hears(run.heard)
+		})
+	}
+}
+
+func TestInbox_RC22_APutOffMessageThatNoCallIsFreeForIsKeptToo(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 1)
+	w.page(pageOf(0))
+	w.live(0, 1)
+	w.says(1, boxNotNow)
+	w.b.hears(2)
+	w.b.items[0].state = waiting
+	w.b.limits.open = 0
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.page(pageOf(0))
+	w.b.limits.open = 1
+	w.after(5 * time.Second)
+	w.hears("copy 1; copy 1")
+}
+
+func (w *inboxCase) serves(d time.Duration, newest uint64, has ...uint64) {
+	w.t.Helper()
+	for end := w.now.Add(d); w.now.Before(end); w.after(time.Second) {
+		if w.mail == nil {
+			continue
+		}
+		after, p := w.mail.After[me], pageOf(newest)
+		for _, seq := range has {
+			if seq > after {
+				p.Copies = append(p.Copies, copyOf(seq))
+			}
+		}
+		if w.mail.Reach > newest {
+			p.RetryAfterMs = 1000
+		}
+		w.page(p)
+	}
+}
+
+func TestInbox_ALostMessageThatIsPutOffHoldsUpNothingBesideAnOpenOne(t *testing.T) {
+	t.Parallel()
+	for _, newest := range []uint64{1, 2} {
+		t.Run(fmt.Sprintf("the mailbox is at %d", newest), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			w.page(pageOf(0))
+			w.live(0, 1)
+			w.live(1, 2)
+			w.b.readsAgain(w.now)
+			w.pump()
+			w.says(2, boxNotNow)
+			w.serves(time.Minute, newest, 1)
+			w.live(w.b.number.Seq, 3)
+			w.serves(time.Minute, 3, 1, 3)
+			w.hears("copy 1; copy 2; copy 2; copy 3")
+		})
+	}
+}
+
+func TestInbox_WhatIsPutOffFromTheEndComesAgainInItsOrder(t *testing.T) {
+	t.Parallel()
+	for _, has := range [][]uint64{nil, {1, 2}, {1, 2, 3}} {
+		t.Run(fmt.Sprintf("the service still has %v", has), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			w.page(pageOf(0))
+			w.live(0, 1)
+			w.live(1, 2)
+			w.live(2, 3)
+			w.b.readsAgain(w.now)
+			w.pump()
+			w.says(3, boxNotNow)
+			w.says(2, boxNotNow)
+			w.says(1, boxNotNow)
+			w.serves(time.Minute, 3, has...)
+			w.hears("copy 1; copy 2; copy 3; copy 1; copy 2; copy 3")
+		})
+	}
+}
+
+func TestInbox_ASignInThatIsOwedKeepsNoPage(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.b.shuts()
+	w.page(pageOf(2, 2))
+	w.opens()
+	for range 6 {
+		if w.mail != nil {
+			w.page(pageOf(1))
+		}
+		w.after(5 * time.Second)
+	}
+	w.hears("copy 1")
+}
+
+func TestInbox_ALostMessageThatIsPutOffAgainKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.settles(map[string]spot{me: spotOf(1)})
+	w.live(1, 2)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.says(2, boxNotNow)
+	w.serves(10*time.Second, 2)
+	w.hears("copy 1; copy 2; copy 2")
+	before := w.b.nothingMissing
+	w.says(2, boxNotNow)
+	w.live(2, 3)
+	w.beats(boxBeat{store: storeOne, newest: 3, receipts: w.b.receipts, confirms: true, at: w.now})
+	if !w.b.nothingMissing.Equal(before) {
+		t.Error("nothing is missing, while the host has put a message off")
+	}
+	w.hears("copy 1; copy 2; copy 2")
+	w.serves(10*time.Second, 3, 3)
+	w.hears("copy 1; copy 2; copy 2; copy 2; copy 3")
+}
+
+func TestInbox_AMessageThatIsPutOffInTwoReadingsComesOnce(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.live(1, 2)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.says(2, boxNotNow)
+	w.after(5 * time.Second)
+	p := pageOf(2, 2)
+	p.More = true
+	w.page(p)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.says(2, boxNotNow)
+	w.serves(30*time.Second, 2)
+	w.hears("copy 1; copy 2; copy 2; copy 2")
+	w.says(2, boxHandled)
+	w.settles(map[string]spot{me: spotOf(2)})
+	w.serves(30*time.Second, 2)
+	w.hears("copy 1; copy 2; copy 2; copy 2")
+}
+
+func TestInbox_WhatIsPutOffStaysKeptAlsoOnceAPageHasBroughtIt(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.live(1, 2)
+	w.says(2, boxNotNow)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.page(pageOf(2, 2))
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.serves(30*time.Second, 2)
+	w.hears("copy 1; copy 2; copy 2")
+}
+
+func TestInbox_APutOffMessageThatIsHandledInALongReadingComesNoMore(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.settles(nil)
+	w.live(1, 2)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.says(2, boxNotNow)
+	w.after(5 * time.Second)
+	p := pageOf(2, 2)
+	p.More = true
+	w.page(p)
+	w.after(6 * time.Second)
+	w.hears("copy 1; copy 2; copy 2")
+	w.says(2, boxHandled)
+	w.settles(nil)
+	w.serves(30*time.Second, 3, 3)
+	w.hears("copy 1; copy 2; copy 2; copy 3")
 }

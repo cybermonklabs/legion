@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,14 +37,25 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(t, served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+// RunRelayBesideUntil runs the outbox of served until atEnd's functions run, woken for each event by a
+// notice hub of its own.
+func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+	t.Helper()
+	notices := apitest.NewNoticeHub(api.ServerDepsForTest(served).Store)
+	wake := notices.Hub.Wake(events.EventsChannel)
+	notices.RunUntil(t, atEnd)
+	runRelayOnWake(served, publisher, wake, atEnd)
+}
+
+func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
+		Events:     wake,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
 		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,

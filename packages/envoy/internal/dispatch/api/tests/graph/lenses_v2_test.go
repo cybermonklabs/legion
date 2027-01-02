@@ -96,7 +96,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"on": row.on, "kind": "botec"}
-			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+row.owner+"/lenses", body, "alice")
+			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.owner+"/lenses", body, "alice")
 			if written.Code != http.StatusCreated {
 				t.Fatalf("invoke a lens on %s under %s: status=%d body=%s", row.on, row.owner, written.Code, written.Body.String())
 			}
@@ -120,8 +120,8 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if err != nil || counts[id] < 1 {
 				t.Errorf("the backlink count of %s is %v (%v), want the lens on it counted", row.on, counts, err)
 			}
-			refused := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+row.refusedUnder+"/lenses", body, "alice")
-			apitest.RequireRefusedNaming(t, "a lens on "+row.on+" under "+row.refusedUnder, refused, http.StatusNotFound, "NOT_FOUND", row.on)
+			refused := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.refusedUnder+"/lenses", body, "alice")
+			apitest.RequireRefused(t, refused, http.StatusNotFound, "NOT_FOUND", row.on)
 		})
 	}
 
@@ -156,16 +156,18 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		}
 	}
 
-	apitest.RequireRefusedNaming(t, "a lens on alice's person node", rig.Post("/lenses", map[string]any{"on": "person/alice", "kind": "botec"}, "alice"),
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": "person/alice", "kind": "botec"}, "alice"),
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
 	beforeResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
 	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
 		for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
-			apitest.RequireRefusedNaming(t, "a move of the result to "+state, routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice"),
-				http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+			response := routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice")
+			t.Run("a move of the result to "+state, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+			})
 		}
-		apitest.RequireRefusedNaming(t, "settling a result", routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
+		apitest.RequireRefused(t, routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
 			http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
 	})
 
@@ -190,24 +192,17 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	rig := testserver.NewReasoningRig(t)
 	for _, row := range lensAdmissionRows(t, rig) {
 		t.Run(row.name, func(t *testing.T) {
-			body := map[string]any{"on": row.on, "kind": "trade-off", "verdict": "v1 verdict", "findings": []string{"v1 finding"}}
-
-			v1Write := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+row.owner+"/lenses", body, "alice")
-			if v1Write.Code != http.StatusCreated {
-				t.Fatalf("v1 POST on %s: status=%d body=%s", row.on, v1Write.Code, v1Write.Body.String())
+			const verdict, finding = "The verdict.", "The finding."
+			write := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.owner+"/lenses",
+				map[string]any{"on": row.on, "kind": "trade-off", "verdict": verdict, "findings": []string{finding}}, "alice")
+			if write.Code != http.StatusCreated {
+				t.Fatalf("POST on %s: status=%d body=%s", row.on, write.Code, write.Body.String())
 			}
-			if got, want := v1Write.Header().Get("Link"), apitest.SuccessorLinkOf("/api/v2/issues/"+row.owner+"/lenses"); got != want {
-				t.Errorf("v1 POST Link = %q, want %q", got, want)
-			}
-			v2Write := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.owner+"/lenses", body, "alice")
-			if v2Write.Code != http.StatusCreated {
-				t.Fatalf("v2 POST on %s: status=%d body=%s", row.on, v2Write.Code, v2Write.Body.String())
-			}
-			a, b := apitest.DecodeBody[issues.LensInvokedForTest](t, v1Write), apitest.DecodeBody[issues.LensInvokedForTest](t, v2Write)
-			if a.Kind != b.Kind || a.On != b.On || a.State != b.State || a.Visibility != b.Visibility ||
-				!reflect.DeepEqual(a.Verdict, b.Verdict) || !reflect.DeepEqual(a.Author, b.Author) ||
-				len(a.Findings) != len(b.Findings) || a.Findings[0].Text != b.Findings[0].Text {
-				t.Errorf("v2 POST record differs from v1:\n  v1: %+v\n  v2: %+v", a, b)
+			lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write)
+			if lens.Kind != "trade-off" || lens.On != row.on || lens.State != graphstore.StateLive || lens.Visibility != graphstore.VisibilityProject ||
+				lens.Verdict == nil || *lens.Verdict != verdict || lens.Author == nil || lens.Author.Kind != graphstore.KindPerson || lens.Author.ID != "alice" ||
+				len(lens.Findings) != 1 || lens.Findings[0].Text != finding {
+				t.Errorf("POST on %s answers %+v, want alice's live trade-off with its verdict and its finding", row.on, lens)
 			}
 
 			v1Read := rig.LensesResponse(row.on, "alice")
@@ -234,10 +229,10 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	}
 
 	unknownKey := rig.LensesV2Response(url.Values{"on": {rig.Spec}, "extra": {"1"}}, "alice")
-	apitest.RequireRefusedNaming(t, "v2 lenses unknown query key", unknownKey, http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "extra")
+	apitest.RequireRefused(t, unknownKey, http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "extra")
 	badKind := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "no-such-kind"}, "alice")
-	apitest.RequireRefusedNaming(t, "v2 unknown kind names v2 kinds read", badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/lens-kinds")
+	apitest.RequireRefused(t, badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/schema")
 }
 
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
@@ -378,13 +373,13 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 	}
 
 	standalone := rig.Invoke(rig.Spec, "botec", "alice", nil)
-	apitest.RequireRefusedNaming(t, "standalone lens chain", rig.LensesV2Response(url.Values{"chain": {standalone.Address}}, "alice"),
+	apitest.RequireRefused(t, rig.LensesV2Response(url.Values{"chain": {standalone.Address}}, "alice"),
 		http.StatusNotFound, "NOT_FOUND", standalone.Address)
-	apitest.RequireRefusedNaming(t, "non-lens chain", rig.LensesV2Response(url.Values{"chain": {rig.Spec}}, "alice"),
+	apitest.RequireRefused(t, rig.LensesV2Response(url.Values{"chain": {rig.Spec}}, "alice"),
 		http.StatusNotFound, "NOT_FOUND", rig.Spec)
-	apitest.RequireRefusedNaming(t, "both on and chain", rig.LensesV2Response(url.Values{"on": {rig.Spec}, "chain": {standalone.Address}}, "alice"),
+	apitest.RequireRefused(t, rig.LensesV2Response(url.Values{"on": {rig.Spec}, "chain": {standalone.Address}}, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY", "on", "chain")
-	apitest.RequireRefusedNaming(t, "neither on nor chain", rig.LensesV2Response(url.Values{}, "alice"),
+	apitest.RequireRefused(t, rig.LensesV2Response(url.Values{}, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY", "on", "chain")
 }
 
@@ -477,7 +472,7 @@ func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 	if node := apitest.DecodeBody[model.GraphReferences](t, read).Node; node.Kind != refs.ResultNodeKind || node.Ref != result || node.State != graphstore.StateLive {
 		t.Errorf("GET /api/v1/references?to=%s answered the node %+v, want the live result", result, node)
 	}
-	apitest.RequireRefusedNaming(t, "references to a result nobody recorded", apitest.ReferencesAt(t, rig.Handler, "to", nobodys, "alice"),
+	apitest.RequireRefused(t, apitest.ReferencesAt(t, rig.Handler, "to", nobodys, "alice"),
 		http.StatusNotFound, "NOT_FOUND", nobodysID)
 }
 
@@ -503,7 +498,7 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 		rig.LensesV2Response(url.Values{"chain": {nobodys}}, "bob"),
 		h.ID, nobodysID)
 
-	apitest.RequireRefusedNaming(t, "bob's chain read on A isolated by hidden H",
+	apitest.RequireRefused(t,
 		rig.LensesV2Response(url.Values{"chain": {a.Address}}, "bob"),
 		http.StatusNotFound, "NOT_FOUND", a.Address)
 

@@ -54,4 +54,12 @@ paths:
   - packages/envoy/cmd/dispatch/boot_config_checks.go
   - packages/envoy/cmd/dispatch/settings_checks.go
   - packages/envoy/cmd/dispatch/settings_checks_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_checks.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/checks.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/legion/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_checks_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_checks.go
 ---

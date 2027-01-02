@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/size.go
 +++ b/packages/daemon/internal/agentsession/driver/size.go
-@@ -22,7 +22,7 @@ func (s *session) requestTokens() int {
+@@ -31,7 +31,7 @@ func (s *session) requestTokens() int {
  			continue
  		}
  		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i

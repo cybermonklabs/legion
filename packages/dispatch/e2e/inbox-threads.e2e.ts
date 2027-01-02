@@ -302,6 +302,11 @@ for (const { host, lines, width } of [
       await openAgents(page);
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${id}"]`);
+      await expect(card.getByText(LONG_ROOT).first()).toBeVisible();
+      await expect(
+        card.getByRole("img", { name: "Unread", exact: true }),
+        "the drawer's automatic read mark has settled before measuring the refusal's layout"
+      ).toHaveCount(0);
     }
     const still = [];
     for (const [what, part] of [

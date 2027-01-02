@@ -36,12 +36,7 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
-	processIDTestHook(func() string {
-		if registration := startup.registered.Load(); registration != nil {
-			return registration.ID
-		}
-		return ""
-	}, &built)
+	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
@@ -70,13 +65,13 @@ func (startup *startupState) buildAppContext() bool {
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
-			startup.exit(1)
+			startup.exitBoot()
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
 		releaseEnv.Events = startup.broker
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
-			startup.exit(1)
+			startup.exitBoot()
 		}
 	}
 	startup.appCtx = appCtx

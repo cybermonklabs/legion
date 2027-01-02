@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "jobs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotBuildJobV2"
+      },
+      "type": "array"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotBuildResultV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "jobs",
+    "result"
+  ],
+  "type": "object"
+}

@@ -116,10 +116,6 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		readerEpoch := s.SocketAccess.Epoch()
 		caller := socket.Caller
 		viewer, err := s.ViewerOf(ctx, caller)
-		var missesProject bool
-		if err == nil {
-			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, viewer)
-		}
 		if err != nil {
 			if !store.EndedByClient(ctx, err) {
 				slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
@@ -128,7 +124,7 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			return
 		}
 		caller.Viewer = &viewer
-		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, MissesProject: missesProject, ReaderEpoch: readerEpoch}
+		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, ReaderEpoch: readerEpoch}
 		if kind == core.LegionBoardView {
 			subscription.Visible = viewer.Sees
 		}

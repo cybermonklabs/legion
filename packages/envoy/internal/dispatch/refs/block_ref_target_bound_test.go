@@ -57,7 +57,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, address); err != nil || !held {
 		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
 	}
-	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, TupleInDocument)
+	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, graphstore.TupleInDocument)
 	if err != nil {
 		t.Fatalf("read the block's in_document tuples: %v", err)
 	}

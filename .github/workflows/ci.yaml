@@ -14,38 +14,78 @@ on:
     branches: ['automation/merge-bot/**']
 
 permissions:
+  # The ci job reads the Daemon rollback run of its pull request (daemon-rollback.yaml).
+  actions: read
   contents: read
   id-token: write
 
+# A draft's run shares its head's group: GitHub can start it after the run of "ready for review" at the same
+# head, and then it replaces that run and tests the head itself (prepare-packages).
 concurrency:
-  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
   prepare-packages:
     # A pull request from a branch of this repository, other than Dependabot's, signs in to the build service,
     # so ci runs all of its required tests itself and waits for a runner once. The plan and its parts serve the others.
+    # A draft's event starts this job too. GitHub can start that run after the run of "ready for review" at the
+    # same head, and a required check counts only the newest run of its workflow at a head (docs.github.com,
+    # "Troubleshooting required status checks"). So the job reads the pull request as it is now. When it is open
+    # and ready at the run's head, the job plans, and ci tests the head; else nothing else runs.
     if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') &&
-      (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' ||
-      vars.LEGION_PLAN_PULL_REQUESTS == 'true')
+      github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') &&
+      (github.event.pull_request.draft || github.event.pull_request.head.repo.full_name != github.repository ||
+      github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     # The plan decides once whether this run uses the build service: each job reads the secret as it starts.
     # This job runs the pull request's ci-merge.py, so it gets no OIDC token.
     permissions:
       contents: read
+      pull-requests: read
     environment:
       name: build-service
       deployment: false
     outputs:
+      ready: ${{ steps.draft.outputs.ready }}
       parts: ${{ steps.plan.outputs.parts }}
       attempt: ${{ steps.plan.outputs.attempt }}
       merge: ${{ steps.merge.outputs.merge }}
       base: ${{ steps.merge.outputs.base }}
       build-service: ${{ secrets.BUILD_SERVICE != '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Read whether the draft is ready now
+        id: draft
+        if: github.event.pull_request.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        # Each read has 15 seconds to return a state, a draft flag and a full head.
+        # After five failed reads, the job fails and the run posts no `ci`.
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if now=$(timeout 15s gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"\(.state) \(.draft) \(.head.sha)"') &&
+              [[ $now =~ ^(open|closed)\ (true|false)\ [0-9a-f]{40}$ ]]; then
+              break
+            fi
+            if ((attempt == 5)); then
+              echo '::error::Could not read the pull request, so this run tests nothing. To retry, re-run all jobs.'
+              exit 1
+            fi
+            echo "Read $attempt of pull request #$PR_NUMBER failed; trying again."
+            sleep $((5 << (attempt - 1)))
+          done
+          read -r state draft head <<< "$now"
+          ready=false
+          if [[ $state == open && $draft == false && $head == "$PR_HEAD" ]]; then ready=true; fi
+          printf 'Pull request #%s is %s, with draft %s, at %s. This run is for %s, so ready=%s.\n' \
+            "$PR_NUMBER" "$state" "$draft" "$head" "$PR_HEAD" "$ready"
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+      - if: &planning steps.draft.outputs.ready == 'true' || !github.event.pull_request.draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
@@ -55,6 +95,7 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Choose the tested merge and check whether the planner changed
+        if: *planning
         id: merge
         working-directory: source
         env:
@@ -71,6 +112,7 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Identify independent test workloads
+        if: *planning
         id: plan
         working-directory: source
         env:
@@ -92,12 +134,13 @@ jobs:
           printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   ci:
-    # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
-    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`. A draft's
+    # run tests its head when prepare-packages read that the pull request is now ready at that head.
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')) && 'ci' || 'ci (not run)' }}
     needs: [prepare-packages, package-part]
     if: >-
       (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true'))
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -105,6 +148,10 @@ jobs:
     environment:
       name: build-service
       deployment: false
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -114,8 +161,7 @@ jobs:
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
-      # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
-      # it downloads for no reader, beside the repository unpacked from it.
+      # This job never saves the download cache, so storing archives wastes disk.
       BAZEL_REPOSITORY_CACHE: ''
     defaults: &package_defaults
       run:
@@ -137,7 +183,7 @@ jobs:
             if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
             if [[ ${LEGION_ONE_JOB:-} == true && -z ${LEGION_PACKAGE_PARTS:-} ]]; then plan=skipped; fi
             if [[ ${LEGION_PLAN_RESULT:-} != "$plan" || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-              echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+              echo '::error::The plan or a required job failed. Fix test failures or rerun all jobs after a runner error.'
               exit 1
             fi
           fi
@@ -201,7 +247,8 @@ jobs:
           df -h /
           df -i / || true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: &checkout-stall
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
@@ -495,15 +542,12 @@ jobs:
             inventory_checkout=$tree
             git worktree add --quiet --detach "$tree" "$TESTED_SHA"
             trap 'git worktree remove --force "$tree"' EXIT
-            while IFS= read -r -d '' path; do
-              parent="$tree/${path%/*}"
-              if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-                printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-                exit 1
-              fi
-              rm -f -- "$tree/$path"
-            done < "$scratch/checkers"
-            tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+            if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+              echo '::error::bazel is a symlink, so the inventory cannot run there.'
+              exit 1
+            fi
+            rm -f -- "$tree/bazel/check-inventory.sh"
+            cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
             # Both the current and historical Bun checker load this compiler as executable JavaScript.
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -595,9 +639,8 @@ jobs:
         # A pull request that changes a checker runs the base's and then its own, each within the limit below.
         timeout-minutes: 22
         env:
-          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
-          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
-          # variable keeps its own 360 s.
+          # Sharing CPUs with Build and test took 160–232 s versus 123–140 s alone.
+          # Older comparison-base checkers use their own 360 s limit.
           LEGION_INVENTORY_TIME_LIMIT: '600'
           # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
@@ -611,27 +654,18 @@ jobs:
           fi
           # The previous step's pull request inventory without the comparison server: check-inventory.sh
           # then queries the base's rules itself, as it does there when the comparison does not match. The
-          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          # checkout is this step's own, so Build and test cannot change it. It keeps the pull request's
+          # checkers, which that script runs after the base's.
           scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
-          checker_paths() {
-            git ls-tree -rz --name-only "$1" -- bazel/ |
-              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
-          }
-          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
-          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
-          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
           tree=$scratch/source
           git worktree add --quiet --detach "$tree" "$TESTED_SHA"
           trap 'git worktree remove --force "$tree"' EXIT
-          while IFS= read -r -d '' path; do
-            parent="$tree/${path%/*}"
-            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-              exit 1
-            fi
-            rm -f -- "$tree/$path"
-          done < "$scratch/checkers"
-          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+            echo '::error::bazel is a symlink, so the inventory cannot run there.'
+            exit 1
+          fi
+          rm -f -- "$tree/bazel/check-inventory.sh"
+          cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
           # Both the current and historical Bun checker load this compiler as executable JavaScript.
           cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -833,7 +867,7 @@ jobs:
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                echo '::error::The selection or a required part failed. Fix test failures or rerun all jobs after a runner error.'
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then
@@ -969,67 +1003,15 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *report
+        # The step's script is a file of the checkout.
+        if: &checked-out always() && steps.package-check.outcome != 'failure' && steps.checkout.outcome == 'success'
         timeout-minutes: 4
-        run: |
-          set -euo pipefail
-          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
-          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" publish || :
-          # Run after a failure or step timeout as well as after a successful Bazel exit.
-          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
-            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
-          fi
-          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
-          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
-          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
-          export TESTLOGS
-          collector=.github/scripts/ci-collect-test-reports.py
-          collector_ref=$LEGION_BASE_SHA
-          collector_entry=$(git ls-tree "$collector_ref" -- "$collector")
-          if [[ -z "$collector_entry" ]]; then
-            # The change introducing the collector can use only its reviewed blob.
-            collector_ref=$TESTED_SHA
-            if [[ $(git rev-parse --verify "$collector_ref:$collector") != 7b310f554fa22186b01a8ee4b065dfff17f7894f ]]; then
-              echo '::error::The comparison base has no report collector and the tested collector differs from the reviewed file.'
-              exit 1
-            fi
-          fi
-          git show "$collector_ref:$collector" > "$RUNNER_TEMP/ci-collect-test-reports.py"
-          python3 -I "$RUNNER_TEMP/ci-collect-test-reports.py"
+        run: exec bash -e .github/scripts/ci-steps/collect-test-reports.sh
 
       - name: Check for slow test cases
-        if: *report
+        if: *checked-out
         timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          if [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" ]]; then
-            echo 'No test phase ran, so this step times no case.'
-            exit 0
-          fi
-          script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
-          if [[ -z "$script" ]]; then
-            echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
-            exit 0
-          fi
-          reader=$LEGION_BASE_SHA
-          if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
-                ${LEGION_BASE_KIND:-} == merged-range && $reader == 2121ea9672b281b644972373e0ce0eab79e9347c ]]; then
-            reviewed=dac2230d587fde04e6ae4fd37dabafde6b841f73
-            if git merge-base --is-ancestor "$reviewed" "$TESTED_SHA"; then
-              reader=$reviewed
-            elif (( $? != 1 )); then
-              echo '::error::Could not check the ancestry of the added-shard reader.'
-              exit 1
-            fi
-          fi
-          git show "$reader:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
-          if [[ $reader != "$LEGION_BASE_SHA" &&
-                $(git hash-object "$RUNNER_TEMP/slow_tests.py") != c3d7f4e6760d78cb624de4b614f1db050414f6e7 ]]; then
-            echo '::error::The added-shard reader differs from the reviewed file.'
-            exit 1
-          fi
-          python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
-            --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
+        run: exec bash -e .github/scripts/ci-steps/slow-test-cases.sh
 
       - name: Check for runner out-of-memory kills
         if: *report
@@ -1068,6 +1050,11 @@ jobs:
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
+      - name: Check earlier attempts of this run for failed tests
+        if: always() && steps.package-check.outcome != 'failure' && hashFiles('.github/actions/earlier-attempts/action.yml')
+        timeout-minutes: 10
+        uses: ./.github/actions/earlier-attempts
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: *report
         with:
@@ -1075,6 +1062,27 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+      # A pull request that changes daemon migrations or the rollback check (CHECK in
+      # .github/scripts/ci-daemon-rollback.py, or this step) passes only with the Daemon rollback run
+      # for the same pull request and head. The wait comes last, after the test reports are uploaded,
+      # so a slow run cannot cost them. Any other pull request waits for nothing here. The if: reads the
+      # event and the selection, as prepare-packages' does, and no env, which an earlier step could change
+      # through $GITHUB_ENV.
+      - name: Wait for the daemon rollback check
+        if: github.job == 'ci' && github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required')
+        timeout-minutes: 80
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          waiter=.github/scripts/ci-daemon-rollback.py
+          if [[ -f "$GITHUB_WORKSPACE/$waiter" ]]; then
+            waiter="$GITHUB_WORKSPACE/$waiter"
+          fi
+          # -u: the step log shows each line as it is printed, not when the step ends.
+          exec python3 -I -u "$waiter" wait
 
   package-part:
     needs: prepare-packages

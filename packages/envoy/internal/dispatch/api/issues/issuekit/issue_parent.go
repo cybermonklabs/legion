@@ -69,19 +69,25 @@ func RefuseUnseenDependencies(ctx context.Context, q core.Queryer, caller core.P
 	if parent != "" {
 		keys = append([]string{parent}, waits.Targets...)
 	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sees, err := core.DependencySight(ctx, caller)
+	if err != nil {
+		return err
+	}
 	named, err := core.ReadDependencyKeys(ctx, q, keys)
 	if err != nil {
 		return err
 	}
-	seen, credential := core.ReferenceSeen(ctx), core.ListedCredential(ctx, caller)
 	if parent != "" {
-		if !named[0].SeenBy(caller, credential, seen) {
+		if !sees(named[0]) {
 			return parentNotFound(parent)
 		}
 		named = named[1:]
 	}
 	for _, target := range named {
-		if !target.SeenBy(caller, credential, seen) {
+		if !sees(target) {
 			return waits.NotFound(target.Key)
 		}
 	}

@@ -33,7 +33,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: refs.BlockNodeKind, ID: ghost, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: ghost,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: time.Now().UTC(), MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 		}}, nil); err != nil {
@@ -88,11 +88,11 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 		defer tx.Rollback(ctx)
 		now := time.Now().UTC()
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: refs.BlockNodeKind, ID: ghost, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: ghost,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: now, MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 		}}, []graphstore.Tuple{{
-			FromKind: refs.BlockNodeKind, FromID: ghost, Kind: graphstore.TuplePartOf,
+			FromKind: refs.BlockNodeKind, FromID: ghost, Kind: graphstore.LinkPartOf,
 			ToKind: "artifact", ToID: seeded.document.refKey, At: now, Who: censusWriter,
 			SourceEvent: graphstore.NoEvent, Asserted: true,
 		}}); err != nil {

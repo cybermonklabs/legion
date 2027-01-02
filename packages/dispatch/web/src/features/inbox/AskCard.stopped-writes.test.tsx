@@ -1,8 +1,8 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { AnswerAskInput, Ask, AskRead, Comment } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import {
   answerAskAnswers,
@@ -13,7 +13,6 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
@@ -129,6 +128,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
     expect(card.getByRole("alert").textContent).toBe(
       stoppedWriteNote("your answer", "saved", {
         anew: "The question has closed, and the record above shows how.",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {

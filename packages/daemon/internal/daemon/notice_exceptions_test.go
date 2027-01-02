@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -378,38 +379,59 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 
 func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: 1}, time.Now().Add(2*time.Minute)))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	w := &workflowRuntime{outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
-	due := func() bool {
-		t.Helper()
-		var due bool
-		if err := pool.QueryRow(context.Background(), "select next_at <= $1 from outbox where "+notStateRows, time.Now()).Scan(&due); err != nil {
-			t.Fatalf("read the waiting notice: %v", err)
-		}
-		return due
+	now := func(w *workflowRuntime, c supervise.Claim) error { w.claimReady(c); return nil }
+	boot := func(w *workflowRuntime, c supervise.Claim) error {
+		return w.replayTerminal(context.Background(), []supervise.Claim{c}, bootTimeout)
 	}
+	for _, row := range []struct {
+		name  string
+		says  func(*workflowRuntime, supervise.Claim) error
+		state supervise.ClaimState
+	}{
+		{"the architect is ready now", now, supervise.StateReady},
+		{"the daemon ended after it stored the ready", boot, supervise.StateReady},
+		{"and a turn began before it ended", boot, supervise.StateWorking},
+		{"and that turn was over", boot, supervise.StateIdle},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: 1}, time.Now().Add(time.Hour)))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			w := &workflowRuntime{pool: pool, handlers: []intake.Handler{&outboxFactHandler{}}, outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
+			due := func() bool {
+				t.Helper()
+				var due bool
+				if err := pool.QueryRow(context.Background(), "select next_at <= $1 from outbox where "+notStateRows, time.Now()).Scan(&due); err != nil {
+					t.Fatalf("read the waiting notice: %v", err)
+				}
+				return due
+			}
 
-	w.claimReady(supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Role: claim.RoleArchitect})
-	if due() {
-		t.Fatalf("the hook released the notice itself, so the ready route waited on the release")
+			if err := row.says(w, supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, Generation: 1, State: row.state}); err != nil {
+				t.Fatal(err)
+			}
+			if due() {
+				t.Fatalf("the hook released the notice itself, so the ready route waited on the release")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				w.releaseReadied(ctx)
+				close(stopped)
+			}()
+			defer func() {
+				cancel()
+				testwait.Receive(t, "the readied release loop to end", stopped)
+			}()
+			testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		w.releaseReadied(ctx)
-		close(stopped)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the readied release loop to end", stopped)
-	}()
-	testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
 }
 
 func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {

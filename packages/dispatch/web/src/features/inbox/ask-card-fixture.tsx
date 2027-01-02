@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
+import type { Ask, AskAnswer, AskRead, TextRewrite } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
 
@@ -25,7 +24,7 @@ export function installAskCardApiMocks() {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     });
-    getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   });
 
   afterEach(() => {

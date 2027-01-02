@@ -140,6 +140,33 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateBesideChildren(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if child.Type != "text" {
+			continue
+		}
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateOwn(n *Node, depth int) error {
 	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
@@ -179,15 +206,10 @@ func validateNode(n *Node, depth int) error {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
-		return err
-	}
-	for _, child := range n.Children {
-		if err := validateNode(child, depth+1); err != nil {
-			return err
-		}
-	}
+	return attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried)
+}
 
+func validateContent(n *Node) error {
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
 		if contentBreak(BlockContentBlocks, n.Children) != "" {
@@ -766,22 +788,4 @@ type jsonNode struct {
 type jsonMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs,omitempty"`
-}
-
-func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, false)), Text: n.Text}
-	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: jsonSafeAttrs(m.Attrs.asMap(m.Type, false))})
-	}
-	for _, c := range n.Children {
-		j.Content = append(j.Content, c.toJSON())
-	}
-	return j
-}
-
-func (n *Node) JSON() ([]byte, error) {
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return json.Marshal(n.toJSON())
 }

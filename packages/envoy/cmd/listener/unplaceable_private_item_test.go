@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -188,7 +189,7 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 			decideNoRecordAgentMessage(cfg, deliveryMessage{
 				frame: checkedStoredFrame(t, kept.Subject, kept.Data), mode: durableDelivery, subject: kept.Subject, ctx: context.Background(), msg: msg,
 				metadata: &nats.MsgMetadata{NumDelivered: 1, Timestamp: time.Now(), Sequence: nats.SequencePair{Stream: seq}},
-			}, item, target)
+			}, item, target, dedupe.Attempt{})
 
 			if answer := acks.answer(t, consumer, seq, 1); !answer.acknowledged() {
 				t.Errorf("the record was answered %s, want an acknowledgement", answer)
@@ -232,7 +233,7 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 				frame: checkedStoredFrame(t, item.Topic, marshalListenerEnvelope(t, item)), mode: durableDelivery, subject: item.Topic, ctx: context.Background(),
 				msg:      ackedDelivery(ackBoundSubscription(t, testnats.URL(t)), consumer, seq, row.delivered),
 				metadata: &nats.MsgMetadata{NumDelivered: row.delivered, Timestamp: now, Sequence: nats.SequencePair{Stream: seq}},
-			}, item, target)
+			}, item, target, dedupe.Attempt{})
 
 			answer, wakes := acks.answer(t, consumer, seq, row.delivered), storedWakeCount(t, harness.client)
 			if row.givenBack && (!answer.waited(durableRetryDelay) || wakes != 0) {

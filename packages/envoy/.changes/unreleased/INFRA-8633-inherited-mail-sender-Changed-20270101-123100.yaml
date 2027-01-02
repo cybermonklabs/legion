@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The read service gives direct mail that was sent to another session, such as the one that the
+  reader replaced, with nothing of its sender but the session's id. Before, the sender's other
+  fields came along as the listener had cut them for the session that the mail names, which can see
+  more than the one that replaced it.
+time: 2027-01-01T12:31:00Z
+custom:
+  Issue: INFRA-8633

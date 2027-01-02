@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import type { Message } from "@legion/contracts";
 import { screen, waitFor } from "@testing-library/react";
-
-import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";

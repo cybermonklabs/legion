@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -39,6 +40,7 @@ go_test(
     ],  # keep
     data = _AIRLOCK_CORPUS,  # keep
     embed = [":proxyrules"],
+    shards = 1,  # keep
     shared_inner = True,
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
@@ -84,7 +86,7 @@ with_tools_test(
         "cpu:16",
         "go-case-cap",
         "resources:memory:8000",
-    ],
+    ] + part_of("proxyrules_test"),
     test = "//bazel/sh:checkout.sh",
     tools = [
         "git",

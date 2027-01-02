@@ -19,8 +19,8 @@ import {
   pressClearance,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
 import { priorityName } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
@@ -136,14 +136,15 @@ export function IssuePriorityLine({
   const failed = page === null ? dangerText : pageFailedText;
   const notSaved =
     page?.ANSWER_LINES.priorities_not_saved ?? "Could not save what this issue advances.";
-  const stopped = endedStopped(write);
-  const saveFailure = stopped
-    ? stoppedWriteNote("what this issue advances", "saved", {
-        anew: "It is read again, and adding or removing a priority sends a new write.",
-      })
-    : apiErrorMessage(write.error, notSaved);
-  const failureIsPageWords = stopped || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
+  const doubted = doubtedNote(
+    write.error,
+    "what this issue advances",
+    "saved",
+    "It is read again, and adding or removing a priority sends a new write."
+  );
+  const saveFailure = doubted ?? apiErrorMessage(write.error, notSaved);
+  const failureIsPageWords = doubted !== undefined || saveFailure === notSaved;
+  useDetailsRefusal(write.error === null ? null : saveFailure, write.error);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;

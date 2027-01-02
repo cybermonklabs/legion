@@ -145,13 +145,9 @@ type HeadSubjectForTest = headSubject
 
 var KeepStandingResultsForTest = keepStandingResults
 
-var LineWordsCutForTest = LineWords.Cut
+var LineCutForTest = lineCut
 
-type LineWordsForTest = LineWords
-
-var LineWordsKeepThroughForTest = LineWords.KeepThrough
-
-func LineWordsPunctuationForTest(v *LineWords) *string { return &v.punctuation }
+var LineWordsThroughForTest = lineWordsThrough
 
 var LiveCheckBlocksForTest = LiveCheckBlocks
 
@@ -200,11 +196,7 @@ var PassStandsOfForTest = passStandsOf
 
 const PassStandsReasonRecordUndecidedForTest = PassStandsReasonRecordUndecided
 
-const PlainPunctuationForTest = PlainPunctuation
-
-var PlainWordForTest = plainWord
-
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
+const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
 
@@ -220,11 +212,9 @@ func ReadCheckAtHeadForTest(ctx context.Context, s *core.Server, issue, head str
 	reader := NewComparisonReader(s, head, false, map[string]core.RepositoryAnswer{})
 	reader.gateHeads = claims
 	reader.Learn(ctx, checks)
-	answers, err := Of(s).DeriveCIResults(ctx, reader, issue, checks, gate)
-	if err != nil {
+	if err := reader.PrepareAnswers(ctx, issue, checks, gate); err != nil {
 		return checks[0], 0, err
 	}
-	reader.HeadCI = answers
-	_, err = reader.Answer(ctx, &checks[0])
-	return checks[0], len(answers[check.BlockID]), err
+	_, err := reader.Answer(ctx, &checks[0])
+	return checks[0], len(reader.HeadCI[check.BlockID]), err
 }

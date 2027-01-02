@@ -21,6 +21,7 @@ go_library(
         "dispatch_issue_event.go",
         "dispatch_issue_status.go",
         "dispatch_reference.go",
+        "dispatch_source_projects.go",
         "dispatch_status_comment.go",
         "dispatch_stop_event.go",
         "generated.go",
@@ -99,6 +100,7 @@ go_test(
         "subject_project_test.go",
         "verdict_app_test.go",
         "workflow_display_title_test.go",
+        "workflow_pull_request_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "envelope-contracts.md",  # keep

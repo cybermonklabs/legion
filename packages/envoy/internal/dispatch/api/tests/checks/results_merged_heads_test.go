@@ -112,7 +112,7 @@ func TestAMergedHeadStaysABasisWhileAPullRequestIsOpen(t *testing.T) {
 	rig := testserver.NewHeadRuleRig(t)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 69, ciJobCommit, "merged", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, ciJobHead, "open", rig.Issue)
-	if recorded := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("k1", "pass", ciJobCommit, map[string]any{"role": "tester"})); recorded.Code != http.StatusCreated {
+	if recorded := testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody("k1", "pass", ciJobCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("the tester's pass of k1: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	check := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "k1")
@@ -139,8 +139,8 @@ func TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen(t *testing.T) {
 	rig := testserver.NewHeadRuleRig(t)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 69, ciJobCommit, "merged", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, ciJobHead, "merged", rig.Issue)
-	older := jobRecorded(t, "the tester's pass of k1 at #69's head", testserver.RecordResult(t, rig.Handler, rig.Issue,
-		apitest.ResultBody("k1", "pass", ciJobCommit, map[string]any{"role": "tester"})))
+	older := jobRecorded(t, "the tester's pass of k1 at #69's head", testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester",
+		apitest.ResultBody("k1", "pass", ciJobCommit, nil)))
 	read := apitest.ReadResults(t, rig.Handler, rig.Issue)
 	check := apitest.CheckOf(t, read, "k1")
 	heads := map[int]string{}
@@ -159,8 +159,8 @@ func TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen(t *testing.T) {
 		t.Fatalf("k1 reads %+v, want no, with #70's head %s its one subject and no result there", stands, ciJobHead)
 	}
 
-	jobRecorded(t, "the control: the tester's pass of k1 at #70's head", testserver.RecordResult(t, rig.Handler, rig.Issue,
-		apitest.ResultBody("k1", "pass", ciJobHead, map[string]any{"role": "tester"})))
+	jobRecorded(t, "the control: the tester's pass of k1 at #70's head", testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester",
+		apitest.ResultBody("k1", "pass", ciJobHead, nil)))
 	stands = passStandsOnWire(t, rig.Handler, rig.Issue, "k1")
 	if subject := subjectAt(t, stands, ciJobHead); stands.Answer != model.PassStandsYes || len(stands.Subjects) != 1 || subject.Answer != model.PassStandsYes {
 		t.Fatalf("the control: with a pass at #70's head k1 reads %+v, want yes at its one subject", stands)

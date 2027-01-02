@@ -21,7 +21,8 @@ type Conns struct {
 
 type reconnects struct{ log, native uint64 }
 
-func (c Conns) to(stream string) (*nats.Conn, error) {
+// To is the connection to the servers that hold stream.
+func (c Conns) To(stream string) (*nats.Conn, error) {
 	side, err := topology.ServersOf(stream)
 	if err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ func (c Conns) to(stream string) (*nats.Conn, error) {
 func (c Conns) toStreamOf(subject string) (*nats.Conn, error) {
 	for _, call := range []string{"$JS.API" + infoRequest, "$JS.API.STREAM.MSG.GET."} {
 		if stream, names := strings.CutPrefix(subject, call); names {
-			return c.to(stream)
+			return c.To(stream)
 		}
 	}
 	return nil, fmt.Errorf("stores: the request %q names no stream", subject)

@@ -32,8 +32,13 @@ const (
 // confirmed at the implementation's reported commit.
 func TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision(t *testing.T) {
 	t.Parallel()
+	checkTasksTakeTurnsOnAgent(t, "checker")
+}
+
+func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
+	t.Helper()
 	ctx := t.Context()
-	c := newChecksRig(t, "checker", "checker")
+	c := newChecksRig(t, agent, agent)
 	c.launch("test")
 	worker := c.saved("test").Claim
 	conn := fake.NewConn()

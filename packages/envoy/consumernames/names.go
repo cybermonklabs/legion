@@ -124,12 +124,14 @@ func (s Selection) with(record Record, revision uint64) Selection {
 
 // CreateRequest is how Ensure makes a current that is missing. StartDoubted says that the start in the
 // record can be a number of another stream: then only a last floor of this stream comes before First, and
-// Lower still lowers it.
+// Lower still lowers it. Placed says that First knows the place, and that what the record and the store hold
+// is from before it.
 type CreateRequest struct {
 	Create       CreateFunc
 	First        func(ctx context.Context) (Start, error)
 	Lower        uint64
 	StartDoubted bool
+	Placed       bool
 
 	leavesReplace bool
 }
@@ -349,6 +351,9 @@ func (n *Names) foundNone(ctx context.Context) {
 }
 
 func (n *Names) missingStart(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
+	if req.Placed {
+		return req.First(ctx)
+	}
 	if req.StartDoubted {
 		start, known, err := n.lastFloorStart(ctx, sel.Record, sel.Record.Current)
 		switch {
@@ -402,6 +407,9 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 }
 
 func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
+	if req.Placed {
+		return req.First(ctx)
+	}
 	if sel.Exists && sel.Record.Start > 0 && !req.StartDoubted {
 		start := sel.Record.Start
 		if req.Lower > 0 && req.Lower < start {

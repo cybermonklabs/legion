@@ -6,9 +6,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   type CapturedRead,
   consumedResponseOf,
+  inHeadOrder,
+  type JsonObject,
+  type JsonValue,
   jsonDiff,
   logicalReadProblems,
   oncePerKeyProblems,
+  textDiff,
+  textInHeadOrder,
 } from "./results-many-heads-answers";
 
 const driver = join(import.meta.dir, "results-many-heads.ts");
@@ -171,6 +176,63 @@ const bodies = new Map([
   [1, correct],
   [2, wrong],
 ]);
+
+const heads: readonly JsonObject[] = [
+  { commit: "a".repeat(40), pull_request: 12 },
+  { commit: "b".repeat(40), pull_request: 7, repo: "acme/linked" },
+  { commit: "c".repeat(40), pull_request: 7 },
+];
+const answers = ["yes", "no", "not_known"];
+
+function answerNaming(places: readonly number[], said = answers): JsonValue {
+  const bases = places.map((place) => heads[place] ?? {});
+  return {
+    checks: [
+      {
+        compared_with: bases,
+        pass_stands: {
+          subjects: places.map((place) => ({
+            answer: said[place] ?? "",
+            basis: heads[place] ?? {},
+          })),
+        },
+      },
+    ],
+  };
+}
+
+const named = (place: number) =>
+  `${heads[place]?.repo ?? ""}#${heads[place]?.pull_request} at ${heads[place]?.commit}`;
+
+function printedWhole(places: readonly number[], said = answers): string {
+  const items = places.flatMap((place) => [
+    `  - ${named(place)} (Dispatch read it now): ${said[place]}.`,
+    `    Pull request line: ${said[place]}`,
+  ]);
+  return ["- c-one (before_merge).", ...items, "  - pass by tester."].join("\n");
+}
+
+const printedInLine = (places: readonly number[]) =>
+  `- c-one (before_merge). Compared with ${places.map((place) => `the head of ${heads[place]?.repo ?? "pull request "}${named(place).replace(/^[^#]*/, "")} (Dispatch read it now)`).join(", ")}.`;
+
+test("the order of the pull requests is no difference, and a missing one or another answer is", () => {
+  const diff = (got: JsonValue, want: JsonValue) => jsonDiff(inHeadOrder(got), inHeadOrder(want));
+  const printed = (got: string, want: string) =>
+    textDiff(textInHeadOrder(got), textInHeadOrder(want));
+  expect(diff(answerNaming([2, 0, 1]), answerNaming([0, 1, 2]))).toEqual([]);
+  expect(printed(printedWhole([2, 0, 1]), printedWhole([0, 1, 2]))).toEqual([]);
+  expect(printed(printedInLine([2, 0, 1]), printedInLine([0, 1, 2]))).toEqual([]);
+
+  expect(diff(answerNaming([2, 0]), answerNaming([0, 1, 2]))).not.toEqual([]);
+  expect(printed(printedWhole([2, 0]), printedWhole([0, 1, 2]))).not.toEqual([]);
+  expect(printed(printedInLine([2, 0]), printedInLine([0, 1, 2]))).not.toEqual([]);
+
+  for (const changed of heads.keys()) {
+    const said = answers.map((answer, place) => (place === changed ? "other" : answer));
+    expect(diff(answerNaming([2, 0, 1], said), answerNaming([0, 1, 2]))).not.toEqual([]);
+    expect(printed(printedWhole([2, 0, 1], said), printedWhole([0, 1, 2]))).not.toEqual([]);
+  }
+});
 
 test("a cancelled hedge does not replace the consumed answer or its server timing", () => {
   const captured = capturedRead();

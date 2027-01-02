@@ -144,7 +144,7 @@ func (rig *servedRig) exec(t *testing.T, statement string, args ...any) {
 func (rig *servedRig) pass(t *testing.T) {
 	t.Helper()
 	rig.exec(t, `update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null`)
-	rig.exec(t, `update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+	rig.exec(t, `update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	rig.outbox.scan(t.Context(), unfenced{})
 }
 
@@ -163,7 +163,8 @@ func (rig *servedRig) passWithNoRecord(t *testing.T) {
 func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	t.Helper()
 	rig.aged += by
-	rig.exec(t, `update events set created_at = created_at - $1::interval, published_at = published_at - $1::interval`, by)
+	rig.exec(t, `update events set created_at = created_at - $1::interval`, by)
+	rig.exec(t, `update event_delivery_state set published_at = published_at - $1::interval`, by)
 	rig.exec(t, `update event_recipients set event_at = event_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
 	rig.exec(t, `
 		update outbox_role_copy_expiries
@@ -258,7 +259,7 @@ func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...strin
 	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
 
 func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
@@ -301,6 +302,8 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
+
+	inTheServersLog = "The details are in the server's log"
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {
@@ -338,7 +341,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				notDelivered+"an event to the role `"+rig.route+"`. The details are in the server's log.")
+				notDelivered+"an event to the role `"+rig.route+"`. "+inTheServersLog+".")
 		}
 	})
 
@@ -564,7 +567,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
@@ -617,6 +620,13 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.pass(t)
 			rig.exec(t, `update message_deliveries set claimed_at = claimed_at - interval '5 minutes' where message_id = $1`, post.id)
 		}, "aside", doubt},
+		{"a session got it and reported an error", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			const reader = "ses_reported_an_error"
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: reader})
+			rig.pass(t)
+			agentWrite(t, &relayRig{handler: rig.handler}, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/reply", reader,
+				map[string]any{"attempt": 1, "error": "No active model on session"})
+		}, "steer", doubt},
 		{"it was refused", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			rig.told.tell(taken)
 			rig.pass(t)
@@ -721,14 +731,15 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 		rig.told.tell(refused)
 		rig.exec(t, `
 			create function die() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
-			create trigger die before update of published_at on events for each row execute function die();
+			create trigger die before update on event_delivery_state for each row
+				when (new.published_at is distinct from old.published_at) execute function die();
 		`)
 		rig.pass(t)
 		if publishedAt(t, rig.database, event.ID) != nil || len(undeliveredComments(t, rig.database)) != 1 {
 			t.Fatalf("the crash left %d comments and the event published %v, want the comment alone",
 				len(undeliveredComments(t, rig.database)), publishedAt(t, rig.database, event.ID))
 		}
-		rig.exec(t, `drop trigger die on events`)
+		rig.exec(t, `drop trigger die on event_delivery_state`)
 		rig.pass(t)
 		rig.requireEventTold(t, event, rig.now(), "(`key_taken`)")
 		if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 1 {
@@ -749,7 +760,7 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 			t.Fatal("the pass never reached the refusal's transaction")
 		}
 		var refusals *string
-		if err := rig.database.Pool.QueryRow(t.Context(), `select refused_destinations::text from events where id = $1`, event.ID).Scan(&refusals); err != nil {
+		if err := rig.database.Pool.QueryRow(t.Context(), `select refused_destinations::text from event_delivery where id = $1`, event.ID).Scan(&refusals); err != nil {
 			t.Fatalf("read the event's refused destinations: %v", err)
 		}
 		if comments := undeliveredComments(t, rig.database); refusals != nil || len(comments) != 0 || publishedAt(t, rig.database, event.ID) != nil {
@@ -974,7 +985,7 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	}
 	rig.pass(t)
 	var tries int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from events where id = $1`, refusedCopy.ID).Scan(&tries); err != nil || tries != 1 {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from event_delivery where id = $1`, refusedCopy.ID).Scan(&tries); err != nil || tries != 1 {
 		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, relayIssue)
 	}
 	release()
