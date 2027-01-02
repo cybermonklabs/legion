@@ -160,6 +160,7 @@ worker_image() {
   for commit in $(git -C "$root" log --format=%H -n 150 HEAD); do
     if kind_sandbox_worker_image "$commit" >/dev/null 2>&1; then
       note "the worker image is the one of $commit, with the programs of this checkout laid over it"
+      git -C "$root" diff --quiet "$commit" HEAD -- .omp-pin || omp=of-this-checkout
       return 0
     fi
   done
@@ -175,6 +176,7 @@ fi
 build=$!
 children+=("$build")
 
+omp=
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   worker_image || fail "none of the last 150 commits has a worker image"
@@ -235,6 +237,16 @@ cp -a "$work/system/legion/." "$work/layer/opt/legion/"
 read -ra shims < <(sed -n 's#^COPY --chmod=0755 \(packages/.*\) /rootfs/opt/legion/bin/$#\1#p' "$root/packages/daemon/docker/worker.Dockerfile") ||
   fail "worker.Dockerfile names no files of the checkout for /opt/legion/bin"
 (cd "$root" && install -m 0755 "${shims[@]}" "$work/layer/opt/legion/bin/") || fail "the files for /opt/legion/bin were not copied"
+if [ -n "$omp" ]; then
+  IFS='@' read -r repository version < <(sed 's/^github://' "$root/.omp-pin")
+  kind_sandbox_deadline 600 curl -fsSLo "$work/omp.tar.gz" "https://github.com/$repository/releases/download/v$version/omp-v$version-linux-x64.tar.gz"
+  echo "$(sed -n 's/^ARG OMP_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile")  $work/omp.tar.gz" | sha256sum -c -
+  mkdir -p "$work/layer/opt/omp"
+  tar -xzf "$work/omp.tar.gz" -C "$work/layer/opt/omp" --strip-components=1 --no-same-owner
+  rm "$work/omp.tar.gz"
+  : >"$work/layer/opt/omp/.wh..wh..opq"
+  note "Oh My Pi is $version, of this checkout's .omp-pin"
+fi
 for replaced in "$work"/layer/opt/legion/*/; do
   [ "$(basename "$replaced")" = bin ] || : >"$replaced/.wh..wh..opq"
 done
