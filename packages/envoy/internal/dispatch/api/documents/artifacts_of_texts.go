@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// textReadsAtOnce is the most connections that one list of the documents of texts holds at once.
 const textReadsAtOnce = 6
 
 func (s *Server) artifactsOfTexts(ctx context.Context, in *artifacts.ListInput, page keyset.Page, filters artifactFilters, questions bool) (*artifacts.ListOutput, error) {
@@ -125,8 +124,6 @@ func (s *Server) documentsOfTexts(ctx context.Context, caller model.Actor, texts
 	return documentOf, nil
 }
 
-// documentsOfTextsRead is the documents that the rows' snapshot shows the caller, and with questions the
-// map of each in a snapshot of its own.
 type documentsOfTextsRead struct {
 	artifactListRead
 	viewer    model.Viewer
@@ -134,8 +131,6 @@ type documentsOfTextsRead struct {
 	maps      map[string]refs.QuestionMapMeta
 }
 
-// seen is the documents that each snapshot that read them shows the caller, and those of them that one
-// snapshot holds as deleted.
 func (read documentsOfTextsRead) seen() (seen []model.Artifact, deleted map[string]bool) {
 	deleted = map[string]bool{}
 	for _, artifact := range read.artifacts {
@@ -205,8 +200,6 @@ func (s *Server) readDocumentsOfTexts(ctx context.Context, caller model.Actor, d
 	return read, nil
 }
 
-// rowsOfDocuments reads the documents that caller may see, deleted ones too, with their heads and their
-// approvals, in one snapshot.
 func (s *Server) rowsOfDocuments(ctx context.Context, caller model.Actor, documents []string) (artifactListRead, model.Viewer, error) {
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
@@ -241,8 +234,6 @@ func (s *Server) rowsOfDocuments(ctx context.Context, caller model.Actor, docume
 	return read, viewer, nil
 }
 
-// questionsOfDocument reads the questions of document that caller may see. Where some of its blocks are
-// copies of other questions, one snapshot holds the document and those questions.
 func (s *Server) questionsOfDocument(ctx context.Context, caller model.Actor, document string) (refs.QuestionMapMeta, error) {
 	var found refs.QuestionMapMeta
 	var viewer model.Viewer

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,11 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// textsRig is a server whose reads of the documents of texts call steps.Step at each of their steps.
 type textsRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -64,23 +66,28 @@ func (answer documentsOfTexts) ids() []string {
 	return ids
 }
 
-func (answer documentsOfTexts) blocks(t *testing.T, document string) []string {
+func (answer documentsOfTexts) questionsOf(t *testing.T, document string) []textQuestion {
 	t.Helper()
 	for _, item := range answer.Items {
-		if item.ID != document {
-			continue
+		if item.ID == document {
+			if item.Questions == nil {
+				t.Fatalf("the document %s has no questions member", document)
+			}
+			return *item.Questions
 		}
-		if item.Questions == nil {
-			t.Fatalf("the document %s has no questions member", document)
-		}
-		blocks := make([]string, 0, len(*item.Questions))
-		for _, question := range *item.Questions {
-			blocks = append(blocks, question.BlockID)
-		}
-		return blocks
 	}
 	t.Fatalf("the answer %+v has no document %s", answer, document)
 	return nil
+}
+
+func (answer documentsOfTexts) blocks(t *testing.T, document string) []string {
+	t.Helper()
+	questions := answer.questionsOf(t, document)
+	blocks := make([]string, 0, len(questions))
+	for _, question := range questions {
+		blocks = append(blocks, question.BlockID)
+	}
+	return blocks
 }
 
 func (answer documentsOfTexts) places() []string {
@@ -112,8 +119,6 @@ func newTextsRig(t *testing.T) textsRig {
 	return textsRig{handler: handler, database: database, deps: deps, steps: steps}
 }
 
-// document makes an issue whose spec holds a question at each of blocks, and answers the issue, the spec and
-// the asks.
 func (rig textsRig) document(t *testing.T, project string, blocks ...string) (issue, spec string, asks []string) {
 	t.Helper()
 	made := testserver.QmCreateIssue(t, rig.handler, rig.database, project, "A document "+uuid.NewString(), "# Spec")
@@ -131,6 +136,12 @@ func (rig textsRig) write(t *testing.T, document string, blocks ...string) {
 		markdown += "\n" + apitest.QuestionBlockText(block, block+"?")
 	}
 	apitest.QmInsertVersion(t, rig.database, document, markdown)
+}
+
+func (rig textsRig) copyOf(t *testing.T, document, ask string) {
+	t.Helper()
+	apitest.QmInsertVersion(t, rig.database, document, "# A copy\n\n"+
+		strings.Replace(apitest.QuestionBlockText("copy", "origin?"), " urgency", ` copied_from="`+ask+`" urgency`, 1))
 }
 
 func (rig textsRig) ask(t *testing.T, issue, document, block string) string {
@@ -158,7 +169,6 @@ func (rig textsRig) comment(t *testing.T, issue string) string {
 	return comment
 }
 
-// sight makes project one that only alice sees, or one that every full member sees.
 func (rig textsRig) sight(t *testing.T, project, visibility string) {
 	t.Helper()
 	apitest.SeedExec(t, rig.database, project+" "+visibility, `update projects set owner = 'alice', visibility = $2 where key = $1`, project, visibility)
@@ -402,6 +412,82 @@ func TestTheDocumentsOfTextsHideAnAgentThatAnyReadHides(t *testing.T) {
 	}
 }
 
+// TestTheQuestionsOfATextAreThoseOfTheReadOfOneText compares the answer with that of GET
+// /api/v1/references/questions, for a member who sees every project and for a token that lists one.
+func TestTheQuestionsOfATextAreThoseOfTheReadOfOneText(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	texts := textsRig{handler: rig.Handler, database: rig.Database, deps: rig.Deps}
+	textsOf := func(project string) []string {
+		issue, spec, asks := texts.document(t, project, "q2", "q1")
+		_, empty, _ := texts.document(t, project)
+		_, copied, _ := texts.document(t, project)
+		texts.copyOf(t, copied, asks[1])
+		return []string{"artifact:" + spec, "ask:" + asks[0], "message:" + texts.message(t, issue), "comment:" + texts.comment(t, issue), "artifact:" + empty, "artifact:" + copied}
+	}
+	listed, other := textsOf(apitest.BrokerTestProject), textsOf(apitest.PrivateTestProject)
+	member := func(path string) *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodGet, path, nil) }
+	token := func(path string) *httptest.ResponseRecorder {
+		return rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+	}
+	for _, caller := range []struct {
+		name   string
+		read   func(path string) *httptest.ResponseRecorder
+		seen   []string
+		unseen []string
+	}{
+		{"the member who sees both projects", member, slices.Concat(listed, other), nil},
+		{"the token that lists one project", token, listed, other},
+	} {
+		named := slices.Concat(caller.seen, caller.unseen)
+		answer := caller.read("/api/v2/artifacts?include=questions&" + textsNamed(named...))
+		apitest.RequireTaken(t, caller.name, answer, http.StatusOK)
+		read := apitest.DecodeBody[documentsOfTexts](t, answer)
+		places := read.places()
+		if len(places) != len(named) || read.Total != len(caller.seen)/2 {
+			t.Fatalf("%s: %s, want %d sources and %d documents", caller.name, answer.Body, len(named), len(caller.seen)/2)
+		}
+		for index, name := range caller.seen {
+			kind, id, _ := strings.Cut(name, ":")
+			alone := caller.read("/api/v1/references/questions?kind=" + kind + "&id=" + id)
+			apitest.RequireTaken(t, caller.name+" reads "+name, alone, http.StatusOK)
+			want := apitest.DecodeBody[displaymodel.ReferenceQuestions](t, alone)
+			if places[index] != want.Document {
+				t.Fatalf("%s: %s leads to %q, want %q", caller.name, name, places[index], want.Document)
+			}
+			var got []displaymodel.ReferenceQuestion
+			for _, question := range read.questionsOf(t, want.Document) {
+				if question.Ref == nil {
+					t.Fatalf("%s: %s has the question %+v with no reference", caller.name, name, question)
+				}
+				got = append(got, displaymodel.ReferenceQuestion{BlockID: question.BlockID, Ask: question.ID, Reference: *question.Ref})
+			}
+			if !slices.Equal(got, want.Questions) {
+				t.Errorf("%s: %s has the questions %+v, want %+v", caller.name, name, got, want.Questions)
+			}
+		}
+		for index, name := range caller.unseen {
+			if place := places[len(caller.seen)+index]; place != noDocument {
+				t.Errorf("%s: %s leads to %q, want %s", caller.name, name, place, noDocument)
+			}
+		}
+	}
+}
+
+// TestNoTextIsReadAtAPastTime sends a token that carries a past time.
+func TestNoTextIsReadAtAPastTime(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const token = "a-token-of-a-past-time"
+	testserver.SayCutToken(t, rig.BrokerTokenRig, rig.Caller, token, asof.CutAt(apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)))
+	for query, names := range map[string]string{
+		textsNamed("artifact:" + apitest.MissingReadID):  "source",
+		"include=questions&ids=" + apitest.MissingReadID: "include=questions",
+	} {
+		apitest.RequireRefused(t, rig.Send(t, token, http.MethodGet, "/api/v2/artifacts?"+query, nil), http.StatusBadRequest, "AS_OF_NOT_SERVED", names)
+	}
+}
+
 // TestAQuestionOfAProjectThatTheCallerDoesNotSeeIsLeftOut: the ask of a block, and the ask that a block
 // was copied from, can be of another project than the document.
 func TestAQuestionOfAProjectThatTheCallerDoesNotSeeIsLeftOut(t *testing.T) {
@@ -411,7 +497,7 @@ func TestAQuestionOfAProjectThatTheCallerDoesNotSeeIsLeftOut(t *testing.T) {
 	other, _, source := rig.document(t, "CLOSED", "origin")
 	apitest.SeedExec(t, rig.database, "the other project's ask at q2", `update asks set issue_key = $2 where block_artifact_id = $1::uuid and block_id = 'q2'`, spec, other)
 	_, copied, _ := rig.document(t, "OPEN")
-	apitest.QmInsertVersion(t, rig.database, copied, "# A copy\n\n"+strings.Replace(apitest.QuestionBlockText("copy", "origin?"), " urgency", ` copied_from="`+source[0]+`" urgency`, 1))
+	rig.copyOf(t, copied, source[0])
 	named := []string{"artifact:" + spec, "artifact:" + copied, "message:" + rig.message(t, issue)}
 
 	open := rig.questions(t, "bob", named...)
@@ -461,7 +547,6 @@ func TestAFileOfAConversationIsReadByWhoMayReadTheConversation(t *testing.T) {
 	}
 }
 
-// review gives document versions, a review and a request to approve it.
 func (rig textsRig) review(t *testing.T, document string) {
 	t.Helper()
 	for range 2 {

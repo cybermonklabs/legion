@@ -40,7 +40,7 @@ func TestTheListOfArtifactsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) 
 	type document struct{ project, issue, id, words string }
 	store := func(project, words string) document {
 		issue := rig.Issue(t, project, "An issue with a document", nil)
-		id := testserver.CreateIssueDocument(t, rig.Handler, issue, "notes.md", "# Notes\n\n"+words+"\n").ID
+		id := testserver.CreateIssueDocument(t, rig.Handler, issue, "notes.md", "# Notes\n\n"+words+"\n\n"+apitest.QuestionBlockText("gate", "Which gate?")).ID
 		apitest.RequireTaken(t, "a comment on a block", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "Is that so?", "anchor": map[string]any{"artifact": "notes-md", "quote": words}}, apitest.BrokerTestPerson), http.StatusCreated)
 		return document{project, issue, id, words}
@@ -82,8 +82,13 @@ func TestTheListOfArtifactsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) 
 					document
 					sees bool
 				}{{public, caller.public}, {private, caller.private}} {
-					for _, query := range []string{"issue=" + held.issue, "project=" + held.project, "ids=" + held.id} {
-						for _, query := range []string{query + texts, query + "&include=blocks" + past} {
+					const asked = "&include=text,blocks,questions"
+					for _, owner := range []string{"issue=" + held.issue, "project=" + held.project, "ids=" + held.id, "source=artifact:" + held.id} {
+						queries := []string{owner + texts, owner + "&include=blocks" + past}
+						if strings.HasPrefix(owner, "source=") {
+							queries = []string{owner + asked}
+						}
+						for _, query := range queries {
 							who := "while " + state.Name + ", " + caller.login + " at " + query
 							answer := list(caller.login, query)
 							body := answer.Body.String()
@@ -101,6 +106,9 @@ func TestTheListOfArtifactsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) 
 							}
 							now := !strings.HasSuffix(query, past)
 							whole := strings.Contains(body, held.words) && strings.Contains(body, `"comments":1`) && strings.Contains(body, `"delete_count":1`)
+							if strings.HasSuffix(query, asked) {
+								whole = whole && strings.Contains(body, `"question_block_id":"gate"`)
+							}
 							if answer.Code != http.StatusOK || !strings.Contains(body, held.id) || now && !whole {
 								t.Errorf("%s: answered %d %s, want the document, and now its text and its counts too", who, answer.Code, body)
 							}
@@ -115,6 +123,14 @@ func TestTheListOfArtifactsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) 
 	query := "ids=" + public.id + texts
 	if body := list(member, query).Body.String(); !strings.Contains(body, `"version":1`) {
 		t.Fatalf("with no row hidden: answered %s, want the version of the text", body)
+	}
+	questions := "include=questions&source=artifact:" + public.id
+	if body := list(member, questions).Body.String(); !strings.Contains(body, `"question_block_id":"gate"`) {
+		t.Fatalf("with no row hidden: answered %s, want the question of the text", body)
+	}
+	storetest.HideFromRequests(t, rig.Database, "asks", `issue_key = '`+public.issue+`'`)
+	if body := list(member, questions).Body.String(); !strings.Contains(body, public.id) || !strings.Contains(body, `"questions":[]`) {
+		t.Errorf("with the document's asks hidden from the role of requests: answered %s, want the document with no question", body)
 	}
 	for _, hidden := range []struct{ table, rows, gone string }{
 		{"comments", `issue_key = '` + public.issue + `'`, `"comments":1`},
@@ -131,6 +147,9 @@ func TestTheListOfArtifactsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) 
 	storetest.HideFromRequests(t, rig.Database, "artifacts", `id = '`+public.id+`'`)
 	if listed := apitest.DecodeBody[artifactsListed](t, list(member, query)); listed.Total != 0 || len(listed.Items) != 0 {
 		t.Errorf("with the document hidden from the role of requests: answered %+v, want the empty list", listed)
+	}
+	if body := list(member, questions).Body.String(); !strings.Contains(body, `"artifact":null,"code":"ARTIFACT_NOT_FOUND"`) {
+		t.Errorf("with the document hidden from the role of requests: a text of it answered %s, want ARTIFACT_NOT_FOUND", body)
 	}
 	storetest.HideFromRequests(t, rig.Database, "issues", `key = '`+public.issue+`'`)
 	apitest.RequireRefused(t, list(member, "issue="+public.issue), http.StatusNotFound, "ISSUE_NOT_FOUND")

@@ -252,8 +252,6 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	return read.scan(read.row)
 }
 
-// mapSight is the caller's access in the statement of a map. With a credential the statement works the
-// access out and gives it back. Where it judges, it also holds the document and each question to it.
 type mapSight struct {
 	credential []byte
 	judges     bool
