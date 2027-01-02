@@ -29,6 +29,7 @@
 -- until its WAL is flushed. So an attempt under an event of its own commit, which has that commit's time, gets none: the event
 -- wakes the outbox, and its batch sends the attempt or wakes the pass over what it leaves. An event of an earlier commit
 -- wakes nobody again, so a Retry and the first attempt of an answer that stood before do notify.
+-- While delivery_intents stands, the trigger of its own still notifies for each row that it gets, so no notice is saved before it goes.
 --
 -- dispatch.attempt_followed, local to the transaction, is on while one of them writes the other table, so that the other
 -- table's trigger writes nothing back. PostgreSQL takes the setting back where a savepoint is rolled back, so a write that
@@ -204,7 +205,7 @@ begin
   select ended.key, substring(new.target from 6), 'comment', new.comment_id,
     coalesce((ended.value ->> 'forward_unconfirmed')::boolean, false)
   from jsonb_each(new.send_ended_envelopes) ended
-  where new.target like 'role:%' and ended.value ->> 'session_id' is null
+  where new.target like 'role:%'
     and (tg_op = 'INSERT' or old.send_ended_envelopes -> ended.key is distinct from ended.value)
   order by ended.key
   on conflict (envelope_id, role, post_kind, post_id) do update set forward_unconfirmed = true
