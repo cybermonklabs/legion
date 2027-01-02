@@ -913,6 +913,47 @@ _DISPATCH_TEST_PARTS = [
         rule = _MERGE_BOT_RUNTIME | dict(name = "dispatch_merge_bot_recovery_test"),
     ),
     dict(
+        cases = [
+            "TestMergeBotRehearsal1aGroupLandsWhole",
+            "TestMergeBotRehearsal1eRestartMidLanding",
+        ],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_rehearsal_test.tsv",
+        ) | _MERGE_BOT_RUNTIME | dict(deadline = 300),
+    ),
+    dict(
+        cases = [
+            "TestMergeBotRehearsalLiveDryRun",
+            "TestMergeBotRehearsalLiveLand",
+        ],
+        rule = dict(name = "dispatch_merge_bot_rehearsal_live_test") | _MERGE_BOT_RUNTIME | dict(deadline = 300),
+    ),
+    dict(
+        cases = ["TestMergeBotRehearsalLiveGuard"],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_live_guard_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestMergeBotRehearsalSpecPagesMatchThePager"],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_spec_pages_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
         rule = dict(
             name = "dispatch_merge_bot_runtime_anchors_test",
@@ -923,6 +964,35 @@ _DISPATCH_TEST_PARTS = [
             deadline = 60,
             services = [],
             shared = True,
+        ),
+    ),
+    # Rehearsals 1a (tree drift), 1b and 1c of the merge bot's takeover (INFRA-7964): 1c waits out
+    # the spec's one-minute waits, so a case runs for minutes.
+    dict(
+        cases = [
+            "TestMergeBotRehearsal1aTreeDriftReported",
+            "TestMergeBotRehearsal1bFlakyStopsNothing",
+            "TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand",
+            "TestMergeBotRehearsal1cUnknownAndRefusedMerges",
+        ],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_spec_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_rehearsal_spec_test.tsv",
+        ) | _MERGE_BOT_RUNTIME | dict(
+            timeout = "eternal",
+            deadline = 1500,
+        ),
+    ),
+    # Rehearsal 1d waits out the spec's 10-minute limit for a fact the bot cannot read; no test
+    # setting shortens it.
+    dict(
+        cases = ["TestMergeBotRehearsal1dSilentMemberWarnsAndPages"],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_silent_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_rehearsal_silent_test.tsv",
+        ) | _MERGE_BOT_RUNTIME | dict(
+            timeout = "eternal",
+            deadline = 1800,
         ),
     ),
     dict(
