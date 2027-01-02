@@ -325,9 +325,9 @@ func TestAnAskHandedToAPersonAfterTheCutIsTheAgentsTurnAtTheCut(t *testing.T) {
 }
 
 // TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject holds the blocked group to
-// blockers that hold the issue: a done blocker blocks nothing, a blocker in a project the viewer
-// does not read holds the issue but is not named, and an open blocker in another project the
-// viewer reads blocks from outside the scope.
+// blockers that hold the issue: a done blocker and one in a project the viewer does not read block
+// nothing and leave no word or number behind, an open blocker in another project the viewer reads
+// blocks from outside the scope, and the reader of the hidden project gets both blockers.
 func TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
@@ -343,9 +343,9 @@ func TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject(t *testing.T)
 	w.blocks(issue, done, old)
 	w.blocks(issue, "HID-1", old)
 	page := w.board([]string{issue})
-	row := requireRow(t, page, issue, activity.GroupBlocked, "waits for 1 issue")
-	if len(row.Blockers) != 0 {
-		t.Errorf("the blockers are %v, want none named", row.Blockers)
+	row := requireRow(t, page, issue, activity.GroupNotStarted, "todo · quiet 5 d")
+	if len(row.Blockers) != 0 || page.Open.Counts.Blocked != 0 {
+		t.Errorf("the blockers are %v and the blocked count %d, want none", row.Blockers, page.Open.Counts.Blocked)
 	}
 	w.issue(other, "OTH-1", "in_progress")
 	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "in_progress", nil), old)
@@ -353,9 +353,15 @@ func TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject(t *testing.T)
 		"changed": []string{"blocked_by"}, "blocked_by": []string{"HID-1", "OTH-1", "STK-2"}}), old.Add(anHour))
 	w.blocks(issue, "OTH-1", old)
 	page = w.board([]string{issue})
-	row = requireRow(t, page, issue, activity.GroupBlocked, "waits for OTH-1 (in progress) +1")
+	row = requireRow(t, page, issue, activity.GroupBlocked, "waits for OTH-1 (in progress)")
 	if len(row.Blockers) != 1 || row.Blockers[0].Key != "OTH-1" {
 		t.Errorf("the blockers are %v, want OTH-1 alone", row.Blockers)
+	}
+	w.viewer.Sees = []string{w.project, other, hidden}
+	page = w.board([]string{issue})
+	row = requireRow(t, page, issue, activity.GroupBlocked, "waits for HID-1 (in progress) +1")
+	if len(row.Blockers) != 2 {
+		t.Errorf("the reader of HID gets the blockers %v, want HID-1 and OTH-1", row.Blockers)
 	}
 }
 
@@ -518,8 +524,8 @@ func TestAnAgentAtWorkMovesAnIssueCloseToDone(t *testing.T) {
 }
 
 // TestTheRecheckedScopeDecidesTheRows holds the page to the scope rechecked after the reads: an
-// issue the recheck no longer names is no row, and a blocker in a project the viewer lost holds
-// its issue but is not named. The first read, with the scope as it was, is the control.
+// issue the recheck no longer names is no row, and a blocker in a project the viewer lost blocks
+// nothing. The first read, with the scope as it was, is the control.
 func TestTheRecheckedScopeDecidesTheRows(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
@@ -548,7 +554,7 @@ func TestTheRecheckedScopeDecidesTheRows(t *testing.T) {
 	if got := keysOf(page); !slices.Equal(got, []string{blocked}) {
 		t.Errorf("the rows are %v, want %s alone", got, blocked)
 	}
-	if row := requireRow(t, page, blocked, activity.GroupBlocked, "waits for 1 issue"); len(row.Blockers) != 0 {
+	if row := requireRow(t, page, blocked, activity.GroupNotStarted, "todo · quiet 5 d"); len(row.Blockers) != 0 {
 		t.Errorf("the blockers are %v, want none the viewer cannot read", row.Blockers)
 	}
 }

@@ -98,13 +98,12 @@ func digest(rows []activity.IssueRow, total *int, unknown *activity.Unknown, ope
 }
 
 type reads struct {
-	issues     []issueRow
-	pulls      PullReads
-	blockers   map[string][]activity.OpenBlocker
-	outOfReach map[string]int
-	projects   map[string]string
-	asks       map[string][]askRow
-	finished   map[string]time.Time
+	issues   []issueRow
+	pulls    PullReads
+	blockers map[string][]activity.OpenBlocker
+	projects map[string]string
+	asks     map[string][]askRow
+	finished map[string]time.Time
 }
 
 func readAll(ctx context.Context, read activity.Read, cut time.Time, facts *pageFacts) (reads, error) {
@@ -141,7 +140,6 @@ func (found reads) within(scope activity.Scope) reads {
 	}
 	found.issues = kept
 	readable := make(map[string][]activity.OpenBlocker, len(found.blockers))
-	outOfReach := map[string]int{}
 	for issue, blockers := range found.blockers {
 		kept := slices.DeleteFunc(slices.Clone(blockers), func(blocker activity.OpenBlocker) bool {
 			return !scope.Viewer.Reads(found.projects[blocker.Key])
@@ -149,12 +147,8 @@ func (found reads) within(scope activity.Scope) reads {
 		if len(kept) > 0 {
 			readable[issue] = kept
 		}
-		if out := len(blockers) - len(kept); out > 0 {
-			outOfReach[issue] = out
-		}
 	}
 	found.blockers = readable
-	found.outOfReach = outOfReach
 	return found
 }
 
@@ -224,8 +218,7 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 			continue
 		}
 		place := placer{row: row, cut: cut, kids: kids[row.key], asks: found.asks[row.key],
-			blockers: found.blockers[row.key], outOfReach: found.outOfReach[row.key],
-			pulls: found.pulls.Open[row.key], pullMove: found.pulls.Moves[row.key]}
+			blockers: found.blockers[row.key], pulls: found.pulls.Open[row.key], pullMove: found.pulls.Moves[row.key]}
 		held := place.place()
 		rows = append(rows, held)
 		built.counts.Open++
@@ -288,14 +281,13 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 }
 
 type placer struct {
-	row        issueRow
-	cut        time.Time
-	kids       children
-	asks       []askRow
-	blockers   []activity.OpenBlocker
-	outOfReach int
-	pulls      []pullHold
-	pullMove   Move
+	row      issueRow
+	cut      time.Time
+	kids     children
+	asks     []askRow
+	blockers []activity.OpenBlocker
+	pulls    []pullHold
+	pullMove Move
 }
 
 func (p placer) place() placed {
@@ -334,18 +326,14 @@ func (p placer) place() placed {
 		}
 		open.Words += " · " + duration(p.cut.Sub(oldest.at))
 		held.value = oldest.at.UnixNano()
-	case len(p.blockers)+p.outOfReach > 0:
-		held.class = -(len(p.blockers) + p.outOfReach)
-		open.Group, open.Tone = activity.GroupBlocked, activity.TonePlain
-		if len(p.blockers) == 0 {
-			open.Words = "waits for " + count(p.outOfReach, "issue", "issues")
-			break
-		}
+	case len(p.blockers) > 0:
 		first := p.blockers[0]
+		open.Group, open.Tone = activity.GroupBlocked, activity.TonePlain
 		open.Words = "waits for " + first.Key + " (" + statusWords(first.Status) + ")"
-		if more := len(p.blockers) + p.outOfReach - 1; more > 0 {
-			open.Words += fmt.Sprintf(" +%d", more)
+		if len(p.blockers) > 1 {
+			open.Words += fmt.Sprintf(" +%d", len(p.blockers)-1)
 		}
+		held.class = -len(p.blockers)
 	case moving:
 		what, at := move.What, move.At
 		if agentNow && (!dated || agentAt.After(move.At)) {

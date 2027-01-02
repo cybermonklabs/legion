@@ -3,16 +3,21 @@
 package issuelists_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type activityRefusal struct {
@@ -127,5 +132,76 @@ func TestTheOpenIssuesPageRefusesWhatItCannotRead(t *testing.T) {
 	if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
 		t.Errorf("a project bob does not read answers %d %s, and one that does not exist %d %s: want the same answer",
 			hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+}
+
+// TestAPrivateBlockerIsNoBlockerForAReaderOnEitherPool reads one issue blocked by an issue of a
+// private project, on the pool that row security holds and on the one it does not. The owner of
+// the private project sees the issue blocked by it on both; a member who does not read the
+// project gets the issue in the group it fits without the blocker, with no key or title of it,
+// and the same rows on both pools.
+func TestAPrivateBlockerIsNoBlockerForAReaderOnEitherPool(t *testing.T) {
+	t.Parallel()
+	const hiddenTitle = "A private blocker with a title to look for"
+	type seen struct {
+		group    string
+		blockers []string
+	}
+	read := func(rowSecurity bool) map[string]seen {
+		options := testserver.TestServerOptions{}
+		if rowSecurity {
+			options.Register = func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+				deps.Requests = storetest.Request(t, deps.Store)
+				return api.RegisterForTest(mux, lifetime, deps)
+			}
+		}
+		handler, database, deps := testserver.NewTestServer(t, options)
+		testserver.SeedMember(t, database, deps, "bob", "full", "")
+		apitest.CreateListedIssues(t, handler, "SEEN", 0)
+		apitest.CreateListedIssues(t, handler, "VAULT", 0)
+		create := func(project, title string, more map[string]any) string {
+			body := map[string]any{"project": project, "title": title, "force": true}
+			for name, value := range more {
+				body[name] = value
+			}
+			return apitest.CreatedIssue(t, title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")).Key
+		}
+		hidden := create("VAULT", hiddenTitle, nil)
+		create("SEEN", "Blocked by the private issue", map[string]any{"blocked_by": []string{hidden}})
+		testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+		to := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+		target := activityQuery("SEEN", to.Add(-24*time.Hour), to)
+		rows := map[string]seen{}
+		for _, login := range []string{"alice", "bob"} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("row security %t, %s reads %s: %d %s", rowSecurity, login, target, response.Code, response.Body.String())
+			}
+			if login == "bob" && (strings.Contains(response.Body.String(), hidden) || strings.Contains(response.Body.String(), hiddenTitle)) {
+				t.Errorf("row security %t, bob reads the private blocker: %s", rowSecurity, response.Body.String())
+			}
+			page := apitest.DecodeBody[activity.Page[activity.IssueRow]](t, response)
+			if len(page.Items) != 1 || page.Items[0].Open == nil {
+				t.Fatalf("row security %t, %s reads the rows %s, want the one blocked issue", rowSecurity, login, response.Body.String())
+			}
+			row := seen{group: page.Items[0].Open.Group, blockers: []string{}}
+			for _, blocker := range page.Items[0].Open.Blockers {
+				row.blockers = append(row.blockers, blocker.Key)
+			}
+			rows[login] = row
+		}
+		if owner := rows["alice"]; owner.group != activity.GroupBlocked || !slices.Equal(owner.blockers, []string{hidden}) {
+			t.Errorf("row security %t, the owner reads %+v, want the issue blocked by %s", rowSecurity, owner, hidden)
+		}
+		if member := rows["bob"]; member.group == activity.GroupBlocked || len(member.blockers) != 0 {
+			t.Errorf("row security %t, bob reads %+v, want the issue in another group with no blocker", rowSecurity, member)
+		}
+		return rows
+	}
+	held, open := read(true), read(false)
+	for _, login := range []string{"alice", "bob"} {
+		if held[login].group != open[login].group || !slices.Equal(held[login].blockers, open[login].blockers) {
+			t.Errorf("%s reads %+v under row security and %+v without it, want one answer", login, held[login], open[login])
+		}
 	}
 }
