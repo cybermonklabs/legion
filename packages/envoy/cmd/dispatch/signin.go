@@ -278,7 +278,7 @@ func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.
 	if signIn != nil {
 		revoker = signIn
 	}
-	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
+	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker).ForFrontend(boot.SignInFrontend), signingKey, nil
 }
 
 func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, cache *identity.Cache) identity.Identity {
@@ -296,12 +296,12 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
-	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions, Cache: cache}
+	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Frontend: boot.SignInFrontend, Sessions: sessions, Cache: cache}
 	if principals, ok := people.(auth.PrincipalStore); ok {
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, SignIn: signIn, Rule: signInRule(boot), Cache: cache, Clock: oidcGiveUpClock(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, SignIn: signIn, Rule: signInRule(boot), Frontend: boot.SignInFrontend, Cache: cache, Clock: oidcGiveUpClock(boot)}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

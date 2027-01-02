@@ -42,7 +42,7 @@ func (s *Server) GoingGrantOf(r *http.Request, actor model.Actor, human bool) (G
 	login := model.CanonicalLogin(actor.ID)
 	switch people := s.Deps.Identity.(type) {
 	case identity.CookieIdentity:
-		session, signed := auth.SessionFromRequest(r, people.SigningKey)
+		session, signed := people.SignedSession(r)
 		if !signed || model.CanonicalLogin(session.Login) != login {
 			return GoingGrant{}, false
 		}

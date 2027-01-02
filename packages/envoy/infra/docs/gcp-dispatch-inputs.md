@@ -576,16 +576,16 @@ the frontend's environment.
 `DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and
 `DISPATCH_SIGNIN_GROUP` take the place of the api entry's Google sign-in block, so
 `DISPATCH_SIGNIN_DOMAIN` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are not rendered.
+`DISPATCH_SIGNIN_SECONDARY` is `true`, so the frontend binds each sign-in and each session cookie
+it writes to its own issuer.
 `DISPATCH_SERVED_ORIGINS` is the frontend's own origin alone.
 `DISPATCH_ROLES` is `api`.
 No `DISPATCH_COMMAND_BAR_MODEL_*` and no `DISPATCH_DECISION_MODEL*` setting is rendered, so the
 frontend runs no command bar and no change planner.
 The change planner claims the command-bar run of any person and confirms that person's sign-in
 with its own process's issuer.
-At the frontend that issuer is the frontend's, which refuses a Google refresh token, and the
-refusal ends every session of the person.
-A stack that adds those settings to the frontend's Deployment, for example with a transform,
-turns that path on again: keep them off the frontend.
+At the frontend, the sign-in of a person who signed in at the ordinary frontend is not the
+frontend's, so the frontend refuses that person's run: keep those settings off the frontend.
 `DISPATCH_SERVER_URL` stays the deployment's canonical address, so a link the frontend writes
 points at the ordinary frontend.
 A browser write that carries a session cookie and whose `Origin` header is the canonical origin is
@@ -594,34 +594,31 @@ header with the frontend's own origin, not with the canonical origin.
 
 A session cookie the frontend writes is host-only at the frontend's origin, so a browser sends it
 to the frontend alone.
-Dispatch accepts that cookie at the ordinary frontend too, while the session lives and the test
-person's membership was confirmed less than an hour before, by either frontend.
-The frontend confirms the membership again at its issuer when it finds it an hour old, so the
-ordinary frontend can accept the cookie for longer than an hour.
-When a process of the ordinary deployment finds the membership an hour old, it ends the test
-person's sign-in at both frontends, since that sign-in recorded no Google account to confirm.
-This harms test persons alone, who then sign in again at the frontend, as long as the issuer never
-gives a login in the group the email address of a real person of the deployment.
+The cookie and the sign-in the frontend records are bound to the frontend's issuer.
+The ordinary frontend refuses both, and the frontend refuses the ordinary frontend's cookies and
+sign-ins, before either reads the session generation or confirms a membership.
+So neither frontend sends a refresh token to the other's issuer, to refresh it or to revoke it,
+and neither refusal ends a sign-in.
+An address holds one sign-in, the last one recorded at either frontend: a sign-in at one frontend
+replaces the other's, and the other frontend then refuses the person's cookies until the person
+signs in there again.
+The ordinary frontend must run a release that reads `DISPATCH_SIGNIN_SECONDARY` before the
+frontend starts.
 
-If the issuer does give a login in the group a real person's email address, the frontend signs
-that login in as the real person.
-It stores the issuer's refresh token in place of the person's Google refresh token, marks the
-membership confirmed, and ends none of the person's sessions.
-Within an hour the ordinary frontend sends that token to Google, which refuses it, and every
-session of the person ends.
+If the issuer gives a login in the group a real person's email address, the frontend signs that
+login in as the real person.
+It replaces the person's sign-in with the issuer's, so the ordinary frontend refuses the person's
+cookies until the person signs in there again.
 No input of the component prevents this: the issuer's operator must keep self-registration off,
 put no new user in the group by default, and build `cognito:username` from an attribute that no
 user can change.
 
-A real person's session cookie presented at the frontend makes the frontend confirm that person's
-membership with the frontend's issuer once the confirmation is an hour old.
-The frontend then sends the person's Google refresh token to that issuer, which refuses it, and
-the refusal ends every session of the person.
+A real person's session cookie presented at the frontend is refused, since the ordinary frontend
+did not bind it to the frontend's issuer.
 A browser never sends that cookie to the frontend, since the cookie is host-only at the ordinary
 frontend's origin.
-The NetworkPolicy admits only the namespaces in `signInFrontend.allowNamespaces`, so only a client
-in those namespaces that holds the cookie can do this.
-The frontend also serves the whole API, not only sign-in: it accepts every bearer credential the
+The NetworkPolicy admits only the namespaces in `signInFrontend.allowNamespaces`.
+The frontend serves the whole API, not only sign-in: it accepts every bearer credential the
 ordinary frontend accepts, from those namespaces, without the front door.
 Keep `signInFrontend.allowNamespaces` narrow.
 

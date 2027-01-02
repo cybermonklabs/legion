@@ -164,11 +164,15 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 			return false
 		}
 	}
+	var frontend auth.SignInFrontend
+	if cookie, ok := r.ctx.Identity.(identity.CookieIdentity); ok {
+		frontend = cookie.Frontend
+	}
 	if run == "" {
-		w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
+		w.Header().Add("Set-Cookie", frontend.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
 		return true
 	}
-	session, principal := auth.IssuePrincipalSession(email, generation, run, r.ctx.SigningKey, !r.ctx.InsecureCookie)
+	session, principal := frontend.IssuePrincipalSession(email, generation, run, r.ctx.SigningKey, !r.ctx.InsecureCookie)
 	w.Header().Add("Set-Cookie", session)
 	w.Header().Add("Set-Cookie", principal)
 	return true

@@ -370,7 +370,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		if database == nil {
 			database = storetest.Open(t)
 		}
-		built.People = peoplestore.NewPgPeopleStore(database.Pool, built.SigningKey, nil)
+		built.People = peoplestore.NewPgPeopleStore(database.Pool, built.SigningKey, nil).ForFrontend(boot.SignInFrontend)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}

@@ -82,8 +82,37 @@ func collectBootIdentityMode(env settingValues, boot bootConfig, identityMode st
 		problems.add("DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key"))
 	}
 
+	boot = collectBootSignInFrontend(env, boot, identityMode, devSignIn, problems)
 	resolveIdentity(&boot, env, identityMode, problems)
 	return boot, devSignIn
+}
+
+// collectBootSignInFrontend reads DISPATCH_SIGNIN_SECONDARY: true makes the server a secondary
+// sign-in frontend bound to DISPATCH_SIGNIN_ISSUER (auth.SecondaryFrontend), and unset, empty or
+// false the primary one. Only cookie identity with a sign-in pool and no dev sign-in can be a
+// secondary frontend.
+func collectBootSignInFrontend(env settingValues, boot bootConfig, identityMode string, devSignIn bool, problems *settingProblems) bootConfig {
+	const name = "DISPATCH_SIGNIN_SECONDARY"
+	switch value := strings.TrimSpace(env.get(name)); value {
+	case "", "false":
+		return boot
+	case "true":
+	default:
+		problems.invalid(name, fmt.Errorf("%s=%q (expected true, false or unset)", name, value))
+		return boot
+	}
+	switch {
+	case identityModeRefusal(identityMode) != nil:
+	case identityMode == "iap" || strings.HasPrefix(identityMode, "header:"):
+		problems.add(name, "conflict", fmt.Errorf("%s=true needs cookie identity, and DISPATCH_IDENTITY is %s", name, identityMode))
+	case devSignIn:
+		problems.add(name, "conflict", fmt.Errorf("%s=true cannot share a process with DISPATCH_DEV_SIGNIN=1, which signs people in through no issuer", name))
+	case boot.SignInIssuer == "":
+		problems.add(name, "conflict", fmt.Errorf("%s=true needs the sign-in pool a secondary frontend signs people in through: set DISPATCH_SIGNIN_ISSUER and the other DISPATCH_SIGNIN_* settings", name))
+	case !problems.has("DISPATCH_SIGNIN_ISSUER"):
+		boot.SignInFrontend = auth.SecondaryFrontend(oidc.CanonicalIssuer(boot.SignInIssuer))
+	}
+	return boot
 }
 
 func collectBootIdentityServiceTokens(env settingValues, boot bootConfig, problems *settingProblems) (bootConfig, bool) {

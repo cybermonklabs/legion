@@ -44,9 +44,13 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
-// ForFrontend returns the store of the sign-in frontend frontend on the same pool and keys.
+// ForFrontend returns the store of the sign-in frontend frontend on the same pool, keys and revoker:
+// it seals each refresh token bound to the frontend, opens only the ones bound to it, confirms and
+// ends only its own sign-ins, and, at a secondary frontend, retires no refresh token stored in plain
+// text, since such a token is the primary frontend's, to revoke at the primary's pool only.
 func (s *PgPeopleStore) ForFrontend(frontend auth.SignInFrontend) *PgPeopleStore {
 	bound := *s
+	bound.seal.issuer = frontend.Issuer()
 	return &bound
 }
 
@@ -310,7 +314,15 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	if sealed == nil {
 		return membership, true, nil
 	}
+	issuer, named := storedIssuer(*sealed)
+	if named {
+		membership.Issuer = issuer
+	}
 	refreshToken, err := s.seal.open(email, *sealed)
+	if errors.Is(err, errForeignSignIn) {
+		slog.Info("dispatch: the stored sign-in is another sign-in frontend's; this frontend refuses it and leaves it as it is", "email", email)
+		return membership, true, nil
+	}
 	if err != nil {
 		slog.Warn("dispatch: a stored refresh token did not open; the person signs in again", "email", email, "reason", err.Error())
 		return membership, true, nil
@@ -363,6 +375,9 @@ func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 // retired login once its write has committed, or failed after the pool revoked the token: the
 // caller drops what it keeps of that sign-in (identity.Cache.ForgetLogin).
 func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget func(login string)) (retired, failed int, err error) {
+	if s.seal.issuer != "" {
+		return 0, 0, nil
+	}
 	rows, err := s.pool.Query(ctx, `select email, refresh_token from people where refresh_token is not null and refresh_token not like '`+sealedRefreshTokenPrefix+`%' order by email`)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the refresh tokens stored in plain text: %w", err)
@@ -400,6 +415,8 @@ var errNotRevoked = errors.New("the sign-in pool did not revoke the refresh toke
 
 var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN_*) to revoke it at")
 
+var errPrimaryToken = errors.New("a refresh token stored in plain text is the primary sign-in frontend's, and this frontend is a secondary one")
+
 // retire revokes plain, a refresh token email's row holds in plain text, at the sign-in pool, then
 // forgets it with its confirmation while the row still holds it, so a sign-in recorded since keeps
 // its own. Anyone holding a copy of a plain token (a database backup, say) can redeem it with the
@@ -408,6 +425,9 @@ var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN
 // carries the token; the caller logs it. Only a value without the sealed format's prefix reaches
 // it: a sealed one is never sent to the pool.
 func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
+	if s.seal.issuer != "" {
+		return fmt.Errorf("%w: %w", errNotRevoked, errPrimaryToken)
+	}
 	if s.revoker == nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, errNoSignInPool)
 	}

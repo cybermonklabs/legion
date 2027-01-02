@@ -431,10 +431,11 @@ func (r *router) principalOf(req *http.Request, email string) (auth.Principal, b
 }
 
 func (r *router) sourceGeneration(req *http.Request) *int64 {
-	if _, cookie := r.ctx.Identity.(identity.CookieIdentity); !cookie {
+	people, cookie := r.ctx.Identity.(identity.CookieIdentity)
+	if !cookie {
 		return nil
 	}
-	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
+	session, ok := people.SignedSession(req)
 	if !ok {
 		return nil
 	}

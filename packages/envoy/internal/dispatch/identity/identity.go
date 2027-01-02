@@ -38,7 +38,7 @@ type CookieIdentity struct {
 }
 
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
-	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	session, ok := i.SignedSession(r)
 	if !ok {
 		return "", ErrNoIdentity
 	}
@@ -95,8 +95,19 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 }
 
 func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
-	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	session, ok := i.SignedSession(r)
 	return ok && session.Login == login && session.Generation == generation
+}
+
+// SignedSession is the request's session cookie when it verifies under i's signing keys and is
+// bound to i's sign-in frontend (auth.SignInFrontend.Owns). A cookie of another frontend reads as
+// none: this frontend's store, membership check and issuer never see it.
+func (i CookieIdentity) SignedSession(r *http.Request) (auth.Session, bool) {
+	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	if !ok || !i.Frontend.Owns(session.Issuer) {
+		return auth.Session{}, false
+	}
+	return session, true
 }
 
 const UserHeader = "X-Dispatch-User"

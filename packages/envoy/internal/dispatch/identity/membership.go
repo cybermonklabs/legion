@@ -55,7 +55,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	if !found || membership.RefreshToken == "" {
+	if !found || membership.RefreshToken == "" || !m.Frontend.Owns(membership.Issuer) {
 		return 0, ErrNoIdentity
 	}
 	if m.fresh(membership) {
@@ -92,10 +92,11 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 	if err != nil {
 		return err
 	}
+	owned := found && m.Frontend.Owns(membership.Issuer)
 	switch {
-	case found && m.fresh(membership):
+	case owned && m.fresh(membership):
 		return nil
-	case !found || membership.RefreshToken == "":
+	case !owned || membership.RefreshToken == "":
 		return ErrNoIdentity
 	default:
 		return ErrSignInUnavailable
@@ -107,7 +108,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if !found || membership.RefreshToken == "" {
+	if !found || membership.RefreshToken == "" || !m.Frontend.Owns(membership.Issuer) {
 		return 0, ErrNoIdentity
 	}
 	if m.fresh(membership) {
@@ -153,7 +154,7 @@ func (m *Membership) replacement(ctx context.Context, email string, judged auth.
 	if err != nil {
 		return 0, err
 	}
-	if !found || current.Subject != judged.Subject || !m.fresh(current) {
+	if !found || !m.Frontend.Owns(current.Issuer) || current.Subject != judged.Subject || !m.fresh(current) {
 		return 0, ErrSignInReplaced
 	}
 	return MembershipMaxAge - current.ConfirmedAge, nil

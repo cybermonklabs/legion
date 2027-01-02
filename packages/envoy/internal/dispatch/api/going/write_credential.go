@@ -51,7 +51,7 @@ func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Requ
 }
 
 func (s *Server) cookieStands(ctx context.Context, tx pgx.Tx, people identity.CookieIdentity, r *http.Request) error {
-	session, signed := auth.SessionFromRequest(r, people.SigningKey)
+	session, signed := people.SignedSession(r)
 	if !signed {
 		return identity.ErrNoIdentity
 	}

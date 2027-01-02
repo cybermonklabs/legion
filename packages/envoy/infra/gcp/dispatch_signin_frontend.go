@@ -243,6 +243,7 @@ func (f *dispatchSignInFrontend) env(base corev1.EnvVarArray, signIn, served [2]
 		valueEnv("DISPATCH_SIGNIN_ISSUER", f.issuer),
 		valueEnv("DISPATCH_SIGNIN_CLIENT_ID", f.clientID),
 		valueEnv("DISPATCH_SIGNIN_GROUP", f.group),
+		valueEnv("DISPATCH_SIGNIN_SECONDARY", "true"),
 	}, base[signIn[1]:served[0]], corev1.EnvVarArray{valueEnv("DISPATCH_SERVED_ORIGINS", f.origin)}, base[served[1]:])
 	rendered := make(corev1.EnvVarArray, 0, len(env))
 	for _, setting := range env {

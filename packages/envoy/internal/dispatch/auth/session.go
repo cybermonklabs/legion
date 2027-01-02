@@ -22,10 +22,14 @@ const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
 
 const (
 	sessionCookieName = "dsession"
-	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
+	// sessionFormat leads every unbound signed payload. The person's email is base64url-encoded so its
 	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
 	// GitHub login with three fields after it, has a part count of its own and never verifies.
 	sessionFormat = "2"
+	// boundSessionFormat leads the payload of a secondary frontend's cookie (SignInFrontend), which
+	// signs the base64url-encoded issuer it is bound to after the expiry. Every earlier build reads
+	// only format 2, so it refuses such a cookie.
+	boundSessionFormat = "3"
 )
 
 // fingerprintLabel is the message a key's fingerprint is the HMAC of (SigningKeys.Fingerprints):
@@ -198,6 +202,15 @@ func sessionCookieValue(email string, generation int64, keys SigningKeys) string
 	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
 }
 
+// boundSessionCookieValue is the value of a 30-day session cookie of email at generation bound to
+// issuer, a secondary frontend's (SignInFrontend), signed with keys' current key.
+func boundSessionCookieValue(email string, generation int64, issuer string, keys SigningKeys) string {
+	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
+	payload := strings.Join([]string{boundSessionFormat, base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10),
+		strconv.FormatInt(expiry, 10), base64.RawURLEncoding.EncodeToString([]byte(issuer))}, ".")
+	return payload + "." + hex.EncodeToString(mac(payload, keys.keys[0]))
+}
+
 // sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
 func sessionCookieHeader(value string, secure bool) string {
 	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
@@ -226,13 +239,23 @@ type Session struct {
 
 // VerifySession validates the dsession cookie value and returns its signed session generation on
 // success. A cookie signed with any key of keys verifies, so one signed before a rotation stays
-// good until it expires.
+// good until it expires. A cookie a secondary frontend bound (boundSessionFormat) names its issuer
+// in the session; the caller admits it only at that frontend (SignInFrontend.Owns).
 func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	parts := strings.Split(value, ".")
-	if len(parts) != 5 || parts[0] != sessionFormat {
+	var issuer string
+	switch {
+	case len(parts) == 5 && parts[0] == sessionFormat:
+	case len(parts) == 6 && parts[0] == boundSessionFormat:
+		decoded, err := base64.RawURLEncoding.DecodeString(parts[4])
+		if err != nil || len(decoded) == 0 {
+			return Session{}, false
+		}
+		issuer = string(decoded)
+	default:
 		return Session{}, false
 	}
-	encodedEmail, generationText, expiryStr, signature := parts[1], parts[2], parts[3], parts[4]
+	encodedEmail, generationText, expiryStr, signature := parts[1], parts[2], parts[3], parts[len(parts)-1]
 	generation, err := strconv.ParseInt(generationText, 10, 64)
 	if err != nil || generation < 0 {
 		return Session{}, false
@@ -241,7 +264,7 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	if err != nil || expiry <= time.Now().UnixMilli() {
 		return Session{}, false
 	}
-	payload := sessionPayload(encodedEmail, generationText, expiryStr)
+	payload := strings.Join(parts[:len(parts)-1], ".")
 	if !keys.anyKeySigned(signature, func(key string) []byte { return mac(payload, key) }) {
 		return Session{}, false
 	}
@@ -249,7 +272,7 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	if err != nil || len(email) == 0 {
 		return Session{}, false
 	}
-	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry)}, true
+	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry), Issuer: issuer}, true
 }
 
 // SessionFromRequest returns the valid signed session identity, its cookie signed with any key of
