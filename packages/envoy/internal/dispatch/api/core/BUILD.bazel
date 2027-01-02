@@ -388,6 +388,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/live",
