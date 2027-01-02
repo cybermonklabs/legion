@@ -26,11 +26,11 @@ type closeAddress struct {
 }
 
 var (
-	closeByChange = closeAddress{
+	changeThatCloses = closeAddress{
 		name: "a change of the issue", method: http.MethodPatch,
 		states: map[string]any{"state": "done"}, renames: map[string]string{"comment": "reason", "reason": "cancel_reason"},
 	}
-	closeAddresses = []closeAddress{{name: "the close of the issue", method: http.MethodPost, below: "/close"}, closeByChange}
+	closeAddresses = []closeAddress{{name: "the close of the issue", method: http.MethodPost, below: "/close"}, changeThatCloses}
 )
 
 func (at closeAddress) send(t *testing.T, as apitest.LegionCredential, key string, body map[string]any) *httptest.ResponseRecorder {
@@ -128,7 +128,7 @@ func TestAChangeThatClosesRefusesWordsThatItCannotPost(t *testing.T) {
 		{"one character past the bound", map[string]any{"comment": strings.Repeat("a", contracts.DispatchEventBodyMax+1)}, apicode.CapExceeded, "reason"},
 		{"an ask block", map[string]any{"comment": ":::ask{#close-it urgency=\"med\" multiple=\"false\"}\nMay this close?\n\n- Yes\n- No\n:::\n"}, apicode.DecisionBlockInBody, "reason"},
 	} {
-		response := closeByChange.send(t, architect, issue, verifiedCloseBody(t, rig, issue, refused.more))
+		response := changeThatCloses.send(t, architect, issue, verifiedCloseBody(t, rig, issue, refused.more))
 		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code.Name() || !strings.Contains(text, refused.says) {
 			t.Errorf("a close with %s answered %d %s, want 400 %s that says %q", refused.why, response.Code, response.Body, refused.code.Name(), refused.says)
 		}
