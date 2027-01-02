@@ -30,7 +30,7 @@ func Run(ctx context.Context, args []string, lookup agentsession.Lookup, streams
 			if _, err := transport.Select(inbound, nil); errors.Is(err, transport.ErrInboundOff) {
 				return serveTools(ctx, "", version, settings.Lookup, streams)
 			} else if err != nil {
-				return err
+				return clikit.Failure(clikit.Problem{Code: "FAILED", Detail: err.Error(), Applied: clikit.AppliedNo})
 			}
 			return fmt.Errorf("%s host components are unavailable", host)
 		},
