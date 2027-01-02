@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 )
 
-const blockRefProbeKindTest = "(projected.kind = edge.stated) AND "
+const blockRefProbeKindTest = "projected.kind = edge.stated AND "
 
 var edgeReaders = []model.Actor{
 	{Kind: "user", ID: "alice"},
@@ -180,7 +181,7 @@ func TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks(t *testing.T)
 	database := storetest.Open(t)
 	refstest.EmptyMessageTables(t, database)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	kindless := replacedOnce(t, graphEdgesDefinition(t, ctx, database.Pool), blockRefProbeKindTest, "")
+	kindless := replacedOnce(t, graphedges.Select(graphedges.Arms(t, database.Pool)), blockRefProbeKindTest, "")
 	readers := []model.Actor{model.ServerReader}
 	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {
 		readers = append(readers, recordedReader(t, database.Pool, who))
