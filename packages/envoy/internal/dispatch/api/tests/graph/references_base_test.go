@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,11 +60,16 @@ var seedWriteTimes = []struct{ table, column string }{
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
 	t.Helper()
-	for _, column := range seedWriteTimes {
-		if _, err := database.Pool.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
-			at, referencesBaseUnstamped); err != nil {
-			t.Fatalf("stamp %s.%s of %s: %v", column.table, column.column, what, err)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, column := range seedWriteTimes {
+			if _, err := tx.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
+				at, referencesBaseUnstamped); err != nil {
+				return fmt.Errorf("stamp %s.%s: %w", column.table, column.column, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("stamp %s: %v", what, err)
 	}
 }
 
@@ -71,10 +78,9 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // and GET /api/v2/references of an issue, each without and with `Dispatch-Trees: 1`, and GET
 // /api/v1/artifacts/{id}/references and GET /api/v2/artifacts/{id}/references of a document that
 // cites the issue. Each answer's body is the file's, byte for byte: the file is the body indented,
-// and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. A change
-// that must keep the answers captures them again at its own merge base, whose code alone gives
-// them, and a change that means to change one captures them at its own head and says so in its
-// pull request, each as referencesBaseCapture says.
+// and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. Only a
+// change that means to change an answer captures them again, at its own head, and says so in its
+// pull request (referencesBaseCapture): a capture made to pass this test would hide a fault.
 //
 // The seed is one issue, ACME-1, and a link into it of each kind the routes list: a child
 // (child_of), an issue it blocks (blocked_by), its spec (attached_to), two blocks of a document
@@ -138,15 +144,15 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	var target, blocked string
 	write("the issue", func() {
-		target = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
+		target = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
 	})
 	reference := "dispatch://" + target
 	var child string
 	write("its child", func() {
-		child = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
+		child = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
 	})
 	write("the issue it blocks", func() {
-		blocked = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
+		blocked = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
 	})
 	var design model.Artifact
 	write("the design notes", func() {
@@ -190,7 +196,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		return id, node
 	}
-	invoke := func(issue, on string, findings ...string) api.LensInvokedForTest {
+	invoke := func(issue, on string, findings ...string) issues.LensInvokedForTest {
 		t.Helper()
 		body := map[string]any{"on": on, "kind": graphstore.LensKindPreMortem}
 		if len(findings) > 0 {
@@ -200,7 +206,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, response)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, response)
 	}
 	mention := func(kind, id string) {
 		t.Helper()
@@ -255,7 +261,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write a risk under %s: status=%d body=%s", onIssue, response.Code, response.Body.String())
 		}
-		mention(graphstore.KindRisk, apitest.DecodeBody[api.RiskWrittenForTest](t, response).ID)
+		mention(graphstore.KindRisk, apitest.DecodeBody[issues.RiskWrittenForTest](t, response).ID)
 	})
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")
@@ -356,9 +362,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	}
 }
 
-const referencesBaseCapture = "a change that must keep these answers captures them again at its own merge base: " +
-	"copy internal/dispatch/api/tests/graph/references_base_test.go and internal/dispatch/api/testdata/references-base " +
-	"into a worktree of the merge base, run " +
+const referencesBaseCapture = "only a change that means to change an answer captures them again, at its own head, with " +
 	"`go test -tags testhooks ./internal/dispatch/api/tests/graph/ -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' -update -count=1` " +
-	"in its packages/envoy, and copy the directory back; a change that means to change an answer captures them " +
-	"with the same command at its own head and says so in its pull request"
+	"in packages/envoy, and says so in its pull request"

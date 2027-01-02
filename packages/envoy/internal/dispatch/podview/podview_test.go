@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -446,7 +447,7 @@ func TestTheOOMKillCounterNamesThePodByItsContainersID(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -489,7 +490,7 @@ func TestTheDiskIsTheNamedVolumesClaim(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -551,7 +552,7 @@ func TestBindingsUseOnlyTheProtectedExporterAndWholeLocation(t *testing.T) {
 		},
 	}, &calls)
 	defer prometheus.Close()
-	client := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := request.GetBody()
 		if err != nil {
 			return nil, err
@@ -640,10 +641,6 @@ func TestAReaderWithNoLocationsReadsNoPod(t *testing.T) {
 		t.Fatalf("series queries = %d, want none", got)
 	}
 }
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 // Refusals names each field a query cannot hold, so the boot can name each setting.
 func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {

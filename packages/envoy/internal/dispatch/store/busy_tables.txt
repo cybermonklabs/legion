@@ -4,6 +4,7 @@
 # Each line is a table, the share of moments at which nobody held it, and the share at which no writer did, both in percent:
 # the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that
 # begins so, and was not sampled: the merge bot and the merge window were off.
+# legion_fences is younger than the samplings. Each write of a Legion daemon reads it before its commit.
 pull_request_window_*
 merge_window_*
 merge_bot_*
@@ -84,3 +85,4 @@ legion_settings 96 100
 embedding_window_states 96 97
 legion_event_cursors 96 99
 legion_event_parts 97 100
+legion_fences

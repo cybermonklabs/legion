@@ -14,6 +14,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   secondaryButtonBorder,
@@ -29,7 +30,7 @@ import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
-import { StopTrying } from "../writes/StopTrying";
+import { LateStatus } from "../writes/LateStatus";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
@@ -59,6 +60,7 @@ export function AgentMessageComposer({
   onClose,
   onSent,
   queueBlocker = false,
+  readPending = false,
   replyParent,
   replyTo,
   sendKey,
@@ -75,6 +77,7 @@ export function AgentMessageComposer({
   onClose: () => void;
   onSent?: (answer: unknown) => void;
   queueBlocker?: boolean;
+  readPending?: boolean;
   replyParent?: ReplyParent;
   replyTo: AgentReply | null;
   sendKey: MutationKey;
@@ -184,6 +187,7 @@ export function AgentMessageComposer({
           }}
           owner={composerOwner}
           ownMoves={commits}
+          readPending={readPending}
           replyParent={replyParent}
           replyTo={replyTo?.target ?? null}
           standing={standing}
@@ -219,14 +223,16 @@ function SessionQueueBlocker({
   });
   if (late === undefined) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <p className="text-sm" role="status">
-        {late.kind === composerSend.name
+    <LateStatus
+      onStop={() => writes.stop(late.id)}
+      stopping={late.stopping}
+      text={
+        late.kind === composerSend.name
           ? "Waiting for an earlier message to this agent."
-          : "Waiting for an earlier change to this session."}
-      </p>
-      <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
-    </div>
+          : "Waiting for an earlier change to this session."
+      }
+      tone={textPrimaryOnSurface}
+    />
   );
 }
 
@@ -309,7 +315,7 @@ export function AgentIssuePicker({
       disabled={sending}
       emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
       error={issues.isError ? "Could not load issues." : null}
-      focusOnOpen={false}
+      focusOnOpen={issues.data !== undefined}
       label="Issue"
       marks={ISSUE_LIST_MARKS}
       mode="single"

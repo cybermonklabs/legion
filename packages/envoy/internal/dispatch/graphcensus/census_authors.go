@@ -28,6 +28,14 @@ func authoredLink(actor string) string {
 		      then '` + graphstore.TupleAuthoredBy + `>' || ` + authorNode(actor) + ` end`
 }
 
+// actorAuthor is the node graphstore.AuthorOf reads off a stored actor, the SQL expression actor,
+// as one value: an array of two, the node's kind and its id, or null for an actor that names
+// nobody. The login an actor of kind user carries is a person, and so is the owner a personal
+// token's actor carries, each canonicalised the way user_threads_login canonicalises a login
+// (migration 0095, which is model.CanonicalLogin in SQL); a session's id is the session. It is
+// spelled once here for every reading of who wrote a row: the far end of the authored_by a
+// comment's or a run's row states (authorNode, which authoredLink reads) and the people an actor
+// names (actorPeople, read by commentWriterPeople and commentPeople).
 func actorAuthor(actor string) string {
 	return `case
 			when ` + actor + `->>'kind' = 'user' and coalesce(` + actor + `->>'id', '') <> ''
@@ -48,6 +56,12 @@ func actorPeople(actor string) string {
 		where ` + provedSessionOwner(actor)
 }
 
+// provedSessionOwner is true of a stored actor, the SQL expression actor, that is a session the
+// server proved: the actor is the session and its act names that same session, or the actor is a
+// proven session whose proven act names the daemon that acted for it, and the session is within
+// the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
+// whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
+// of (graphstore.AuthorFacts). It is actorPeople's second arm.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
 		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
@@ -63,22 +77,17 @@ var commentWriters = `
 	where ` + refs.CommentInTheStore
 
 // commentWriterPeople is each person a comment the store holds names as its writer
-// (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
-// off it (actorAuthor) and, where the actor is a session the server proved within the store's
-// bound, that session's owner (provedSessionOwner).
+// (commentWriters), one row for each such comment and person. It reads each comment's actor
+// through actorPeople: the person graphstore.AuthorOf reads off it (actorAuthor) and, where the
+// actor is a session the server proved within the store's bound, that session's owner
+// (provedSessionOwner).
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
 // store, so it states no authored_by and makes no author node, and a person whose only comment is
 // one of those is no node of the store and no difference of this census.
-//
-// It is the one reading of who a comment names, read by two: the census's person row side
-// (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
-// the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it where the census reads no kind (storeAbsence).
 var commentWriterPeople = `
-	select user_threads_login(author.login) as login, written.at
+	select user_threads_login(author.login) as login
 	from (` + commentWriters + `) written
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
@@ -140,9 +149,25 @@ func commentPeople(authors string) string {
 	where author.login is not null and user_threads_login(author.login) <> ''`
 }
 
+// reasoningAuthored is the author every lens, finding (graphstore.FindingIDSQL), risk and
+// constraint states now, as (kind, id, at) (storedAuthors): the far end of its current
+// authored_by into a person or a session. Their one writer (api's WriteReasoningNodes)
+// states that tuple to the writer graphstore.AuthorOf names of the node's made_by, and that
+// writer's own node beside it (graphstore.AuthorFacts), whatever the credential proved (spec v46
+// R12), so the far end is a person or a session the store owes a node, and the owner the server
+// proved of a session is read off its alias_of (storedOwners). A node written on the shared
+// bearer, or by a pod on a session its body names, names that session, which is so on both sides;
+// a node whose made_by names only a workload states none, and that workload is on neither.
 var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint}) +
 	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
 
+// goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
+// and removed the rows of an hour after it was asked (api's SweepGoingRequests), or one a process
+// of the release before deleted an hour old during a roll, whose interaction the sweep or the
+// backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
+// the author went with the run, so the store's own record of the writer stands on the row side, as
+// it does for a reasoning node: an author's node is history and stays, and without this a person
+// whose one write was such a run would read as a node no row projects.
 var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteraction + `' and held.state = '` + graphstore.StateGone + `'`)
 
 var storedAuthors = `
@@ -224,7 +249,7 @@ func storedOwners(authors string) string {
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
-// (api's settleRelayIntent), from which the outbox records that session as well
+// (api's SettleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
 // mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
@@ -287,6 +312,25 @@ func recordedSessions(authors string) string {
 	group by id`
 }
 
+// addressedRoles are the roles a row of the store addresses now or an event of the log has ever
+// addressed (R19), each once, with the first event that named it, null for a role only a row
+// names. The rows are a comment mention's target, a message's target and an issue's route as they
+// stand now. The events are the route every issue event recorded the issue under, the target
+// every message event recorded, the target of each mention a comment's create or edit event named,
+// and each role an answer's text named (an ask.answered event's named_targets). A node is history
+// and never goes, so an issue routed to one role and then re-routed to another still owes the first
+// its node and its page: issues.route names only the second, and the issue's own events name both.
+//
+// It is one definition read by two: the census's role and page row side (roleNames)
+// and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
+// exactly the roles the census holds to one. The publisher writes a role's node and its page from
+// those same fields of those same events (outbox.addressedRoles), whether or not it routed
+// anything to the role. Every role a row names now was named by the event its write appended, so
+// the two sides agree once the outbox has read the log; a role named by an event the outbox has
+// not read yet is a row with no node until it does.
+//
+// It reads every event of eight types, which no index narrows, so a census reads it once and binds
+// the names into every statement that reads the role and page rows (projection.names).
 const addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event

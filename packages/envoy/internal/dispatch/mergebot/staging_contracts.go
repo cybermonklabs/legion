@@ -18,6 +18,7 @@ type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
+	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	MainRunsAt(context.Context, string, string) ([]GroupRun, error)
 	RunState(context.Context, string, string, int64) (GroupRun, error)
@@ -29,6 +30,7 @@ type StagingStore interface {
 	StagingSelectionReader
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
+	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error)
 	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)

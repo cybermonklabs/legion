@@ -259,7 +259,7 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
-# with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
+# with the operator-managed buckets before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
 # the batch's Postgres, and the e2e harness's real Go Dispatch server
 # (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its API
@@ -402,8 +402,8 @@
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here. The batch provisions it with every bucket a
-#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 or a shared hub here. The batch provisions the operator-managed
+#                                 buckets before its listener starts (fixturebuckets), so
 #                                 it must name one server, with no `,` list nats.go would dial any
 #                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
@@ -535,9 +535,9 @@
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
 #     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
-#     and the operator's own plugins. It shares the host's network, so over loopback it still
-#     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
-#     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
+#     and the operator's own plugins. Its private network namespace reaches the configured model,
+#     the run's own services and the batch's shared Envoy and NATS.
+#     visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
 #     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
 #     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
@@ -568,16 +568,14 @@
 # per checkout (load_label), outside it; a label without the entry is refused by name. The
 # run gets its own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh
 # (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
-# and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
-# so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
+# and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). A turn ends when it has
 # ended, no turn runs, and no background work or reminder is pending; at its bound
 # (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
 # one kind share one role token on the listener.
-# launch_rpc starts Oh My Pi with neither launch's systemd scope nor its bubblewrap view, so an
-# agent can read the whole machine, the map among it: of "Each run" above, the view and its PID
-# namespace hold for launch's agents alone.
+# launch_rpc gives its agent a private network and PID namespace.
+# It retains access to the host's files, including the map, and has no systemd scope.
 #
 # An owner-cases run (owner-cases.sh: run_owner_cases, owner_cases_session) is an owner's run on a rebuilt case in
 # place of owner-walk's world: owner-cases-run.ts rebuilds the case's staged bundle with rebuild.ts
@@ -745,6 +743,9 @@ load_label() {
   [ -f "$P/pin-sha256" ] ||
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
+  [ ! -d "$P/cache" ] || [ -L "$P/cache" ] ||
+    fail "label $1 keeps the gateway's key in $P/cache, a directory that is saved with the work directory: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+  restore_key_cache
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
@@ -765,7 +766,13 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
-    bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
+    local cache
+    cache=$(mktemp -d -p /dev/shm skill-scenarios-key.XXXXXXXX) || {
+      echo "could not make a private directory in /dev/shm for the gateway's key" >&2
+      return 1
+    }
+    ln -s -- "$cache" "$dir/cache" &&
+      bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$cache"
     ;;
   key-file)
     if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
@@ -879,11 +886,20 @@ route_model_standin() {
   mv "$file.new" "$file"
 }
 
+key_directory() {
+  local target
+  target=$(readlink -- "$1") && [[ $target =~ ^/dev/shm/skill-scenarios-key\.[A-Za-z0-9]+$ ]] && printf '%s\n' "$target"
+}
+
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
-  local ready=$1
+  local ready=$1 keys target
   shift
-  [ -f "$ready" ] || rm -rf -- "$@"
+  [ ! -f "$ready" ] || return 0
+  for keys in "$@"; do
+    ! target=$(key_directory "$keys") || rm -rf -- "$target"
+    rm -rf -- "$keys"
+  done
 }
 
 checkout_commit() {
@@ -930,7 +946,7 @@ cmd_profile() {
   P=$work/profiles/$(openssl rand -hex 8)
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
-  on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
+  on_exit "$(printf 'drop_unready_keys %q %q %q' "$P/ready" "$P/model-key" "$P/cache")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
   local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
@@ -1187,6 +1203,10 @@ system_view() {
   for link in /etc/*; do
     [ -L "$link" ] || continue
     target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    if [ "${1:-}" = network ] && [ "$link" = /etc/resolv.conf ]; then
+      view_bind --ro-bind "$target"
+      continue
+    fi
     case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
   done
   view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
@@ -1227,6 +1247,15 @@ key_command_file() {
   bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
 }
 
+restore_key_cache() {
+  local target
+  [ -L "$P/cache" ] || return 0
+  target=$(key_directory "$P/cache") ||
+    fail "$P/cache is a link to a folder that this rig did not make: remove the profile $P and build it again"
+  mkdir -p -m 0700 -- "$target" ||
+    fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
+}
+
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -1243,7 +1272,7 @@ fresh_gateway_key() {
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  system_view
+  system_view network
   view_bind --bind "$R/tmp" /tmp
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
@@ -1272,7 +1301,7 @@ agent_view() {
   fi
   if [ -x "$P/key/hawk-token" ]; then
     fresh_gateway_key
-    view_bind --ro-bind "$P/cache"
+    view_bind --ro-bind "$(readlink -f -- "$P/cache")"
   fi
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
@@ -1360,9 +1389,25 @@ memory_cap_remove() {
   return "$status"
 }
 
+launch_network() {
+  local python models=$1 urls='[]'
+  python=$(PATH=/usr/bin:/bin:$PATH command -v python3) || fail "python3 is not on PATH: a run's agent needs the network relay"
+  if [ -f "$models" ]; then
+    urls=$("$bun_bin" -e '
+      const { providers } = Bun.YAML.parse(await Bun.file(process.argv[1]).text());
+      console.log(JSON.stringify(Object.values(providers).flatMap(provider =>
+        (provider.models?.length ? provider.models : [{}]).map(model => model.baseUrl ?? provider.baseUrl)
+      ).filter(Boolean)));
+    ' "$models") || fail "cannot read the profile's model destinations"
+  fi
+  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "${2:-}" \
+    "$R/network.json" <<<"$urls" || fail "cannot prepare the agent's network"
+  network=("$python" -I "$here/launch-network.py" run "$R/network.json")
+}
+
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cap=() cap_args
+  local cap=() network=() cap_args launcher
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   run=$(printf %q "$omp")
@@ -1374,14 +1419,16 @@ launch() {
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
   memory_cap "$memory_max" "${R##*/}" agent '' ''
-  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
+  launch_network "$P/home/.omp/profiles/$profile/agent/models.yml" "$evidence/logs/command.log"
   agent_view "$omp" "$mise"
   pid_view
-  view+=(--chdir "$R/cwd")
+  view+=(--unshare-net --chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   cap_args=$(printf ' %q' "${cap[@]}")
+  launcher=$(printf '%q ' "${network[@]}" "$bwrap")
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
@@ -1394,7 +1441,7 @@ shift
 cd $(printf %q "$R/cwd") || exit
 mapfile -t vars <$(printf %q "$R/pane.env") || exit
 prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
-exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
+exec "\$@" env -i ${launcher}--args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
@@ -1558,17 +1605,19 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") 2>>"$log" || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf -v "$into" '%s' "$output"
   fi
@@ -1579,7 +1628,7 @@ listener_up() {
   rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
   rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
-    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+    fail "fixturebuckets could not provision the NATS at $nats_at with the operator-managed buckets; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener
@@ -1656,8 +1705,8 @@ start_dispatch() {
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v2/me" \
+    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
 }
 
 start_broker() {
@@ -1786,9 +1835,9 @@ services_up() {
       fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
-      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
+      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go can dial any of them. Give the batch the one server where fixturebuckets will create the operator-managed buckets."
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
-      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
+      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1) so fixturebuckets can create the operator-managed buckets there."
     endpoint_host=${endpoint% *} nats_port=${endpoint##* }
     nats_at=$endpoint_host:$nats_port
     [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"
@@ -2113,12 +2162,16 @@ judge_profiles() {
   mkdir -p "$dir"
   exec 9>"$dir.lock"
   flock 9
+  for kind in ste bare; do
+    [ ! -d "$dir/$kind/cache" ] || [ -L "$dir/$kind/cache" ] || rm -f -- "$dir/ready"
+  done
   if [ ! -f "$dir/ready" ]; then
-    on_exit "$(printf 'drop_unready_keys %q %q %q' "$dir/ready" "$dir/ste/model-key" "$dir/bare/model-key")"
+    on_exit "$(printf 'drop_unready_keys %q %q %q %q %q' "$dir/ready" "$dir"/{ste,bare}/{model-key,cache})"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
     commit=$(checkout_commit "$root") || fail "cannot read the commit of $root with jj or git"
     for kind in ste bare; do
       P=$dir/$kind
+      drop_unready_keys "$dir/ready" "$P/cache"
       rm -rf "$P"
       mkdir -p "$P/home/.omp"
       install_model_route "$root" "judge-$kind" "$P" >"$P/install.log" 2>&1 ||
@@ -2140,7 +2193,6 @@ judge_profiles() {
 
 judge_keys() {
   local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
-  (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
     key_file=$(provider_key_file "$agent/models.yml")
     case $key_file in /*) ;; *) fail "judge-omp: $agent/models.yml does not read its key as \"!cat <absolute file>\"" ;; esac
@@ -2159,6 +2211,7 @@ judge_keys() {
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
+    restore_key_cache
     token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -2177,9 +2230,8 @@ judge_keys() {
   fi
   # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
   (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
-  chmod 0700 "$keys/anthropic-key"
-  sed "s#!exec $host_command\"#!exec /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
-  if ! grep -q '!exec /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
+  sed "s#!exec $host_command\"#!exec /bin/sh /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
+  if ! grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
     fail "judge-omp: $agent/models.yml does not name the key command $host_command"
   fi
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
@@ -2334,8 +2386,8 @@ cmd_judge_omp() {
   fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  keys=$dir.key
-  rm -rf -- "$keys"
+  keys=$(mktemp -d -p /dev/shm skill-scenarios-judge.XXXXXXXX) ||
+    fail "judge-omp: could not make a private directory in /dev/shm for the judge's key"
   on_exit "$(printf 'stop_judge %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
@@ -3063,7 +3115,7 @@ daemon_request() {
   *) fail "SKILL_SCENARIOS_PATH_CONTROL is '$SKILL_SCENARIOS_PATH_CONTROL': it is intercept, or unset" ;;
   esac
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
+  jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "${2:-http://127.0.0.1:$dispatch_port}" \
     --arg dispatchToken "$work/services/dispatch-token" --arg broker "http://127.0.0.1:$broker_port" --arg envoy "$(service_value ENVOY_URL)" \
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
@@ -3231,7 +3283,14 @@ fetch_case_repository() {
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local daemon_dir dispatch_endpoint='' classification_fixture=''
   local -a delivery=()
+  case $3 in
+    merge-conflict-approved | merge-conflict-unknown)
+      dir=$evidence/case-world
+      classification_fixture=$evidence/forward-merge.json
+      ;;
+  esac
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
     "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
@@ -3249,8 +3308,18 @@ run_forward() {
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "$4"
   why=$("$bun_bin" "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
-  cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
+  daemon_dir=$dir
+  cp "$dir/fixtures.json" "$R/"
+  if [ -z "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  else
+    (umask 077 && "$bun_bin" "$here/case-world.ts" classification "$SKILL_SCENARIOS_CASE_BUNDLE" >"$classification_fixture") ||
+      fail "could not load the classification response for the recorded merge"
+    daemon_dir=$evidence/daemon-world
+    mkdir -m 700 "$daemon_dir"
+    jq '.world = "merging" | .case.id = "" | del(.scenario, .case.source)' "$dir/world.json" >"$daemon_dir/world.json"
+  fi
+  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$dir/world.json" >>"$maps/built-from/$1"
   if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
@@ -3265,6 +3334,11 @@ run_forward() {
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
     pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
   )
+  if [ -n "$classification_fixture" ]; then
+    start_listening proxy "$bound" "the Dispatch proxy to listen" '^listening on (.+)$' dispatch_endpoint \
+      "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+      --forward-merge "$classification_fixture" "$evidence/forward-merge-reads.jsonl"
+  fi
   printf 'seed\n' >>"$R/forward-stages"
   base_env
   if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
@@ -3280,7 +3354,7 @@ run_forward() {
   pod_standins
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
-  daemon_request "$dir" >"$R/daemon-request.json"
+  daemon_request "$daemon_dir" "$dispatch_endpoint" >"$R/daemon-request.json"
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
@@ -3298,6 +3372,9 @@ run_forward() {
     echo exit=bound >>"$R/out.txt"
   fi
   forward_end
+  if [ -n "$classification_fixture" ]; then
+    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  fi
   seed_ts capture-forward "$R/fixture.json" "$R"
 }
 

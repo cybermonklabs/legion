@@ -1,0 +1,23 @@
+//go:build testhooks
+
+package documents
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRoute(core.RouteDecl{
+	Method:      http.MethodPost,
+	Pattern:     "/api/v1/artifacts/_test/quiesce",
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightDeploymentForAPI,
+	Description: "Test hook: close every live document on every process and finish the settlements in flight.",
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).quiesceDocuments(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeDeploymentForAPI,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.TestHookOK{}},
+})

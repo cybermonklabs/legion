@@ -1,0 +1,23 @@
+# nats-calls-late-copy-ends-with-the-word-of-the-leader: a late copy ends once the leader lacks it, although another server can have it.
+# package: ./internal/catchup/calls/
+# must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/a_late_copy_stays_until_it_ends
+--- a/packages/envoy/internal/catchup/calls/again.go
++++ b/packages/envoy/internal/catchup/calls/again.go
+@@ -166,7 +166,7 @@
+ 		if g.late == nil {
+ 			facts.State = "ended"
+ 		}
+-	case chains.Foreign, chains.Unread, chains.Nowhere:
++	case chains.Foreign, chains.Unread, chains.Nowhere, chains.Absent:
+ 		facts.State = "absent"
+ 	}
+ 	if g.late != nil {
+@@ -213,7 +213,7 @@
+ 
+ func (g *givenCopy) passed(begun bool) {
+ 	switch {
+-	case g.late != nil && g.found == chains.Nowhere:
++	case g.late != nil && (g.found == chains.Nowhere || g.found == chains.Absent):
+ 		g.box.nowhere = append(g.box.nowhere, g.seq)
+ 	case g.late != nil || begun:
+ 	case g.last:

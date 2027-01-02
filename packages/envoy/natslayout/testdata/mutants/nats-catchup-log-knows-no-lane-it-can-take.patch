@@ -1,0 +1,14 @@
+# nats-catchup-log-knows-no-lane-it-can-take: a lane that the log can take, and does not carry yet, counts as one that nobody captures
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-lane-the-log-can-take
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -100,7 +100,7 @@
+ }
+ 
+ func declaredCaptures(in Inputs) map[string][]string {
+-	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
++	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+ 	for _, st := range stores() {
+ 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
+ 			captures[st.stream] = []string{kvKeys + bucket + ".>"}

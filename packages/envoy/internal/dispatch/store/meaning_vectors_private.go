@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -28,24 +29,9 @@ const (
 
 var (
 	errMeaningVectorPartitionsBusy = errors.New("another transaction held the partitions or the vectors of meaning_vectors")
+	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as a step of the meaning vectors waits for it")
 	errProjectNotHidden            = errors.New("the project is public and no privacy preparation of it stands")
 )
-
-// MeaningVectorNamesHoldKey reports whether the partition of a project still stands, attached or detached, or an index
-// of it or a partition bound with the project's key: every login can read those names in pg_catalog, and the
-// partition's constraints stand and go with it. It searches no other name, since a key can be a word that other tables
-// have in theirs.
-func (s *Store) MeaningVectorNamesHoldKey(ctx context.Context, key string) (bool, error) {
-	var held bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
-			and (c.relname = named.partition or starts_with(c.relname, named.partition || '_')))
-		or exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
-			where h.inhparent = 'public.meaning_vectors'::regclass and strpos(pg_get_expr(c.relpartbound, 0), quote_literal($1::text)) > 0)
-		from (select public.meaning_vectors_partition_name($1) as partition) named`, key).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether a name of meaning_vectors holds the key %s: %w", key, err)
-	}
-	return held, nil
-}
 
 type meaningVectorWalk struct {
 	kind, id string
@@ -107,12 +93,16 @@ func (part meaningVectorPartition) uncheckedSQL() string {
 }
 
 func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+		return err
+	}
+	return lockMeaningVectorTables(ctx, tx, part)
+}
+
+func lockMeaningVectorTables(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
 	tables := `public.meaning_vectors_default`
 	if part.stands {
 		tables = part.sql() + `, ` + tables
-	}
-	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
-		return err
 	}
 	_, err := tx.Exec(ctx, `lock table `+tables+` in share update exclusive mode`)
 	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
@@ -133,11 +123,8 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, excl
 	return lockMeaningVectorPartition(ctx, tx, key)
 }
 
-func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, owners ...Owner) (part meaningVectorPartition, err error) {
+func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (part meaningVectorPartition, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
-		return part, err
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return part, err
 	}
 	var held bool
@@ -154,13 +141,34 @@ func readMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (par
 	err = tx.QueryRow(ctx, `select named.partition,
 			coalesce((select `+HiddenProjectSQL+` from public.projects p where p.key = $1), true),
 			c.oid is not null, h.inhrelid is not null,
-			to_regclass('public.' || named.partition || '_hnsw') is not null,
+			exists (`+meaningVectorGraphsOf("c.oid")+`),
 			to_regclass('public.' || named.partition || '`+meaningVectorUncheckedSuffix+`') is not null
 		from (select public.meaning_vectors_partition_name($1) as partition) named
 		left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = named.partition
 		left join pg_inherits h on h.inhrelid = c.oid and h.inhparent = 'public.meaning_vectors'::regclass`, key).
 		Scan(&part.table, &part.hidden, &part.stands, &part.attached, &part.graph, &part.unchecked)
 	return part, err
+}
+
+func meaningVectorGraphsOf(partition string) string {
+	return `select x.relname::text from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am a on a.oid = x.relam
+				where i.indrelid = ` + partition + ` and a.amname = 'hnsw' order by 1`
+}
+
+func dropMeaningVectorGraphs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	rows, err := tx.Query(ctx, meaningVectorGraphsOf("to_regclass($1)"), part.sql())
+	if err != nil {
+		return err
+	}
+	graphs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(graphs) == 0 {
+		return err
+	}
+	for i, graph := range graphs {
+		graphs[i] = pgx.Identifier{"public", graph}.Sanitize()
+	}
+	_, err = tx.Exec(ctx, `drop index `+strings.Join(graphs, ", "))
+	return err
 }
 
 func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, batch int, walk *meaningVectorWalk) (dropped bool, err error) {
@@ -195,6 +203,9 @@ func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, 
 	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = 'public' and table_name = $1`, part.table); err != nil {
+		return false, err
+	}
 	_, err = tx.Exec(ctx, `drop table if exists `+part.sql()+`, `+part.uncheckedSQL())
 	return err == nil, err
 }
@@ -208,15 +219,15 @@ func moveMeaningVectorsOut(ctx context.Context, tx pgx.Tx, part meaningVectorPar
 	}
 	_, err = tx.Exec(ctx, `with v as (
 			delete from `+part.sql()+` where ctid = any($1::text::tid[])
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), moved as materialized (
 			select v.*, `+meaningVectorHasSource+` as sourced, `+meaningVectorInItsProject+` as placed from v
 		), queued as (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 			select distinct v.kind, `+meaningVectorRepairOwner+` from moved v where not (v.sourced and v.placed)
 		)
-		insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, id, owner_id, author_kind, model, embedding from moved where sourced
+		insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
+		select project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat from moved where sourced
 		on conflict (project_key, kind, id) do nothing`, free)
 	return true, err
 }

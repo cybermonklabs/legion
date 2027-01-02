@@ -75,7 +75,7 @@ export class PiHost extends Host {
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
     const { omp, natives, ompPin } = this.rig;
-    const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
+    const pin = this.image === undefined ? ompPin : undefined;
     return {
       session: this.id,
       run: this.run,

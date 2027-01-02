@@ -264,7 +264,7 @@ A resume is held to the table, and to nothing on a disk.
 A role's launcher looks the recorded session up in the table before it starts the child (`internal/launcher`, `resumable`, `sessionWritten`)
 — under `postgres` through the same URL file the child will read, and under `cloudsql-iam` through its own pgx client over the socket its proxy has just bound and proven, which is that generation's own (`Endpoint.ClientURL`)
 — and refuses the start when the table holds no such session (`resume session <path>: the session table holds no such session`).
-The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`startRefusal`, `internal/runtime/sandbox/launcher.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
+The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`StartRefusal`, `internal/launcherconn/launchers.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
 the loss is posted on the issue and told to its architect and to the new agent, as [Cutting over an instance from tmux to pods](kubernetes-runtime-typescript-daemon.md#cutting-over-an-instance-from-tmux-to-pods) says.
 A database it cannot reach is asked again with a backoff (half a second, doubling to four seconds) for up to 30 seconds
 — under `postgres` the URL file read afresh each time, since that file is a projection something else may replace — and only then refuses the start.
@@ -307,7 +307,6 @@ The transcript, claude-envoy's list of source sessions, the phase reminder's rec
 The pod's launcher keeps all four in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`).
 The agent's state home is visible at the same path in the container and the role's namespaces, so the launcher reads and restores the files where Claude Code and the plugin write them.
 This part of the launcher is the keeper.
-No plugin writes the handled-message record yet, and none asks for a save, so that record's row holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path:
 
@@ -339,7 +338,9 @@ An unfenced transcript write invalidates completeness too.
 A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
 These decisions survive a retry or a later takeover.
 The keeper then captures the transcript's and handled-message record's missing whole lines, up to the first line that is not valid UTF-8 or holds a zero byte.
-Unfinished or unstorable bytes and every line after the first unstorable line stay in the local file; later saves do not skip that line to save its suffix.
+The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
+A record's last line without its newline stays there too.
+A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
 Acquisition and fresh transcript binding reserve the source row before the transcript row in the same transaction.
 
 Each new opening adds an empty line to its rows, or creates a missing row, to invalidate older length-only writes.
@@ -376,6 +377,14 @@ Where that row is the list's, the keeper reads it again and reconciles it with e
 A divergent list gets a durable incomplete entry, so neither a lost save answer nor a restored older database can make the transcript advance beside falsely whole evidence.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
+For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect hears when its conversation stays unsaved.
+When each pass of one minute left new lines of the conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first failure and the error of the last one.
+The daemon then queues one `message-refused` notice for the architect.
+The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
+A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
+Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
+Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
+
 The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
 It names transcript rows, or a handled-message prefix, by position and SHA-256.
 The keeper saves, reads the named bytes back from the table and compares them before answering that they are saved.
@@ -390,8 +399,8 @@ The plugin then handles no messages until the saved prefix is back, which the ne
 Where the table holds no record, the launcher leaves an empty line and the plugin reconstructs the record from the transcript and older state files.
 
 A resume takes ownership before reading the transcript's write time for the recreated-workspace notice.
-It restores the saved transcript and matching local suffix, including unfinished or unstorable bytes.
-An exactly matching file keeps the row's `mtime_ms`.
+It restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
+The row keeps its `mtime_ms` where the file begins with exactly its bytes and holds no further line that the table can take.
 Comparison ignores empty fencing lines wherever they stand.
 A local transcript that ends inside the saved conversation gets the missing bytes back.
 If the saved and local transcripts diverge, the newer one wins by file mtime and row `mtime_ms`; equal times keep the local file.
@@ -419,6 +428,7 @@ A Claude Code worker reports only at its Stop hook, so its newest report is olde
 
 The recreated-workspace notice reaches a Claude Code role too:
 its own MCP server (`packages/claude-envoy`) reads `LEGION_WORKSPACE_RECREATED` at start and writes the same text into the session over the bridge's inbox, once per launch, recorded beside the phase reminder's state so a restarted server does not repeat it.
+A Claude Code role that takes its tasks by command always has `LEGION_WORKSPACE_RECREATED=false`: its launcher makes the same comparison with the conversation that the run goes on with, and says it once, in front of the next prompt.
 
 The variables are a generation's, but the store a pod was created under is the pod's:
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
@@ -442,7 +452,8 @@ An image update does not replace kept pods, and an earlier worker binary refuses
 The setting defaults to `false`.
 Leave it off in production: the prompt and turn records can contain private data.
 
-For each Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
+A role that the pod's launcher runs has no worker shim and records no evidence.
+For each other Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
 The `composed_prompt` row has sequence `0` and holds the exact appended prompt file.
 Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, including any child session pointers, after transport reassembly and before normalization.
 `payload` is `bytea`, and `captured_at` is the database's timestamp for the write.

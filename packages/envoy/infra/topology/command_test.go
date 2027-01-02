@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,11 @@ const (
 )
 
 const serverAuthorizationRefusal = "nats: Authorization Violation"
+
+const (
+	webhookHandledStream       = "KV_envoy_webhook_handled"
+	webhookHandledBytes  int64 = 25 << 30
+)
 
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
@@ -81,12 +87,15 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	addNotifications(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+		_, err = reconcile.Apply(testwait.Context(t), conn, rowsOn(t, topology.LogServers))
+		require.NoError(t, err)
+		_, _, err = reconcile.ApplyReaders(testwait.Context(t), conn, topology.FanoutLogReaders())
 		require.NoError(t, err)
 		h.settle(t)
 	}
@@ -100,9 +109,27 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func (h *commandHub) settle(t *testing.T) {
+func addNotifications(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	for _, store := range topology.Declared() {
+	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
+	require.NoError(t, err)
+	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+}
+
+func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
+	t.Helper()
+	h.settleRows(t, rows...)
+	for _, reader := range topology.FanoutLogReaders() {
+		testnats.AwaitConsumerCopies(t, h.admin, reader.Stream, reader.Consumer.Config.Durable, 3)
+	}
+}
+
+func (h *commandHub) settleRows(t *testing.T, rows ...topology.Store) {
+	t.Helper()
+	if len(rows) == 0 {
+		rows = rowsOn(t, topology.LogServers)
+	}
+	for _, store := range rows {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			copies := consumer.Config.Replicas
@@ -119,7 +146,7 @@ func (h *commandHub) args(word string, extra ...string) []string {
 }
 
 func madeLines() []string {
-	return []string{
+	made := []string{
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
@@ -134,12 +161,16 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
-		"made stream KV_envoy_waiting_items",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
 		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
+	for slice := range 8 {
+		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
+			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	}
+	return made
 }
 
 func lines(text string) []string {
@@ -187,36 +218,49 @@ func (w *writeWatch) take(t *testing.T) []string {
 }
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyMakesNoLogReaderWithoutTheNotificationStream(t *testing.T) {
+	h := startHub(t, calloutBinary(t), false, "")
+	require.NoError(t, h.admin.DeleteStream("ENVOY_NOTIFICATIONS", nats.Context(testwait.Context(t))))
+	onLog := func(line string) bool { return strings.HasSuffix(line, " on stream ENVOY_NOTIFICATIONS") }
+	rows := slices.DeleteFunc(madeLines(), onLog)
+	require.Len(t, rows, len(madeLines())-16)
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	require.Equal(t, rows, lines(stdout.String()))
+	require.Contains(t, stderr.String(), "made no reader on stream ENVOY_NOTIFICATIONS")
+	h.settleRows(t)
+	stdout.Reset()
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	var missing []string
+	for _, line := range madeLines() {
+		if onLog(line) {
+			missing = append(missing, strings.TrimPrefix(line, "made ")+" is missing")
+		}
+	}
+	require.Equal(t, missing, lines(stdout.String()))
+}
+
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{
-		"stream KV_envoy_listener is missing",
-		"stream ENVOY_MEASURE is missing",
-		"stream KV_legion_tasks is missing",
-		"stream KV_envoy_private_projects is missing",
-		"stream KV_envoy_privacy_answer is missing",
-		"stream ENVOY_CI_EVENTS is missing",
-		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
-		"stream ENVOY_INTAKE_DELIVERIES is missing",
-		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
-		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
-		"stream OBJ_envoy_intake_bodies is missing",
-		"stream KV_envoy_merge_state is missing",
-		"stream KV_envoy_webhook_redelivery is missing",
-		"stream KV_envoy_presence is missing",
-		"stream KV_envoy_waiting_items is missing",
-		"stream ENVOY_CI_COPIES is missing",
-		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
-		"stream ENVOY_CI_RECEIPTS is missing",
-		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
-	}, lines(stdout.String()))
+	var missing []string
+	for _, made := range madeLines() {
+		missing = append(missing, strings.TrimPrefix(made, "made ")+" is missing")
+	}
+	require.Equal(t, missing, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	noHandledBucket := func(t *testing.T) {
+		t.Helper()
+		_, err := h.admin.StreamInfo(webhookHandledStream, nats.Context(testwait.Context(t)))
+		require.ErrorIs(t, err, nats.ErrStreamNotFound)
+	}
+	noHandledBucket(t)
 	h.settle(t)
 	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
@@ -224,10 +268,32 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, stdout.String())
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
+
+	t.Run("webhook_intake", func(t *testing.T) {
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Equal(t, "stream "+webhookHandledStream+" is missing\n", stdout.String())
+		require.Empty(t, stderr.String())
+		require.Empty(t, watch.take(t), "opted-in check must send no writes")
+		noHandledBucket(t)
+
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Equal(t, "made stream "+webhookHandledStream+"\n", stdout.String())
+		info := testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
+		require.EqualValues(t, webhookHandledBytes, info.Config.MaxBytes)
+		require.Equal(t, 72*time.Hour, info.Config.MaxAge)
+		require.Equal(t, nats.FileStorage, info.Config.Storage)
+		require.Equal(t, nats.DiscardNew, info.Config.Discard)
+		require.Equal(t, []string{"$JS.API.STREAM.CREATE." + webhookHandledStream}, watch.take(t))
+
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String())
+		require.Empty(t, stderr.String())
+		require.Empty(t, watch.take(t))
+	})
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
@@ -272,6 +338,17 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: max_bytes")
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
+	})
+	t.Run("a_refused_setting_leaves_out_no_reader_of_the_log", func(t *testing.T) {
+		readers := topology.FanoutLogReaders()
+		for _, reader := range readers {
+			require.NoError(t, h.admin.DeleteConsumer(reader.Stream, reader.Consumer.Config.Durable, nats.Context(testwait.Context(t))))
+		}
+		stdout.Reset()
+		stderr.Reset()
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
+		require.Equal(t, madeLines()[len(madeLines())-len(readers):], lines(stdout.String()), "the log's readers that apply makes beside a refused setting")
+		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 	})
 }
 
@@ -544,6 +621,26 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 	})
 }
 
+func TestTopologyRejectsInvalidWebhookIntakeValue(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"list", "check", "apply"} {
+		t.Run(word, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{word, "--webhook-intake=maybe"}
+			if word == "list" {
+				args = append(args, "--json")
+			} else {
+				url, finish := connectionProbe(t)
+				args = append(args, "--servers", url, "--token-file", "unread-token")
+				defer finish()
+			}
+			require.Equal(t, 2, command.Command(t.Context(), args, &stdout, &stderr))
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "[--webhook-intake]")
+		})
+	}
+}
+
 func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -568,10 +665,14 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 func TestTopologyUsageRefusalsDoNotPrintSeed(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
+	for _, args := range [][]string{
+		{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed},
+		{"apply", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", seed},
+		{"check", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", "ENVOY_MEASURE," + seed},
+	} {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 2, command.Command(context.Background(), args, &stdout, &stderr))
-		require.NotContains(t, stdout.String()+stderr.String(), seed)
+		require.False(t, strings.Contains(stdout.String()+stderr.String(), seed), "the command exposed the test seed")
 	}
 }
 

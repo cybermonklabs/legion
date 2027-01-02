@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -53,20 +53,20 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 			t.Fatalf("record a group: %t, %v", recorded, err)
 		}
 	}
-	read := func(login, query string) ([]api.MergeBotGroupV2ForTest, string) {
+	read := func(login, query string) ([]delivery.MergeBotGroupV2ForTest, string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+query, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET groups?%s as %s = %d %s; want 200", query, login, response.Code, response.Body.String())
 		}
-		var answer api.MergeBotGroupsV2ForTest
+		var answer delivery.MergeBotGroupsV2ForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
 		return answer.Groups, response.Body.String()
 	}
 	const query = "repo=CyberMonkLabs/Legion&day=2026-12-07"
-	ids := func(groups []api.MergeBotGroupV2ForTest) []string {
+	ids := func(groups []delivery.MergeBotGroupV2ForTest) []string {
 		out := make([]string, len(groups))
 		for k, g := range groups {
 			out[k] = g.ID
@@ -89,8 +89,8 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		t.Fatalf("alice's stack rows = %+v; want #10's failed check and #11's ready marker", got)
 	}
 	hidden, _ := read("bob", query)
-	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (api.MergeBotRankV2ForTest{Known: true, HasIssue: true}) ||
-		hidden[0].LeftOut[0] != (api.MergeBotLeftOutV2ForTest{Number: 10, Rank: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
+	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}) ||
+		hidden[0].LeftOut[0] != (delivery.MergeBotLeftOutV2ForTest{Number: 10, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
 		t.Fatalf("bob, who does not see PRIV, read %+v; want the same groups with nothing of PRIV's issue", hidden)
 	}
 	if got := hidden[1].LeftOut[0]; got.OwnReadiness != "check_not_passed" || got.Check != "" {
@@ -100,13 +100,13 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		t.Fatalf("a day with no group answered %s; want an empty list", body)
 	}
 	for _, anonymous := range []string{query, "repo=cybermonklabs/legion&day=2026-13-07"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+anonymous, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+anonymous, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, bad := range []struct{ query, code string }{
 		{"repo=cybermonklabs/legion&day=2026-13-07", "INVALID_QUERY"},
 		{"repo=cybermonklabs/legion&day=", "INVALID_QUERY"},
 		{"repo=cybermonklabs&day=2026-12-07", "INVALID_REPOSITORY"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
 	}
 }

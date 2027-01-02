@@ -45,7 +45,8 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 	f.dispatch("TL-2", "issue.pull_request_attribution_changed", d("12:10"), daemon, map[string]any{"repo": "acme/widgets", "number": 8, "from": "TL-1", "to": "TL-2"})
 
 	bodies = map[int]string{
-		601: "The parser misses the empty file.\n\n" + legionFooter("ses_rev", headA, 3),
+		601: "The parser misses the empty file. The last round said:\n\n> " + legionFooter("ses_quoted", headC, 2) +
+			"\n\n" + legionFooter("ses_rev", headA, 3),
 		602: strings.Repeat("A finding. ", reviewBodyCap/10) + "\n\n" + legionFooter("ses_rev2", headB, 4),
 		600: "Approved.",
 	}

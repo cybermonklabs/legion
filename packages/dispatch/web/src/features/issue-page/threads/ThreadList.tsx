@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -17,19 +18,22 @@ import {
 
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { agentRoleWord } from "../agent-role";
-import { pageChrome } from "../page-structure";
-import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { controlOrRow, useFirstNewRow } from "../first-new-row";
+import { PageButton } from "../PageButton";
+import { pageChrome, pressLine } from "../page-structure";
+import { ANSWER_LINES, DASHBOARD_WORDS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ShowNext } from "../ShowNext";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
@@ -151,11 +155,15 @@ function useMergedChoice({
   readonly shown: number;
 }): ChoiceView {
   const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  const filled = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!on) return;
+    if (merged.refill.length === 0) filled.current = shown;
+    const context = filled.current === shown ? backgroundRead() : readContext(false);
     for (const at of merged.refill) {
       const route = routes[at];
-      if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
+      if (route?.hasNext === true && !route.fetching && !route.nextFailed)
+        readingAs(context, route.next);
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);
@@ -400,6 +408,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     view: {
       ...on,
       failed: [...markFailures, ...on.failed],
+      left: marks === undefined ? 0 : on.left,
       rows: marks === undefined ? undefined : on.rows,
     },
   };
@@ -414,15 +423,28 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
 
 export function ThreadList({
   issue,
+  lastOpened,
+  lastOpenedLink,
   lists,
+  newThread,
   onNewThread,
 }: {
   readonly issue: IssueDetails;
+  readonly lastOpened: string | undefined;
+  readonly lastOpenedLink: RefObject<HTMLAnchorElement | null>;
   readonly lists: ThreadLists;
+  readonly newThread: RefObject<HTMLButtonElement | null>;
   readonly onNewThread: () => void;
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    busy: view.busy,
+    onShow: showNext,
+    rows: view.rows?.map((record) => record.id) ?? [],
+    stays: () => newThread.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -447,7 +469,7 @@ export function ThreadList({
           </p>
         ) : null
       ) : (
-        <ol className="min-w-0">
+        <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
@@ -455,20 +477,23 @@ export function ThreadList({
               key={record.id}
               mark={recordMark(record, marks)}
               record={record}
+              ref={record.id === lastOpened ? lastOpenedLink : undefined}
               text={threadRow(record, names)}
             />
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
-      <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-        onClick={onNewThread}
-        type="button"
-        {...pageChrome}
-      >
-        {THREADS_WORDS.new_thread}
-      </button>
+      <ShowNext
+        {...control}
+        label={DASHBOARD_WORDS.next_twenty}
+        left={view.left}
+        variant="secondary"
+      />
+      <div className={`flex ${pressLine}`}>
+        <PageButton onClick={onNewThread} ref={newThread} variant="secondary" wrap>
+          {THREADS_WORDS.new_thread}
+        </PageButton>
+      </div>
     </div>
   );
 }

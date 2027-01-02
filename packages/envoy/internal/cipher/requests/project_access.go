@@ -41,10 +41,11 @@ var errProjectNotNamed = errors.New("project not named")
 // holds a project-tagged name, and a project-channels value released to a credential that names
 // any project: every such AirlockSecret expires no later than the read time plus this, and the
 // proxy drops a value within its own mintAgainBefore of that expiry, so a pod holding values
-// re-runs the release checks (AirlockValues, checkRelease) within this bound of the read. Whether
-// a project is private, and which channels its owner allows, are Dispatch's, not the policy
-// version's, so nothing else would make the proxy read a held value again when access is lost or
-// a named project turns private.
+// re-runs the release checks (checkRelease: AirlockValues for a request, AirlockCheck for the
+// proxy's watch of carried calls, which checks again each ten minutes after) within this bound of
+// the read. Whether a project is private, and which channels its owner allows, are Dispatch's, not
+// the policy version's, so nothing else would make the proxy read a held value again when access is
+// lost or a named project turns private.
 const airlockProjectRecheck = 10 * time.Minute
 
 // projectFacts is what a release's policy check reads of Dispatch for one credential and one set
@@ -76,27 +77,46 @@ func (f projectFacts) requester(r policy.Requester) policy.Requester {
 
 // atDecision is the one rule for how old a project fact a decision rests on may be: younger than
 // projectaccess.CacheTTL when the decision is made, the bound on how long a project turned private,
-// or a person taken off its list, goes on passing a check here. collect reads Dispatch and answers
+// or a person taken off its list, goes on passing a check here where Dispatch has not told the broker
+// of the loss. Where it has, no answer from before the loss passes one. collect reads Dispatch and answers
 // what the decision rests on, the decision itself included, and when the oldest answer under it
 // was asked; collect returning is the moment of the decision, so the age is measured then and
 // never at a read's start. Each answer is young when it is read, from the cache or from Dispatch,
 // but the reads are one at a time and each may take up to 10 s, so an early answer can age past
 // the bound while the later ones are read. Such a decision is collected once more under
-// projectaccess.Fresh, which asks Dispatch every question again, with again set, so a collect that
-// decides on facts its caller read before it reads those again too; one whose answers aged past
+// projectaccess.Fresh, which asks Dispatch every question again; one whose answers aged past
 // the bound a second time is ErrProjectAccessUnavailable: it fails closed, and nothing is decided
-// on an aged fact. An error collect answers is answered as it is.
-func atDecision[T any](ctx context.Context, a projectaccess.Access, collect func(ctx context.Context, again bool) (T, time.Time, error)) (T, error) {
-	got, asked, err := collect(ctx, false)
-	if err != nil || !projectaccess.Stale(a, asked) {
-		return got, err
+// on an aged fact. An error collect answers is answered as it is. The decision is settled, so that no
+// loss of access overtakes an early answer while a later one is read.
+//
+// A refusal that tells the caller nothing, pgx.ErrNoRows, is such an error of collect, so it stands at
+// once. One that admits that the row exists is no error of collect but its answer, and is settled as one
+// that lets the caller in is: after a loss of access the caller is told pgx.ErrNoRows in its place. The
+// exception is ErrProjectAccessUnavailable, an error of collect whose 503 admits the row too: it lets
+// nobody in, so it stands at once.
+func atDecision[T any](ctx context.Context, a projectaccess.Access, collect func(ctx context.Context) (T, time.Time, error)) (T, error) {
+	return settled(ctx, func(ctx context.Context) (T, error) {
+		got, asked, err := collect(ctx)
+		if err != nil || !projectaccess.Stale(a, asked) {
+			return got, err
+		}
+		got, asked, err = collect(projectaccess.Fresh(ctx))
+		if err != nil || !projectaccess.Stale(a, asked) {
+			return got, err
+		}
+		var none T
+		return none, fmt.Errorf("%w: the answers a decision rests on aged past %s before it was made, and again when asked afresh", ErrProjectAccessUnavailable, projectaccess.CacheTTL)
+	})
+}
+
+// settled is projectaccess.Settle, answering ErrProjectAccessUnavailable for a decision that losses of
+// access overtook twice.
+func settled[T any](ctx context.Context, decide func(ctx context.Context) (T, error)) (T, error) {
+	got, err := projectaccess.Settle(ctx, decide)
+	if errors.Is(err, projectaccess.ErrOvertaken) {
+		err = fmt.Errorf("%w: %w", ErrProjectAccessUnavailable, err)
 	}
-	got, asked, err = collect(projectaccess.Fresh(ctx), true)
-	if err != nil || !projectaccess.Stale(a, asked) {
-		return got, err
-	}
-	var none T
-	return none, fmt.Errorf("%w: the answers a decision rests on aged past %s before it was made, and again when asked afresh", ErrProjectAccessUnavailable, projectaccess.CacheTTL)
+	return got, err
 }
 
 // anyChannelLimited reports whether any of names carries a project-channels tag, the one tag
@@ -196,7 +216,7 @@ func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []str
 // checked again on facts of its own at each release (checkRelease's anyProjectTagged and
 // anyChannelLimited).
 func (m *Machine) projectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
-	return atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (projectFacts, time.Time, error) {
+	return atDecision(ctx, m.Projects, func(ctx context.Context) (projectFacts, time.Time, error) {
 		facts, err := m.collectProjectFactsFor(ctx, principal, e, names, set)
 		return facts, facts.asked, err
 	})
@@ -229,6 +249,7 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		slices.Sort(asking)
 		asking = slices.Compact(asking)
 	}
+	ctx = projectaccess.Expect(ctx, person, asking...)
 	answers, err := m.states(ctx, asking)
 	if err != nil {
 		return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
@@ -331,10 +352,11 @@ const channelReadReserve = 2 * time.Second
 // private project, is unlimited and asks Dispatch nothing here; the answers it reads otherwise
 // are the ones projectFacts already put in the client's cache.
 //
-// It decides on the release's own facts, which the values' reads since checkRelease have aged,
-// and on its own reads of the channels, so the decision is held to atDecision's bound like any
-// other: facts that aged past it are read again, afresh, and decided on as read, and a limit whose
-// answers aged past it again is the limit to no channel. Its reads of Dispatch end
+// It reads the project facts again, since a loss of access can have come during the values' reads
+// since checkRelease, and afresh where those reads aged the release's own facts past atDecision's
+// bound. It decides on them and on its own reads of the channels, held to that bound like any other
+// decision: a limit whose answers aged past it twice, or that losses of access overtook twice, is
+// the limit to no channel. Its reads of Dispatch end
 // channelReadReserve before ctx's deadline (projectaccess.ReadContext), and one they cut short is
 // one Dispatch did not answer, the limit to no channel, so the release has its time to record its
 // use.
@@ -348,13 +370,13 @@ func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]str
 	}
 	read, cancel := projectaccess.ReadContext(ctx, 0, channelReadReserve)
 	defer cancel()
-	limit, err := atDecision(read, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
-		facts := checked.facts
-		if again {
-			var err error
-			if facts, err = m.collectProjectFacts(ctx, checked.enr, names, checked.set); err != nil {
-				return channelGrant{}, time.Time{}, err
-			}
+	if projectaccess.Stale(m.Projects, checked.facts.asked) {
+		read = projectaccess.Fresh(read)
+	}
+	limit, err := atDecision(read, m.Projects, func(ctx context.Context) (channelGrant, time.Time, error) {
+		facts, err := m.collectProjectFacts(ctx, checked.enr, names, checked.set)
+		if err != nil {
+			return channelGrant{}, time.Time{}, err
 		}
 		limit, asked := m.channelsOf(ctx, facts)
 		return limit, projectaccess.Oldest(facts.asked, asked), nil
@@ -535,7 +557,7 @@ func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason s
 	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
 	set := m.Policy.Get()
-	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
+	may, err := atDecision(ctx, m.Projects, func(ctx context.Context) (bool, time.Time, error) {
 		facts, err := m.collectProjectFacts(ctx, enrollmentRow{}, []string{name}, set)
 		if err != nil || m.Projects == nil {
 			return true, time.Time{}, err
@@ -669,7 +691,7 @@ func (m *Machine) maySee(ctx context.Context, login string, projects []string, r
 	asking = slices.Compact(asking)
 	person := record.CanonicalLogin(login)
 	seens := make([]projectSeen, len(asking))
-	ctx, hide := context.WithCancel(projectaccess.OrKept(ctx))
+	ctx, hide := context.WithCancel(projectaccess.OrKept(projectaccess.Expect(ctx, person, asking...)))
 	defer hide()
 	var hidden atomic.Bool
 	slots := make(chan struct{}, MaySeeAtOnce)
@@ -1047,7 +1069,7 @@ func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decide
 		facts projectFacts
 		may   bool
 	}
-	got, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (decided, time.Time, error) {
+	got, err := atDecision(ctx, m.Projects, func(ctx context.Context) (decided, time.Time, error) {
 		facts, err := m.collectProjectFacts(ctx, pre.holder, pre.names, set)
 		if err != nil {
 			return decided{}, time.Time{}, err
@@ -1090,6 +1112,20 @@ func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Conte
 	return projectaccess.Fresh(bounded), cancel
 }
 
+// expectRow is ctx for the person rule (maySee) over a row for login (projectaccess.Expect).
+func (m *Machine) expectRow(ctx context.Context, login string, names, sessionProjects []string, reason string) context.Context {
+	return projectaccess.Expect(ctx, login, slices.Concat(taggedProjects(m.Policy.Get(), names), sessionProjects, record.ReasonProjects(reason))...)
+}
+
+// expectCredential is ctx for what a check of e, a credential that asks for names under set, asks
+// Dispatch (projectaccess.Expect): about the person whom its enrollment records (restrictedOperator),
+// and about the one it acts for and the projects (collectProjectFactsFor).
+func (m *Machine) expectCredential(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) context.Context {
+	person, named := m.credentialProjects(m.principalOf(e), e)
+	ctx = projectaccess.Expect(ctx, deref(e.Operator), taggedProjects(set, names)...)
+	return projectaccess.Expect(ctx, person, named...)
+}
+
 // maySeeRecord is the person rule over a record or a grant for login: every private project among
 // the tagged secrets its names carry under the live policy, the projects its credentials name
 // (sessionProjects), and the project of every Dispatch issue key its reason names. A person
@@ -1102,27 +1138,32 @@ func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Conte
 // Both approver lists read it, and HideUnseen and hideUnseenGrant through seenSecrets. The names'
 // projects and the person rule's reads are one decision, held to atDecision's bound.
 func (m *Machine) maySeeRecord(ctx context.Context, login string, names, sessionProjects []string, reason string) (bool, error) {
-	_, may, err := m.seenSecrets(ctx, login, names, sessionProjects, reason)
-	return may, err
+	_, err := m.seenSecrets(ctx, login, names, sessionProjects, reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
-// seenSecrets is maySeeRecord answering beside its decision the project of each of names it
-// decided on (secretProjects): the one policy version the rule read the names' tags from, and the
-// answers of Dispatch's it read their states from. A reader that shows the row (ReadRecordFor)
-// shows these and reads the policy no second time, so a tag the policy gained after the rule read
-// it never reaches a person the rule did not check it for.
-func (m *Machine) seenSecrets(ctx context.Context, login string, names, sessionProjects []string, reason string) ([]SecretProject, bool, error) {
-	type seen struct {
-		secrets []SecretProject
-		may     bool
-	}
-	got, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (seen, time.Time, error) {
+// seenSecrets is maySeeRecord answering pgx.ErrNoRows for a row login may not see, and for one they
+// may see the project of each of names it decided on (secretProjects): the one policy version the
+// rule read the names' tags from, and the answers of Dispatch's it read their states from. A reader
+// that shows the row (ReadRecordFor) shows these and reads the policy no second time, so a tag the
+// policy gained after the rule read it never reaches a person the rule did not check it for.
+func (m *Machine) seenSecrets(ctx context.Context, login string, names, sessionProjects []string, reason string) ([]SecretProject, error) {
+	ctx = m.expectRow(ctx, login, names, sessionProjects, reason)
+	return atDecision(ctx, m.Projects, func(ctx context.Context) ([]SecretProject, time.Time, error) {
 		secrets, asked, err := m.secretProjects(ctx, names)
 		if err != nil {
-			return seen{}, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		may, at, err := m.maySee(ctx, login, append(privateProjects(secrets), sessionProjects...), reason)
-		return seen{secrets: secrets, may: may}, projectaccess.Oldest(asked, at), err
+		switch {
+		case err != nil:
+			return nil, time.Time{}, err
+		case !may:
+			return nil, time.Time{}, pgx.ErrNoRows
+		}
+		return secrets, projectaccess.Oldest(asked, at), nil
 	})
-	return got.secrets, got.may, err
 }

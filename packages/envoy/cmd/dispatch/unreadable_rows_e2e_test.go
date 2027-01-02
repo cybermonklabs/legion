@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -351,14 +351,14 @@ func TestUnreadableRowsLive(t *testing.T) {
 	settings["DISPATCH_SIGNING_KEY"] = e2eRandom(t)
 	client := openAPILiveClient(t, "127.0.0.1")
 	servers := [2]*unreadableLiveServer{
-		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
-		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, mergeBase, storetest.Empty(t), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, dispatchOptions{Binary: mergeBase, EarlierBuild: true}, storetest.Empty(t), settings, false)),
 	}
 	requireLiveBuildsDiffer(t, servers[0].server.process, servers[1].server.process)
 	for _, live := range servers {
 		live.requireNoHooks(t)
 	}
-	servers[0].hooks = unreadableStart(t, rig, hooked, servers[0].server.process.databaseURL, settings, false).process
+	servers[0].hooks = unreadableStart(t, rig, dispatchOptions{Binary: hooked}, servers[0].server.process.databaseURL, settings, false).process
 	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 
 	for _, caller := range servers[0].callers {
@@ -466,14 +466,6 @@ var unreadableLiveProcessOwn = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOM
 
 func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess) {
 	t.Helper()
-	environment := func(process *dispatchProcess) map[string]string {
-		held := map[string]string{}
-		for _, entry := range process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			held[name] = value
-		}
-		return held
-	}
 	servedSum, hookedSum := liveProgramSum(t, served), liveProgramSum(t, hooked)
 	t.Logf("the pair-serving head: pid %d, binary %s, sha256 %s, port %d, database %s",
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
@@ -485,7 +477,7 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		t.Errorf("the pair-serving head is built with tags %q and\n%s\nand the read-check process with tags %q and\n%s\nwant one source and the tag testhooks at the read-check process alone",
 			servedTags, servedBuild, hookedTags, hookedBuild)
 	}
-	servedEnv, hookedEnv := environment(served), environment(hooked)
+	servedEnv, hookedEnv := environmentMap(served.Cmd.Env), environmentMap(hooked.Cmd.Env)
 	names := map[string]bool{}
 	for name := range servedEnv {
 		names[name] = true
@@ -1379,6 +1371,8 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 		rows[unreadableLiveAsk] = append(rows[unreadableLiveAsk], unreadableLiveRow{
 			name: "the question on " + files, relationship: conversation.relationship, id: conversation.ask, author: conversation.session, askKind: "question"})
 	}
+	l.server.exec(t, "the project of session "+unreadableLiveStranger,
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, capabilityLiveProject)
 	return rows
 }
 

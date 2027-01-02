@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,6 +60,7 @@ type eventPlanRead struct {
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	pool := database.Pool
 	seedEventPlan(t, pool)
 

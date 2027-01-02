@@ -216,13 +216,10 @@ func (reader *headlineTagReader) commentCloser(from int) int {
 		return -1
 	}
 	closer := indexFrom(reader.source, "-->", from)
-	found := -1
 	if closer < 0 {
 		reader.uncommented = from
-	} else {
-		found = closer - from
 	}
-	scanWork.Add(indexWork(len(reader.source)-from, found, len("-->")))
+	countScanSearch(len(reader.source)-from, closer-from, len("-->"))
 	return closer
 }
 

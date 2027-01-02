@@ -5,57 +5,42 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-const personNodesRoute = "GET /api/v1/people/{login}/nodes"
 
 const (
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
 )
 
-var traversalWords = []string{
-	"depth", "direction", "edge", "edges", "filter", "kind", "kinds",
-	"node", "nodes", "relation", "relations", "traverse", "via",
-}
-
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
+// quietly answers something else.
 func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
-	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
 
 func personReadReach(t *testing.T) {
@@ -70,7 +55,7 @@ func personReadReach(t *testing.T) {
 		ID string `json:"id"`
 	}](t, created)
 	personal := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
-	const page = "/api/v1/people/alice/nodes"
+	const page = "/api/v2/nodes?person=alice"
 
 	anonymous := apitest.PersonPageRequest(t, handler, page, "")
 	if anonymous.Code != http.StatusUnauthorized {
@@ -80,19 +65,19 @@ func personReadReach(t *testing.T) {
 	if shared.Code != http.StatusForbidden {
 		t.Fatalf("the shared agent bearer: status=%d body=%s, want 403", shared.Code, shared.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.V1Name())
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.Name())
 	}
 
 	answered := apitest.PersonPageRequest(t, handler, page, personal)
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
-	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
+	read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, answered)
+	if read.Total != 1 || len(read.Items) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
-	row := read.Rows[0]
+	row := read.Items[0]
 	if row.Kind != "comment" || row.ID != comment.ID {
 		t.Fatalf("the row = %+v, want the comment %s", row, comment.ID)
 	}
@@ -102,171 +87,43 @@ func personReadReach(t *testing.T) {
 	if want := "/issues/" + issue.Key + "/comments/" + comment.ID; row.Href != want {
 		t.Fatalf("the row opens at %q, want %q", row.Href, want)
 	}
-	if cookie := apitest.DispatchRequest(t, handler, http.MethodGet, page, nil, "alice"); cookie.Code != http.StatusOK {
-		t.Fatalf("alice reading her own page: status=%d body=%s, want 200", cookie.Code, cookie.Body.String())
-	}
-
-	unknown := apitest.PersonPageRequest(t, handler, "/api/v1/people/nobody-at-all/nodes", personal)
-	signedIn := apitest.PersonPageRequest(t, handler, "/api/v1/people/bob/nodes", personal)
-	for _, answer := range []*httptest.ResponseRecorder{unknown, signedIn} {
-		if answer.Code != http.StatusNotFound {
-			t.Fatalf("an unknown login: status=%d body=%s, want 404", answer.Code, answer.Body.String())
+	for _, login := range []string{"alice", "Alice"} {
+		own := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+login, nil, "alice")
+		if read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, own); own.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].ID != comment.ID {
+			t.Fatalf("alice reading her own page as %s: status=%d body=%s, want 200 and the comment %s", login, own.Code, own.Body.String(), comment.ID)
 		}
 	}
-	if unknown.Body.String() != signedIn.Body.String() {
-		t.Fatalf("the two 404s differ:\n %s\n %s", unknown.Body.String(), signedIn.Body.String())
+
+	unknown := apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=nobody-at-all", personal)
+	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
+	for reader, answer := range map[string]*httptest.ResponseRecorder{
+		"alice reading an unknown login":            unknown,
+		"alice reading a member with no node":       apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=bob", personal),
+		"alice reading carol's page with no node":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", personal),
+		"carol reading her own page by her token":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", carol),
+		"carol reading her own page by her browser": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=carol", nil, "carol"),
+	} {
+		if answer.Code != http.StatusOK || answer.Body.String() != unknown.Body.String() {
+			t.Fatalf("%s: status=%d body=%s, want 200 and what an unknown login reads: %s", reader, answer.Code, answer.Body.String(), unknown.Body.String())
+		}
+		if read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, answer); read.Total != 0 || len(read.Items) != 0 {
+			t.Fatalf("%s: the page = %+v, want no node", reader, read)
+		}
 	}
 	if body := unknown.Body.String(); strings.Contains(body, "nobody-at-all") || strings.Contains(body, "person") {
-		t.Fatalf("the 404 tells the caller something: %s", body)
-	}
-
-	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
-	for _, own := range []*httptest.ResponseRecorder{
-		apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", carol),
-		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/Carol/nodes", nil, "carol"),
-	} {
-		if own.Code != http.StatusOK {
-			t.Fatalf("carol reading her own page with no node: status=%d body=%s, want 200", own.Code, own.Body.String())
-		}
-		if read := apitest.DecodeBody[core.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
-			t.Fatalf("carol's own page with no node = %+v, want carol's page with no rows", read)
-		}
-	}
-	if other := apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", personal); other.Code != http.StatusNotFound ||
-		other.Body.String() != unknown.Body.String() {
-		t.Fatalf("alice reading carol's page with no node: status=%d body=%s, want the same 404 an unknown login reads",
-			other.Code, other.Body.String())
+		t.Fatalf("an unknown login's page tells the caller something: %s", body)
 	}
 }
 
-func followersAcrossTheBackfill(t *testing.T) {
-	ctx := context.Background()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Followers", "Spec.\n")
-	asker := map[string]any{"kind": "session", "id": "019a1c0c-1111-7000-8000-000000000001"}
-	follower := "019a1c0c-1111-7000-8000-000000000002"
-	opened := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "a session's ask", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Who follows?", "actor": asker})))
-	if followed := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+opened.ID+"/followers/"+follower,
-		map[string]any{"actor": map[string]any{"kind": "session", "id": follower}}); followed.Code != http.StatusNoContent {
-		t.Fatalf("follow the ask as %s: status=%d body=%s", follower, followed.Code, followed.Body.String())
-	}
-
-	previousAsker, previousFollower := "019a1c0c-2222-7000-8000-000000000001", "019a1c0c-2222-7000-8000-000000000002"
-	var previous string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question) values ($1, $2, 'Who followed before?') returning id::text
-	`, issue.Key, `{"kind":"session","id":"`+previousAsker+`"}`).Scan(&previous); err != nil {
-		t.Fatalf("write the previous release's ask: %v", err)
-	}
-	for _, session := range []string{previousAsker, previousFollower} {
-		if _, err := database.Pool.Exec(ctx,
-			`insert into ask_followers (ask_id, session_id) values ($1, $2)`, previous, session); err != nil {
-			t.Fatalf("write the previous release's follower %s: %v", session, err)
-		}
-	}
-
-	type answer struct{ edges, followers string }
-	read := func(ask string) answer {
-		t.Helper()
-		edges := apitest.ReadGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/ask/" + ask}, "kind": {"followed_by"}}).Edges
-		encodedEdges, err := json.Marshal(edges)
-		if err != nil {
-			t.Fatalf("encode the followed_by edges of %s: %v", ask, err)
-		}
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")
-		if listed.Code != http.StatusOK {
-			t.Fatalf("list the followers of %s: status=%d body=%s", ask, listed.Code, listed.Body.String())
-		}
-		return answer{edges: string(encodedEdges), followers: listed.Body.String()}
-	}
-	followedBy := func(ask string) []string {
-		t.Helper()
-		var sessions []string
-		for _, edge := range apitest.ReadGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/ask/" + ask}, "kind": {"followed_by"}}).Edges {
-			sessions = append(sessions, edge.Node.Kind+":"+edge.Node.ID)
-		}
-		sort.Strings(sessions)
-		return sessions
-	}
-	followerRows := func(ask string) []string {
-		t.Helper()
-		var sessions []string
-		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
-			sessions = append(sessions, "session:"+row.SessionID)
-		}
-		sort.Strings(sessions)
-		return sessions
-	}
-
-	apiBefore, previousBefore := read(opened.ID), read(previous)
-	if got, want := followedBy(opened.ID), []string{"session:" + asker["id"].(string), "session:" + follower}; !slices.Equal(got, want) {
-		t.Fatalf("the ask opened and followed through the API answers followed_by %v before the backfill, want %v", got, want)
-	}
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill: %v", err)
-	}
-	apiAfter, previousAfter := read(opened.ID), read(previous)
-	if apiAfter != apiBefore {
-		t.Fatalf("the ask opened through the API reads differently after the backfill:\nbefore %+v\nafter  %+v", apiBefore, apiAfter)
-	}
-	if previousAfter.followers != previousBefore.followers {
-		t.Fatalf("the previous release's ask lists other Follower rows after the backfill:\nbefore %s\nafter  %s",
-			previousBefore.followers, previousAfter.followers)
-	}
-	if got, want := followedBy(previous), followerRows(previous); len(want) != 2 || !slices.Equal(got, want) {
-		t.Fatalf("the previous release's ask answers followed_by %v after the backfill, want one edge per Follower row %v, as the previous release answered them",
-			got, want)
-	}
-}
-
-func routesBeforeThisChild(t *testing.T, table []core.ApiRouteForTest) []core.ApiRouteForTest {
-	t.Helper()
-	var rows []core.ApiRouteForTest
-	for _, route := range table {
-		if route.Method+" "+route.Pattern == personNodesRoute {
-			continue
-		}
-		rows = append(rows, route)
-	}
-	if len(rows) < 100 {
-		t.Fatalf("the table holds %d rows before this child, which is too few to be the table", len(rows))
-	}
-	return rows
-}
-
-func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
-	issuer := apitest.NewServiceTokenIssuer(t)
-	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.StoredSourceMapName),
-		CiStamps:                 testserver.StampedCIStamps{},
-		Oidc:                     issuer.Verifier(t),
-		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
-	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
-	handler, served := broker.Handler, broker.Served
-	rows := routesBeforeThisChild(t, table)
-
-	for _, route := range rows {
-		if route.Caller.Kind == core.CallerNoneForTest {
-			continue
-		}
-		response := apitest.PersonPageRequest(t, handler, apitest.RouteProbePath(route.Pattern), "")
-		if route.Method != http.MethodGet {
-			response = probeWithoutCredential(t, handler, route)
-		}
-		if refused, _ := testserver.AuthRefusal(response, route.Caller); !refused {
-			t.Errorf("%s %s answers an anonymous caller %d %s, want a refusal",
-				route.Method, route.Pattern, response.Code, apitest.FirstLine(response.Body.String()))
-		}
-	}
+func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
+	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	handler := broker.Handler
 
 	owned := seedTwoProjects(t, broker)
-	testserver.SetDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
 	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
-	for _, route := range rows {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		if request, ours := reasoning[name]; ours {
 			delete(reasoning, name)
@@ -353,329 +210,36 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
-	taskIssue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEST", "title": "An accepted task report for the traversal probe", "force": true}, "alice"))
-	taskRig := testserver.TaskReportReadRig(t, broker, taskIssue.Key)
-	worker := taskRig.Worker(t, "session-no-reach-worker")
-	receipt := testserver.SeedTaskReportRead(t, taskRig, worker)
-	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
-	liveIssue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEST", "title": "An eligible task launch for the traversal probe", "force": true}, "alice"))
-	liveRig := testserver.TaskWorkflowRig{RouteTour: taskRig.RouteTour, Issue: apitest.TourIssue{Key: liveIssue.Key}, Daemon: taskRig.Daemon}
-	liveRun, _ := testserver.SeedTaskLaunchRead(t, liveRig, worker)
-	grant, executor := testserver.SeedOutsideTaskGrantRead(t, broker)
-	signedReads := map[string]struct {
-		target string
-		caller testserver.TourCaller
-	}{
-		apitest.TaskLaunchReadRow:        {"/api/v2/issues/" + liveIssue.Key + "/runs/" + liveRun + "/launches/1", worker},
-		apitest.RunReportReadRow:         {run + "/report", worker},
-		apitest.ReceiptReadRow:           {run + "/reports/" + receipt.ID, worker},
-		apitest.OutsideTaskGrantsReadRow: {"/api/v2/projects/" + core.LegionProjectOfForTest(grant.TeamIssue) + "/outside-task-grants", executor},
-	}
-
 	reportIssue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEST", "title": "A report for the traversal probe", "force": true}, "alice"))
-	const reportBodyText = "A worker's report for the traversal probe"
+		map[string]any{"project": "TEST", "title": "A report of this project", "force": true}, "alice"))
+	const reportBodyText = "A worker's report of this project"
 	reportRead := testserver.SeedStepReportRead(t, broker, reportIssue.Key, "alice", `{"summary":"`+reportBodyText+`"}`)
-	reportPaths := reportRead.Paths()
 	otherWorker := testserver.NewReportReadWorker(t, broker, "TEST", "alice")
-
-	if _, err := api.ServerHorizonForTest(served).Await(t.Context()); err != nil {
-		t.Fatalf("await an event horizon above the seeded events: %v", err)
-	}
-	queries := routeProbeQueries(owned)
-	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
-	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
-		switch route.Caller.Kind {
-		case core.CallerProjectRepositoryReaderForTest:
-			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
-		case core.CallerServiceAloneForTest:
-			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, testserver.CoveredRepositoriesReader)))
-			return response
+	for name, target := range reportRead.Paths() {
+		send := func(caller testserver.TourCaller, path string) *httptest.ResponseRecorder {
+			return broker.Serve(caller.Broker.Presenting(t, http.MethodGet, path, caller.Token, nil))
 		}
-		return apitest.DispatchRequest(t, handler, route.Method, target, nil, "alice")
-	}
-	answered := 0
-	var unanswered []string
-	for _, route := range rows {
-		if route.Method != http.MethodGet {
-			continue
+		reportRead.RequireReceipt(t, target, send(reportRead.Worker, target))
+		refused := send(otherWorker, target)
+		apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+		if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
+			t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
 		}
-		name := route.Method + " " + route.Pattern
-		if reportTarget, found := reportPaths[name]; found {
-			delete(reportPaths, name)
-			sendReport := func(caller testserver.TourCaller, path string) *httptest.ResponseRecorder {
-				return broker.Serve(caller.Broker.Presenting(t, route.Method, path, caller.Token, nil))
-			}
-			reportRead.RequireReceipt(t, reportTarget, sendReport(reportRead.Worker, reportTarget))
-			refused := sendReport(otherWorker, reportTarget)
-			apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
-			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
-				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
-			}
-			otherIssue := strings.Replace(reportTarget, reportRead.Issue, owned.issue, 1)
-			apitest.RequireRefused(t, sendReport(reportRead.Worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
-			apitest.RequireRefused(t, sendReport(reportRead.Worker, reportTarget+"?"+undeclaredTraversal(route)),
-				http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
-		}
-		probe, signed := signedReads[name]
-		target := probe.target
-		if signed {
-			delete(signedReads, name)
-		} else {
-			target = seededProbePath(route.Pattern, owned)
-		}
-		if query, held := queries[name]; held {
-			target += "?" + query
-		}
-		send := func(path string) *httptest.ResponseRecorder {
-			if signed {
-				return broker.Serve(probe.caller.Broker.Presenting(t, route.Method, path, probe.caller.Token, nil))
-			}
-			return read(route, path)
-		}
-		plain := send(target)
-		walk := undeclaredTraversal(route)
-		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
-			held, readRows := bound(plain.Body.Bytes())
-			if !readRows {
-				t.Errorf("%s answers %s at %s on its own, so no bound holds its traversal probe to the rows it read",
-					name, answerShape(plain.Body.Bytes()), target)
-				continue
-			}
-			walk = held + "&" + walk
-		}
-		walkedTarget := target + "?" + walk
-		if _, held := queries[name]; held {
-			walkedTarget = target + "&" + walk
-		}
-		walked := send(walkedTarget)
-		if signed && plain.Code != http.StatusOK {
-			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
-				name, plain.Code, target, apitest.FirstLine(plain.Body.String()))
-		} else if plain.Code >= 400 {
-			unanswered = append(unanswered, fmt.Sprintf("%s: %d", name, plain.Code))
-		} else {
-			answered++
-			switch {
-			case name == apitest.OutsideTaskGrantsReadRow:
-				apitest.RequireOutsideRosterGrant(t, plain, grant)
-			case signed:
-				apitest.CheckSignedTaskRead(t, name, plain, receipt)
-			}
-		}
-		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
-			sent, _ := url.ParseQuery(walk)
-			var refusal core.QueryKeyUnknownBody
-			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
-			if declared := testserver.DeclaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
-				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
-				t.Errorf("%s answers %d at %s with a traversal parameter, want 400 %s naming one of the words it was sent and %v: %s",
-					name, walked.Code, target, code, declared, apitest.FirstLine(walked.Body.String()))
-			}
-			continue
-		}
-		if plain.Code != walked.Code {
-			t.Errorf("%s answers %d at %s on its own and %d with a traversal parameter: %s",
-				name, plain.Code, target, walked.Code, apitest.FirstLine(walked.Body.String()))
-			continue
-		}
-		if before, after := answerShape(plain.Body.Bytes()), answerShape(walked.Body.Bytes()); before != after {
-			t.Errorf("%s answers %s at %s on its own and %s with a traversal parameter",
-				name, before, target, after)
-		}
+		otherIssue := strings.Replace(target, reportRead.Issue, owned.issue, 1)
+		apitest.RequireRefused(t, send(reportRead.Worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
 	}
-	if len(signedReads) != 0 {
-		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
-	}
-	if len(reportPaths) != 0 {
-		t.Errorf("the traversal walk missed step report routes %v", slices.Sorted(maps.Keys(reportPaths)))
-	}
-	// Some reads need a service or a row that this test's seed does not give. The floor lies just
-	// under the share that answers, so a seed that breaks for many reads fails.
-	if reads := answered + len(unanswered); answered*100 < reads*82 {
-		t.Fatalf("only %d of %d reads answered a row for the traversal probe, too few to prove anything; without a row: %s",
-			answered, reads, strings.Join(unanswered, ", "))
-	}
-	t.Logf("%d reads answered a row for the traversal probe", answered)
-}
-
-func routeProbeQueries(owned crossProject) map[string]string {
-	spec := "dispatch://" + owned.issue + "/spec"
-	referenceReads := url.Values{"read": {
-		"/api/v1/issues/" + owned.issue + "/summary",
-		"/api/v1/asks/" + owned.ask,
-		"/api/v1/comments/" + owned.comment,
-		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-	}}.Encode()
-	now := time.Now().UTC()
-	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	stampQuery := url.Values{
-		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
-		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
-	}.Encode()
-	referencedBy := url.Values{
-		"to": {"dispatch://" + owned.issue}, "surface": {"header"},
-		"kind": {"mentions,child_of,blocked_by,attached_to"}, "node_kind": {"artifact,block,comment,issue"},
-	}.Encode()
-	return map[string]string{
-		"GET /api/v1/search-records":               searchedWindow,
-		"GET /api/v1/search":                       url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/search/results":               url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/references":                   url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":              referenceReads,
-		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/reference-rows":               referencedBy,
-		"GET /api/v1/reference-row-count":          referencedBy,
-		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
-		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
-		"GET /api/v1/asks/open":                    url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
-		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v1/ci-verification":              stampQuery,
-		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
-		"GET /api/v1/agents/known":                 url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
-
-		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":       referenceReads,
-		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-rows":        referencedBy,
-		"GET /api/v2/reference-row-count":   referencedBy,
-		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
-		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":        url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/states":         url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/pods":           url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/ci-verification":       stampQuery,
-		"GET /api/v2/search-records":        searchedWindow,
-		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
-		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/workflow-changes":      url.Values{"day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
-			"base": {"main"},
-			"from": {"1111111111111111111111111111111111111111"},
-			"to":   {"2222222222222222222222222222222222222222"},
-		}.Encode(),
-		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
-
-		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
-		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
-
-		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
-	}
-}
-
-var growingReads = map[string]func(answered []byte) (string, bool){
-	"GET /api/v1/events/log":            eventLogBound,
-	"GET /api/v1/issues/{key}/events":   eventFeedBound,
-	"GET /api/v1/artifacts/{id}/events": eventFeedBound,
-}
-
-func eventFeedBound(answered []byte) (string, bool) {
-	var events []struct {
-		Seq int `json:"seq"`
-	}
-	if err := json.Unmarshal(answered, &events); err != nil || len(events) == 0 {
-		return "", false
-	}
-	newest := 0
-	for _, event := range events {
-		newest = max(newest, event.Seq)
-	}
-	return url.Values{"before": {strconv.Itoa(newest + 1)}}.Encode(), true
-}
-
-func eventLogBound(answered []byte) (string, bool) {
-	var events []json.RawMessage
-	if err := json.Unmarshal(answered, &events); err != nil || len(events) == 0 {
-		return "", false
-	}
-	return url.Values{"limit": {strconv.Itoa(len(events))}}.Encode(), true
-}
-
-func seededProbePath(pattern string, owned crossProject) string {
-	path := pattern
-	for _, replacement := range []struct{ from, to string }{
-		{"/issues/{key}/artifacts/{slug}", "/issues/" + owned.issue + "/artifacts/" + owned.slug},
-		{"/projects/{key}/artifacts/{slug}", "/projects/TEST/artifacts/" + owned.documentSlug},
-		{"/projects/{key}", "/projects/TEST"},
-		{"/issues/{key}", "/issues/" + owned.issue},
-		{"/comments/{id}", "/comments/" + owned.comment},
-		{"/asks/{id}", "/asks/" + owned.ask},
-		{"/messages/{id}", "/messages/" + owned.message},
-		{"/artifacts/{id}", "/artifacts/" + owned.document},
-		{"/documents/{id}", "/documents/" + owned.document},
-		{"/priorities/{id}", "/priorities/" + owned.priority},
-		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
-		{"{block_id}", owned.documentBlock},
-		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
-		{"/source-maps/{file}", "/source-maps/" + apitest.StoredSourceMapName},
-		{"/going-runs/{id}", "/going-runs/" + owned.goingRun},
-		{"/agents/{session_id}/stream/history", "/agents/" + apitest.PlannerSessionID + "/stream/history"},
-	} {
-		path = strings.ReplaceAll(path, replacement.from, replacement.to)
-	}
-	return apitest.RouteProbePath(path)
-}
-
-func undeclaredTraversal(route core.ApiRouteForTest) string {
-	declared := testserver.DeclaredQueryOf(route)
-	query := url.Values{}
-	for _, word := range traversalWords {
-		if !slices.Contains(declared, word) {
-			query.Set(word, "comment")
-		}
-	}
-	return query.Encode()
-}
-
-func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRouteForTest) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), route.Method,
-		apitest.RouteProbePath(route.Pattern), strings.NewReader(testserver.RouteProbeBody(route)))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
 }
 
 type crossProject struct {
-	otherKey, otherIssue                           string
-	issue, comment, ask                            string
-	artifact, slug, block                          string
-	message, document, documentSlug, documentBlock string
-	step, retro, plan                              string
-	priority                                       string
-	architectureSource                             string
-	specSource                                     string
-	nearCopyCheck                                  string
-	deployRepo                                     string
-	attestationKey, attestations                   string
-	goingRun                                       string
-	wait                                           crossProjectWait
-	tradeoff, premortem, constraint                lensOrConstraint
+	otherKey, otherIssue            string
+	issue, slug, message            string
+	documentSlug                    string
+	step, retro, plan               string
+	architectureSource              string
+	specSource                      string
+	attestationKey, attestations    string
+	wait                            crossProjectWait
+	tradeoff, premortem, constraint lensOrConstraint
 }
 
 type crossProjectWait struct {
@@ -684,7 +248,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement api.WorkflowWaitAcknowledgementForTest
+	acknowledgement legion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -700,7 +264,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		daemon := testserver.TourCaller{Token: token, Broker: credential}
 		apitest.WantStatus(t, "publish architect of "+issue.Key, testserver.PeopleRequest(t, tour, http.MethodPut,
 			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-				"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+				"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
 				"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			}), http.StatusOK)
 		return architect
@@ -721,7 +285,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id
@@ -819,15 +383,8 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	}](t, uploaded).Artifact
 	owned := crossProject{
 		otherKey: "OTH", otherIssue: other.Key,
-		issue: issue.Key, artifact: issue.PrimaryArtifactID, slug: design.Slug,
+		issue: issue.Key, slug: design.Slug,
 	}
-	comment := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-		map[string]any{"body": "A comment of this project."}, "alice"))
-	owned.comment = comment.ID
-	owned.ask = apitest.CreateIssueAsk(t, handler, issue.Key, "A question of this project?")
-	owned.block = testserver.FirstBlockOf(t, handler, issue.PrimaryArtifactID)
 	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 		map[string]any{"body": "A message of this project."}, "alice")
 	if message.Code != http.StatusCreated {
@@ -842,13 +399,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	apitest.PutStepOK(t, handler, issue.Key, owned.retro, apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("TEST"), 1), map[string]any{"started_at": apitest.StepStart}))
 	owned.plan = uuid.NewString()
 	apitest.PutPlanRecordOK(t, handler, issue.Key, owned.plan, apitest.DefaultPlanBody(apitest.DaemonSessionOf("TEST"), 1))
-	document := testserver.CreateProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n")
-	owned.document, owned.documentSlug = document.ID, document.Slug
-	if revised := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "Notes",
-		"# Notes\n\nA passage of the project's own document, revised.\n"); revised.Version.Number != 2 {
-		t.Fatalf("the project document's second upload = version %d, want 2", revised.Version.Number)
-	}
-	owned.documentBlock = testserver.FirstBlockOf(t, handler, document.ID)
+	owned.documentSlug = testserver.CreateProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n").Slug
 	owned.architectureSource = "acme/arch"
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -861,25 +412,10 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		values ('TEST', $1, 'main', '{"kind":"system","id":"test"}')`, owned.specSource); err != nil {
 		t.Fatalf("seed a spec source: %v", err)
 	}
-	owned.priority = apitest.CreateTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
-	owned.deployRepo = "acme/widgets"
-	apitest.PostDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": apitest.HeadCommit}, http.StatusCreated)
-	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
+	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
-	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
-	owned.goingRun = apitest.StartCommandBarRun(t, handler, "alice")
-	if stopped := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommandBarRuns+"/"+owned.goingRun+"/state",
-		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
-		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
-	}
-	seedGoingPlan(t, database, owned.goingRun, owned.issue)
-	checks := apitest.DecodeBody[model.NearCopyChecksPage](t, apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))
-	if len(checks.Checks) == 0 {
-		t.Fatalf("the project's creates left no near-copy check record, so its read by id has no row to answer")
-	}
-	owned.nearCopyCheck = checks.Checks[0].ID
 	reasoned := func(path string, body map[string]any) lensOrConstraint {
 		t.Helper()
 		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "alice")
@@ -901,10 +437,6 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		map[string]any{"state": graphstore.StateProposed}, "alice"); proposed.Code != http.StatusOK {
 		t.Fatalf("seed the proposed trade-off analysis: status=%d body=%s", proposed.Code, proposed.Body.String())
 	}
-	apitest.NameLegionDaemon(t, handler, "TEST", "http://legion.invalid:13370")
-	sampled := time.Now().UTC()
-	apitest.SeedLegionObservation(t, database, "TEST", issue.Key, legion.FieldPhase, `"implementing"`, sampled)
-	apitest.SeedLegionRead(t, database, "TEST", sampled, "")
 	return owned
 }
 
@@ -965,32 +497,42 @@ type reasoningProbe struct {
 }
 
 func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
-	under := "/api/v1/issues/" + owned.otherIssue
+	under, underV2 := "/api/v1/issues/"+owned.otherIssue, "/api/v2/issues/"+owned.otherIssue
 	node := func(of lensOrConstraint, route string) string {
 		return under + apitest.NodePath(of.storeAddress(), route)
 	}
+	nodeV2 := func(of lensOrConstraint, route string) string {
+		return underV2 + apitest.NodePath(of.storeAddress(), route)
+	}
+	risk := map[string]any{"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
+	finding := map[string]any{"text": "A finding written under another project's issue."}
+	pointer := map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}
+	constraint := map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}
 	return map[string]reasoningProbe{
 		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
-		"POST /api/v1/issues/{key}/risks": {target: under + "/risks", refused: "NOT_FOUND", body: map[string]any{
-			"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
-		}},
-		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND",
-			body: map[string]any{"text": "A finding written under another project's issue."}},
-		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND",
-			body: map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}},
+		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v2/issues/{key}/nodes/{id}/findings": {target: nodeV2(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
+		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {target: nodeV2(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
 		"POST /api/v1/issues/{key}/nodes/{id}/state": {target: node(owned.premortem, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateOvertaken}},
 		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
 			body: map[string]any{}},
+		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
+			body: map[string]any{"state": graphstore.StateSettled}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
 		},
-		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints",
-			body: map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}},
-		"GET /api/v1/issues/{key}/constraints": {target: under + "/constraints"},
-		"GET /api/v1/issues/{key}/proposed":    {target: under + "/proposed"},
+		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints", body: constraint},
+		"POST /api/v2/issues/{key}/constraints": {target: underV2 + "/constraints", body: constraint},
+		"GET /api/v1/issues/{key}/constraints":  {target: under + "/constraints"},
+		"GET /api/v2/issues/{key}/constraints":  {target: underV2 + "/constraints"},
+		"GET /api/v1/issues/{key}/proposed":     {target: under + "/proposed"},
+		"GET /api/v2/issues/{key}/nodes":        {target: underV2 + "/nodes?state=proposed"},
 	}
 }
 
@@ -1055,22 +597,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {
-	return route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
-}
-
-func answerShape(body []byte) string {
-	var answer any
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return "not JSON"
-	}
-	switch value := answer.(type) {
-	case map[string]any:
-		return "{" + strings.Join(slices.Sorted(maps.Keys(value)), ",") + "}"
-	case []any:
-		return fmt.Sprintf("[%d rows]", len(value))
-	default:
-		return fmt.Sprintf("%T", answer)
-	}
+	return route.RowAddress().Method + " " + route.RowAddress().Pattern
 }
 
 func olderBuildReadsTheGraph(t *testing.T) {

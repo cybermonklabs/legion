@@ -5,6 +5,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,13 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		{"PUB is made private again, which takes it from nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			access, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			if err == nil && (event.ID != 0 || access.Visibility != model.ProjectPrivate) {
+				err = fmt.Errorf("the write answered %+v and appended event %d, want the project as it is and no event", access, event.ID)
+			}
+			return nil, err
+		}, func(*testing.T, []model.Event) {}},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
@@ -226,7 +234,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+func TestAGroupRevocationRecordsWhatItsMembersSessionsReached(t *testing.T) {
 	ctx := context.Background()
 	for _, change := range []string{"remove member", "remove principal", "delete group"} {
 		t.Run(change, func(t *testing.T) {
@@ -236,7 +244,12 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `
 				insert into session_owners (session_id, login) values
 					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
+					('ses_full_named', 'dave@example.com'), ('ses_full_placed', 'dave@example.com'),
 					('ses_retained', 'carol@example.com');
+				insert into agent_sessions (id, project_key, target_project_keys) values
+					('ses_limited', 'PUB', '{PUB}'), ('ses_full', 'PUB', '{PUB}'),
+					('ses_full_named', 'PUB', '{PUB,OTHER}'), ('ses_full_placed', 'OTHER', '{}'),
+					('ses_retained', 'OTHER', '{OTHER}');
 				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
 				insert into project_access (project_key, principal_kind, principal, added_by)
 					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
@@ -266,7 +279,9 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 				want            []string
 			}{
 				{"ses_limited", bob, []string{"OTHER"}},
-				{"ses_full", dave, []string{"OTHER"}},
+				{"ses_full", dave, []string{}},
+				{"ses_full_named", dave, []string{"OTHER"}},
+				{"ses_full_placed", dave, []string{"OTHER"}},
 				{"ses_retained", carol, []string{}},
 			} {
 				var reached []string

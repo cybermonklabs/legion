@@ -151,10 +151,12 @@ func (w unwrapOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // client that takes a draft past the stream's bound gets the end from a read of its own: one that
 // fails sends none.
 //
-// Controls: a stream that flushes its header with its first frame sends the draft that was read
-// before the wait, as does one that finds no Flush on a writer that has Unwrap alone, which a
-// request that asks for a websocket's upgrade gets; and one that sends the end of the bound with the
-// draft of the same read sends it here.
+// Controls, each a stream that sends more here:
+//   - one that flushes its header with its first frame sends the draft it read before the wait;
+//   - one that looks for Flush on the writer itself does so too where the writer has Unwrap alone,
+//     as the writer of a request that asks for a websocket's upgrade has;
+//   - one that sends the end of the bound after the draft of the same read sends that end, which no
+//     read of its own permitted.
 func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
 	t.Parallel()
 	const draft, end = "event: draft\ndata: {\"body\":\"Ship\"}\n\n", "event: end\ndata: {}\n\n"

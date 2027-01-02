@@ -99,11 +99,12 @@ func (rig durationRig) series(t *testing.T, route, code string) (int64, float64)
 	return count, sum
 }
 
-func (rig durationRig) timed(t *testing.T, route, code, target, login string) float64 {
+func (rig durationRig) timed(t *testing.T, route, code, target, login string, accepts ...string) float64 {
 	t.Helper()
 	count, sum := rig.series(t, route, code)
 	response := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock}
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+	request.Header["Accept"] = accepts
 	rig.handler.ServeHTTP(response, request.WithContext(accesslog.WithObserver(request.Context(), rig.observer)))
 	after, total := rig.series(t, route, code)
 	if after != count+1 {
@@ -119,9 +120,9 @@ func (rig durationRig) requireTimedAtItsLastWrite(t *testing.T, route, code, tar
 	}
 }
 
-func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, target, login string) {
+func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, target, login string, accepts ...string) {
 	t.Helper()
-	if took := rig.timed(t, route, code, target, login); took >= slowWrite.Seconds() {
+	if took := rig.timed(t, route, code, target, login, accepts...); took >= slowWrite.Seconds() {
 		t.Errorf("GET %s, a response that streams, was observed at %g s, past its first write of %s", target, took, slowWrite)
 	}
 }
@@ -159,7 +160,7 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 	}
 	t.Run("another route", func(t *testing.T) {
 		before := string(rig.registry.Text(metric))
-		rig.timed(t, "/api/v1/whoami", "2xx", "/api/v1/whoami", "alice")
+		rig.timed(t, "/api/v2/me", "2xx", "/api/v2/me", "alice")
 		if after := string(rig.registry.Text(metric)); after != before {
 			t.Fatalf("another route changed the priorities series:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
@@ -242,6 +243,13 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+ask.ID+"/rewrites/stream", "alice")
 		}
 	}
+	jsonOrStream := func(target func(t *testing.T, rig durationRig, ask string) string) streamingCase {
+		return func(t *testing.T, rig durationRig, route string) {
+			address := target(t, rig, apitest.CreateAnswerListAsk(t, rig.handler, testserver.FileIssue(t, rig.handler), "Ship it?").ID)
+			rig.requireTimedAtItsLastWrite(t, route, "2xx", address, "alice")
+			rig.requireTimedAtItsFirstByte(t, route, "2xx", address, "alice", apitest.EventStream)
+		}
+	}
 	upgrade := func(target func(t *testing.T, rig durationRig) string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			url := "ws" + strings.TrimPrefix(rig.url, "http") + target(t, rig)
@@ -280,6 +288,15 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
+		"GET /api/v2/asks/{id}/rewrite":          jsonOrStream(func(_ *testing.T, _ durationRig, ask string) string { return "/api/v2/asks/" + ask + "/rewrite" }),
+		"GET /api/v2/definitions/{id}": jsonOrStream(func(t *testing.T, rig durationRig, ask string) string {
+			var id string
+			if err := rig.store.Pool.QueryRow(t.Context(), `
+				insert into definitions (id, person, ask_id, words) values (gen_random_uuid(), 'alice', $1::uuid, '{node}') returning id::text`, ask).Scan(&id); err != nil {
+				t.Fatalf("store a definition: %v", err)
+			}
+			return "/api/v2/definitions/" + id
+		}),
 		"GET /api/v2/going-runs/{id}/events": func(t *testing.T, rig durationRig, route string) {
 			run := apitest.StartCommandBarRun(t, rig.handler, "alice")
 			stopped := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "alice")

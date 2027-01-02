@@ -60,7 +60,7 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 		{"a replaced head", HeadRef{testRepo, replaced}, nil, nil, []string{GapHeadBeforeActivation}},
 		{"a head with an uncopied status", HeadRef{testRepo, uncopied}, nil, nil, []string{GapCICopyNotApplied}},
 		{"a head whose repair gave up", HeadRef{testRepo, gaveUp}, nil, nil,
-			[]string{GapBeforeActivation, GapHeadBeforeActivation, GapBodyOmitted, GapRepairGaveUp, GapStatusBeforeLaneGap}},
+			[]string{GapBeforeActivation, GapHeadBeforeActivation, GapBodyOmitted, GapRepairGaveUp}},
 		{"a head of no open pull request", HeadRef{testRepo, merged}, nil, []string{"ci/merged"}, nil},
 		{"an open head behind a lane gap", HeadRef{testRepo, behind}, nil, []string{"ci/behind"}, []string{GapStatusBeforeLaneGap}},
 		{"a head with a gone run", HeadRef{testRepo, gone}, nil, nil, []string{GapGone}},

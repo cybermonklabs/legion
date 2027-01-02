@@ -74,7 +74,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|private-names|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
+const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
@@ -191,9 +191,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
-		if err := command.collect(ctx, client, o, data); err != nil {
+		live, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN"), rateLimits: &rateLimits{stop: stop}}
+		if err := command.collect(live, client, o, data); err != nil {
 			collection.ReadError = err.Error()
+		}
+		var refusal *rateLimitError
+		if errors.As(context.Cause(live), &refusal) {
+			collection.ReadError = refusal.Error()
 		}
 	}
 	if command.prepare != nil && collection.ReadError == "" {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,8 +27,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
-	if j.lock != nil {
-		if err := lockSpecTerms(ctx, j.lock, root); err != nil {
+	if j.terms.held {
+		if err := lockSpecTerms(ctx, j.terms.tx, root); err != nil {
 			return approvedSpec{}, err
 		}
 	}
@@ -255,7 +256,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
-		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
+		append([]any{"artifact", document.id, "issue", document.issue, "version", version, "older", older}, apirefusal.LogFields(err)...)...)
 	cause := err.Error()
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()
@@ -474,7 +475,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	return requestTerm{}, false
 }
 
-func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
+func (f SpecForm) LockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
 	if len(f.Roots) == 0 {
 		return nil
 	}

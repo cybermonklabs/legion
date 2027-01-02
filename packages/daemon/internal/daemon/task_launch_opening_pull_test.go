@@ -1,13 +1,17 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -62,9 +66,9 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 			if tc.explicit {
 				attempt.Definition.Repository, attempt.Definition.PullRequest = "acme/assigned", 17
 			}
-			got := taskLaunchBinding(snapshot, attempt, slot, store.SavedTaskLaunch{}, "review")
-			if got.Repository != tc.wantPlacement.Repository || got.PullRequest != tc.wantPlacement.PullRequest || got.Revision != tc.wantPlacement.Revision {
-				t.Fatalf("launch placement = %s#%d at %q, want %s#%d at %q", got.Repository, got.PullRequest, got.Revision,
+			got, err := taskLaunchBinding(snapshot, attempt, slot, store.SavedTaskLaunch{}, "review")
+			if err != nil || got.Repository != tc.wantPlacement.Repository || got.PullRequest != tc.wantPlacement.PullRequest || got.Revision != tc.wantPlacement.Revision {
+				t.Fatalf("launch placement = %s#%d at %q (%v), want %s#%d at %q", got.Repository, got.PullRequest, got.Revision, err,
 					tc.wantPlacement.Repository, tc.wantPlacement.PullRequest, tc.wantPlacement.Revision)
 			}
 		})
@@ -79,8 +83,103 @@ func TestAnOrdinaryReviewWithACustomProductionTypeUsesThePullHead(t *testing.T) 
 	attempt := dispatch.WorkflowAttempt{TaskKey: "audit", Definition: dispatch.WorkflowTask{
 		Role: "reviewer", Type: "production", Repository: "example/widgets", PullRequest: 41,
 	}}
-	if got := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner").Revision; got != head {
-		t.Fatalf("review of a pull at %s binds revision %s, want its head", head, got)
+	if got, err := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner"); err != nil || got.Revision != head {
+		t.Fatalf("review of a pull at %s binds revision %s (%v), want its head", head, got.Revision, err)
+	}
+}
+
+func TestJoinedCheckLaunchUsesTheInputThatContainsTheOthers(t *testing.T) {
+	t.Parallel()
+	const (
+		id1      = "00000000-0000-4000-8000-000000000001"
+		id2      = "00000000-0000-4000-8000-000000000002"
+		id3      = "00000000-0000-4000-8000-000000000003"
+		bID      = "00000000-0000-4000-8000-000000000004"
+		newAID   = "00000000-0000-4000-8000-000000000005"
+		noHead   = "00000000-0000-4000-8000-000000000006"
+		dHead    = "daaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+		cHead    = "caaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+		aHead    = "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+		newAHead = "eaaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+	)
+	source := func(id, task, head string, inputs ...dispatch.WorkflowInput) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: id, Task: task, Inputs: inputs,
+			Report: &report.Receipt{Facts: report.Facts{Commit: head}}}
+	}
+	for _, order := range [][3]string{{id1, id2, id3}, {id1, id3, id2}, {id2, id1, id3}, {id2, id3, id1}, {id3, id1, id2}, {id3, id2, id1}} {
+		aID, cID, dID := order[0], order[1], order[2]
+		returnedA := source(newAID, "a", newAHead)
+		returnedA.Previous, returnedA.Current = aID, true
+		snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{
+			source(dID, "d", dHead, dispatch.WorkflowInput{Attempt: cID}),
+			source(cID, "c", cHead, dispatch.WorkflowInput{Attempt: aID}),
+			source(aID, "a", aHead), source(bID, "b", aHead), returnedA, source(noHead, "documentation", ""),
+		}}
+		for _, tc := range []struct {
+			name, want, refusal string
+			ids                 []string
+			prior               *dispatch.WorkflowLaunch
+		}{
+			{name: "joins every input", ids: []string{aID, cID, dID}, want: dHead},
+			{name: "a newer result cannot stand in for a recorded input", ids: []string{newAID, cID, dID}, refusal: "inputs a, c, d"},
+			{name: "two independent inputs with different revisions", ids: []string{aID, newAID}, refusal: "different revisions"},
+			{name: "two independent inputs with one revision", ids: []string{aID, bID}, want: aHead},
+			{name: "join covers the shared revision", ids: []string{aID, bID, cID, dID}, want: dHead},
+			{name: "input with no reported commit", ids: []string{aID, noHead}, want: aHead},
+			{name: "single input", ids: []string{cID}, want: cHead},
+			{name: "a replacement retains its placement", ids: []string{aID, cID, dID}, want: aHead,
+				prior: &dispatch.WorkflowLaunch{Number: 1, Retired: true, Placement: &report.Placement{Revision: aHead}}},
+			{name: "an unserved placement can be replaced", ids: []string{aID, cID, dID}, want: dHead,
+				prior: &dispatch.WorkflowLaunch{Number: 1, Retired: true, EndResult: report.CheckoutMismatch, Placement: &report.Placement{Revision: aHead}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inputs := make([]dispatch.WorkflowInput, 0, len(tc.ids))
+				for _, id := range tc.ids {
+					inputs = append(inputs, dispatch.WorkflowInput{Attempt: id, Attests: true})
+				}
+				slices.SortFunc(inputs, func(a, b dispatch.WorkflowInput) int { return cmp.Compare(a.Attempt, b.Attempt) })
+				for _, role := range []string{"reviewer", "tester"} {
+					check := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "check", Role: role}, Inputs: inputs}
+					saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: 1}}
+					if tc.prior != nil {
+						check.Launches = []dispatch.WorkflowLaunch{*tc.prior}
+						saved.Launch = 2
+					}
+					got, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, saved, role)
+					if got.Revision != tc.want || got.PullRequest != 0 ||
+						(tc.refusal == "" && err != nil || tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal))) {
+						t.Errorf("attempt IDs %v: %s binds pull %d at %q (%v), want no pull, revision %q and refusal %q",
+							order, role, got.PullRequest, got.Revision, err, tc.want, tc.refusal)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCheckLaunchSelectsUndeliveredWorkWhenAnInputHasLanded(t *testing.T) {
+	t.Parallel()
+	const deliveredHead = "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+	const unmergedHead = "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+	for _, tc := range []struct {
+		name, want   string
+		bIsDelivered bool
+	}{
+		{name: "one undelivered input", want: unmergedHead},
+		{name: "both inputs delivered", want: deliveredHead, bIsDelivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{
+				{ID: "1", Task: "b", Delivered: tc.bIsDelivered, Report: &report.Receipt{Facts: report.Facts{Commit: unmergedHead}}},
+				{ID: "2", Task: "a", Delivered: true, Report: &report.Receipt{Facts: report.Facts{Commit: deliveredHead}}},
+			}}
+			check := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "review", Role: "reviewer"},
+				Inputs: []dispatch.WorkflowInput{{Attempt: "1", Attests: true}, {Attempt: "2", Attests: true}}}
+			got, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
+			if err != nil || got.Revision != tc.want {
+				t.Fatalf("the review binds %q (%v), want %s", got.Revision, err, tc.want)
+			}
+		})
 	}
 }
 

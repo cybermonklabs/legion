@@ -2,15 +2,16 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { markdownClassName } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import type { DecorateMarkdown } from "./markdown-anchors";
+import { markdownClassName, plainHeadlineText } from "./markdown-engine";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { sameDisplayTree } from "./tree-fragment";
-import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { MarkdownPortals, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
@@ -115,7 +116,7 @@ export function MarkdownPreview({
     root,
     markdown,
     tree,
-    paintInlineMarkdown,
+    isSessionMessage(source) ? paintAgentInlineMarkdown : paintInlineMarkdown,
     {
       pictures: "inline",
       decorate,
@@ -139,12 +140,14 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={typeof fullTitle === "string" ? fullTitle : title?.text}
+      title={typeof fullTitle === "string" ? fullTitle : plainHeadlineText(title)}
     >
       {reads}
       {}
       <SearchHighlightClassName.Provider value={highlightClassName}>
-        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        <RecordIssue.Provider value={source?.issue}>
+          <MarkdownPortals {...portals} />
+        </RecordIssue.Provider>
       </SearchHighlightClassName.Provider>
     </span>
   );

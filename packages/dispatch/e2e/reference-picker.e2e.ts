@@ -1,6 +1,10 @@
 /** @stack real the picker's rows come from the server's search and its registry read, and the row
  *  that reaches another project's node is that search answering across projects */
-import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
+import {
+  DISPATCH_WRITING_BOXES,
+  type DispatchWritingBox,
+  type IssueStatus,
+} from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
@@ -73,7 +77,7 @@ function issueHit({ key, title, status }: Issue): SearchResult {
     href: `/issues/${key}`,
     id: key,
     kind: "issue",
-    owner: { key, kind: "issue", status, title },
+    owner: { key, kind: "issue", status: status as IssueStatus, title },
     rank: 1,
     snippet: title,
   };
@@ -104,9 +108,9 @@ test("the three triggers select their own kinds and keyword search answers first
     for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
       await expect(parties.getByRole("option", { name: label }).first()).toBeVisible();
     }
-    expect((await pickerRows(parties)).every((row) => /^(People|Agents|Roles): /u.test(row))).toBe(
-      true
-    );
+    expect(
+      (await pickerRows(parties)).every((row) => /^(People|Agents|Roles|Dates): /u.test(row))
+    ).toBe(true);
     await expect(parties.getByRole("option", { name: COMPONENT_TITLE })).toHaveCount(0);
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);
@@ -705,7 +709,7 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   }
 });
 
-// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the five boxes
+// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the three boxes
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
 }) => {
@@ -749,12 +753,6 @@ test("each box the writing list leaves without a picker opens none at any door",
     await page.getByTestId("priority-header").getByRole("heading", { level: 1 }).click();
     await expectNone("priority-title", page.getByRole("textbox", { name: "Title" }));
     await page.keyboard.press("Escape");
-
-    await page.goto("/settings");
-    await expect(page.getByRole("button", { name: "Save delivery settings" })).toBeVisible();
-    await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
-    await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
-    await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
 
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);

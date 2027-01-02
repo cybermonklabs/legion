@@ -5,24 +5,23 @@ import {
   type AskOptionDraft,
   type Draft,
   emptyAskOption,
+  freshHostedDraft,
+  freshSeededDraft,
   openingSeeds,
   type SeededMention,
-  seededDraft,
-  seedHostedDraft,
 } from "./composer-draft";
-import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
 import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "./textarea-edit";
+import type { DraftHost } from "./useComposerMoves";
 
 interface DraftFieldsInput {
   readonly body: string;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly focusAddedOptionRef: RefObject<boolean>;
   readonly followedBlocksRef: RefObject<FollowedBlocks | undefined>;
+  readonly host: DraftHost | undefined;
   readonly hostSeedsRef: RefObject<readonly SeededMention[]>;
-  readonly hosted: boolean;
-  readonly owner: ComposerOwner;
   readonly previousBodyRef: RefObject<string>;
   readonly replaceDraft: (draft: Draft) => void;
   readonly replacement: string;
@@ -38,9 +37,8 @@ export function useDraftFields({
   field,
   focusAddedOptionRef,
   followedBlocksRef,
+  host,
   hostSeedsRef,
-  hosted,
-  owner,
   previousBodyRef,
   replaceDraft,
   replacement,
@@ -51,7 +49,9 @@ export function useDraftFields({
   setBody,
 }: DraftFieldsInput) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const [ownQuestion, setOwnQuestion] = useState(false);
+  const confirmingDiscard = host === undefined ? ownQuestion : host.asking === "box";
+  const setConfirmingDiscard = host === undefined ? setOwnQuestion : host.onAsk;
   const dismissDiscardPrompt = () => setConfirmingDiscard(false);
 
   const onBodyChange = (change: MentionFieldChange) => {
@@ -89,12 +89,12 @@ export function useDraftFields({
     dismissDiscardPrompt();
   };
   const clearDraft = () => {
-    if (hosted) {
-      const seed = seedHostedDraft("", seedMentions[0]);
+    if (host !== undefined) {
+      const seed = freshHostedDraft(seedMentions[0]);
       hostSeedsRef.current = seed.seeds;
       replaceDraft({ body: seed.body });
     } else {
-      replaceDraft({ body: seededDraft(seedMentions, "", owner) });
+      replaceDraft({ body: freshSeededDraft(seedMentions) });
     }
     setAskOptions([emptyAskOption()]);
   };

@@ -100,7 +100,7 @@ test("a status picked behind a title write is the status both callers read, and 
   try {
     await submitTitle();
 
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     const { first, second } = hook.result.current;
     expect(first.pendingStatus).toBe("in_progress");
     expect(second.pendingStatus).toBe("in_progress");
@@ -127,7 +127,7 @@ test("a status picked behind a refused title write leaves the refusal shown and 
 
   try {
     await submitTitle();
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await act(settle);
     expect(statusWrites()).toBe(0);
 
@@ -151,7 +151,7 @@ test("a status pick is kept in the write store when the page that made it goes",
 
   try {
     await submitTitle();
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await act(settle);
     expect(
       writesOf(client)
@@ -452,7 +452,7 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
     expect(hook.result.current.second.pendingStatus).toBeUndefined();
     expect(hook.result.current.second.statusSaving).toBe(false);
 
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue.mock.calls[0]?.[1]).toEqual({ status: "in_progress" });
     await act(settle);

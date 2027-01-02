@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,7 +23,7 @@ import (
 // joined, a comment's thread root's author, a message's author, the sessions a document credits,
 // the sessions a person's reply under a comment reaches and where the read found each
 // (loadCommentRecipients, threadRecipient), the sessions an issue's primary document credits
-// (loadPrimaryDocumentAuthors), and which of a comment's mentions failed (failedMentionSessions).
+// (loadPrimaryDocumentAuthors), and how a comment's mentions ended (mentionOutcomes).
 // A comment or message that does not exist answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
@@ -32,11 +32,11 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
-	// failedMentionSessions answers the sessions a mention of the comment did not reach
-	// (loadFailedMentionSessions), which is all a comment's edit asks of its mentions: whether a
-	// session a rule would leave out was named by the comment and never reached by that mention
-	// (failedMentionsOf).
-	failedMentionSessions(commentID string) ([]string, error)
+	// mentionOutcomes answers the sessions that an attempt of a mention of the comment failed to reach
+	// or has not reached yet (loadMentionOutcomes), which is all a comment's edit asks of its mentions:
+	// whether a session a rule would leave out was named by the comment and not reached by that
+	// attempt (mentionOutcomesOf).
+	mentionOutcomes(commentID string) (mentionOutcomes, error)
 	threadLeaves(commentID string) ([]string, error)
 	intentsOfEvent(eventID int64) []eventIntent
 }
@@ -90,9 +90,9 @@ func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) failedMentionSessions(commentID string) ([]string, error) {
+func (w *wanted) mentionOutcomes(commentID string) (mentionOutcomes, error) {
 	w.mentions[commentID] = struct{}{}
-	return nil, nil
+	return mentionOutcomes{}, nil
 }
 
 func (w *wanted) threadLeaves(commentID string) ([]string, error) {
@@ -112,16 +112,16 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
 type lookups struct {
-	asks           map[string][]string
-	roots          map[string]json.RawMessage
-	messages       map[string]json.RawMessage
-	documents      map[string][]string
-	threads        map[string][]threadRecipient
-	primaries      map[string][]string
-	failedMentions map[string][]string
-	leaves         map[string][]string
-	eventIntents   map[int64][]eventIntent
-	failed         map[string]error
+	asks         map[string][]string
+	roots        map[string]json.RawMessage
+	messages     map[string]json.RawMessage
+	documents    map[string][]string
+	threads      map[string][]threadRecipient
+	primaries    map[string][]string
+	mentions     map[string]mentionOutcomes
+	leaves       map[string][]string
+	eventIntents map[int64][]eventIntent
+	failed       map[string]error
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -179,12 +179,12 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return l.primaries[issueKey], nil
 }
 
-func (l *lookups) failedMentionSessions(commentID string) ([]string, error) {
+func (l *lookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
 	id := canonicalID(commentID)
 	if err := l.failed["mention:"+id]; err != nil {
-		return nil, err
+		return mentionOutcomes{}, err
 	}
-	return l.failedMentions[id], nil
+	return l.mentions[id], nil
 }
 
 func (l *lookups) threadLeaves(commentID string) ([]string, error) {
@@ -209,8 +209,8 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
 // at most nine reads however many events it holds: ask followers, thread root authors, message
-// authors, document credits (loadDocumentSessionAuthors), the sessions of failed mentions
-// (loadFailedMentionSessions), comment recipients (loadCommentRecipients), primary document authors
+// authors, document credits (loadDocumentSessionAuthors), the outcomes of an edited comment's mentions
+// (loadMentionOutcomes), comment recipients (loadCommentRecipients), primary document authors
 // (loadPrimaryDocumentAuthors), the leaves of the batch's threads (loadThreadLeaves) and the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
@@ -219,7 +219,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // statement over it, and is recorded failed, as the per-id read failed on it before - but a reply's
 // reply_to, which then names no thread, has no recipients and fails nothing.
 //
-// A read of ask followers, thread root authors, message authors, failed mentions or the
+// A read of ask followers, thread root authors, message authors, mention outcomes or the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
@@ -233,7 +233,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntents, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -246,7 +246,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
 	messages := validIDs(want.messages, "message", "load message author %q", found.failed)
 	documents := validIDs(want.documents, "document", "load document %q session authors", found.failed)
-	mentions := validIDs(want.mentions, "mention", "load the failed mentions of comment %q", found.failed)
+	mentions := validIDs(want.mentions, "mention", "load the mention outcomes of comment %q", found.failed)
 	threads := validIDs(want.threads, "thread", "", found.failed)
 	leaves := validIDs(want.leaves, "leave", "", found.failed)
 	issues := slices.Sorted(maps.Keys(want.issues))
@@ -261,13 +261,13 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	}
 	_ = loadRecipients(ctx, db, loadDocumentSessionAuthors, documents, "document", found.documents, found.failed)
 	var err error
-	if found.failedMentions, err = loadFailedMentionSessions(ctx, db, mentions); err != nil {
+	if found.mentions, err = loadMentionOutcomes(ctx, db, mentions); err != nil {
 		return nil, err
 	}
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
-	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+	if err := loadEventIntents(ctx, db, relaying, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -323,8 +323,9 @@ func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipient
 // was still live. The statement may succeed over fewer rows. An ended context or a refused
 // connection (*pgconn.ConnectError) is not a refused statement. Neither is a failure in class
 // 08 (connection exception), 40 (transaction rollback), 53 (insufficient resources),
-// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error), or a
-// session ended for sitting idle in a transaction: a run over any of the rows may meet those errors.
+// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error), a
+// session ended for sitting idle in a transaction, or a transaction an earlier statement aborted: a
+// run over any of the rows may meet those errors.
 func refusedStatement(ctx context.Context, err error) bool {
 	var connect *pgconn.ConnectError
 	if ctx.Err() != nil || errors.As(err, &connect) {
@@ -333,7 +334,8 @@ func refusedStatement(ctx context.Context, err error) bool {
 	s := store.ReadSQLState(err)
 	return s.PgError() != nil &&
 		!(s.ConnectionException() || s.TransactionRollback() || s.InsufficientResources() ||
-			s.OperatorIntervention() || s.SystemError() || s.Is(pgerrcode.IdleInTransactionSessionTimeout))
+			s.OperatorIntervention() || s.SystemError() || s.Is(pgerrcode.IdleInTransactionSessionTimeout) ||
+			s.Is(pgerrcode.InFailedSQLTransaction))
 }
 
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {
@@ -343,40 +345,41 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
+var (
+	followersQuery              = recipients.Followers(askrows.FollowersUnchecked, "$1::uuid[]")
+	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]")
+	threadLeavesQuery           = recipients.Leaves("$1::uuid[]")
+	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
+	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
+)
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
+	rows, err := db.Query(ctx, followersQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	for askID, sessions := range followers {
-		for _, follower := range sessions {
-			found.asks[askID] = append(found.asks[askID], follower.SessionID)
-		}
+	var askID, sessionID string
+	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
+		found.asks[askID] = append(found.asks[askID], sessionID)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
 	return nil
 }
 
+// loadRootCommentAuthors reads, for every comment in ids, its thread root's author: the walk up its
+// reply_to chain to the comment humans reply under (recipients.RootCommentAuthors), which stops at
+// recipients.MaxDepth, so a cycle reports no root rather than spinning.
 func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		with recursive chain as (
-			select id as start, id, reply_to, author, 0 as depth
-			from comments where id = any($1::text[]::uuid[])
-			union
-			select h.start, c.id, c.reply_to, c.author, h.depth + 1
-			from comments c join chain h on c.id = h.reply_to
-			where h.depth < $2
-		)
-		select start::text, author
-		from chain
-		where reply_to is null
-		order by start, depth
-	`, ids, threadreach.MaxDepth)
+	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's root comment authors: %w", err)
 	}
@@ -394,18 +397,24 @@ func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string,
 	return nil
 }
 
+// loadThreadLeaves reads, in one statement for a whole batch (or for half of a refused one's ids,
+// when loadRecipients runs it again in halves), the sessions whose leave of the thread of each
+// comment in ids stands (recipients.Leaves), keyed by that comment's id. ids are canonical
+// uuids (validIDs): an id that is no uuid names no thread and has no entry. It is run as a
+// recipient read is (loadRecipients), so a stop that cancels it releases the events that asked it
+// rather than failing the batch.
 func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadreach.LeavesQuery, ids, threadreach.MaxDepth)
+	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids)
 }
 
 func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `select id::text, author from messages where id = any($1::text[]::uuid[])`, ids)
+	rows, err := db.Query(ctx, messageAuthorsQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's message authors: %w", err)
 	}
@@ -421,19 +430,6 @@ func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, fou
 	return nil
 }
 
-const documentSessionAuthorsQuery = `
-	with documents as (
-		select id as key, id as artifact_id
-		from unnest($1::text[]::uuid[]) as id
-	),
-	credited as (` + threadreach.DocumentCreditsSQL + `)
-	select key::text, author->>'id'
-	from credited
-	where ` + threadreach.SessionCreditSQL + `
-	group by key, author->>'id'
-	order by key, min(rank)
-`
-
 func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
@@ -441,19 +437,49 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 	return loadKeyedSessions(ctx, db, "load document session authors", documentSessionAuthorsQuery, ids)
 }
 
-var failedMentionSessionsQuery = `
-	select distinct d.comment_id::text, ` + model.MentionSessionSQL("d") + `
+// mentionOutcomes is what the mentions of a comment did for the sessions they name, as a batch read
+// them: missed holds each session that an attempt failed to reach or has not reached yet, with the first
+// event that such an attempt is of, 0 where one records no event. Another attempt can have reached it,
+// which the copy's own decision reads (decideUndecidedCopy). An attempt of a role that names no session
+// yet is in no entry, since these reads resolve no role's holder: the mention counts for a session from
+// the first attempt that names it.
+type mentionOutcomes struct {
+	comment string
+	missed  map[string]int64
+}
+
+var mentionOutcomesQuery = `
+	select d.comment_id::text, ` + model.MentionSessionSQL("d") + `, min(coalesce(i.event_id, 0))
 	from comment_deliveries d
+	left join ` + attemptIntentSQL + `
 	where d.comment_id = any($1::text[]::uuid[])
 	  and ` + model.MentionSessionSQL("d") + ` is not null
-	  and (d.state = 'failed' or (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `))
+	  and d.state in ('failed', 'pending')
+	group by 1, 2
 `
 
-// loadFailedMentionSessions reads the sessions each comment of ids names by a mention of which an
-// attempt failed, or is pending with no send coming for it (model.MentionAbandonedSQL).
-func loadFailedMentionSessions(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
+func loadMentionOutcomes(ctx context.Context, db store.Queryer, ids []string) (map[string]mentionOutcomes, error) {
+	found := map[string]mentionOutcomes{}
 	if len(ids) == 0 {
-		return map[string][]string{}, nil
+		return found, nil
 	}
-	return loadKeyedSessions(ctx, db, "load the batch's failed mentions", failedMentionSessionsQuery, ids)
+	rows, err := db.Query(ctx, mentionOutcomesQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load the outcomes of the batch's mentions: %w", err)
+	}
+	var comment, session string
+	var event int64
+	_, err = pgx.ForEachRow(rows, []any{&comment, &session, &event}, func() error {
+		outcomes, ok := found[comment]
+		if !ok {
+			outcomes = mentionOutcomes{comment: comment, missed: map[string]int64{}}
+			found[comment] = outcomes
+		}
+		outcomes.missed[session] = event
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load the outcomes of the batch's mentions: %w", err)
+	}
+	return found, nil
 }

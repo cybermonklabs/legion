@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -9,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
-
-type editSourceUpdate int
-
-const (
-	emptyCredit editSourceUpdate = iota
-	credited
-	uncredited
-)
-
-func (update editSourceUpdate) String() string {
-	return [...]string{"empty credit", "credited", "uncredited"}[update]
-}
 
 type editSourcePath int
 
@@ -44,27 +34,15 @@ func (order editSourceOrder) String() string {
 	return [...]string{"room first", "settlement first"}[order]
 }
 
-type editSourceWho int
-
-const (
-	whoAlice editSourceWho = iota
-	whoBob
-	whoSettlement
-	noVersion
-)
-
-func (who editSourceWho) String() string {
-	return [...]string{"alice", "bob", "SettlementActor", "no version"}[who]
-}
-
 type editSourceRow struct {
-	update  editSourceUpdate
-	path    editSourcePath
-	order   editSourceOrder
-	closed  bool
-	kept    editSourceWho
-	version editSourceWho
-	editor  editSourceWho
+	update         editSourceUpdate
+	path           editSourcePath
+	order          editSourceOrder
+	closed         bool
+	kept           editSourceWho
+	version        editSourceWho
+	editor         editSourceWho
+	storedAsChange bool
 }
 
 func (row editSourceRow) name() string {
@@ -72,7 +50,11 @@ func (row editSourceRow) name() string {
 	if row.closed {
 		issue = "closed"
 	}
-	return row.update.String() + "/" + row.path.String() + "/" + row.order.String() + "/" + issue
+	name := row.update.String() + "/" + row.path.String() + "/" + row.order.String() + "/" + issue
+	if row.storedAsChange {
+		name += "/stored as a change"
+	}
+	return name
 }
 
 var editSourceRows = []editSourceRow{
@@ -81,6 +63,7 @@ var editSourceRows = []editSourceRow{
 	{update: credited, path: firstRead, order: roomFirst, closed: true, kept: whoBob, version: whoBob},
 	{update: credited, path: stampRead, order: roomFirst, closed: true, kept: whoBob, version: whoBob},
 	{update: uncredited, path: firstRead, order: roomFirst, closed: true, kept: whoAlice, version: noVersion},
+	{update: uncredited, path: firstRead, order: roomFirst, closed: true, kept: whoAlice, version: noVersion, storedAsChange: true},
 	{update: uncredited, path: stampRead, order: roomFirst, closed: true, kept: whoAlice, version: whoSettlement},
 	{update: emptyCredit, path: firstRead, order: roomFirst, editor: whoAlice},
 	{update: emptyCredit, path: stampRead, order: roomFirst, editor: whoAlice},
@@ -287,6 +270,14 @@ func (f *editSourceFixture) requireClosedIssueValues(t *testing.T, row editSourc
 	}
 	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(f.who(row.kept)) {
 		t.Errorf("the settlement kept %+v as the document's closed edit source, want %s", kept, row.kept)
+	}
+	if row.storedAsChange {
+		if stored, err := service.store.Pool.Exec(context.Background(), `
+			update doc_updates set content_changed = true
+			where artifact_id = $1 and version = (select max(version) from doc_updates where artifact_id = $1) and not content_changed
+		`, artifactID); err != nil || stored.RowsAffected() != 1 {
+			t.Fatalf("store the update as a change of content: %v (%v), want one row", stored, err)
+		}
 	}
 	lastEvent := latestEventID(t, service.store)
 	reopenTestIssue(t, service)

@@ -86,21 +86,23 @@ func storedBeforehand() []tableRow {
 		add("going_runs", columnValues{"id": unstoredRowID(41 + at), "author_login": unstoredLogin, "words": "stored", "context": columnValues{"project": project}})
 		add("going_plans", columnValues{"run_id": unstoredRowID(41 + at), "plan": 1})
 		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project, "words": "stored"})
+		add("check_results", columnValues{"id": unstoredRowID(65 + at), "issue_key": issue, "verdict": "pass"})
 	}
 	return append(rows, tableRow{"events", columnValues{"id": 101, "issue_key": "KXA-1", "seq": 1, "type": "issue.updated", "payload": columnValues{}}})
 }
 
 var homesOf = map[string]columnValues{
-	"check_results":       {"issue_key": "KXA-1"},
-	"check_states":        {"issue_key": "KXA-1"},
-	"check_state_sets":    {"issue_key": "KXA-1"},
-	"issue_facts":         {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_filings":       {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_links":         {"issue_key": "KXA-1", "target_key": "KXA-1"},
-	"going_run_events":    {"run_id": unstoredRowID(41)},
-	"going_request_posts": {"request_id": unstoredRowID(51)},
-	"events":              {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
-	"messages":            {"body": "words"},
+	"check_results":              {"issue_key": "KXA-1"},
+	"check_states":               {"issue_key": "KXA-1"},
+	"check_result_supersessions": {"later_result_id": unstoredRowID(65), "earlier_result_id": unstoredRowID(65)},
+	"check_state_sets":           {"issue_key": "KXA-1"},
+	"issue_facts":                {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_filings":              {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_links":                {"issue_key": "KXA-1", "target_key": "KXA-1"},
+	"going_run_events":           {"run_id": unstoredRowID(41)},
+	"going_request_posts":        {"request_id": unstoredRowID(51)},
+	"events":                     {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
+	"messages":                   {"body": "words"},
 }
 
 const (
@@ -142,7 +144,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 	excused(event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues"), storedFirst)
 	event("child.added without its parent", columnValues{"issue_key": unstoredIssue, "type": "child.added", "payload": columnValues{"child_key": "KXA-1"}}, "issues")
-	for _, kind := range []string{"step.recorded", "plan.recorded"} {
+	for _, kind := range []string{"step.recorded", "plan.recorded", "check_in.reminded"} {
 		excused(event(kind, columnValues{"type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues"), storedFirst)
 	}
 	for _, kind := range []string{"result.recorded", "result.retracted"} {
@@ -300,9 +302,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	carried := excused(add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
 	carried.source.values = with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
 	filing := homesOf["issue_filings"]
-	excused(add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above this one")
-	excused(add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above the filed one")
-	excused(add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues"), "a filing stands in the project that the key of its filer's issue names")
+	add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues")
 
 	key := columnValues{"login": unstoredLogin, "idempotency_key": "key", "method": "POST", "path": "/path"}
 	for _, bound := range []struct {
@@ -563,13 +565,36 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 	return got, nil
 }
 
-// TestARowWithoutItsSourceIsNotFinished stores a row for each source that a stamp reads, before that source is stored. The
+const missingSourceParts = 4
+
+func TestARowWithoutItsSourceIsNotFinished1(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 0)
+}
+
+func TestARowWithoutItsSourceIsNotFinished2(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 1)
+}
+
+func TestARowWithoutItsSourceIsNotFinished3(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 2)
+}
+
+func TestARowWithoutItsSourceIsNotFinished4(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 3)
+}
+
+// requireRowsWithoutTheirSource stores a row for each source that a stamp reads, before that source is stored. The
 // row waits, is closed, or gets the right keys once the source comes; else the case says why no writer stores it so.
 // After the fill of a table has begun, a row of an agent that is not stored is finished: by then each agent is stored
 // before its first row. A source that names a stored session without a project is closed. A new edge of a class is red
-// here until it has a row.
-func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
-	t.Parallel()
+// here until it has a row. Each stamped table belongs to one of the missingSourceParts parts, and the first part also has
+// what belongs to no table.
+func requireRowsWithoutTheirSource(t *testing.T, part int) {
+	t.Helper()
 	database := openTestStore(t)
 	trial := openSourceTrial(t, database)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -596,8 +621,11 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 
 	found := map[string]bool{}
 	for _, source := range unstoredSources(stamped) {
-		if !slices.Contains(stamped, source.row.table) {
+		place := slices.Index(stamped, source.row.table)
+		if place < 0 && part == 0 {
 			t.Errorf("%s: the table has no stamp", source.name)
+		}
+		if place < 0 || place%missingSourceParts != part {
 			continue
 		}
 		reasonUsed := false
@@ -632,6 +660,24 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 			t.Errorf("%s needs no reason for a finished row", source.name)
 		}
 	}
+	if part == 0 {
+		requireUnplacedSessionCloses(t, database, trial, stamped)
+	}
+	for place, table := range stamped {
+		if place%missingSourceParts != part {
+			continue
+		}
+		for _, edge := range RowSecurityClasses[table].edges() {
+			if name := table + ": " + edge.Table + " by " + edge.On; !found[name] {
+				found[name] = true
+				t.Errorf("no row has this source missing: %s", name)
+			}
+		}
+	}
+}
+
+func requireUnplacedSessionCloses(t *testing.T, database *Store, trial *sourceTrial, stamped []string) {
+	t.Helper()
 	for _, started := range []bool{false, true} {
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
@@ -661,14 +707,6 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 		}
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
-		}
-	}
-	for _, table := range stamped {
-		for _, edge := range RowSecurityClasses[table].edges() {
-			if name := table + ": " + edge.Table + " by " + edge.On; !found[name] {
-				found[name] = true
-				t.Errorf("no row has this source missing: %s", name)
-			}
 		}
 	}
 }

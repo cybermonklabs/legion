@@ -14,13 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -54,7 +54,7 @@ func (d *messageDeleteDeadlocks) TraceBatchEnd(_ context.Context, _ *pgx.Conn, d
 	d.record(data.Err)
 }
 
-func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, uint32, *messageDeleteDeadlocks) {
+func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID, *messageDeleteDeadlocks) {
 	t.Helper()
 	observed := &messageDeleteDeadlocks{}
 	config := deps.Store.Pool.Config()
@@ -89,7 +89,7 @@ func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store
 	`, issue.Key, parent.ID).Scan(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool,
+	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool.Begin,
 		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: reply}, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("index the reply before the fill begins: indexed=%t err=%v", indexed, err)
 	}
@@ -252,7 +252,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				if err := database.Pool.QueryRow(ctx, `select body, deleted_at is not null from messages where id = $1`, messageID).Scan(&body, &marked); err != nil || body != "" || !marked {
 					t.Fatalf("stored deletion: body=%q marked=%t err=%v", body, marked, err)
 				}
-				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
+				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
 					t.Fatalf("stored delivery: state=%q failure=%q err=%v", state, failure, err)
 				}
 				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, messageID); got != 1 {
@@ -275,7 +275,7 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 		for _, fault := range []struct {
 			state string
 			tries int64
-		}{{"40P01", 5}, {"40001", 1}} {
+		}{{pgerrcode.DeadlockDetected, 5}, {pgerrcode.SerializationFailure, 1}} {
 			t.Run(version+"/"+fault.state, func(t *testing.T) {
 				t.Parallel()
 				handler, database := testserver.NewTestHandlerWithStore(t)

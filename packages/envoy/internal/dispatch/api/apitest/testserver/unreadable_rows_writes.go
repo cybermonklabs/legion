@@ -55,7 +55,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 		}
 		sent = named
 	}
-	request := caller.Request(t, write.Method, strings.Replace(write.Path, "{id}", id, 1), sent)
+	request := caller.Request(t, write.Method, strings.NewReplacer("{id}", id, "{key}", id).Replace(write.Path), sent)
 	for name, values := range header {
 		request.Header[name] = values
 	}

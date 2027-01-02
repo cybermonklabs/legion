@@ -4,6 +4,9 @@ the files it adds to the test's data for them.
 Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
 bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
 their test in a rules_itest service_test.
+
+clickhouse_migrated_in_memory uses //bazel/clickhouse:state_change_base: despite its name, its
+store always lacks at least one migration.
 """
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
@@ -51,13 +54,14 @@ SERVICES = {
         },
         data = [],
     ),
-    "postgres_dispatch_disk": struct(
-        label = "//bazel/postgres:server_dispatch_disk",
+    "postgres_dispatch_cold_start": struct(
+        label = "//bazel/postgres:server_dispatch_cold_start",
         env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "DISPATCH_TEST_COLD_START_TEMPLATES": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
         },
         data = [],
     ),
@@ -91,14 +95,6 @@ SERVICES = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
-        },
-        data = [],
-    ),
-    "postgres_pg_stat": struct(
-        label = "//bazel/postgres:server_pg_stat",
-        env = {
-            "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
-            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
         },
         data = [],
     ),
@@ -149,6 +145,17 @@ SERVICES = {
             "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
             "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
             "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+        },
+        data = [],
+    ),
+    "clickhouse_replicas_first_migrated": struct(
+        label = "//bazel/clickhouse:replicas_first_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
             "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
         },
         data = [],
@@ -245,6 +252,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_before_public_views_events_quota": struct(
+        label = "//bazel/clickhouse:server_before_public_views_events_quota",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
+        },
+        data = [],
+    ),
     "clickhouse_before_unknown_intervals": struct(
         label = "//bazel/clickhouse:server_before_unknown_intervals",
         env = {
@@ -287,6 +303,11 @@ SERVICES = {
             "//bazel/seaweedfs:weed",
             "//packages/envoy/internal/tests3/cmd/masterget",
         ],
+    ),
+    "moto": struct(
+        label = "//bazel/moto:server",
+        env = {"AGENT_SECRETS_MOTO_URL": "http://127.0.0.1:$${@@//bazel/moto:server}"},
+        data = [],
     ),
 }
 

@@ -25,7 +25,7 @@ type headKey struct {
 // again: an Inbox read cuts the subject and the reply of each of its hundreds of rows on every
 // read (refs.FirstLine), and a cut reads its window's references many times over as it walks back
 // (headEnd), which is most of the time such a read takes. A kept head counts its window as read
-// once (headWork): finding it hashes the window's bytes, as headOf's first read of them does.
+// once (headBytes): finding it hashes the window's bytes, as headOf's first read of them does.
 func keptHead(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
 	key := headKey{window: window, truncated: truncated, cut: cut, floor: floor, ellipsis: ellipsis, origins: origins.Key()}
 	if head, kept := keptHeads.Get(key); kept {

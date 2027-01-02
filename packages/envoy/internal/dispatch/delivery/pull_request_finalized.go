@@ -15,7 +15,9 @@ const FinalizedEventType = "pull_request.finalized"
 
 var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalized"}
 
-const finalizedRowsQuery = `
+const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
+
+var finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
 	from pull_request_heads h
@@ -29,20 +31,18 @@ const finalizedRowsQuery = `
 			and e.payload->>'state' = h.state
 		order by e.seq desc limit 1
 	) previous on true
-	where h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')
+	where ` + creditedFinishedPullRequest + `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
-const finalizedWrittenHeads = finalizedRowsQuery + `
+var finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = `
-	select distinct on (lower(repo), number, issue_key, state) *
-	from (` + finalizedRowsQuery + `
-		and lower(h.repo) = lower($1) and previous.protected is not null) corrections
-	order by lower(repo), number, issue_key, state, repo collate "C"`
+var finalizedCorrections = finalizedRowsQuery + `
+		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
+	order by h.number`
 
 func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) ([]model.Event, error) {
 	return readFinalizedEvents(ctx, tx, finalizedWrittenHeads, repos, numbers)

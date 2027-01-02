@@ -38,6 +38,9 @@ type firstSourcePull struct {
 	headRepo            string
 	baseRepo            string
 	forkDeleted         bool
+	// noRepositoryID answers 0 as GitHub's id of the pull request's repository, which a read takes
+	// as unknown. It is not left out: the fake fills a missing id (fillPullIDs).
+	noRepositoryID bool
 }
 
 func (pull firstSourcePull) headRepository() string {
@@ -97,6 +100,9 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": map[string]any{
 			"id": testRepositoryID("acme/gadgets"), "full_name": pull.baseRepository(),
 		}},
+	}
+	if pull.noRepositoryID {
+		answer["base"].(map[string]any)["repo"].(map[string]any)["id"] = 0
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated

@@ -58,9 +58,7 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 		setting = "optimize_use_projections = 0"
 	}
 	answer := store.Query(t, login, query+" SETTINGS log_comment = '"+comment+"', "+setting)
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	logged := store.Query(t, telemetrytest.Admin, "SELECT read_rows, read_bytes FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
 	fields := strings.Split(logged, "\t")
 	if len(fields) != 2 {

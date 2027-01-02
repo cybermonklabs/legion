@@ -1,0 +1,18 @@
+# nats-visible-private-name-asks-the-list: a full member gets a copy with the name of a private project that the list does not hold.
+# package: ./internal/visible/
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-subject/another-listed/full/without-it
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-subject/none-listed/full/without-it
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-first-name-alone/none-listed/full/without-it
+# package: ./cmd/listener/
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/without_the_right
+# must fail: TestAPrivateRowIsJudgedByItsFirstProject/its_second_project_alone
+# must fail: TestThePrivateRecordVerdictByListingState/lagging_other_project
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -101,6 +101,5 @@
+ }
+ 
+ func (r Reader) seesPrivate(project string, private PrivateList) sight {
+-	r.Member = LimitedMember
+ 	return r.sees(project, private)
+ }

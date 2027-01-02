@@ -37,7 +37,9 @@ func (holders censusRoles) Holder(context.Context, string) (roleresolution.Sessi
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
-func (censusRoles) LastSeen(string) int64 { return 0 }
+func (censusRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 type censusStream struct{ envoybustest.NoBatches }
 
@@ -49,7 +51,7 @@ func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
 
-func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return acknowledged()
 }
 
@@ -360,7 +362,7 @@ func (rig *roleCensusRig) published(t *testing.T) {
 	for {
 		var unpublished int
 		if err := rig.database.Pool.QueryRow(ctx,
-			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
+			`select count(*) from event_delivery where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
 		if unpublished == 0 {
@@ -384,7 +386,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 			return null;
 		end;
 		$$;
-		create or replace trigger census_outbox_commit after update of published_at on events
+		create or replace trigger census_outbox_commit after update of published_at on event_delivery_state
 			for each statement execute function census_outbox_commit();
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)
@@ -418,8 +420,8 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
-//   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
-//     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - An answer whose text names a role: the outbox sends the answer to it and so writes its node,
+//     and the ask.answered event's named_targets names the role.
 //   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's
 //     attempt, and of the events only the edit's comment.edited does, whose payload lists the

@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -225,7 +226,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 	var query string
 	if err := holder.QueryRow(ctx, `
 		select query from pg_stat_activity where datname = current_database() and pid = $1
-	`, pid).Scan(&query); err != nil {
+	`, pid()).Scan(&query); err != nil {
 		t.Fatalf("read the held relay's statement: %v", err)
 	}
 	if !strings.Contains(query, "from public.session_owners tied") {
@@ -251,7 +252,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		stored.LastError == nil || !strings.HasPrefix(*stored.LastError, pastBound) {
 		t.Errorf("the intent after the audience query is %+v, want past-bound failure with %q", stored, pastBound)
 	}
-	attempt, err := api.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
+	attempt, err := conversations.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
 	if err != nil {
 		t.Fatalf("read the audience-held attempt: %v", err)
 	}

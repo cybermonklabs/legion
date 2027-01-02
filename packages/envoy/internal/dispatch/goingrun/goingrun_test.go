@@ -15,10 +15,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	_ "github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
+
+func atSignIn(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}
+}
 
 func createTestRun(t *testing.T, pool *store.Pool, login string) Run {
 	t.Helper()
@@ -44,7 +50,7 @@ func createRunIn(ctx context.Context, pool *store.Pool, login, project string, c
 	}
 	defer tx.Rollback(ctx)
 	run, err := Create(ctx, tx, NewRun{
-		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Context: hints, Level: "standard", Mode: "ask", Continues: continues,
+		ID: uuid.NewString(), Asker: atSignIn(login), Words: "Pelicans in spring", Context: hints, Level: "standard", Mode: "ask", Continues: continues,
 	}, Grant{Kind: "header", Login: login})
 	if err != nil {
 		return Run{}, err
@@ -79,7 +85,7 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 	if _, err := createRun(ctx, pool, "alice", &first.ID); !errors.Is(err, ErrNotEnded) {
 		t.Fatalf("follow a queued run: %v", err)
 	}
-	if err := Stop(ctx, pool, first.ID, "alice", "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := createRun(ctx, pool, "alice", &first.ID)
@@ -117,6 +123,14 @@ func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	if sequence, err := Step(t.Context(), pool, run.ID, second.LeaseToken, step); err != nil || sequence != 1 {
 		t.Fatalf("retry after takeover: sequence=%d, %v; want original step's sequence", sequence, err)
 	}
+	if err := Finish(t.Context(), pool, run.ID, second.LeaseToken, End{State: "done"}); err != nil {
+		t.Fatalf("end the run after its takeover: %v", err)
+	}
+	followUp, err := createRun(t.Context(), pool, "alice", &run.ID)
+	if err != nil || followUp.Conversation != run.ID {
+		t.Fatalf("continue the run after its takeover: %+v, %v; want conversation %s", followUp, err, run.ID)
+	}
+	claimTestRun(t, pool, "second", followUp.ID)
 }
 
 func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
@@ -144,7 +158,7 @@ func TestClaimSkipsAPersonWhoseRunLockIsHeld(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first := createTestRun(t, pool, "alice")
 	second := createTestRun(t, pool, "bob")
-	execTest(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, first.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, first.ID)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	lock, err := pool.Begin(ctx)
@@ -202,7 +216,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+	state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 	if err != nil || state != "done" || len(frames) != 1 || frames[0].Name != "end" || frames[0].Sequence != 2 {
 		t.Fatalf("state and frames after step: %q %+v %v", state, frames, err)
 	}
@@ -216,7 +230,7 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 	claimed := claimTestRun(t, pool, "worker", run.ID)
 	read := func() Run {
 		t.Helper()
-		result, err := Read(ctx, pool, run.ID, "alice")
+		result, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +282,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 			if _, err := Step(ctx, pool, run.ID, claimed.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`), Frames: []Frame{{Name: "reply", Data: []byte(`{"text":"private answer"}`)}}}); err != nil {
 				t.Fatal(err)
 			}
-			execTest(t, pool, `update going_runs set created_at = now() - interval '5 seconds', first_text_at = now() - interval '3 seconds' where id = $1`, run.ID)
+			facts.Exec(t, pool, `update going_runs set created_at = now() - interval '5 seconds', first_text_at = now() - interval '3 seconds' where id = $1`, run.ID)
 			if records.Len() != 0 {
 				t.Fatalf("active run logged a terminal record: %s", &records)
 			}
@@ -281,7 +295,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, refused) {
 					t.Fatalf("injected terminal commit failure: %v", err)
 				}
-				state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+				state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				if err != nil || state != "working" || len(frames) != 0 || records.Len() != 0 {
 					t.Fatalf("failed commit escaped: state=%q frames=%+v err=%v records=%s", state, frames, err, &records)
 				}
@@ -292,7 +306,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 					t.Fatalf("repeated finish: %v", err)
 				}
 			case "stop":
-				if err := Stop(ctx, pool, run.ID, "alice", "stopped by its person"); err != nil {
+				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 					t.Fatal(err)
 				}
 			case "recover":
@@ -306,13 +320,13 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Recover(ctx, pool); err != nil {
 					t.Fatal(err)
 				}
-				_, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+				_, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				var end struct{ Offers []string }
 				if err != nil || len(frames) != 1 || json.Unmarshal(frames[0].Data, &end) != nil || !slices.Equal(end.Offers, []string{"continue"}) {
 					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)
 				}
 			}
-			if err := Stop(ctx, pool, run.ID, "alice", "repeat stop"); err != nil {
+			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop"); err != nil {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
@@ -328,7 +342,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 			if strings.Contains(records.String(), "Pelicans in spring") || strings.Contains(records.String(), "private answer") {
 				t.Errorf("terminal record contains private run text: %s", &records)
 			}
-			ended, err := Read(ctx, pool, run.ID, "alice")
+			ended, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 			if err != nil || ended.State != wantOutcome || ended.FinishedAt == nil {
 				t.Fatalf("read the committed terminal run: %+v %v", ended, err)
 			}
@@ -367,14 +381,14 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		if tc.undone {
 			execTest(t, pool, `update going_plan_landings set reversal = '{}' where run_id = $1`, run.ID)
 		}
-		if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
+		if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
 			t.Fatal(err)
 		}
 		next, err := createRun(t.Context(), pool, login, &run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+		turns, err := EarlierTurns(t.Context(), pool, next.ID, atSignIn(login), 8)
 		if err != nil || len(turns) != 1 || turns[0].Changed != tc.changed || turns[0].Dropped != tc.dropped {
 			t.Errorf("%s: earlier turns = %+v, %v; want changed %t and dropped %t", tc.name, turns, err, tc.changed, tc.dropped)
 		}

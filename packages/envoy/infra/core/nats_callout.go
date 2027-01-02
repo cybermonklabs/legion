@@ -23,6 +23,15 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
+// RoutePingInterval is the ping interval each clustered hub writes into its NATS cluster block, so
+// that the routes between its servers keep it beside the callout's shorter client ping (a route
+// falls back to the top-level ping_interval).
+const RoutePingInterval = "30s"
+
+// RoutePingMax is the number of unanswered pings after which a clustered hub's server closes a route
+// as stale, written beside RoutePingInterval.
+const RoutePingMax = 2
+
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
@@ -88,6 +97,10 @@ func (a Authorization) validateCallout() error {
 			}
 		}
 	}
+	return a.validatePrivateProjects()
+}
+
+func (a Authorization) validatePrivateProjects() error {
 	if !a.PrivateProjects {
 		if a.PrivateProjectsDaemon != "" {
 			return InputErrorf("privateProjectsDaemon", "privateProjectsDaemon %q is set without privateProjects, and only a hub with private projects refuses the daemons' shared login: remove the input", a.PrivateProjectsDaemon)
@@ -136,12 +149,10 @@ func (a Authorization) validatePrivateProjectsDaemon() error {
 	}
 	if field, entry, wide := daemonGrantRefusal(u); wide {
 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
-			u.Name, field, entry, daemonEngineSubjects)
+			u.Name, field, entry, natsgrant.DaemonEngineSubjects)
 	}
 	return nil
 }
-
-const daemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 	daemon := natsgrant.Daemon()
@@ -149,7 +160,9 @@ func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 		func(e string) bool {
 			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
 		},
-		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+		func(e string) bool {
+			return slices.Contains(daemon.Subscribe, e) || e == natsgrant.DaemonEngineSubjects
+		})
 }
 
 func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {

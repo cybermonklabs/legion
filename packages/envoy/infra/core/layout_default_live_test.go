@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -41,6 +42,36 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
+func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
+	t.Helper()
+	listener, err := service(t, url, natsgrant.KindListener, "", "")
+	require.NoError(t, err)
+	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("stored " + string(m.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, listener.Flush())
+	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
+	require.NoError(t, err, "no listener answered the role service")
+	require.Equal(t, "stored a send", string(answer.Data))
+}
+
+func answersFollowers(t *testing.T, url string, fanout *rigClient) {
+	t.Helper()
+	dispatch, err := service(t, url, natsgrant.KindDispatch, "", "")
+	require.NoError(t, err)
+	_, err = fanout.Subscribe(natsgrant.FanoutAsk, func(m *natsgo.Msg) { _ = m.Respond([]byte("s1")) })
+	require.NoError(t, err)
+	require.NoError(t, fanout.Flush())
+	reply := natsgrant.FanoutDispatchAnswers + ".question-1"
+	answers, err := dispatch.SubscribeSync(reply)
+	require.NoError(t, err)
+	require.NoError(t, dispatch.PublishRequest(natsgrant.FanoutAsk, reply, []byte("a topic")))
+	answer, err := answers.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "fan-out's answering login did not answer Dispatch")
+	require.Equal(t, "s1", string(answer.Data))
+}
+
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
 
 func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
@@ -58,18 +89,11 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 	require.Equal(t, auditDrillDelete, event.Subject)
 }
 
-// With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
-// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request succeeds on the stores it names, which a
-// test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
-// event of a request in that account, and each audit drill's delete is answered; a session receives a
-// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin := adminIn("")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	admin, sender := adminIn(""), heartbeatSender(t, "")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -79,8 +103,16 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			account := natslayout.SourceGlobal
+			if entry.kind == natsgrant.KindConnectionCut {
+				account = natslayout.SystemAccount
+			}
+			require.Equal(t, account, s.account(t, c.Conn))
 			switch entry.kind {
+			case natsgrant.KindCatchupStore:
+				storesAPresence(t, store, c.Conn)
+			case natsgrant.KindCatchupAnswer:
+				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
 			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
 				sub, err := c.SubscribeSync(subject)
@@ -92,10 +124,20 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+			case natsgrant.KindConnectionCut:
+				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
+			case natsgrant.KindRoleService:
+				handsASendToAListener(t, s.url, c)
 			case natsgrant.KindBrokerWake:
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
 				require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), "BROKER_WAKE_FIXTURE"))
+			case natsgrant.KindFanout:
+				login, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))
+				require.NoError(t, err, "fan-out's question about its login was not answered")
+				require.Contains(t, string(login.Data), natsgrant.KindFanout)
+			case natsgrant.KindFanoutAnswer:
+				answersFollowers(t, s.url, c)
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}
@@ -148,8 +190,8 @@ func adminIn(account string) *rigStatic {
 
 // In a hold, the held operator alone stores a barrier: a fixture stream captures both barriers;
 // the operator's service user stores a publish on each under the held row, which the stream
-// acknowledges; every static user, every other callout kind and ClickHouse's reader, and the
-// operator's service user under a released row, is refused each by the server's permissions
+// acknowledges; every static user, every other callout kind that a hold lets in and ClickHouse's
+// reader, and the operator's service user under a released row, is refused each by the server's permissions
 // violation, and the stream keeps the operator's two messages alone.
 func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	t.Parallel()
@@ -181,7 +223,7 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	}
 	t.Run(rigSessions, func(t *testing.T) { refused(t, mustConnect(t, s.url, rigSessions)) })
 	for _, entry := range rigServices {
-		if entry.kind == natsgrant.KindOperator {
+		if entry.kind == natsgrant.KindOperator || entry.kind == natsgrant.KindConnectionCut {
 			continue
 		}
 		t.Run(entry.kind, func(t *testing.T) {

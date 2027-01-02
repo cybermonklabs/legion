@@ -32,7 +32,7 @@ func TestAThreadReadItsReaderLeavesGivesItsConnectionBack(t *testing.T) {
 	testwait.Receive(t, "the one-connection server's boot mark", api.ServerBootMarkForTest(served))
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	path := "/api/v1/comments/" + comment.ID
+	path := "/api/v2/comments/" + comment.ID
 	if read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); read.Code != http.StatusOK {
 		t.Fatalf("the read that prepares the statement answered %d %s, want 200", read.Code, read.Body.String())
 	}

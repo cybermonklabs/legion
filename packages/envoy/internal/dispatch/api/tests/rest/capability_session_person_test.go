@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type capabilityNamedSession struct {
@@ -117,8 +118,8 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 }
 
 // A check chooses no follower route for a personal token, which proves no session, so the path
-// always names the caller's own. That session is another person's only where another process tied
-// it since this one last did.
+// always names the caller's own. That session is another person's where another process tied it
+// since this one last did, or where the broker says that another person holds its name.
 func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
@@ -130,7 +131,7 @@ func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T
 	refusals := map[string]string{}
 	for _, person := range []string{apitest.BrokerTestPerson, apitest.SessionPersonOther} {
 		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-			if err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person); err != nil {
+			if _, err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person, access.ProofHeld); err != nil {
 				t.Fatalf("another process ties %s to %s: %v", apitest.BrokerTestSession, person, err)
 			}
 		}
@@ -152,7 +153,7 @@ func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testi
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["asks"], "writing-personal")
 	proveCapabilitySessions(t, rig.CapabilityRig)
 	const pattern = "/api/v2/asks/{id}/state"
-	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPut, pattern)
+	route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPut, pattern)
 	for state, write := range map[string]struct {
 		question string
 		body     map[string]any
@@ -162,13 +163,13 @@ func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testi
 	} {
 		t.Run(state, func(t *testing.T) {
 			ask := matrixTargets(t, rig.Check, capabilityMatrixCase{tool: state, lookup: matrixAskBy(write.question)})["ask"]
-			step := func(session string) api.PlannedStepForTest {
+			step := func(session string) requestkit.PlannedStepForTest {
 				t.Helper()
 				body, err := json.Marshal(mergeMap(write.body, map[string]any{"state": state, "actor": apitest.NamedSession(session)}))
 				if err != nil {
 					t.Fatal(err)
 				}
-				return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+				return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 					Route: route, Path: strings.Replace(pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: body,
 				})
 			}

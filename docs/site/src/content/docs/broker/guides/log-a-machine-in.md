@@ -114,7 +114,7 @@ someone approves the login or it expires.
 
 ## 3. Approve it on Dispatch's machine-login page
 
-As the operator the login names, open Dispatch's **Enter machine login code** page
+As the operator the login names, open Dispatch's **Machine logins** page
 (`/credentials/machine`; the Inbox's **Machine login** row links there), type the code, and click
 **Look up**. Dispatch shows the machine's host name, the credential's lifetime, and the sentence
 "Approving lets `<host>` start agent sessions as you." Approve only if the code is the one your

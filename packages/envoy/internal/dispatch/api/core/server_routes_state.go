@@ -8,11 +8,14 @@ type ServerRouteState struct {
 	ApproveRefusal   string              `json:"-" dispatch:"private"`
 	ReadOnlyRefusal  string              `json:"-" dispatch:"private"`
 	PublisherRefusal string              `json:"-" dispatch:"private"`
+	BrokerRoutes     map[string]bool     `json:"-" dispatch:"private"`
 	RouteIndex       []RouteIndexEntry   `json:"-" dispatch:"private"`
 	RouteIndexV2     []RouteIndexV2Entry `json:"-" dispatch:"private"`
 
 	CapabilityRoutes []ApiRoute       `json:"-" dispatch:"private"`
 	OpenAPIV2Handler http.HandlerFunc `json:"-" dispatch:"private"`
-	ReferenceReads   *http.ServeMux   `json:"-" dispatch:"private"`
-	RouteRegistries  RouteRegistries  `json:"-" dispatch:"private"`
+
+	OpenAPIInternalHandler http.HandlerFunc `json:"-" dispatch:"private"`
+	ReferenceReads         *http.ServeMux   `json:"-" dispatch:"private"`
+	RouteRegistries        RouteRegistries  `json:"-" dispatch:"private"`
 }

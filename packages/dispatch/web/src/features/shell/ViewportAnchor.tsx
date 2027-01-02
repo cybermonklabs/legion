@@ -2,95 +2,44 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
+import {
+  moveTheBox,
+  scrollportHeight,
+  thePageShowedPartOf,
+  thePagesOwnScrollCount,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
-import { PANEL_ATTRIBUTE } from "./keymap";
 import { AnchoringHold } from "./native-anchoring";
-
-export interface AnchorRow {
-  id: string;
-  via: "center" | "focus" | "kept" | "pointer" | "view";
-}
-
-interface Beside {
-  by: number;
-  element: Element;
-}
-
-interface Leaving {
-  by: number;
-  id: string;
-  lead: Beside | null;
-  trail: Beside | null;
-}
-
-interface ListBefore {
-  elements: ReadonlySet<Element>;
-  list: Element;
-}
-
-interface Place {
-  group: string | null;
-  id: string;
-  leaving: readonly Leaving[];
-  top: number;
-}
-
-interface Snapshot extends AnchorRow, Place {
-  listBefore: ListBefore | null;
-  selfLeaving: boolean;
-  standIn: Place | null;
-  windowTop: number | null;
-}
-
-interface PressedRow {
-  row: Element;
-  top: number;
-}
-
-interface View {
-  bottom: number;
-  top: number;
-}
-
-interface FocusSight {
-  focused: Element;
-  meets: boolean;
-  whole: boolean;
-}
-
-function spaceTaken(element: Element): number {
-  const box = element.getBoundingClientRect();
-  const after = element.nextElementSibling;
-  return (after === null ? box.bottom : after.getBoundingClientRect().top) - box.top;
-}
-
-function beside(element: Element | null, selector: string): Beside | null {
-  return element === null || element.matches(selector)
-    ? null
-    : { by: spaceTaken(element), element };
-}
-
-function freedBy(side: Beside | null): number {
-  return side !== null && !side.element.isConnected ? side.by : 0;
-}
-
-interface HeldPlace {
-  box: HTMLElement | null;
-  group: string | null;
-  hostRow: HTMLElement | null;
-  id: string;
-  inner: { element: Element; top: number } | null;
-  offset: number;
-  top: number;
-}
-
-interface NamedPlace {
-  host: boolean;
-  inner: Element | null;
-  row: HTMLElement;
-  via: AnchorRow["via"];
-}
+import {
+  type AnchorRow,
+  beside,
+  type FocusSight,
+  focusedControl,
+  freedBy,
+  type HeldPlace,
+  keptIn,
+  type Leaving,
+  type ListBefore,
+  type NamedPlace,
+  type Place,
+  type PressedRow,
+  READER_SCROLL_ACTS,
+  READER_SCROLL_MS,
+  rowAtCenter,
+  rowWithin,
+  type Snapshot,
+  spaceTaken,
+} from "./viewport-anchor-place";
+import {
+  claimedBoxes,
+  claimHearers,
+  overlaps,
+  ownScrollMark,
+  rewatch,
+  type View,
+  watchedIn,
+} from "./viewport-watch";
 
 export interface ViewportAnchorProps {
   arriving?: (id: string) => boolean;
@@ -105,128 +54,6 @@ export interface ViewportAnchorProps {
   ownsScrollAnchoring?: boolean | "document";
   rootRef?: RefObject<HTMLElement | null>;
   scroller?: RefObject<HTMLElement | null>;
-}
-
-const probeSteps = 5;
-const probeStepPx = 8;
-
-const READER_SCROLL_MS = 500;
-
-const READER_SCROLL_ACTS = ["keydown", "pointercancel", "pointerdown", "pointerup", "wheel"];
-
-function rowAtCenter(
-  root: HTMLElement,
-  selector: string,
-  scroller: HTMLElement | null
-): HTMLElement | null {
-  const rect = root.getBoundingClientRect();
-  const box = scroller === null ? null : scroller.getBoundingClientRect();
-  const visibleLeft = Math.max(rect.left, box?.left ?? 0);
-  const visibleRight = Math.min(rect.right, box?.right ?? window.innerWidth);
-  const x = (visibleLeft + visibleRight) / 2;
-  const visibleTop = Math.max(rect.top, box === null ? 0 : box.top);
-  const visibleBottom = Math.min(rect.bottom, box === null ? window.innerHeight : box.bottom);
-  const y = (visibleTop + visibleBottom) / 2;
-  const hit = (offset: number): HTMLElement | null =>
-    document.elementFromPoint(x, y + offset)?.closest<HTMLElement>(selector) ?? null;
-
-  let found = hit(0);
-  for (let step = 1; found === null && step <= probeSteps; step += 1) {
-    found = hit(step * probeStepPx);
-  }
-  for (let step = 1; found === null && step <= probeSteps; step += 1) {
-    found = hit(-step * probeStepPx);
-  }
-  return found !== null && root.contains(found) ? found : null;
-}
-
-function rowWithin(root: HTMLElement, selector: string, node: Element | null): HTMLElement | null {
-  const row = node?.closest<HTMLElement>(selector) ?? null;
-  return row !== null && root.contains(row) ? row : null;
-}
-
-function focusedControl(): Element | null {
-  const active = document.activeElement;
-  const panel = active?.closest(`[${PANEL_ATTRIBUTE}]`);
-  if (panel == null || panel.id === "") return active;
-  return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? active;
-}
-
-export function overlaps(rect: Pick<DOMRect, "bottom" | "top">, box: View): boolean {
-  return rect.bottom > box.top && rect.top < box.bottom;
-}
-
-function keptIn(element: Element, row: HTMLElement, host: boolean): boolean {
-  return element !== row && (host || element === document.activeElement) && row.contains(element);
-}
-
-export interface OwnScrollMark {
-  end(): void;
-  move(before: number, at: number): void;
-  take(at: number): boolean;
-}
-
-export function ownScrollMark(): OwnScrollMark {
-  let mark: { at: number; frame: number } | null = null;
-  const end = (): void => {
-    if (mark !== null) window.cancelAnimationFrame(mark.frame);
-    mark = null;
-  };
-  return {
-    end,
-    move(before, at) {
-      if (at === before) return;
-      end();
-      const frame = window.requestAnimationFrame(() => {
-        mark = null;
-      });
-      mark = { at, frame };
-    },
-    take(at) {
-      const own = mark;
-      end();
-      return own !== null && own.at === at;
-    },
-  };
-}
-
-export function watchedIn(from: Element, box: Element): Set<Element> {
-  const watched = new Set<Element>();
-  if (!box.contains(from)) return watched;
-  for (let node: Element = from; node !== box; ) {
-    const parent: HTMLElement | null = node.parentElement;
-    if (parent === null) break;
-    for (const beside of parent.children) if (beside !== node) watched.add(beside);
-    if (parent !== box) watched.add(parent);
-    node = parent;
-  }
-  return watched;
-}
-
-export function rewatch(
-  observer: ResizeObserver | null,
-  watched: ReadonlySet<Element>,
-  now: ReadonlySet<Element>
-): void {
-  for (const element of watched) if (!now.has(element)) observer?.unobserve(element);
-  for (const element of now) if (!watched.has(element)) observer?.observe(element);
-}
-
-interface BoxClaim {
-  end: () => void;
-}
-
-const claimedBoxes = new Map<Element, BoxClaim>();
-
-const claimHearers = new Set<(box: Element) => void>();
-
-export function claimBox(box: Element, end: () => void): () => void {
-  const claim: BoxClaim = { end };
-  claimedBoxes.set(box, claim);
-  for (const hear of [...claimHearers]) hear(box);
-  return () => {
-    if (claimedBoxes.get(box) === claim) claimedBoxes.delete(box);
-  };
 }
 
 export class ViewportAnchor extends Component<
@@ -1044,6 +871,7 @@ export class ViewportAnchor extends Component<
       id: current.id,
       leaving,
       listBefore,
+      scrolls: thePagesOwnScrollCount(),
       selfLeaving,
       standIn,
       top,
@@ -1074,11 +902,18 @@ export class ViewportAnchor extends Component<
       this.keepPressedRow(snapshot);
       return;
     }
+    const current = this.rowById(snapshot.id);
+    if (
+      current !== null &&
+      thePageShowedPartOf(current, this.scrollerElement(), snapshot.scrolls)
+    ) {
+      this.rebaseHeld();
+      return;
+    }
     const { windowTop } = snapshot;
     if (windowTop !== null && Math.abs(whereTheReaderIs(null) - windowTop) > 0.5) {
       this.moveBy(windowTop - whereTheReaderIs(null));
     }
-    const current = this.rowById(snapshot.id);
     const place = current === null ? snapshot.standIn : snapshot;
     const element = current ?? (place === null ? null : this.rowById(place.id));
     if (place === null || element === null) return;

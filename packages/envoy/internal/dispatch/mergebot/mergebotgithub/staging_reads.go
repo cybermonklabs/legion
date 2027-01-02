@@ -95,7 +95,7 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 	if err != nil {
 		return mergebot.GroupRun{}, err
 	}
-	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/ci.yaml" ||
+	if run.RunID != id || run.HeadSHA != sha || run.Path != CIWorkflow ||
 		!strings.EqualFold(run.Repository, repo) || run.RunAttempt == nil || *run.RunAttempt <= 0 {
 		return mergebot.GroupRun{}, fmt.Errorf("run %d does not identify a CI attempt at %s", id, sha)
 	}

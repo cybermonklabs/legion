@@ -36,16 +36,17 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-		Intents: api.ServerBackgroundForTest(served).RelayIntent,
+		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
+		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -198,7 +199,7 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)
-		update events set next_attempt_at = now()
+		update event_delivery_state set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
 	`, posts, contracts.NoLiveSession); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)

@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Refusing a publication read says nothing against a failure justified by current facts.
-// It must not preserve the accepted, unrecorded success over either a known hold or an
-// explicit Not judged failure, once its facts have been missing for their bound (FactWait is
-// negative here, which is no wait). Queue stays have a separate, stronger preservation rule.
+// A refused publication read cannot preserve an unrecorded success over a known hold or a
+// could-not-judge conclusion whose facts have been missing for their bound.
 func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 	for _, factsUnread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
@@ -41,7 +39,9 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			h.Pass()
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			h.Settle(2, x.q)
+			want := "failure"
 			if factsUnread {
+				want = "action_required"
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 					s, err := load(ctx, repo, now)
@@ -52,8 +52,8 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
 			h.Pass()
 			latest, ok := h.GitHub.LatestCheckRun(x.p)
-			if !ok || latest.ID <= unrecorded.ID || latest.Conclusion != "failure" {
-				t.Fatalf("current failure was suppressed by the failed publication read: latest=%+v old success=%+v", latest, unrecorded)
+			if !ok || latest.ID <= unrecorded.ID || latest.Conclusion != want {
+				t.Fatalf("failed publication read left %+v over %+v, want a new %s", latest, unrecorded, want)
 			}
 			if !factsUnread && latest.Title != "Held by #2" {
 				t.Fatalf("known conflict failure lost its holder: %+v", latest)
@@ -79,7 +79,7 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	if h.GitHub.PublicationReads() <= reads {
 		t.Fatal("the queue-stay control never exercised the refused publication read")
 	}
-	s.requireKept(t, "queue and publication unread", s.qPatchedNotJudged())
+	s.requireKept(t, "queue and publication unread", s.qNotJudgedOnP())
 	latest := requireLatestPublication(t, h, s.p, "success", queuedTitle(1))
 	if latest.ID != s.run.ID {
 		t.Fatalf("unread queue/publication replaced the confirmed stay: %+v -> %+v", s.run, latest)

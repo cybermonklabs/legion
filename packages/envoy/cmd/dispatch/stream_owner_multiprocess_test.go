@@ -16,10 +16,16 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
+)
+
+const (
+	streamKeeper           = "internal/bus.(*Client).keep("
+	streamSubjectsFollower = "internal/bus.(*Client).followDeployedSubjects("
 )
 
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
@@ -35,7 +41,6 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
 	}
 	const shortWindow = time.Minute
-	const keeperPeriod = 2 * time.Second
 	original := envoybustest.SetStreamDuplicateWindow(t, js, shortWindow)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
 	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
@@ -47,7 +52,8 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
 		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{
 			"ENVOY_STREAM_MAX_BYTES":           "1048576",
-			"DISPATCH_TEST_STREAM_KEEP_PERIOD": keeperPeriod.String(),
+			"DISPATCH_TEST_STREAM_KEEP_PERIOD": "2s",
+			"DISPATCH_PPROF_PORT":              "0",
 		},
 	})
 	p.waitHealthy(t)
@@ -73,7 +79,13 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	time.Sleep(2*keeperPeriod + time.Second)
+	running := p.goroutines(t)
+	if len(holding(running, streamSubjectsFollower)) == 0 {
+		t.Fatalf("Dispatch's goroutines name no %s, which its bus client starts beside the keeper of a client that owns the stream, so they show nothing of a keeper:\n%s", streamSubjectsFollower, strings.Join(running, "\n\n"))
+	}
+	if keeping := holding(running, streamKeeper); len(keeping) != 0 {
+		t.Errorf("Dispatch keeps the notification stream:\n%s", strings.Join(keeping, "\n\n"))
+	}
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
@@ -97,6 +109,16 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 		t.Fatalf("the second observer recorded %v, want the listener's provisioner to send %s", got, want)
 	}
 	t.Logf("the second observer recorded the listener's provisioner repairing the drift: %v", got)
+
+	owner, err := envoybustest.ConnectOwningStream(urls, envoybustest.WithLogger(envoybustest.Logger(t)))
+	if err != nil {
+		t.Fatalf("connect a client that owns the stream: %v", err)
+	}
+	defer owner.Close()
+	testwait.Until(t, "a client that owns the stream to run "+streamKeeper+", the frame that Dispatch was read for", func() ([]uint64, bool) {
+		keepers := goroutinetest.Running(streamKeeper)
+		return keepers, len(keepers) != 0
+	})
 }
 
 func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when string) *natsgo.StreamInfo {

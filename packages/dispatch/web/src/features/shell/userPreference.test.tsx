@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { WEB_BROWSER_KEY } from "../../api/request-context";
 import type { AuthenticatedUser } from "../../api/types";
 import { type UserPreference, userPreferenceStorageKey, useUserPreference } from "./userPreference";
 
@@ -117,6 +118,9 @@ const ALICE_KEYS = {
   "project.board-edges": "dispatch.project.board-edges:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",
   "project.issue-view": "dispatch.project.issue-view:alice",
+  "sidebar.fold.agents": "dispatch.sidebar.fold.agents:alice",
+  "sidebar.fold.pinned": "dispatch.sidebar.fold.pinned:alice",
+  "sidebar.fold.projects": "dispatch.sidebar.fold.projects:alice",
 } as const;
 
 describe("a preference reaches every reader", () => {
@@ -316,7 +320,9 @@ describe("a preference reaches every reader", () => {
         state === "pending"
           ? spyOn(api, "whoAmI").mockReturnValue(Promise.withResolvers<AuthenticatedUser>().promise)
           : undefined;
-      const storage = installCountingStorage();
+      const storage = installCountingStorage({
+        [WEB_BROWSER_KEY]: "0f9a3c52-6f0e-4d0b-9d7e-2b1c5a7e4f10",
+      });
       const view = render(
         <QueryClientProvider client={client}>
           <Reader

@@ -1,0 +1,14 @@
+# nats-calls-ended-question-goes-by-the-place-of-the-session-itself: a page asks on for ended copies of a replaced mailbox that its reader has passed.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageAsksNoMoreForACopyThatHasEndedUpToThePlace/ses_p
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -260,7 +260,7 @@
+ 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
+ 		next.Gaps, changed = told, true
+ 	}
+-	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
++	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.numbers.Place.Seq, now)
+ 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
+ 		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
+ 	})

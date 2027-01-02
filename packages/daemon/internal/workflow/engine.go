@@ -37,7 +37,6 @@ type Config struct {
 	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
-	ProductionCheckBound time.Duration
 	ProductionCheckRole  claim.Role
 	DefaultSteps         []plan.Step
 	Deployment           plan.Deployment
@@ -59,8 +58,9 @@ type Config struct {
 	ExperimentSource     func(uint64) (uint64, error)
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
-	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
-	FinalWriteStarted    func(record.LaunchKey) bool
+	ReadTotals           func(issue string, discover FactAgents) *FactTotals
+	FinalWriteCovers     func(record.LaunchKey, time.Time) bool
+	RecoverDeliveredEnds bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -70,6 +70,7 @@ type Engine struct {
 	log                   *slog.Logger
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
+	deliveredEndsRead     atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
 }
@@ -81,9 +82,6 @@ var _ intake.Handler = (*Engine)(nil)
 const taskSynchronize = true
 
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
-	if cfg.ProductionCheckBound <= 0 {
-		cfg.ProductionCheckBound = 336 * time.Hour
-	}
 	if cfg.GoalCheckInterval <= 0 {
 		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
 	}
@@ -114,8 +112,6 @@ func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 func (e *Engine) Now() time.Time { return e.now() }
 
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
-
-func (e *Engine) ProductionCheckRole() claim.Role { return e.cfg.ProductionCheckRole }
 
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
@@ -180,6 +176,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
 		return e.claimFailed(ctx, tx, fact)
+	case intake.ChildArchitectStopped:
+		return e.childArchitectStopped(ctx, tx, fact)
 	case intake.SessionLost:
 		return e.sessionLost(ctx, tx, fact)
 	case intake.SessionStoreFault:
@@ -189,7 +187,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.MemoryGuardKill:
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
-		return e.controllerMemoryGuardKill(ctx, tx, fact)
+		return e.controllerMemoryGuardKill(ctx, fact)
 	case intake.RestartPhase:
 		return e.restartPhase(ctx, tx, fact)
 	case intake.BackwardMove:
@@ -221,7 +219,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
 	case intake.DispatchResultChanged:
-		return e.resultWhileParked(ctx, tx, fact)
+		// A result reopens and starts no production look (SAMI-1).
+		return intake.Result{}, nil
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.ListenerWake:
@@ -238,8 +237,13 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
-	default:
+	case intake.ChildAdoption, intake.ControllerTick, intake.DispatchClaim, intake.DispatchConsumerPosition, intake.DispatchReport,
+		intake.ForeignIssue, intake.HandoffComplete, intake.Handover, intake.KeptNotice, intake.LingerDeadline, intake.OwedPass,
+		intake.P0BoundChanged, intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired, intake.RankOrder,
+		intake.SignalDeadline, intake.TaskConfirmed, intake.TreeLeave:
 		return intake.Result{}, nil
+	default:
+		return intake.Result{Unnamed: true}, nil
 	}
 }
 

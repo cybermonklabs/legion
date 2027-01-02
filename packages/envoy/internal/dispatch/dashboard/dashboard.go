@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -35,8 +36,6 @@ import (
 // live ones: a tab may hold the page of a build no process runs any more, and a rollback starts
 // an earlier build again.
 const KeepNewest = 20
-
-const lockName = "dispatch-dashboard-assets"
 
 // ErrNoBuild is the answer for a web dist with no index.html: there is no build to publish. The Go
 // test rigs serve an empty directory.
@@ -90,17 +89,22 @@ type asset struct {
 
 // Publish stores the build at distDir: every file below its assets and source-maps directories
 // under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row, and
-// the build's link to each file. Its transaction holds lockName shared, so publishes run together
-// and a prune waits for them. A build already stored with all its files only has its retention
-// time renewed, and no file of it is read or sent. A file another build stored first is linked,
-// not written; one stored with other bytes than this build's is a content-hash collision, logged
-// at ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather
-// than their own bytes are exceptions when that asset is stored with this build's bytes
-// (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor,
-// and a source map (sourceMapOf), whose line mappings can differ even when the chunk's code does
-// not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
-// whole publish, naming it, since that is the most memory the router reserves for one store read.
-// Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+// the build's link to each file. Its transaction holds the dashboard assets lock shared, so
+// publishes run together and a prune waits for them. A build already stored with all its files
+// only has its retention time renewed, and no file of it is read or sent. A file another build
+// stored first is linked, not written; one stored with other bytes than this build's is a
+// content-hash collision, logged at ERROR naming its path, and the stored bytes are kept. Two
+// files named for an asset rather than their own bytes are exceptions when that asset is stored
+// with this build's bytes (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes
+// differ by compressor, and a source map (sourceMapOf), whose line mappings can differ even when
+// the chunk's code does not; both keep the stored bytes with no log. A file over
+// routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
+// the router reserves for one store read. Every time is the database's clock. A dist with no
+// index.html is ErrNoBuild and stores nothing. The build's row names this build's owner lock
+// protocol (store.OwnerLockProtocol), the only server fact a publish writes. The column refuses
+// the default 0, so a publish must name a supported protocol. A publish of a build already stored
+// moves only that row's last_started_at, so the row keeps the protocol of the publish that first
+// stored it.
 func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
@@ -289,8 +293,9 @@ type Pruned struct {
 }
 
 // Prune deletes builds neither live nor among the KeepNewest published or started most recently,
-// then deletes assets no build links. It takes lockName exclusively to wait for publishes, then
-// the registry lock to keep the live build read and any registration in separate transactions.
+// then deletes assets no build links. It takes the dashboard assets lock exclusively to wait for
+// publishes, then the registry lock to keep the live build read and any registration in separate
+// transactions.
 func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -328,14 +333,14 @@ func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 }
 
 func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	return nil
 }
 
 func lockAssets(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	return nil

@@ -20,12 +20,6 @@ const (
 
 var ErrIncompleteBazelBEP = errors.New("Bazel event stream is incomplete")
 
-type BazelRun struct {
-	Command   string
-	ExitCode  int
-	Summaries map[string]string
-}
-
 // BazelBEPFrame is the part of each event that describes the invocation's bounds.
 type BazelBEPFrame struct {
 	Started *struct {
@@ -78,44 +72,6 @@ func ReadBazelBEPCommandLines(r io.Reader, visit func(*BazelCommandLine) error) 
 		}
 		return visit(event.CommandLine)
 	})
-}
-
-type bazelTestEvent struct {
-	BazelBEPFrame
-	ID struct {
-		Summary *struct{ Label string } `json:"testSummary"`
-	}
-	Summary *BazelTestSummary `json:"testSummary"`
-}
-
-type BazelTestSummary struct{ OverallStatus string }
-
-func (s *BazelTestSummary) Record(id *struct{ Label string }, summaries map[string]string) {
-	if s == nil || id == nil {
-		return
-	}
-	label := strings.TrimPrefix(id.Label, "@@")
-	if ValidBazelLabel(label) {
-		if prior, seen := summaries[label]; !seen || prior == "PASSED" {
-			summaries[label] = s.OverallStatus
-		}
-	}
-}
-
-// ReadBazelBEP reads one invocation without keeping its command-line, output paths or other events.
-func ReadBazelBEP(r io.Reader) (BazelRun, error) {
-	summaries := map[string]string{}
-	run, err := ScanBazelBEP[bazelTestEvent](r, func(event *bazelTestEvent) error {
-		event.Summary.Record(event.ID.Summary, summaries)
-		return nil
-	})
-	if err != nil {
-		return BazelRun{}, err
-	}
-	if !run.Complete {
-		return BazelRun{}, ErrIncompleteBazelBEP
-	}
-	return BazelRun{Command: run.Command, ExitCode: run.ExitCode, Summaries: summaries}, nil
 }
 
 // ScanBazelBEP decodes the frame and the caller's projection together, without reparsing events.

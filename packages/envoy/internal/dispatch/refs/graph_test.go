@@ -1577,7 +1577,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // mentions n in its own text and from its current block b1, and a document E that mentions n in
 // its text alone; for a document, an ask, a comment and a message, D and E also mention a current
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
-// no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
+// no ?kind= (graph.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
 // Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole

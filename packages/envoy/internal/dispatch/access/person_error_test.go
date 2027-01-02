@@ -28,6 +28,8 @@ type failAtTx struct {
 	failAt, seen int
 }
 
+func (tx *failAtTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *failAtTx) fails() bool {
 	tx.seen++
 	return tx.seen == tx.failAt
@@ -179,12 +181,10 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
+		// The person's machine-login approval lock and the record of a revocation of their machine
+		// logins, which a removal reaches and whose errors the handler's error line writes.
 		{"store.LockMachineLoginApprovals", func(tx pgx.Tx) error { return store.LockMachineLoginApprovals(ctx, tx, hiddenEmail) }},
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
-		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
-			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
-			return err
-		}},
 		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
 		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
 			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)

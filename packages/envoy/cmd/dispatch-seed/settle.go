@@ -2,19 +2,17 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 )
 
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
@@ -37,10 +35,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.checkNoOwedWindows(ctx); err != nil {
 		return err
 	}
-	// kept for one release: decisions-step
-	if err := r.checkNoObjectsOwed(ctx); err != nil {
-		return err
-	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
 		return err
 	}
@@ -49,7 +43,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
+	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -83,25 +77,25 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 	return nil
 }
 
-// kept for one release: decisions-step
-func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
-	owed, err := graphcensus.ObjectsOwed(ctx, r.database)
-	if err != nil {
-		return fmt.Errorf("ask graphcensus.ObjectsOwed whether the seed left a row with no node: %w", err)
+// issueAsksOwed counts the issues whose asks a server's ask repair (usecases.RunIssueAskRepair) would
+// act on.
+func issueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
+	if err = database.Pool.QueryRow(ctx, `
+	select (select count(*) from issues i where `+usecases.ClosedIssueHoldingOpenAsk+`),
+	       (select count(*) from issues i where `+usecases.OpenIssueHoldingWithdrawnAsk+`)
+`).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
+		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
 	}
-	if owed {
-		return errors.New("the seed left the object backfill owed: graphcensus.ObjectsOwed answers true, so an issue, a document, an ask or a message has no node, and a server's boot would run graphcensus.BackfillObjects over the seeded rows before it served")
-	}
-	return nil
+	return closedWithOpen, openWithWithdrawn, nil
 }
 
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
-	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
+	closedWithOpen, openWithWithdrawn, err := issueAsksOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
+		return fmt.Errorf("ask issueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: issueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (usecases.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil

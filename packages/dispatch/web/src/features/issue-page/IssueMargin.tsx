@@ -1,3 +1,4 @@
+import { PersonAvatar } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -8,7 +9,7 @@ import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
-import { pageAvatar, pageFailedText, pageRowHoverBg } from "../../theme/classes";
+import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -28,8 +29,9 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
+import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -55,7 +57,14 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
+import {
+  IssueList,
+  LIST_MORE_WORDS,
+  PropertySection,
+  Row,
+  STATUS_ROW_GLYPH,
+  useListPages,
+} from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -66,6 +75,7 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
+import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -110,10 +120,10 @@ function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
 }
 
 export function IssueMarginCards({
-  conversation,
+  children,
   panelHost,
 }: {
-  conversation?: ReactNode;
+  children?: ReactNode;
   panelHost: RefCallback<HTMLElement>;
 }): ReactNode {
   const drawsPanel = useMarginDrawsSlot();
@@ -126,7 +136,7 @@ export function IssueMarginCards({
       >
         {}
         <div className="contents" {...authorText}>
-          {conversation}
+          {children}
         </div>
       </div>
     </NoTooltips>
@@ -157,7 +167,10 @@ export function IssueMarginPanel({
   const pullRequestPages = useListPages<HTMLDivElement>();
   const linkPages = useListPages<HTMLDivElement>();
   const componentPages = useListPages<HTMLDivElement>();
-  const referencePages = useListPages();
+  const [referencePages] = useState(() => ({
+    window: referencedByWindow(),
+    words: LIST_MORE_WORDS,
+  }));
   const filePages = useListPages<HTMLUListElement>();
   const panel = useRef<HTMLDivElement>(null);
   const referencesPanelId = useId();
@@ -184,7 +197,7 @@ export function IssueMarginPanel({
         : [routeControl.current];
     firstUsable(...rowControls, developmentHeading.current)?.focus();
   }, [editingField]);
-  const fieldFailure = useSaidFailure(writes.updateIssue);
+  const fieldFailure = useSaidFailure(writes.fieldWrites.route);
   const routeStopped = fieldFailure?.error instanceof SendStoppedError;
   const routeFailureShown =
     fieldFailure !== null &&
@@ -203,7 +216,7 @@ export function IssueMarginPanel({
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
   const readingReferences = reading && sections.isOpen("references");
-  const blockers = issue.blocked_by ?? [];
+  const blockers = neededIssues(issue);
   const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))
@@ -311,6 +324,7 @@ export function IssueMarginPanel({
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
   const otherLinks = (issue.external_links ?? []).filter((link) => link.kind !== "github_pr");
   const labels = issue.labels ?? [];
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const advances = issue.advances ?? [];
   const artifacts = issue.artifacts ?? [];
   const componentChips = componentChipIds(issue.components).length;
@@ -344,12 +358,8 @@ export function IssueMarginPanel({
           {issue.assignee === null ? (
             none
           ) : (
-            <span className="inline-flex min-w-0 items-center gap-1.5" {...authorText}>
-              <span
-                aria-hidden="true"
-                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                data-initial={issue.assignee.charAt(0).toUpperCase()}
-              />
+            <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
+              <PersonAvatar solid value={{ kind: "person", name: issue.assignee }} />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
             </span>
           )}
@@ -359,12 +369,14 @@ export function IssueMarginPanel({
           {labels.length === 0 ? none : null}
           <IssueLabels
             chip="details"
-            disabled={isClosed}
+            disabled={isClosed && !removeLabelsOnly}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
+            key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
+            removeOnly={removeLabelsOnly}
             saving={writes.labels.isPending}
             variant="rail"
           />
@@ -383,7 +395,13 @@ export function IssueMarginPanel({
           </Row>
         )}
         {}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row
+          clearsPresses
+          glyph="↑"
+          label={PROPERTY_LABELS.parent}
+          row="parent"
+          valueRef={parentValue}
+        >
           {isClosed || editingField === "parent" ? null : (
             <PageButton
               onClick={() => onEditingField("parent")}
@@ -419,7 +437,7 @@ export function IssueMarginPanel({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { isClosed, stopped: writes.updateIssue.error instanceof SendStoppedError },
+                { isClosed, stopped: writes.fieldWrites.parent.error instanceof SendStoppedError },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}
@@ -428,13 +446,9 @@ export function IssueMarginPanel({
         </Row>
         {}
         <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
-          <DueDateControl
-            disabled={isClosed}
-            dueDate={issue.due_date}
-            inRow
-            issueKey={issue.key}
-            sayFailure={sayDueDateFailure}
-          />
+          <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
+            {sayDueDateFailure}
+          </DueDateControl>
         </Row>
         <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
@@ -502,8 +516,9 @@ export function IssueMarginPanel({
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}
             resolvedRepo={issue.resolved_repo}
-            sayFailure={sayRepoFailure}
-          />
+          >
+            {sayRepoFailure}
+          </RepoControl>
         </Row>
         {}
         <Row
@@ -533,10 +548,16 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row clearsPresses glyph={FLAG} label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row
+          clearsPresses
+          glyph="→"
+          label={PROPERTY_LABELS.route}
+          row="route"
+          valueRef={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}
@@ -573,7 +594,7 @@ export function IssueMarginPanel({
                     })
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
-              onRetry={isClosed ? undefined : writes.drafts.retry}
+              onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />
@@ -661,7 +682,6 @@ export function IssueMarginPanel({
           {referencesOpen && readingReferences ? (
             <IssueReferencedBy
               className="w-full"
-              page
               pages={referencePages}
               reference={issueReference}
               {...referencesRetry}
@@ -670,15 +690,7 @@ export function IssueMarginPanel({
           ) : null}
         </Row>
         {}
-        <Row
-          glyph={LINED_SQUARE}
-          label={
-            <>
-              {PROPERTY_LABELS.files} · <span {...authorText}>{artifacts.length}</span>
-            </>
-          }
-          wide
-        >
+        <Row count={artifacts.length} glyph={LINED_SQUARE} label={PROPERTY_LABELS.files} wide>
           {artifacts.length === 0 ? (
             none
           ) : (

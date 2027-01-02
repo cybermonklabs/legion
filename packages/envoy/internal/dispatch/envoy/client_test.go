@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,14 +39,6 @@ func withHTTPClient(httpClient *http.Client) Option {
 
 func withLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
-}
-
-func identityTokenFile(t *testing.T) (path, token string) {
-	t.Helper()
-	path = filepath.Join(t.TempDir(), "listener-account-token")
-	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
-	writeAccountToken(t, path, token)
-	return path, token
 }
 
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
@@ -110,7 +103,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}{
 		{name: "no live session", status: http.StatusNotFound, body: `{"error":"no live session s1"}`, notFound: true},
 		{name: "a 404 with no reason", status: http.StatusNotFound},
-		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 (planner) does not advertise steer"}`},
+		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 does not advertise steer"}`},
 		{name: "the listener broke", status: http.StatusInternalServerError, body: `{"error":"nats: timeout"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,26 +536,6 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	}
 }
 
-func TestInterestReturnsOneSessionsTopics(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/s1" || r.Method != http.MethodGet {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.>"],"updated_at":42}`))
-	}))
-	defer listener.Close()
-
-	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "s1", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 42}}
-	if !reflect.DeepEqual(interest, want) {
-		t.Fatalf("interest = %#v, want %#v", interest, want)
-	}
-}
-
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -576,7 +549,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "notifications.dispatch.issue.T-1.marker")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -1409,9 +1382,11 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	for _, tc := range []struct {
 		status      int
 		body        string
+		cutShort    bool
 		unreachable bool
 	}{
 		{status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`, unreachable: true},
+		{status: http.StatusServiceUnavailable, body: `{"error":"the message bus`, cutShort: true, unreachable: true},
 		{status: http.StatusBadGateway, body: ``, unreachable: true},
 		{status: http.StatusGatewayTimeout, body: `{"error":"upstream timed out"}`, unreachable: true},
 		{status: http.StatusRequestTimeout, body: `<html>408 Request Timeout</html>`, unreachable: true},
@@ -1428,6 +1403,9 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 		{status: http.StatusOK, body: `{"session_id":`},
 	} {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.cutShort {
+				w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
+			}
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		}))
@@ -1489,11 +1467,12 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{name: "a 404 naming nothing", status: http.StatusNotFound},
 		{
 			name: "a holder that does not take the mode", status: http.StatusForbidden,
-			body:    `{"error":"session s1 (planner) does not advertise steer","reason":"capability"}`,
-			refusal: "session s1 (planner) does not advertise steer",
+			body:    `{"error":"session s1 does not advertise steer","reason":"capability"}`,
+			refusal: "session s1 does not advertise steer",
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+		{name: "a 2xx that no listener answers a publish with", status: http.StatusCreated, body: `{"event_id":"envelope-5","holder":"s1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked map[string]any

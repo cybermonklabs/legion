@@ -21,16 +21,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func metricValue(t testing.TB, registry *metrics.Registry, series string) float64 {
@@ -90,7 +89,7 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
@@ -107,7 +106,7 @@ func (s *heldSender) take(subject string) <-chan error {
 	answer := make(chan error, 1)
 	if s.refuse[subject] {
 		delete(s.refuse, subject)
-		answer <- fmt.Errorf("%w: too large", bus.ErrRefused)
+		answer <- fmt.Errorf("%w: too large", envoybustest.ErrRefused)
 		return answer
 	}
 	s.pending[subject] = answer
@@ -129,11 +128,11 @@ func (s *heldSender) answer(t testing.TB, subject string, err error) {
 
 func (s *heldSender) PublishAsync(item contracts.Envelope) <-chan error { return s.take(item.Topic) }
 
-func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return s.take(subject)
 }
 
-func (s *heldSender) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (s *heldSender) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return s.take(subject)
 }
 
@@ -149,11 +148,11 @@ func awaitObserved(t testing.TB, rig timedRig, destination string, want float64)
 
 var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept, sendOther}
 
-func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
+func runChains(deps Deps, sender envoybustest.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func([]string) {})
 	}()
 	return done
 }
@@ -197,7 +196,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	for _, subject := range append([]string{topic, first, second, wake, holder}, forms...) {
 		sender.answer(t, subject, nil)
 	}
-	sender.answer(t, failing, fmt.Errorf("%w: no", bus.ErrNotAcknowledged))
+	sender.answer(t, failing, fmt.Errorf("%w: no", envoybustest.ErrNotAcknowledged))
 	testwait.Receive(t, "the chains to finish", done)
 	for _, want := range []struct {
 		destination string
@@ -236,7 +235,7 @@ func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
 			}
 			for range 3 {
 				batch := <-sender.batches
-				batch.answer <- bus.BatchOutcome{Sent: len(batch.items), Stored: len(batch.items)}
+				batch.answer <- envoybustest.BatchOutcome{Sent: len(batch.items), Stored: len(batch.items)}
 			}
 		}},
 	} {
@@ -244,7 +243,7 @@ func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
 				rig.deps.LaneWindow = row.window
-				sender := &laneStateSender{batches: make(chan laneStateBatch, 3)}
+				sender := newLaneStateSender(t, 3)
 				to := func(owner, subject string, count int) *chain {
 					return laneStateChainOf(owner, slices.Repeat([]destination{{subject: subject}}, count)...)
 				}
@@ -312,6 +311,7 @@ var sessionLabels = []string{
 	"publish follower route to",
 	"publish answer party route to",
 	"publish claim change to",
+	"publish check-in change to",
 	"publish unsubscribe request to",
 }
 
@@ -351,7 +351,9 @@ func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (distinctLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -607,7 +609,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		count, sum          float64
 	}{
 		{"a topic send", topic, sendOwnerTopic, destination{subject: topic}, 2, 9},
-		{"a role's kept copy", bus.KeptRoleSubject("reviewer"), sendRoleKept, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, 1, 8},
+		{"a role's kept copy", envoybustest.KeptRoleSubject("reviewer"), sendRoleKept, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, 1, 8},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -641,9 +643,9 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
 		answer := forward.forward(rig.deps, sender, event.item)
 		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
-		fake.StepWall(roles.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
+		fake.StepWall(roleresolution.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
 		sender.answer(t, subject, nil)
-		if err := testwait.Receive(t, "the late forward's refusal", answer); !errors.Is(err, roles.ErrForwardStoredTooLate) {
+		if err := testwait.Receive(t, "the late forward's refusal", answer); !errors.Is(err, roleresolution.ErrForwardStoredTooLate) {
 			t.Fatalf("the forward answered %v, want the application fence refusal", err)
 		}
 		if count, _, _ := sendSeries(t, rig.registry, sendRoleForward, "1"); count != 1 {
@@ -657,6 +659,8 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
+			fake.Set(begin.Add(3 * time.Second))
 			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 				fake.Set(begin.Add(8 * time.Second))
 				return rolesend.Answer{Outcome: outcome}
@@ -670,6 +674,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
 					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+				label := `{destination="` + series + `"}`
+				if count, sum := metricValue(t, rig.registry, RoundTripMetric+"_count"+label), metricValue(t, rig.registry, RoundTripMetric+"_sum"+label); count != want || sum != want*5 {
+					t.Errorf("%s took %v round trips summing %v s, want %v of 5 s", series, count, sum, want)
 				}
 			}
 		})
@@ -720,13 +728,14 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(begin)
 				rig := newTimedRig(fake)
+				rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
 				event := eventCreated(1, begin)
 				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1)), EventCreatedAt: &begin}
 				sent, release := make(chan struct{}), make(chan struct{})
 				releaseSend := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseSend)
 				var answered atomic.Int32
-				rig.deps.afterIntentSend = func(model.DeliveryIntent) { answered.Add(1) }
+				setAfterIntentSend(t, &rig.deps, func(model.DeliveryIntent) { answered.Add(1) })
 				rig.deps.Intents = func(
 					ctx context.Context, _ model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 				) (model.IntentOutcome, error) {
@@ -735,7 +744,8 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
-					fence.Answered()
+					fence.Acknowledged(250 * time.Millisecond)
+					fence.RunAfterAnswered()
 					close(sent)
 					<-release
 					if settleFails {
@@ -756,6 +766,9 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != 1 || sum != 1 {
 					t.Fatalf("after settlement %s observed %v sends summing %v s, want once at 1 s", kind, count, sum)
+				}
+				if count := metricValue(t, rig.registry, RoundTripMetric+`_count{destination="delivery_intent"}`); count != 1 {
+					t.Fatalf("the intent's round trip was observed %v times, want once however it settled", count)
 				}
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
@@ -859,7 +872,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
 	rig.deps.Store = database
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
+	if err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
 	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
@@ -969,7 +982,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
-		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
+		_, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
 		return err
 	}
 	closed := message("closed")
@@ -1040,7 +1053,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
 	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
 
-	if held, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
+	if held, _, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
 		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)
 	}
 	if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{session}) || publishedAt(t, database, event.ID) != nil {
@@ -1049,7 +1062,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	if got := publishedTotal(t, registry); got != 0 {
 		t.Fatalf("the former holder's record counted %v events published, want 0 while the event is open", got)
 	}
-	if held, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("the current holder's record: held %t, %v", held, err)
 	}
 	if got := publishedTotal(t, registry); got != 1 || publishedAt(t, database, event.ID) == nil {

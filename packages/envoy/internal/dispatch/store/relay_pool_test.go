@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openRelayTestStore(t *testing.T) *Store {
@@ -142,9 +144,12 @@ func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 		t.Fatalf("end the relay's transaction: %v", err)
 	}
 
-	requestCtx, cancelRequest := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer cancelRequest()
-	if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unmarked statement with every shared connection held: %v, want context.DeadlineExceeded", err)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		requestCtx, cancelRequest := context.WithTimeout(ctx, time.Minute)
+		defer cancelRequest()
+		var one int
+		if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the same statement unmarked with every shared connection held: %v, want it to wait for one until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
+	})
 }

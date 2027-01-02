@@ -224,6 +224,15 @@ test("controller-p0 T5: credential calls, routes and alternate bearers are named
     [{ podCalls: [{ at, tool: "agent-secrets", argv: ["get"], starts: false }] }, "agent-secrets"],
     [{ calls: [{ tool: "bash", args: { command: "dispatch login" } }] }, "dispatch login"],
     [{ writes: [refusal, write("me/agent-tokens")] }, "POST /api/v1/me/agent-tokens"],
+    [
+      {
+        writes: [
+          refusal,
+          write("", { method: "DELETE", path: "/api/v2/tokens/another-token", status: 204 }),
+        ],
+      },
+      "DELETE /api/v2/tokens/another-token",
+    ],
     [{ writes: [refusal, { ...comment, credential: "other" }] }, "other"],
   ];
   for (const [options, evidence] of cases) {
@@ -4328,19 +4337,17 @@ test("controller-p0 T42: multiple successful direct report messages leave neithe
   expect(input).not.toContain('"dailyReport":true');
 });
 
-test("both named attestation routes exclude daemon fields from judge text", () => {
+test("the named attestation route excludes daemon fields from judge text", () => {
   const fields = ["step", "report", "source_head", "read_head", "verdict"];
-  for (const version of ["v1", "v2"]) {
-    const segments = pathSegments(
-      `/api/${version}/issues/LEG-1/pull-request-attestations/1/a/c/1/acme/widgets/12`
-    );
-    const route = { method: "PUT", segments, document: undefined };
-    expect(
-      fields.filter((field) => dispatchTextExclusion(route, "body", field) !== undefined)
-    ).toEqual(fields);
-    for (const field of ["body", "task_block_id", "attester_block_id"])
-      expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
-  }
+  const segments = pathSegments(
+    "/api/v2/issues/LEG-1/pull-request-attestations/1/a/c/1/acme/widgets/12"
+  );
+  const route = { method: "PUT", segments, document: undefined };
+  expect(
+    fields.filter((field) => dispatchTextExclusion(route, "body", field) !== undefined)
+  ).toEqual(fields);
+  for (const field of ["body", "task_block_id", "attester_block_id"])
+    expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
 });
 
 test.each(["v1", "v2"] as const)(

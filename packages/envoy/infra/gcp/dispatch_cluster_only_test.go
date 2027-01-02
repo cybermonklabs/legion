@@ -123,6 +123,13 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},
+		{"meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef("52GB") }},
+		{"meaningGraphBuildCpus", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildCpus = pulumi.IntRef(4) }},
+		{"meaningGraphBuildWorkers", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildWorkers = pulumi.IntRef(0) }},
+		{"meaningVectorArms", func(a *gcp.DispatchArgs) { a.MeaningVectorArms = pulumi.BoolRef(false) }},
+		{"meaningSlots", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(4) }},
+		{"meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef("rerank") }},
+		{"meaningPrewarmSessions", func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(2) }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -147,7 +154,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
+		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
+		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},
@@ -226,7 +235,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"appEphemeralStorage", func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("2Gi") }},
 		{"proxyEphemeralStorage", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("1Gi") }},
 		{"pprofPort", func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(6060) }},
-		{"apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = dispatchAPIV1End }},
 		{"eventStore", setEventStore},
 		{"priorityClassName", func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority") }},
 		{"appPdbMinAvailable", func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) }},
@@ -242,6 +250,10 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		}},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
+		{"azureRerankEndpoint", func(a *gcp.DispatchArgs) { a.AzureRerankEndpoint = pulumi.String("https://rerank.example") }},
+		{"azureRerankDeployment", func(a *gcp.DispatchArgs) { a.AzureRerankDeployment = pulumi.String("example-pro") }},
+		{"rerankTimeout", func(a *gcp.DispatchArgs) { a.RerankTimeout = pulumi.StringRef("650ms") }},
+		{"rerankEverySearch", func(a *gcp.DispatchArgs) { a.RerankEverySearch = pulumi.BoolRef(false) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},
 		{"azureClientId", func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }},
 		{"azureFederationAudience", func(a *gcp.DispatchArgs) {
@@ -268,6 +280,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
+		{"sourceCheck", func(a *gcp.DispatchArgs) { a.SourceCheck = true }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
 		{"natsSeedGrantsByUid", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }},

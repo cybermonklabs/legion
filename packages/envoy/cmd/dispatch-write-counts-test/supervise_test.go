@@ -81,3 +81,19 @@ func TestStoppingAServerSucceedsOnlyWhereSIGTERMEndedIt(t *testing.T) {
 		}
 	})
 }
+
+func TestTheListeningLineIsReadByItsWholeMessage(t *testing.T) {
+	t.Parallel()
+	const cloud = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491","since_start_ms":10740}` + "\n"
+	for _, row := range []struct {
+		what, output string
+		want         bool
+	}{
+		{"the Cloud form's line behind another line", "gc 52 @0.554s 28%\n" + cloud, true},
+		{"a longer message", strings.Replace(cloud, "dispatch: listening", "dispatch: listening elsewhere", 1), false},
+	} {
+		if got := saysListening(row.output); got != row.want {
+			t.Errorf("%s: saysListening = %t, want %t", row.what, got, row.want)
+		}
+	}
+}

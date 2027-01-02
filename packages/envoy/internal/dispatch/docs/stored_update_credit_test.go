@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -750,10 +752,10 @@ func answeredAskDocument(t *testing.T) (*Service, *gatedAppends, string, string)
 	return service, gated, artifactID, ask.ID
 }
 
-func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, askID string) (person string, changed bool) {
+func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown string, base *model.EditPrecondition, askID string) (person string, changed bool) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ReplaceText(ctx, artifactID, markdown, agentVersionActor, nil); err != nil {
+		if _, err := service.ReplaceText(ctx, artifactID, markdown, agentVersionActor, base); err != nil {
 			return err
 		}
 		person = ledgerFrom(ctx).removals[artifactID][askID].person
@@ -774,8 +776,7 @@ func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, 
 // takes it (readCreditBound, takenCreditsLocked), so the removal is held as bob's, as it is once
 // the room has stored his deletion, and not as carol's, whose committed write the pending row
 // names. The write is the agent's upload of the document as it stands, a write that changes
-// nothing, as the decisions step's restore reads the decisions document
-// (holdDecisionsRoomRemovals). The room's own append of bob's deletion is held (gatedAppends).
+// nothing. The room's own append of bob's deletion is held (gatedAppends).
 func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)
@@ -791,7 +792,12 @@ func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(
 			editAsPeer(t, service, artifactID, removeBlockWithID("ship"))
 		}
 	}
-	person, changed := uploadHoldingRemoval(t, service, artifactID, "First, carol.\n\nSecond.\n", ask)
+	const standing = "First, carol.\n\nSecond.\n"
+	token, err := nodeToken(parseTokenTree(t, standing))
+	if err != nil {
+		t.Fatalf("take the token of the document bob's deletion leaves: %v", err)
+	}
+	person, changed := uploadHoldingRemoval(t, service, artifactID, standing, &model.EditPrecondition{Document: token}, ask)
 	service.afterForkAuthorsTake = nil
 	if !deleted.Load() || changed {
 		t.Fatalf("bob's deletion landed between the bound and the fork read = %t, the upload changed the document = %t, want true and false: this test is for a write that changes nothing", deleted.Load(), changed)
@@ -817,7 +823,7 @@ func TestAWriteHoldsNoRemovalAsTheEditorOfAnUpdateItStoresAsNoChange(t *testing.
 	service.removeConnection(artifactID, 2)
 	waitForLandedAppends(t, service, artifactID)
 	raceAnAgentWrite(t, service, gated, artifactID, typedUnderARemoval)
-	person, changed := uploadHoldingRemoval(t, service, artifactID, "First.\n\nThird.\n", ask)
+	person, changed := uploadHoldingRemoval(t, service, artifactID, "First.\n\nThird.\n", liveDocumentToken(t, service, artifactID), ask)
 	if !changed {
 		t.Fatal("the agent's upload changed nothing: this test is for a write that stores bob's update")
 	}

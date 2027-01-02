@@ -143,7 +143,7 @@ func (r *statesProof) doneReadsChecks() {
 }
 
 func (d *statesDoneRun) mint(login string) string {
-	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v1/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
+	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v2/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -235,8 +235,12 @@ func (d *statesDoneRun) k2() string {
 }
 
 func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
-	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "verification.md", "content": "# Verification\n\n" + checks}, http.StatusCreated, nil)
+	upload := map[string]any{"name": "verification.md", "content": "# Verification\n\n" + checks}
+	document := &personHandoverRig{t: d.t, baseURL: d.dispatch.base}
+	if token := document.documentToken(issue.key, "verification.md"); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
 }
 
 type statesDoneIssueStatus struct {

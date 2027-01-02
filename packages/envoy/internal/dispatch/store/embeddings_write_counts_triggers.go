@@ -70,18 +70,6 @@ func complete(present []string, start time.Time) bool {
 	return len(present) == len(writeCountsTriggerSet) && !start.IsZero()
 }
 
-// EmbeddingsWriteCountsTriggersInstalled reports whether embeddings carries the three triggers with
-// one recorded coverage start, and that start: the counts hold every committed write of a
-// transaction that started at or after it. It reads the catalog alone and takes no lock on
-// embeddings.
-func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (coverageStart time.Time, installed bool, err error) {
-	present, start, err := writeCountsTriggers(ctx, pool)
-	if err != nil || !complete(present, start) {
-		return time.Time{}, false, err
-	}
-	return start, true, nil
-}
-
 // InstallEmbeddingsWriteCountsTriggers is one attempt to install the three triggers, and answers
 // their coverage start and whether this attempt changed them. A read of the catalog before any lock
 // that finds them complete (complete) ends it with nothing changed. Otherwise the attempt is one

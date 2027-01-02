@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,12 +12,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -56,7 +60,173 @@ func scratchCloses(t *testing.T, baseURL string) *closeAsks {
 	if err != nil {
 		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "", quietLogger()).RequestClose}
+	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "").RequestClose}
+}
+
+func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, repository = "LEGION", "acme/widgets"
+	const pending = "CLOSE_CHECK_PENDING"
+
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
+	fixture := &personHandoverRig{t: t, baseURL: board.base}
+	checkBlock := func(id string) string {
+		return ":::check{#" + id + " when=\"after_merge\"}\nVerify " + id + " on the protected merge.\n:::\n"
+	}
+	const firstCheck = "merge-smoke"
+	verification := fixture.uploadDocument(issue, "verification.md", checkBlock(firstCheck))
+	fixture.approve(verification)
+	addCheck := func(id string) {
+		t.Helper()
+		fixture.editDocument(verification, map[string]string{"op": "insert", "after": "end", "markdown": checkBlock(id)})
+		fixture.approve(verification)
+	}
+
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	live := newRealServiceRigFor(t, project, nil, string(token))
+	session, epoch := live.claims(t, string(token))
+	conn := live.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
+		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
+	}
+
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool, records := st.Pool(), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Project: project, Tree: issue, Title: issue, Repo: repository, GitHubRepo: repository, DefaultBranch: "main",
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U",
+	})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	closes := scratchCloses(t, board.base)
+	runner := &outbox{
+		pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup, notices: publisher,
+		log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+	work := &workflowRuntime{
+		pool: pool, bootStore: st, records: records, dispatch: client, projectID: "legion", dispatchProject: project,
+		log: quietLogger(), requestClose: closes.request,
+	}
+	work.outboxWake.Store(runner)
+	held := native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}
+	var after uint64
+
+	receive := func(t *testing.T, label string) []record.Notice {
+		t.Helper()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("deliver %s: %v", label, err)
+		}
+		barrier := "after " + label
+		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "close-notice-"+label); err != nil || sent.Holder != session {
+			t.Fatalf("send barrier to %s after %s: %+v, %v", session, label, sent, err)
+		}
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(live.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 {
+			t.Fatalf("read %s's role mailbox after %s: %+v, %v", session, label, page, err)
+		}
+		var notices []record.Notice
+		for i, copy := range page.Copies {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
+				t.Fatalf("decode a message to %s: %v", session, err)
+			}
+			if envelope.PayloadSummary == barrier {
+				if i != len(page.Copies)-1 {
+					t.Fatalf("session %s received messages after the barrier for %s: %+v", session, label, page.Copies[i+1:])
+				}
+				after = page.Next
+				return notices
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil || notice.Kind != "close-refused" {
+				t.Fatalf("session %s received payload %s, want a close-refused notice: %v", session, envelope.Payload, err)
+			}
+			notices = append(notices, notice)
+		}
+		t.Fatalf("session %s did not receive the barrier after %s: %+v", session, label, page)
+		return nil
+	}
+
+	var revision int64
+	var checks []dispatch.WorkflowCheck
+	for _, tc := range []struct {
+		name, check, snapshotState string
+		add, edit, wantsNotice     bool
+	}{
+		{name: "first-close", check: firstCheck, snapshotState: "unknown", wantsNotice: true},
+		{name: "repeat-cause", check: firstCheck, snapshotState: "unknown", edit: true},
+		{name: "changed-cause", check: "merge-api", snapshotState: "unknown", add: true, wantsNotice: true},
+		{name: "snapshot-passed", check: "merge-storage", snapshotState: "yes", add: true, wantsNotice: true},
+		{name: "snapshot-absent", check: "merge-metrics", add: true, wantsNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.add {
+				addCheck(tc.check)
+			}
+			if tc.edit {
+				fixture.comment(issue, "An unrelated comment changes the issue revision.")
+			}
+			before, err := client.ReadCloseState(ctx, issue)
+			if err != nil || before.State != "open" || before.Revision <= revision {
+				t.Fatalf("before %s: Dispatch close state %+v, %v, want open at a revision after %d", tc.name, before, err, revision)
+			}
+			revision = before.Revision
+			snapshot := settledTaskSnapshot(project, issue)
+			snapshot.Revision = revision
+			if tc.snapshotState != "" {
+				if tc.wantsNotice {
+					checks = append(checks, dispatch.WorkflowCheck{ID: tc.check})
+				}
+				for i := range checks {
+					checks[i].State = tc.snapshotState
+				}
+				snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: repository, Current: true, Checks: checks}}
+			}
+			beforeRequests := len(closes.answers)
+			if err := work.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+				t.Fatalf("reconcile the settled task snapshot: %v", err)
+			}
+			if got := closes.answers[beforeRequests:]; !slices.Equal(got, []string{pending}) {
+				t.Fatalf("Dispatch close answers = %q, want one %s", got, pending)
+			}
+			after, err := client.ReadCloseState(ctx, issue)
+			if err != nil || after.State != "open" {
+				t.Fatalf("after %s: Dispatch close state %+v, %v, want open", tc.name, after, err)
+			}
+			notices := receive(t, tc.name)
+			if !tc.wantsNotice {
+				if len(notices) != 0 {
+					t.Fatalf("session %s received %d repeat notices, want zero: %+v", session, len(notices), notices)
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatalf("session %s received %d close-refused notices, want one: %+v", session, len(notices), notices)
+			}
+			notice := notices[0]
+			if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, pending) || !strings.Contains(notice.Reason, tc.check) {
+				t.Fatalf("session %s received %+v, want the architect's refusal naming %s", session, notice, tc.check)
+			}
+			if !strings.Contains(notice.Reason, "run the check and record its result yourself") ||
+				!strings.Contains(notice.Reason, "add a task with role design that waits for delivery, runs the check and records its result") {
+				t.Errorf("session %s received %q, want both remedies: the architect runs and records the check or assigns a design task to do both", session, notice.Reason)
+			}
+		})
+	}
 }
 
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
@@ -77,13 +247,14 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
-			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)), act: func() {
+			direct := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+			client := &interleaving{Client: direct, act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			closes := scratchCloses(t, baseURL)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, issue, supervise.StateWorking, "ses_architect")
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request, supervisor: sup,
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request, closeState: direct.ReadCloseState, supervisor: sup,
 				handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the close request: %v", err)
@@ -131,7 +302,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	closes := scratchCloses(t, baseURL)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
-		requestClose: closes.request, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		requestClose: closes.request, closeState: client.ReadCloseState, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the close of the reopened issue: %v", err)
 	}
@@ -146,7 +317,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 		t.Fatalf("status rows after the reopen = %d, want the stale close finished having asked nothing", rows)
 	}
 
-	recordScratchProtectedMerge(t, board.database, issue)
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
 	applied := recordOf(t, pool, records, issue).LastDispatchSeq
 	architectClosesTheCurrentRoot(t, pool, engine, issue)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -188,7 +359,7 @@ func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
 	failing := &closeAsks{ask: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 	}}
-	first := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: failing.request,
+	first := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: failing.request, closeState: client.ReadCloseState,
 		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the first attempt: %v", err)
@@ -210,7 +381,7 @@ func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
 	}
 
 	closes := scratchCloses(t, baseURL)
-	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request,
+	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request, closeState: client.ReadCloseState,
 		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the close after the restart: %v", err)
@@ -238,10 +409,13 @@ func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workf
 	}
 }
 
-// recordScratchProtectedMerge records on scratch Dispatch a merge of the issue's own pull request
-// into its repository's protected default branch, the delivery Dispatch's verified close of an
-// issue with no planned task reads.
-func recordScratchProtectedMerge(t *testing.T, database, issue string) {
+type scratchProtectedMerge struct {
+	issue   string
+	taskKey string
+}
+
+// recordScratchProtectedMerges records attributed delivery and the owning task for native pulls.
+func recordScratchProtectedMerges(t *testing.T, database string, merges ...scratchProtectedMerge) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -249,16 +423,39 @@ func recordScratchProtectedMerge(t *testing.T, database, issue string) {
 		t.Fatalf("open scratch Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	merge, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
-	if _, err := conn.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', $1, '{}', now())`, merge); err != nil {
-		t.Fatalf("record the default branch of acme/widgets on scratch Dispatch: %v", err)
-	}
-	if _, err := conn.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
-		values ('acme/widgets', 42, $1, $2, 'main', 'merged', $3, now(), now(), $4, now(), true)`,
-		head, claim.IssueBranch(issue), issue, merge); err != nil {
-		t.Fatalf("record the merge of %s on scratch Dispatch: %v", issue, err)
+	const repositoryID, firstPullID = 1, 1000
+	branchHead := fmt.Sprintf("%040x", firstPullID+len(merges)-1)
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/widgets', 'main', $1, '{}', now())`, branchHead); err != nil {
+			return fmt.Errorf("record the default branch of acme/widgets: %w", err)
+		}
+		for i, work := range merges {
+			number, pullID := 42+i, firstPullID+i
+			head, merge := fmt.Sprintf("%040x", number), fmt.Sprintf("%040x", pullID)
+			branch := claim.IssueBranch(work.issue)
+			if _, err := tx.Exec(ctx, `insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
+				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
+				pull_repository_id, pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
+				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
+				        'acme/widgets', $2, now(), $6, $7, $6, $7)`,
+				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
+				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
+			}
+			if work.taskKey == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
+				(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
+				values ('acme/widgets', $1, $2, $3, $4, $5, $6)`,
+				number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
+				return fmt.Errorf("bind the merge of %s to task %s: %w", work.issue, work.taskKey, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the protected merges on scratch Dispatch: %v", err)
 	}
 }
 

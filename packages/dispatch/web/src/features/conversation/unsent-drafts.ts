@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-
+import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
 import {
   answerDraftsSignedIn,
   answerDraftsSignedOut,
@@ -13,7 +13,13 @@ import {
   replyDraftsSignedOut,
 } from "../inbox/reply-drafts";
 import { type Shape, shape } from "../writes/tab-storage";
-import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  type ReplyTarget,
+  sameAnchor,
+} from "./composer-model";
 import {
   type HeldSend,
   type KeptDraft,
@@ -31,7 +37,6 @@ import {
   type SentDraft,
   type SentRequest,
   type StatementAnchor,
-  sameAnchor,
   sameStatement,
 } from "./send-request";
 
@@ -192,6 +197,7 @@ export function draftStoresSignedOut(client: QueryClient, login: string): void {
   unsentDraftsOf(client).signedOut(login);
   answerDraftsSignedOut(login);
   replyDraftsSignedOut(login);
+  keptLinesSignedOut(login);
 }
 
 export function draftStoresReloaded(): void {

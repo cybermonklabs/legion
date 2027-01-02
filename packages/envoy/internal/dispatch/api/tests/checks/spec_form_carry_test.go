@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -120,22 +121,22 @@ func requireNoCarryOver(t *testing.T, tree testserver.SpecFormTree, artifactID s
 	}
 }
 
-// Each of the seven fixtures of v-form (formFaults) goes through the answer carry: the person
-// approves, outside every root, a spec that holds a decision block whose option holds the
-// fixture's broken text, the issue moves under a root, and the person answers the block. The
-// version the answer writes breaks the form, so it stays unapproved. The control: a statement of
-// two sentences of 25 words each, which no rule refuses, is carried, so the carry runs in this
-// tree and no fixture passes for want of it.
+// One fixture of v-form (testserver.FormFaults) goes through the answer carry, since the carry asks
+// the judgment of the approval routes, to which TestEveryApprovalRouteRefusesABreakOfTheForm gives
+// all seven: the person approves, outside every root, a spec that holds a decision block whose
+// option holds the fixture's broken text, the issue moves under a root, and the person answers the
+// block. The version the answer writes breaks the form, so it stays unapproved. The control: a
+// statement of two sentences of 25 words each, which no rule refuses, is carried, so the carry runs
+// in this tree and the fixture does not pass for want of it.
 // If this test fails because it is brittle, delete it.
-func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
+func TestTheAnswerCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	t.Parallel()
-	for _, fault := range testserver.FormFaults {
-		t.Run(fault.Name, func(t *testing.T) {
-			t.Parallel()
-			tree, artifactID := answeredUnderTheRoot(t, fault.Broken)
-			requireNoCarryOver(t, tree, artifactID, fault, 2)
-		})
-	}
+	fault := testserver.FormFaults[0]
+	t.Run(fault.Name, func(t *testing.T) {
+		t.Parallel()
+		tree, artifactID := answeredUnderTheRoot(t, fault.Broken)
+		requireNoCarryOver(t, tree, artifactID, fault, 2)
+	})
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
 		t.Parallel()
 		tree, artifactID := answeredUnderTheRoot(t, twentyFiveWords)
@@ -146,13 +147,13 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 	})
 }
 
-// Each of the seven fixtures of v-form goes through the restore carry: the person approves a spec
-// that holds the fixture's broken text outside every root, the issue moves under a root, and the
-// agent writes the fixture's clean text and then the broken text again. The version that holds the
-// approved text again breaks the form, so it stays unapproved. The control: a statement of two
-// sentences of 25 words each is carried, as above.
+// The same fixture goes through the restore carry: the person approves a spec that holds the
+// fixture's broken text outside every root, the issue moves under a root, and the agent writes the
+// fixture's clean text and then the broken text again. The version that holds the approved text
+// again breaks the form, so it stays unapproved. The control: a statement of two sentences of 25
+// words each is carried, as above.
 // If this test fails because it is brittle, delete it.
-func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
+func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	t.Parallel()
 	restored := func(t *testing.T, fault testserver.FormFault, approved string) (testserver.SpecFormTree, string) {
 		t.Helper()
@@ -167,13 +168,12 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 		testserver.AgentEdit(t, tree.Handler, document.PrimaryArtifactID, 3, apitest.ReplaceOp(fault.Clean, approved))
 		return tree, document.PrimaryArtifactID
 	}
-	for _, fault := range testserver.FormFaults {
-		t.Run(fault.Name, func(t *testing.T) {
-			t.Parallel()
-			tree, artifactID := restored(t, fault, fault.Broken)
-			requireNoCarryOver(t, tree, artifactID, fault, 1)
-		})
-	}
+	fault := testserver.FormFaults[0]
+	t.Run(fault.Name, func(t *testing.T) {
+		t.Parallel()
+		tree, artifactID := restored(t, fault, fault.Broken)
+		requireNoCarryOver(t, tree, artifactID, fault, 1)
+	})
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
 		t.Parallel()
 		control := testserver.FormFault{Name: "the control", Node: "show-person", Kind: specform.KindStatement, Clean: "Dispatch shows the person each question."}
@@ -185,11 +185,11 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	})
 }
 
-func specFormReadAtVersion(t *testing.T, tree testserver.SpecFormTree, artifactID string, version int) api.SpecFormReadForTest {
+func specFormReadAtVersion(t *testing.T, tree testserver.SpecFormTree, artifactID string, version int) documents.SpecFormReadForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, tree.Handler, "GET", fmt.Sprintf("/api/v1/artifacts/%s/spec-form?version=%d", artifactID, version), nil, "alice")
 	if response.Code != 200 {
 		t.Fatalf("read the form of version %d of %s: status=%d body=%s", version, artifactID, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.SpecFormReadForTest](t, response)
+	return apitest.DecodeBody[documents.SpecFormReadForTest](t, response)
 }

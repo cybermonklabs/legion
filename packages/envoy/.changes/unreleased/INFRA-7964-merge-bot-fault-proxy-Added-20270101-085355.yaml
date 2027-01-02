@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The Envoy image carries `envoy-merge-bot-fault-proxy` (`cmd/merge-bot-fault-proxy`), the fault
+  proxy of the merge bot's rehearsal in a scratch repository. It is an HTTP CONNECT proxy for the
+  GitHub calls of Dispatch's worker and for the Git of the merge window's conflict worker, which
+  takes the worker's `DISPATCH_BROKER_PROXY_URL` in each staging request, so `--listen` must be an
+  address that both reach. It opens only the TLS of `api.github.com`, and passes every call
+  unchanged but those that a switch armed on its control listener chooses, for a repository that
+  `--repos` names (required, with no default). A `withhold` switch holds the reads of one pull
+  request for a window (10 minutes by default) from the first read by any caller. An `unknown`
+  switch answers each of those reads that GitHub answers 200 with GitHub's body but
+  `"mergeable": null`, where it can rewrite that body, and answers the first merge call with 405,
+  which it never sends to GitHub. A CONNECT with a Proxy-Authorization goes on through the
+  secrets broker's airlock (`--upstream-proxy`, `--upstream-ca`) with that Proxy-Authorization
+  unchanged. The proxy opens no tunnel to its own pod's addresses or to a link-local address. It
+  logs each switch armed and ended and each call changed, one JSON object a line, on standard
+  output and on `GET /log`.
+time: 2027-01-01T08:53:55Z
+custom:
+  Issue: INFRA-7964

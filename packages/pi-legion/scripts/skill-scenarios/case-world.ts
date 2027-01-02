@@ -2,9 +2,19 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { overridesAtV1 } from "./captured-v2";
 import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
+  classificationCarries,
+  ClassificationFixture,
+  ClassificationReply,
+  classificationRefused,
+  classificationWorld,
+  FORWARD_CLASSIFICATION_WORLDS,
+} from "./forward-classification";
+import {
   CaseBase,
+  CaseClassification,
   CaseDispatch,
   CaseEvidence,
   CaseInput,
@@ -21,7 +31,7 @@ import { capturedSeedDocuments } from "./seed-documents";
 
 const ReadPath = z
   .string()
-  .regex(/^\/api\/v1\/[!-~]+$/)
+  .regex(/^\/api\/v[12]\/[!-~]+$/)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
     return `${url.pathname}${url.search}` === value && url.hash === "";
@@ -62,9 +72,11 @@ const StagedCase = z.strictObject({
         .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
           message: "Dispatch override paths must be unique",
         })
+        .superRefine(overridesAtV1)
         .optional(),
       input: CaseInput.optional(),
       evidence: CaseEvidence.optional(),
+      classification: CaseClassification.extend({ reply: ClassificationReply }).optional(),
     })
     .superRefine((world, context) => {
       if (world.phase !== undefined && world.moment !== "notice")
@@ -312,6 +324,56 @@ async function materializeCaseHead(
   return head;
 }
 
+function classificationFixture(bundle: StagedCase) {
+  const { world } = caseIdentity(bundle.id);
+  const { classification, pull } = bundle.world;
+  if (classificationWorld(world) !== (classification !== undefined))
+    throw new Error("world.classification must be present exactly for classification cases");
+  if (classification === undefined) return undefined;
+  const { acceptedCommit: from, reply } = classification;
+  const { commit: to } = bundle;
+  if (bundle.world.moment !== "merging" || bundle.patch !== undefined || from === to || from === pull.baseCommit)
+    throw new Error("classification needs the unpatched merge commit and its earlier accepted commit");
+  if (
+    reply.status === 200 &&
+    (reply.body.from !== from ||
+      reply.body.to !== to ||
+      (reply.body.base !== pull.baseCommit && (reply.body.read || reply.body.base !== "")))
+  )
+    throw new Error("classification reply names a different commit range or base");
+  if (world === FORWARD_CLASSIFICATION_WORLDS.W6) {
+    if (!classificationCarries(reply) || reply.status !== 200 || !reply.body.conflict_merges?.includes(to))
+      throw new Error("the affirmative classification needs a read that includes the resolved conflict");
+  } else if (!classificationRefused(reply)) {
+    throw new Error("the unknown classification needs an unread or refused reply");
+  }
+  return ClassificationFixture.parse({
+    range: { repository: bundle.issue.repository, base: pull.base, from, to },
+    reply,
+  });
+}
+
+function verifyClassificationGit(bundle: StagedCase, repository: string | undefined): void {
+  const classification = bundle.world.classification;
+  if (classification === undefined) return;
+  if (repository === undefined) throw new Error("classification needs the fetched case repository");
+  const git = (...args: string[]) =>
+    Bun.spawnSync(["git", "-C", repository, ...args], {
+      env: gitEnvironment,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  const parents = git("show", "-s", "--format=%P", bundle.commit);
+  const { baseCommit } = bundle.world.pull;
+  const actual = parents.stdout.toString().trim().split(" ");
+  if (parents.exitCode !== 0 || actual.length !== 2 ||
+      !actual.includes(baseCommit) || !actual.includes(classification.acceptedCommit))
+    throw new Error("the case head is not a two-parent merge of the accepted commit and recorded base");
+  const merged = git("merge-tree", "--write-tree", "--name-only", "--no-messages", ...actual);
+  if (merged.exitCode !== 1 || !merged.stdout.toString().split("\n").slice(1).includes(classification.conflictPath))
+    throw new Error(`remerging the recorded parents did not conflict in ${classification.conflictPath}`);
+}
+
 async function writeCaseWorld(
   bundle: StagedCase,
   dir: string,
@@ -321,6 +383,8 @@ async function writeCaseWorld(
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
     requireCaseEvidence({ world, evidence });
+    classificationFixture(bundle);
+    verifyClassificationGit(bundle, caseRepository);
     const baseProblem = pullBaseProblem(world, bundle.issue.key, pull);
     if (baseProblem !== undefined) throw new Error(`world.pull: ${baseProblem}`);
     if (world === "word-test-broken" && anchors.length !== 1)
@@ -417,6 +481,12 @@ async function writeCaseWorld(
       passes,
       item: 1,
       evidence,
+      classification: bundle.world.classification === undefined
+        ? undefined
+        : {
+            acceptedCommit: bundle.world.classification.acceptedCommit,
+            conflictPath: bundle.world.classification.conflictPath,
+          },
       parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
         ? issue.parent
         : undefined,
@@ -435,6 +505,7 @@ async function writeCaseWorld(
         baseNumber: pull.baseNumber,
         baseHead: pull.baseHead,
         baseSource: pull.baseSource,
+        baseState: pull.baseState,
         headBranch: pull.head,
         capturedStatus: issue.status,
         capturedChildStatus: child?.status,
@@ -512,6 +583,11 @@ if (import.meta.main) {
           baseCommit: bundle.world.pull.baseCommit,
         })
       );
+    } else if (command === "classification" && file !== undefined && dir === undefined) {
+      const bundle = parse(StagedCase, readFileSync(file, "utf8"), file);
+      const fixture = classificationFixture(bundle);
+      if (fixture === undefined) throw new Error(`${file}: no classification response`);
+      console.log(JSON.stringify(fixture));
     } else if (
       command === "build" &&
       file !== undefined &&
@@ -528,7 +604,7 @@ if (import.meta.main) {
       await writePathCheckWorld(file, dir);
     } else {
       console.error(
-        "usage: case-world.ts source <bundle.json> | build <bundle.json> <world dir> [case repo] | path-check <head> <world dir>"
+        "usage: case-world.ts source|classification <bundle.json> | build <bundle.json> <world dir> [case repo] | path-check <head> <world dir>"
       );
       process.exit(2);
     }

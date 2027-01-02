@@ -64,16 +64,20 @@ export function resolveAgent(ref: AgentRef, registry: RegistryTitles): ResolvedA
   };
 }
 
+export function sessionTitle(ref: SessionRef, registry: RegistryTitles): string | undefined {
+  const sessionId = "actor" in ref ? ref.actor.id : ref.sessionId;
+  const storedTitle = "actor" in ref ? ref.actor.origin?.session_title : ref.storedTitle;
+  return (registry.title(sessionId) ?? storedTitle?.trim()) || undefined;
+}
+
 export function drawnSessionName(
   ref: SessionRef,
   registry: RegistryTitles,
   words: PageWords | null
 ): { readonly name: string; readonly unnamed: boolean } {
   if (words === null) return { name: resolveAgent(ref, registry).name, unnamed: false };
-  const sessionId = "actor" in ref ? ref.actor.id : ref.sessionId;
-  const storedTitle = "actor" in ref ? ref.actor.origin?.session_title : ref.storedTitle;
-  const title = registry.title(sessionId) ?? storedTitle?.trim();
-  return title === undefined || title === ""
+  const title = sessionTitle(ref, registry);
+  return title === undefined
     ? { name: words.CONTROL_LABELS.unnamed_author, unnamed: true }
     : { name: title, unnamed: false };
 }
@@ -81,13 +85,13 @@ export function drawnSessionName(
 export type AgentVariant =
   | {
       kind?: "link" | "static";
-      control?: never;
+      children?: never;
       onNavigate?: MouseEventHandler<HTMLAnchorElement>;
       replace?: boolean;
     }
   | {
       kind: "control";
-      control: (name: ReactNode) => ReactNode;
+      children: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;
     };
@@ -193,7 +197,7 @@ export function SessionAgentName({
   let named: ReactNode;
   let liveLink: ReactNode = null;
   if (variant.kind === "control") {
-    named = variant.control(shownName);
+    named = variant.children(shownName);
     const openLabel = `Open live conversation with ${name}${attribution}`;
     liveLink = (
       <WorkspaceLink

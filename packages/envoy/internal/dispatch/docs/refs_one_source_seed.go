@@ -2,10 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,9 +43,9 @@ const (
 // takes it up where the last committed batch left it.
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
+	oneSourceSeams
 	size   int
 	done   bool
-	held   func(refs.OneSourceSeedBatch) time.Duration
 	seeded int64
 }
 
@@ -71,15 +70,18 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
+		started := time.Now()
+		batch, err := s.seedOneSourceBatch(ctx, seeder.size)
+		if errors.Is(err, errIndexSchemaOvertaken) {
+			spent += time.Since(started)
+			continue
+		}
 		if err != nil {
 			seeder.size = 1
 			return spent, err
 		}
 		held := batch.Held
-		if seeder.held != nil {
-			held = seeder.held(batch)
-		}
+		seeder.oneSourceSeams.onSeedBatch(batch, &held)
 		spent += held
 		seeder.seeded += batch.Owed
 		if batch.Done {

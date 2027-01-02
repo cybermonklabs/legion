@@ -21,6 +21,8 @@ type SearchDeps struct {
 	// (searchPipelineInputs).
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
+	MeaningVectorArms     bool
+	MeaningSlots          int
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -29,6 +31,14 @@ type SearchDeps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	SearchReranking   SearchReranking
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one: a search of the present ranks one
+	// keyword list over all kinds. Where it is false, the default, each kind has its own list.
+	SearchOneKeywordList bool
+	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one: with
+	// SearchOneKeywordList, a restricted member's search that names no project ranks the one list
+	// too. Where it is false, the default, that search keeps the lists of each kind.
+	SearchOneListRestricted bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

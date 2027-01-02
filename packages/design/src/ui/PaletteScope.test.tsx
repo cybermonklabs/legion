@@ -7,6 +7,7 @@ import { colorRoles, rolesReadIn } from "../../checks";
 import {
   Button,
   Checkbox,
+  ChoiceMark,
   Combobox,
   ComboboxChip,
   ComboboxChipRemove,
@@ -20,6 +21,7 @@ import {
   ComboboxStatus,
   ComboboxTextarea,
   ComboboxTrigger,
+  DisclosureButton,
   Field,
   GrowingTextarea,
   IconButton,
@@ -41,6 +43,7 @@ import {
   MenuSub,
   MenuSubTrigger,
   MenuTrigger,
+  PaletteEnd,
   PaletteScope,
   Popover,
   PopoverClose,
@@ -100,6 +103,19 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "ChoiceMark",
+    <span key="marks">
+      <ChoiceMark aria-label="One" type="radio" />
+      <ChoiceMark aria-label="Several" type="checkbox" />
+    </span>,
+  ],
+  [
+    "DisclosureButton",
+    <DisclosureButton key="disclosure" open={false}>
+      Show diff
+    </DisclosureButton>,
+  ],
   ["Switch", <Switch checked key="switch" label="Live" />],
   [
     "Listbox",
@@ -293,6 +309,23 @@ test("a scope with no name ends the one around it: its controls carry no mark, a
   const ended = screen.getByRole("article").parentElement;
   expect(ended?.outerHTML).toStartWith('<div class="contents text-text"><article>');
   expect(ended?.parentElement).toBe(screen.getByRole("dialog", { name: "Edit" }));
+});
+
+test("a palette's end takes the mark from the controls in it and draws no element, so they stay their parent's own children", () => {
+  render(
+    <PaletteScope name="page">
+      <article>
+        <PaletteEnd>
+          <Button>Inner</Button>
+        </PaletteEnd>
+        <Button>Outer</Button>
+      </article>
+    </PaletteScope>
+  );
+  const inner = screen.getByRole("button", { name: "Inner" });
+  expect(inner.hasAttribute("data-palette")).toBe(false);
+  expect(inner.parentElement).toBe(screen.getByRole("article"));
+  expect(screen.getByRole("button", { name: "Outer" }).getAttribute("data-palette")).toBe("page");
 });
 
 test("a scope with no name inside no other draws no element of its own", () => {

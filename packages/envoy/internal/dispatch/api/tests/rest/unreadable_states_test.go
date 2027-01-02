@@ -16,17 +16,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
@@ -77,6 +79,30 @@ type unreadableStateCall struct {
 	row, missing testserver.GoingCall
 }
 
+var unreadableStateV1Rows = map[string]core.GoingRoute{
+	"dispatch_edit_ask":        {Method: http.MethodPatch, Pattern: "/api/v1/asks/{id}", Path: map[string]string{"id": "ask"}},
+	"dispatch_resolve_ask":     {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Path: map[string]string{"id": "ask"}},
+	"dispatch_edit_comment":    {Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_delete_comment":  {Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_resolve_comment": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Path: map[string]string{"id": "comment"}},
+	"dispatch_edit_message":    {Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_delete_message":  {Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_result":          {Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Path: map[string]string{"id": "retract"}},
+}
+
+func unreadableStateV1Catalogue() core.GoingCatalogue {
+	catalogue := core.GoingCatalogue{ByAction: map[string]int{}}
+	for _, tool := range toolspec.DispatchTools {
+		if row, held := unreadableStateV1Rows[tool.Name]; held {
+			catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
+			catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, core.GoingAction{
+				Action: tool.Name, Routes: []core.GoingRoute{row}, Request: tool.Arguments,
+			})
+		}
+	}
+	return catalogue
+}
+
 func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
 	missing string) (unreadableStateCall, string, error) {
 	sent, err := testserver.GoingCallOf(catalogue, tool, arguments, "")
@@ -100,7 +126,7 @@ func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
-	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route), row: sent}
+	call := unreadableStateCall{route: route, argument: argument, keyed: usecases.KeyedMethodForTest(route), row: sent}
 	if call.missing, err = testserver.GoingCallOf(catalogue, tool, absent, ""); err != nil {
 		return unreadableStateCall{}, "", err
 	}
@@ -133,7 +159,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 	arguments := callArguments(targets, state.each.policy)
 	delete(arguments, "actor")
 	maps.Copy(arguments, state.each.withheld)
-	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
+	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), unreadableStateV1Catalogue()} {
 		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
 		if err != nil {
 			return built, err
@@ -242,8 +268,8 @@ func unreadableStateNamingCallers(rig *testserver.BrokerTokenRig, caller *testse
 	scoped.Person, scoped.Projects = apitest.UnlistedPerson, []string{project}
 	delegated := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	delegated.Person, delegated.Subject, delegated.Scope = apitest.UnlistedPerson, apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{project}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{project}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + project}
 	scopedToken, delegatedToken := "the unlisted person's token naming "+project, "the unlisted person's delegated token of "+project
 	rig.Broker.Says(scopedToken, scoped)
 	rig.Broker.Says(delegatedToken, delegated)
@@ -339,9 +365,10 @@ func unreadableStatePairs(t *testing.T, rig *testserver.BrokerTokenRig, state un
 	}
 }
 
-func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, state unreadableStateBuilt, callers []unreadableStateCaller) {
+func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, contract *testserver.TourContract, state unreadableStateBuilt, callers []unreadableStateCaller) {
 	t.Helper()
 	asking := testserver.CapabilityRig{Check: rig}
+	checks := testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
 	call := state.calls[0]
 	absentTargets := maps.Clone(state.targets)
 	absentTargets[call.argument] = state.missing
@@ -366,21 +393,39 @@ func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, state u
 			t.Errorf("%s: the row %s answers %s, and an id no row holds %s, want one answer", what, state.row,
 				strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
 		}
+		var answers []requestkit.CapabilityCheckAnswerForTest
+		for _, checked := range []*httptest.ResponseRecorder{hidden.Response, absent.Response} {
+			contract.Hold(t, checks, checked)
+			answers = append(answers, apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, checked))
+		}
 		switch {
 		case caller.answersUnreadable:
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireUnreadableStep(t, what, answered.Answer, call.route.Method, call.route.Pattern)
+			want := core.CapabilityStepAnswerForTest{Method: call.route.Method, Route: call.route.Pattern, Verdict: "at-call", Reason: "TARGET_NOT_READABLE"}
+			for _, answer := range answers {
+				if answer.Decision != "at-call" || len(answer.Steps) != 1 || len(answer.Gaps) != 0 || answer.Steps[0] != want {
+					t.Errorf("%s: the check answered %+v, want at-call with no gaps and the one step %+v", what, answer, want)
+				}
 			}
 		case caller.answersAsItsCall:
 			refused := caller.Send(t, rig, call.missing, state.each.added, "")
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireDeniedAsItsCall(t, what, answered.Answer, call.route.Method, call.route.Pattern, refused)
+			contract.HoldStatusOrDefault(t, call.route, refused)
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
+			if refused.Code < http.StatusBadRequest || refused.Code >= http.StatusInternalServerError {
+				t.Errorf("%s: its call for an id no row holds answered %d %s, want a refusal", what, refused.Code, strings.TrimSpace(refused.Body.String()))
+			}
+			for _, answer := range answers {
+				if answer.Decision != "denied" || len(answer.Steps) != 1 || len(answer.Gaps) != 0 ||
+					answer.Steps[0].Method != call.route.Method || answer.Steps[0].Route != call.route.Pattern || answer.Steps[0].Verdict != "denied" ||
+					answer.Steps[0].Code != refusal.Code || answer.Steps[0].Message != refusal.Error {
+					t.Errorf("%s: the check answered %+v, want no gaps and one step %s %s denied with the code and message of its call for an id no row holds, which answers %d %s",
+						what, answer, call.route.Method, call.route.Pattern, refused.Code, strings.TrimSpace(refused.Body.String()))
+				}
 			}
 		case caller.approveOnly && resolvesAnAsk && askKind != "approval":
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				if steps := answered.Answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
+			for _, answer := range answers {
+				if steps := answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
 					t.Errorf("%s: the check answered %+v, want one step denied APPROVE_ONLY_TOKEN, the state gate's refusal of an ask that is no approval request",
-						what, answered.Answer)
+						what, answer)
 				}
 			}
 		}
@@ -447,7 +492,7 @@ type unreadableStateSetter struct {
 	caller unreadableStateCaller
 }
 
-func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
+func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
 	naming *testserver.BrokerCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
@@ -490,7 +535,8 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 			}
 			set := caller.Send(t, rig, call.row, nil, "")
 			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
-				if code, _ := apitest.UnreadableRowRefusal(set); set.Code != http.StatusForbidden || code != excuse.code {
+				contract.HoldStatusOrDefault(t, call.route, set)
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
 					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
 						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}
@@ -530,23 +576,18 @@ func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilit
 func unreadableStateHide(t *testing.T, rig *testserver.BrokerTokenRig, projects []string) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	for _, project := range projects {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
-			t.Fatalf("give %s to %s: %v", project, apitest.BrokerTestPerson, err)
+	apitest.AccessWrite(t, rig.Database, "make the rows' projects private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		for _, project := range projects {
+			if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return err
+			}
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+		return nil
+	})
 }
 
 type unreadableStateKept struct {
@@ -653,6 +694,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	fill := capabilityMatrixFixture(t, family)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := newUnreadableStateRig(t, fill, matrix, issuer)
+	contract := testserver.NewTourContract(t)
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		routes[route.Method+" "+route.Pattern] = route
@@ -683,7 +725,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	naming := testserver.NewBrokerCaller(t)
 	var setters []unreadableStateSetter
 	if len(rows)%len(matrix.unreadableTests) == lane {
-		setters = unreadableStateSetNoOps(t, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
+		setters = unreadableStateSetNoOps(t, contract, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
 	}
 	hidden := slices.Clone(public)
 	for _, setter := range setters {
@@ -718,7 +760,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 				every = append(every, byProject[state.projects[0]]...)
 			}
 			unreadableStatePairs(t, rig, state, every)
-			unreadableStateChecks(t, rig, state, every)
+			unreadableStateChecks(t, rig, contract, state, every)
 			for _, request := range kept[index] {
 				unreadableStateHolds(t, state.Describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
 					state.row, state.missing,
@@ -730,7 +772,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	for _, setter := range setters {
 		t.Run(setter.state.Name()+" by "+setter.caller.name, func(t *testing.T) {
 			unreadableStatePairs(t, rig, setter.state, []unreadableStateCaller{setter.caller})
-			unreadableStateChecks(t, rig, setter.state, []unreadableStateCaller{setter.caller})
+			unreadableStateChecks(t, rig, contract, setter.state, []unreadableStateCaller{setter.caller})
 		})
 	}
 }

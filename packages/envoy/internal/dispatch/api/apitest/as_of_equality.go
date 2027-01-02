@@ -72,7 +72,7 @@ func AsOfSessionWrite(t *testing.T, handler http.Handler, method, target string,
 func AsOfIssue(t *testing.T, handler http.Handler, body map[string]any) model.Issue {
 	t.Helper()
 	body["force"] = true
-	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues", body, "alice"))
+	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v2/issues", body, "alice"))
 }
 
 func AsOfUpload(t *testing.T, handler http.Handler, owner, name, content string) model.Artifact {
@@ -177,7 +177,7 @@ func DatabaseClock(t *testing.T, database *store.Store) time.Time {
 	return DatabaseCut(t, database).Time()
 }
 
-func AwaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+func AwaitDatabasePast(t testing.TB, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
@@ -444,6 +444,36 @@ func MeInboxWindow(_ asof.Cut, then, asOf any) []string {
 		root["items"] = asks
 	}
 	return problems
+}
+
+// AsOfDocumentsRemoved is how many documents each list of documents of the fixture loses after the cut.
+const AsOfDocumentsRemoved = 1
+
+// PageWindow sets the total of a page read at the cut to the one that a read as of the cut answers. A
+// document removed since the cut leaves its list and the list's total. So a page that holds the
+// whole list counts the elements left of it, and a page of a part counts AsOfDocumentsRemoved fewer.
+func PageWindow(_ asof.Cut, then, _ any) []string {
+	page, _ := then.(map[string]any)
+	items, listed := page["items"].([]any)
+	if !listed {
+		return nil
+	}
+	var counts [3]int64
+	for index, member := range []string{"total", "limit", "offset"} {
+		number, _ := page[member].(json.Number)
+		count, err := number.Int64()
+		if err != nil {
+			return []string{fmt.Sprintf("/%s is %v at the cut, want a count", member, page[member])}
+		}
+		counts[index] = count
+	}
+	total, limit, offset := counts[0], counts[1], counts[2]
+	left := total - AsOfDocumentsRemoved
+	if offset == 0 && total <= limit {
+		left = int64(len(items))
+	}
+	page["total"] = json.Number(strconv.FormatInt(left, 10))
+	return nil
 }
 
 func NamesInstant(raw string, instant time.Time) bool {

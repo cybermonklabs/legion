@@ -6,16 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
+var tupleColumns = tupleColumnsWithWriter(`who`)
+
+func answeredTupleColumns(alias string) string {
+	return tupleColumnsWithWriter(store.TupleWriterSQL(alias))
+}
+
+func tupleColumnsWithWriter(writer string) string {
+	return `seq, from_kind, from_id, kind, to_kind, to_id, at, ` + writer + `, source_event, legacy_source_seq, asserted`
+}
 
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
@@ -28,16 +34,34 @@ func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 			order by ` + relation + `, t.seq desc`
 }
 
-func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, tupleColumns,
+const linkColumns = `from_kind, from_id, kind, to_kind, to_id`
+
+func currentOutSQL(answered, held string) string {
+	return `
+		select ` + answered + ` from (
+			` + CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, held,
 		`t.from_kind = $1 and t.from_id = $2 and t.to_kind <> '`+KindValue+`'
-				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
+				and ($3::text[] is null or t.kind = any($3::text[]))`) + `
 		) newest
 		where asserted
 		order by kind, to_kind, to_id
-	`, fromKind, fromID, kindList(kinds))
+	`
+}
+
+func currentInSQL(answered, held string) string {
+	return `
+		select ` + answered + ` from (
+			` + CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, held,
+		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
+				and ($3::text[] is null or t.kind = any($3::text[]))`) + `
+		) newest
+		where asserted
+		order by kind, from_kind, from_id
+	`
+}
+
+func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
+	rows, err := q.Query(ctx, currentOutSQL(answeredTupleColumns("newest"), tupleColumns), fromKind, fromID, kindList(kinds))
 	if err != nil {
 		return nil, fmt.Errorf("read current relations out of %s/%s: %w", fromKind, fromID, err)
 	}
@@ -45,121 +69,43 @@ func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, k
 }
 
 func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, tupleColumns,
-		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
-				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
-		) newest
-		where asserted
-		order by kind, from_kind, from_id
-	`, toKind, toID, kindList(kinds))
+	rows, err := q.Query(ctx, currentInSQL(answeredTupleColumns("newest"), tupleColumns), toKind, toID, kindList(kinds))
 	if err != nil {
 		return nil, fmt.Errorf("read current relations into %s/%s: %w", toKind, toID, err)
 	}
 	return scanTuples(rows)
 }
 
-func CurrentValue(ctx context.Context, q store.Queryer, fromKind, fromID, attribute string) (string, bool, error) {
-	var value string
-	var asserted bool
-	err := q.QueryRow(ctx, `
-		select to_id, asserted
-		from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = '`+KindValue+`'
-		order by seq desc
-		limit 1
-	`, fromKind, fromID, attribute).Scan(&value, &asserted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
+// LinksOut is CurrentOut for a command that a login without the right to look up writers runs.
+func LinksOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Link, error) {
+	links, err := readLinks(ctx, q, currentOutSQL(linkColumns, linkColumns+`, asserted`), fromKind, fromID, kinds)
 	if err != nil {
-		return "", false, fmt.Errorf("read attribute %s of %s/%s: %w", attribute, fromKind, fromID, err)
+		return nil, fmt.Errorf("read current links out of %s/%s: %w", fromKind, fromID, err)
 	}
-	if !asserted {
-		return "", false, nil
-	}
-	return value, true, nil
+	return links, nil
 }
 
-func AsOfOut(ctx context.Context, q store.Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, to_kind, to_id) `+tupleColumns+`
-			from graph_tuples
-			where from_kind = $1 and from_id = $2 and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, to_kind, to_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, to_kind, to_id
-	`, fromKind, fromID, at, kindList(kinds))
+// LinksIn is CurrentIn for a command that a login without the right to look up writers runs.
+func LinksIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Link, error) {
+	links, err := readLinks(ctx, q, currentInSQL(linkColumns, linkColumns+`, asserted`), toKind, toID, kinds)
 	if err != nil {
-		return nil, fmt.Errorf("read relations out of %s/%s as of %s: %w", fromKind, fromID, at, err)
+		return nil, fmt.Errorf("read current links into %s/%s: %w", toKind, toID, err)
 	}
-	return scanTuples(rows)
+	return links, nil
 }
 
-func AsOfIn(ctx context.Context, q store.Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, from_kind, from_id) `+tupleColumns+`
-			from graph_tuples
-			where to_kind = $1 and to_id = $2 and to_kind <> '`+KindValue+`' and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, from_kind, from_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, from_kind, from_id
-	`, toKind, toID, at, kindList(kinds))
+func readLinks(ctx context.Context, q store.Queryer, statement, kind, id string, kinds []string) ([]Link, error) {
+	rows, err := q.Query(ctx, statement, kind, id, kindList(kinds))
 	if err != nil {
-		return nil, fmt.Errorf("read relations into %s/%s as of %s: %w", toKind, toID, at, err)
+		return nil, err
 	}
-	return scanTuples(rows)
-}
-
-func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
-	if limit < 1 {
-		return nil, fmt.Errorf("read tuples into %s/%s: limit %d is below one row", toKind, toID, limit)
-	}
-	args := make([]any, 0, 3+len(kinds))
-	args = append(args, toKind, toID, limit)
-	branches := make([]string, 0, max(len(kinds), 1))
-	if len(kinds) == 0 {
-		branches = append(branches, inboxBranch(""))
-	}
-	named := make([]string, 0, len(kinds))
-	for _, kind := range kinds {
-		if slices.Contains(named, kind) {
-			continue
-		}
-		named = append(named, kind)
-		args = append(args, kind)
-		branches = append(branches, inboxBranch(" and kind = $"+strconv.Itoa(len(args))))
-	}
-	statement := strings.Join(branches, "\nunion all\n")
-	if len(branches) > 1 {
-		statement += "\norder by at desc, seq desc\nlimit $3"
-	}
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read tuples into %s/%s: %w", toKind, toID, err)
-	}
-	return scanTuples(rows)
-}
-
-func inboxBranch(kind string) string {
-	return `(select ` + tupleColumns + `
-		from graph_tuples
-		where to_kind = $1 and to_id = $2 and to_kind <> '` + KindValue + `'` + kind + `
-		order by at desc, seq desc
-		limit $3)`
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Link])
 }
 
 func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
-		select `+tupleColumns+`
-		from graph_tuples
+		select `+answeredTupleColumns("t")+`
+		from graph_tuples t
 		where from_kind = $1 and from_id = $2 and kind = $3
 		order by seq
 	`, fromKind, fromID, kind)
@@ -204,14 +150,6 @@ func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string
 		return nil, fmt.Errorf("read nodes of kind %s: %w", kind, err)
 	}
 	return scanNodesOfKind[A](rows, kind, slices.Contains(options, AllowUnknownAttributes))
-}
-
-func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
-	batch.Queue(nodesOfKind, kind).Query(func(rows pgx.Rows) error {
-		read, err := scanNodesOfKind[A](rows, kind, slices.Contains(options(), AllowUnknownAttributes))
-		*nodes = read
-		return err
-	})
 }
 
 const nodesOfKind = `

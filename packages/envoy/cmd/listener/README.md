@@ -4,7 +4,8 @@ The listener takes webhooks in, serves the `/v1` API, and delivers the events of
 Any number of listener processes may run for one machine id, in Kubernetes as pods of one Deployment:
 one of them, the active pod, delivers what the machine's durable consumer `listener-<machine id>` carries;
 every other is a standby that serves everything else and takes over delivery when the active pod stops or is lost.
-A production Deployment keeps one replica per machine id until its image meets the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A production Deployment keeps one replica per machine id until a released image, the Deployment's settings and the hub's NATS grants meet the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A staging Deployment may run two pods on an image with the delivery lease (#2404), to measure the hand-over and the take-over (dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
 This file holds how those pods share one machine id.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -12,11 +13,22 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/listener/README.md` checks the layout, and `--write` fixes it.
 
+## Cloud webhook intake
+
+`ENVOY_INTAKE_FAILURE_LIMIT` sets how long the listener retries a failing delivery while other deliveries in its lane succeed.
+It defaults to `12h` and accepts a positive duration such as `90m`.
+An invalid value stops listener startup.
+A delivery that keeps failing warns once at one hour if it is still being retried.
+See the [deployment guide](../../deploy/README.md#cloud-webhook-intake) for the work and failed queues.
+
 ## Run model: an active pod and standbys
 
 Every pod of a machine id, active or standby:
 
 - serves `/v1`, `/healthz`, `/metrics` and the webhook routes;
+
+- with `ENVOY_DISPATCH_ENDPOINTS=on`, answers Dispatch's request subjects (`dispatch_endpoints.go`), since they run the functions of the `/v1` routes;
+  the pods share one queue group, so each request reaches one pod, and `dispatch_endpoints` in `/healthz` says of each pod whether it serves them;
 
 - authenticates `/v1` by the same settings and counts what it admits in its own `envoy_listener_requests_total` (`apiauth.go`), warning once a minute of its own shared-token, credential-less and unverified broker-token admissions;
   a census of the shared token, the open `/v1` or an unverified broker token therefore reads every pod's `/metrics`, never one pod's;
@@ -24,6 +36,14 @@ Every pod of a machine id, active or standby:
 - is a member of the role lane's core-NATS queue group: `envoy-roles` (`bus.RoleLaneQueue`), the one every listener of every machine shares, or, where its NATS user may not subscribe in that group, its machine's `envoy-listener-<machine id>`, chosen in that order at its start (`bus.ConnectRoleLane`) and at each resend of a subscription the server refused (`bus.Client.ResendRefusedCore`, which the self-health check calls);
   NATS hands each message of a queue group to one member, so two pods in one group never both forward a role message,
   and listeners left in different groups each forward it, of which the stream keeps one copy for the holder by the forward's `Nats-Msg-Id` (`roleForward.msgID`, `role_lane.go`);
+
+- takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
+  it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
+
+- writes the record that says that the listeners of its stack run (key `_listeners` in the bucket `envoy_presence`, `listeners_record.go`), unless it is the listener beside Dispatch or a host's (`ENVOY_LISTENER_ROLE=host`):
+  from the moment its `/v1` is open it writes every 15 seconds while it reaches the store, also with no session, and all listeners share the one record, so a stop shows only once none of them has written for 90 seconds;
+  those two serve no session, so their record would hide a stop of the others, and a host's NATS user holds no right to it;
+  a pod whose NATS grant lacks the key logs `listeners' record refused` once, stays ready, and tries again when it signs in to NATS again;
 
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
@@ -69,6 +89,8 @@ A poll whose read fails or finds a record, and one made while the pod's receive 
 A new pod with no earlier record or bucket-loss evidence takes an absent record at once, including an empty remade bucket while an older holder is still valid.
 Without earlier subscription evidence, it waits for the old push binding, receives nothing and owns no session relays until the old holder unsubscribes.
 The old term gives up relay ownership before unsubscribing.
+An overlap between leased pods can last a few seconds after the lease's bucket was deleted: a new pod took the absent record while the old holder was still valid, and the old holder's receive link drops and comes back.
+Both then handle the durable's messages, and both relay.
 Every lease-backed receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
 Messages delayed for unread copies stay outstanding, so a take-over waits the full settle cap before deciding other messages.
 A take whose answer is lost or whose read-back lags keeps an unresolved ownership obligation.
@@ -212,6 +234,11 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s, except for an idle session after a node or network loss.
+  A server lost with the dead pod's node can leave a request of the take-over unanswered.
+  So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
+  The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
+  One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
+  An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
   The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
   Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
   A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
@@ -226,7 +253,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A pod that merely waited for an old build never invents that evidence after a lapse, receive loss or bucket loss.
   A holder that finds the durable not push-bound clears `stale_binding`.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
-  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if one durable read proves it unbound.
+  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
+  The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
+  Elsewhere the answer clears nothing, and the stop reads once.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -294,7 +323,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
-   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
@@ -303,15 +332,18 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 3. the session relays stop, and each returns with a nak what it still holds;
 
-4. the HTTP server shuts down within what is left of the budget;
+4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
+5. the work on base pushes ends after the HTTP server and, where the listener reads cloud queues, after that reader.
+   It works off the pushes that the listener still holds, for 5 s at most (`lastPushWork`), and the stop waits for it within the same 10 s budget.
+   A push it does not finish keeps its note, and the next scan of the listener that holds the delivery lease works it off.
+   Role handovers are then joined within that budget, and the role lane drains (5 s);
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
 7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
-   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+   At their end each report that is still open logs its line and is counted;
 
 8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
    No report's line begins once it writes that queue.
@@ -394,7 +426,7 @@ An answer to the CI copies stream's identity read from a copy that is not the st
 That answer supplies no epoch; the start waits for the leader's answer.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
-The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1.
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
 ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
@@ -424,7 +456,8 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 
 - `503 {"status":"waiting","missing_buckets":[…]}`:
   While the start waits for a required copied bucket that a read found missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` beside the GitHub webhook route; never `envoy_known_sessions`, which no start waits for).
-  No listener creates a bucket it copies, so the pod stays here, up, until the operator creates the bucket (`envoy-infra buckets create`, named in `error`); the same process then continues its start.
+  The pod stays up until the operator creates the missing bucket with `envoy-infra buckets create`, as named in `error`.
+  The same process then continues its start.
   Every `/v1` route answers `503` meanwhile, and so does every webhook route, except while the start waits again because the interest or session registry's open found its bucket deleted after the first wait: the webhook routes are open by then (`openExisting`).
   With `ENVOY_GITHUB_CI_COPIES=on` they open only after the interest copy's warm-up, so a wait again at the interest registry's open keeps them shut.
   A wait again at the CI store's open, which comes before the webhook routes open, keeps them shut.
@@ -433,6 +466,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"healthy","role":"active",…}`:
   The pod receives the durable.
   The body carries the durable's lag, `num_pending` and `num_ack_pending`.
+  It leaves both out while NATS still counts the messages that wait, since the number in that answer can be too high.
 
 - `200 {"status":"healthy","role":"standby",…}`:
   The pod is ready, does not deliver, and another pod of the machine holds the lease: `active_instance` names it.
@@ -448,7 +482,8 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"degraded","missing_buckets":[…]}`:
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
-  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.ReconcileTopicsWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until the session bucket's TTL (default two hours) after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same time has passed (`entryRule`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -511,14 +546,14 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
     The claim route's first write of a record stores only while the record's subject holds nothing (`bus.Client.WriteTakeoverRecord`), so no send of it lands over a pass's write, a finish included; a resend after a first send nobody answered, refused because the subject holds a message, counts as stored only when the subject's newest record names the same claim (role, previous holder and claim time), and fails the write otherwise.
     The claim route writes a new record and runs its passes on whichever pod served the claim, within its handover window (10 min, `roleKeepHandoverWindow`) and not the request's;
     the kept lane's sweep runs the passes of every unfinished record on the lease holder alone.
-    Two pods' passes over one record store each copy once, under its message id (`takenFrameMsgID`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
+    Two pods' passes over one record store each copy once, under its message id (`takenCopyIdentity`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
 
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
 Some records are each pod's own:
 the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
-a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
-the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), so the guard that then refuses the role to a second process of its live holder's session (`roleOwnSessionVerdict`) knows of no renewal that failed on another pod;
+a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeenEntry`), so two pods can answer one session differently;
+the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), which the pod also shares with the machine's other pods (below);
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
 Only a forward the route itself made counts.
 So a repeat of a role send to the same holder is answered from this record's sequence (`dedupe.Cache.Stored`), and an echo, the repeat of a sender that has since taken the role, from the forward recorded under its request (`dedupe.Cache.Forward`, `roleSend.settledBeforeForward`).
@@ -528,14 +563,24 @@ An echo that reaches the other pod, after a take-over say, finds no forward reco
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
 
-An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
+The failed renewals of role claims are shared across the machine's pods.
+Each pod that records one also writes it to `envoy_listener` under the machine's key of that role and session (`renewal.<durable>.<digest>`, `bus.ListenerRenewalFailurePrefix` and `store.RenewalFailureDigest`), from a writer beside the requests, so no request waits on that bucket.
+A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods`) and is not sent again; the pod's next failed renewal of that role and session writes the key again.
+The guard that refuses a role to a second process of its live holder's session (`roleOwnSessionVerdict`) reads the pod's own record and then that key (`store.Registry.RenewalFailedFor`), so once the recording pod's write lands, a second process gets the same answer from each pod, whichever pod's renewals failed.
+While that write fails the recording pod logs the WARN above, and the other pods answer from their own records.
+The key holds the last failure written, not the newest: if a pod's write of an older failure lands after another pod's write of a newer one, the pods that recorded neither stop refusing one live window after the older failure, earlier than the pod with the newer failure by up to the gap between the two.
+A shared failure counts for one live window from the time it was recorded, on the reading pod's clock, and the bucket removes the key 20 minutes after its last write (`topology.ListenerStateMaxAge`), so with a live window over 20 minutes (`ENVOY_SESSION_LIVE_WINDOW`; 5 minutes by default) the pods that did not record a failure stop refusing on it 20 minutes after its last write.
+A pod that cannot read the key, and a key whose record it cannot decode, refuse the claim with the bus-unavailable 503 and `Retry-After: 1`, since a failure on another pod may stand.
+A pod whose grant refuses the read (`bus.ErrPublishDenied`) answers from its own record alone and logs `listener renewal failure records are not granted` at WARN once; the grant that refuses the read refuses every pod's write too, so no pod's answer rests on a shared failure then.
+A refused read is known only when its wait ends, and a claim's request budget (3.5 s) ends before the registry's request wait (10 s), so each claim that reaches the read before a refused read ends waits out its budget and answers the bus-unavailable 503 with `Retry-After: 1`; then, for a minute from the start of that refused read, the pod answers from its own record without reading the key, and after that minute the next claim reads the key again.
+A listener without the delivery lease's bucket, an edge listener among them, keeps the record in its own memory alone.
 
 ### When a session can see a message twice
 
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
-A few delete it and create it again after its ack floor; `docs/architecture.md` names them.
+A few delete it and create it again after its ack floor: the doc comments of `bus.SessionConsumers.RestartAtFloor` and its two variants name when, and `sessionRelays.restart` chooses the variant.
 Such a restart also sends again a frame the session answered `done` out of order above one it is still holding:
 the server cannot move the floor past a frame still unacked, so the frames acked after it are above the floor and come again.
 Every repeat carries the message's own event id, and the client's dedupe writes it once
@@ -569,7 +614,7 @@ A same-epoch registration starts an ended relay, wakes a paused relay and leaves
 A pod that does not relay the session rewrites that entry unchanged through a compare-and-set when a consumer creation finishes after the entry write.
 This notifies the active pod without another heartbeat, while preserving a newer registration or a removed entry.
 The active pod tells its own relay instead and writes nothing.
-When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer for up to 30 s (`relayMissingBound`): NATS can finish the creation later.
+When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer until it is there or the session has ended: NATS can finish the creation later.
 
 ## Two builds of the listener
 
@@ -632,11 +677,11 @@ The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
-Before that delete this build stores where the consumer stopped (`docs/architecture.md`), so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
+Before that delete this build stores where the consumer stopped, so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
 An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
-The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.
+The active pod's relay can look in between and find none, so it looks again for 2 minutes (`relayMissingBound`) before it pauses, and goes on once the consumer is back.
 The check can also end such a restart between its delete and its create, which leaves the session with no consumer.
 
 An unreleased record stays in the bucket for 20 minutes.
@@ -655,9 +700,9 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*` and `delivery.listener-<machine id>.*.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-The hand-back and ledger keys are reserved:
-this build writes and reads the lease key alone.
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
+The hand-back, standby and ledger keys are reserved:
+this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
@@ -667,7 +712,7 @@ A grant that allows the bucket and refuses the machine's lease key gives no deli
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
 It delivers without a lease until it restarts: the open closes the lease's connection and does not try the bucket again (`openDeliveryLease`), so a grant fixed meanwhile reaches it only at its next start.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.
-The shared state above falls back to the pod's own: the role-claim grace counts from the pod's own start.
+The shared state above falls back to the pod's own: the role-claim grace counts from the pod's own start, and the role grant guard reads only the failed renewals the pod itself recorded.
 Run one pod per machine id in this mode: it has no fencing against a second deliverer after a reconnect in place.
 
 Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` (for a `gcp:NatsHub`, its users;
@@ -681,7 +726,7 @@ a second edge pod for one machine id, a rolling update's surge pod included, can
 So an edge Deployment runs one replica under the `Recreate` strategy.
 The relays of an edge listener acknowledge a frame they withhold (a GitHub event while no fresh repository answer stands, or a frame of no project the session's token lists, `edge_frames.go`), or give it back (`acknowledgeWithheld`, `giveBackWithheld`, `session_relay.go`).
 An edge listener holds no lease and runs one pod, so nothing fences that withhold:
-an edge standby would need it fenced by the lease, with the change to the edge's grant that its owner approves.
+an edge standby would need it fenced by the lease, with a reviewed change to the edge's grant.
 An edge listener serves its sessions' relay sockets (`relay_socket.go`) on a NATS connection of their own, and opens that connection by the start rule, as it opens the session consumers' (`openStartConnection`, "Start: what ends it and what it waits out" above).
 A server that refuses that connection, or dials that find no server, log `relay socket connection failed; retrying` (and a grant refusal `relay socket connection refused by the NATS grant; retrying`) and the start waits, since an exit would only send the pod into a crash loop.
 At a stop the relay sockets close, each with 1012, after the session relays stop (`shutdownListener`), and before the HTTP server shuts down, which does not wait for a hijacked connection.
@@ -723,11 +768,13 @@ To run the same suite locally with `go test`:
 
 ```bash
 cd packages/envoy
-go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
+go test $(scripts/nats-server-stamp.sh) -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
 ```
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
 To run it, set that variable to the path of a listener built from the commit behind production's dispatch-listener image.
+The test judges the old build by whether its active pod holds the delivery lease.
+With a build that does, it also rolls back, and it waits for unread mail to reach its end, so it takes about 30 minutes: give `go test` a `-timeout` of 60 minutes.
 CI's run does not set the variable and skips the row.
 Check `c-oldbinary` in the change's Verification records the run with the released build.
 
@@ -738,7 +785,7 @@ To watch both processes until 60 seconds after their first refusal or unavailabl
 
 ```bash
 cd packages/envoy
-go test -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
+go test $(scripts/nats-server-stamp.sh) -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
 ```
 
 Both observations require the process to stay alive, `/healthz` to answer 503 and `/livez` to answer 204.
@@ -771,10 +818,11 @@ Each fact has its own proof and ownership.
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
 | Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |
-| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration` |
+| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration`, `TestARelayFindsTheConsumerThatTheServerMadeAfterTheCreatesBound` |
 | Accepted GitHub deliveries survive a late merge-state open | Each pod that missed deliveries refreshes once after opening; only the holder runs the ongoing loop. | `TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened` |
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |
 | Shutdown ends term work before HTTP and connection drains | The graceful hand-back keeps its release before drain and uses a second fenced write afterward. | `TestTwoPodsGracefulStopDeliversWithin10s`, `TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener` |
+| A take-over that loses one answer of NATS delivers as one that loses none | Each receive-loop read of the durable sends its request again 1, 3 and 7 s after the first, keeps every request open, takes the first answer, and ends at an error answer. | `TestADurableReadWhoseFirstRequestIsLostIsAnsweredByItsRepeat`, `TestADurableReadTakesItsFirstRequestsAnswerThatComesAfterTheRepeat`, `TestADurableReadEndsAtItsFirstErrorAnswer`, `TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s` |
 
 `natsgrant.TestTheTestGrantFixturesAreTheRenderedGrants` compares both static test grants with their rendered grants at the machine placeholder, including every publish and subscribe allow and deny list.

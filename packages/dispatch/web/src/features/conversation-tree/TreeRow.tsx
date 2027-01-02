@@ -1,13 +1,17 @@
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
+  type ComponentPropsWithRef,
   type CSSProperties,
   memo,
   type ReactNode,
+  type Ref,
   type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
@@ -15,6 +19,7 @@ import type { Actor, Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -22,16 +27,20 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
+  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
   type TreeRow as Row,
   type RowKind,
 } from "./assemble";
+import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
-import { TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { ROW_ATTRIBUTE } from "./row-name";
+import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeMentionFailures } from "./TreeMentionFailures";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
@@ -87,6 +96,7 @@ export interface TreeRowProps {
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
   readonly pending: boolean;
+  readonly unsaved?: boolean;
   readonly note: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
@@ -102,8 +112,6 @@ export interface TreeRowProps {
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
 }
-
-export const ROW_ATTRIBUTE = "data-tree-row";
 
 export function rowDomId(id: string): string {
   return `tree-row-${id.replaceAll("/", "-")}`;
@@ -192,7 +200,7 @@ function Field({
   );
 }
 
-const FIT_STEPS = ["dot", "tight", "kind", "when", "whom", "who"] as const;
+const FIT_STEPS = ["dot", "tight", "kind"] as const;
 
 function overflows(line: HTMLElement): boolean {
   const right = line.getBoundingClientRect().right;
@@ -249,20 +257,27 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
   );
 }
 
+function narrowKind(row: Row): string | null {
+  const decided = row.kind === "question" && row.node.answer !== undefined;
+  return decided ? TREE_WORDS.decided : marginWord(row.kind);
+}
+
 function NarrowKind({
   row,
   fits = false,
+  covered = false,
 }: {
   readonly row: Row;
   readonly fits?: boolean;
+  readonly covered?: boolean;
 }): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
-  const word = decided ? TREE_WORDS.decided : marginWord(row.kind);
+  const word = narrowKind(row);
   if (word === null) return null;
   return (
     <span
       aria-hidden
-      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${covered ? "invisible" : ""} ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
       {word}
@@ -276,70 +291,95 @@ function useAskedBack(issueKey: string, askId: string | undefined): boolean {
     enabled: askId !== undefined,
     select: (asks: readonly Ask[]) => {
       const ask = askId === undefined ? undefined : asks.find((each) => each.id === askId);
-      return ask?.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+      return ask !== undefined && isAskedBack(ask);
     },
   });
   return asked.data === true;
 }
 
-function ByLine({
+type UnderWords = "none" | "narrow" | "line";
+
+/** A line under the words always when it holds a removal or a note; only in a narrow tree when it
+ *  holds no more than an open question's state or the kind word, which a wide tree draws in its
+ *  margin. */
+function underWords(row: Row, note: string | undefined): UnderWords {
+  if (row.state === "deleted" || note !== undefined) return "line";
+  return isOpenQuestion(row) || narrowKind(row) !== null ? "narrow" : "none";
+}
+
+function UnderLine({
   issueKey,
   row,
   note,
+  covered,
 }: {
   readonly issueKey: string;
   readonly row: Row;
   readonly note: string | undefined;
+  /** The Answer button stands over the end of the line, where the kind word stood. */
+  readonly covered: boolean;
 }): ReactNode {
   const line = useRef<HTMLSpanElement | null>(null);
   const open = isOpenQuestion(row);
   const askedBack = useAskedBack(issueKey, open ? row.node.id : undefined);
-  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}`);
-  return (
-    <span
-      className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
-      data-tree-field="by"
-      ref={line}
-    >
-      <span className="min-w-0 whitespace-nowrap">
-        {row.state === "deleted" ? (
-          <RemovedLine row={row} />
-        ) : (
-          <>
-            {row.by === undefined ? null : (
-              <span className="group-data-[fit-who]/fit:sr-only">
-                <Who actor={row.by} />
-              </span>
-            )}
-            {row.at === null ? null : (
-              <span className="group-data-[fit-when]/fit:sr-only">
-                {row.by === undefined ? null : " · "}
-                <Timestamp at={row.at} />
-              </span>
-            )}
-          </>
-        )}
-        {open ? (
-          <span
-            className={askedBack ? undefined : "text-page-waiting-text"}
-            data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
-          >
-            {row.by === undefined && row.at === null ? null : (
-              <span className="group-data-[fit-who]/fit:hidden"> · </span>
-            )}
-            {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
-          </span>
-        ) : null}
+  const under = underWords(row, note);
+  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}|${under}`);
+  const state =
+    row.state === "deleted" ? (
+      <RemovedLine row={row} />
+    ) : open ? (
+      <span
+        className={askedBack ? undefined : "text-page-waiting-text"}
+        data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
+      >
+        {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
       </span>
-      {note === undefined ? null : (
-        <span className="flex min-w-0 flex-1 pl-2">
-          <RefusalNote place="alone" words={note} />
-        </span>
-      )}
+    ) : null;
+  return (
+    <>
       <span className="sr-only" data-tree-note={row.id} role="status">
         {note}
       </span>
-      <NarrowKind fits={row.state === "deleted"} row={row} />
+      {under === "none" ? null : (
+        <span
+          className={`group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted ${under === "narrow" ? "@min-[600px]/tree:hidden" : ""}`}
+          data-tree-field="under"
+          ref={line}
+        >
+          {state === null ? null : (
+            <span className={`min-w-0 whitespace-nowrap ${open ? "@min-[600px]/tree:hidden" : ""}`}>
+              {state}
+            </span>
+          )}
+          {note === undefined ? null : (
+            <span
+              className={`flex min-w-0 flex-1 ${state === null ? "" : open ? "pl-2 @min-[600px]/tree:pl-0" : "pl-2"}`}
+            >
+              <RefusalNote place="alone" words={note} />
+            </span>
+          )}
+          <NarrowKind covered={covered} fits={row.state === "deleted"} row={row} />
+        </span>
+      )}
+    </>
+  );
+}
+
+/** A wide tree draws an open question's state in its margin, where it draws a decided one's. */
+function OpenMargin({
+  issueKey,
+  row,
+}: {
+  readonly issueKey: string;
+  readonly row: Row;
+}): ReactNode {
+  const askedBack = useAskedBack(issueKey, row.node.id);
+  return (
+    <span
+      className={askedBack ? "text-page-muted" : "text-page-waiting-text"}
+      data-tree-margin-state={askedBack ? "asked-back" : "unanswered"}
+    >
+      {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
     </span>
   );
 }
@@ -351,31 +391,14 @@ function closedWord(kind: string): string {
 }
 
 function ClosedLine({ closed }: { readonly closed: NodeResolution }): ReactNode {
-  const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${closed.kind}|${closed.at}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
-      <span
-        className="flex h-9 min-w-0 flex-nowrap items-center whitespace-nowrap md:h-7"
-        ref={line}
-      >
+      <span className="flex h-9 min-w-0 items-center md:h-7">
         <span
           className="shrink-0 whitespace-nowrap text-xs text-page-quiet"
           data-tree-closed={closed.kind}
         >
           {closedWord(closed.kind)}
-          {closed.by === undefined ? null : (
-            <span className="group-data-[fit-who]/fit:sr-only">
-              {` ${TREE_WORDS.by} `}
-              <Who actor={closed.by} />
-            </span>
-          )}
-          {closed.at === undefined ? null : (
-            <span className="group-data-[fit-when]/fit:sr-only">
-              {" · "}
-              <Timestamp at={closed.at} />
-            </span>
-          )}
         </span>
       </span>
     </Field>
@@ -439,25 +462,12 @@ function removalOf(row: Row): { readonly by?: Actor; readonly at?: string } {
 }
 
 function RemovedLine({ row }: { readonly row: Row }): ReactNode {
-  const { state } = row;
-  const { by, at } = removalOf(row);
   return (
-    <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" data-tree-state={state}>
-      {stateWord(row.kind, state)}
-      {by === undefined ? null : (
-        <>
-          <span className="group-data-[fit-who]/fit:sr-only">
-            {` ${TREE_WORDS.by} `}
-            <Who actor={by} />
-          </span>
-          {at === undefined ? null : (
-            <span className="group-data-[fit-when]/fit:sr-only">
-              {" · "}
-              <Timestamp at={at} />
-            </span>
-          )}
-        </>
-      )}
+    <span
+      className="shrink-0 whitespace-nowrap text-xs text-page-quiet"
+      data-tree-state={row.state}
+    >
+      {stateWord(row.kind, row.state)}
     </span>
   );
 }
@@ -503,6 +513,7 @@ function StatusLine({
   maySettle,
   mayWrite,
   pending,
+  unsaved,
   note,
   hands,
 }: {
@@ -510,12 +521,13 @@ function StatusLine({
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly pending: boolean;
+  readonly unsaved: boolean;
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${note ?? ""}`);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -544,17 +556,21 @@ function StatusLine({
         )}
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
-            <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
-              {TREE_WORDS.acts.accept}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
+                {TREE_WORDS.acts.accept}
+              </ActButton>
+            )}
             {mayWrite ? (
               <ActButton act="edit" onPress={() => hands.act(row.id, "edit")} pending={pending}>
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
-            <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
-              {TREE_WORDS.acts.reject}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
+                {TREE_WORDS.acts.reject}
+              </ActButton>
+            )}
           </span>
         ) : null}
         {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
@@ -608,34 +624,75 @@ function CheckLines({
   );
 }
 
+function RowTextarea({ value, ...props }: ComponentPropsWithRef<"textarea">): ReactNode {
+  return (
+    <InlineTextarea
+      {...props}
+      focusShownBy="container"
+      label={TREE_WORDS.editLabel}
+      value={typeof value === "string" ? value : ""}
+    />
+  );
+}
+
 function Editor({
   id,
   draft,
   hands,
+  issueKey,
 }: {
   readonly id: string;
   readonly draft: string;
   readonly hands: RowHands;
+  readonly issueKey: string;
 }): ReactNode {
-  const box = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<MentionFieldHandle>(null);
   useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null) return;
+    const element = box.current?.textarea();
+    if (element == null) return;
     element.focus({ preventScroll: true });
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
   return (
     <span className="block text-page-ink forced-colors:outline-1 forced-colors:outline-solid">
-      <InlineTextarea
-        data-tree-editor={id}
-        focusShownBy="container"
+      <MentionField
+        body={draft}
+        fieldRef={box}
+        issueKey={issueKey}
         label={TREE_WORDS.editLabel}
+        labelHidden
+        listKeys={false}
+        look=""
         onBlur={() => hands.leave(id)}
-        onChange={(event) => hands.draft(id, event.target.value)}
-        ref={box}
-        value={draft}
+        onChange={(change) => hands.draft(id, change.body)}
+        pickerFloats
+        textarea={RowTextarea}
+        textareaDataAttributes={{ "data-tree-editor": id }}
+        writing={dispatchWritingBox("conversation-composer", "message-reply")}
       />
     </span>
+  );
+}
+
+export function TreeRowMarkdown({
+  row,
+  issueKey,
+}: {
+  readonly row: Row;
+  readonly issueKey: string;
+}): ReactNode {
+  const source =
+    row.kind === "answer"
+      ? undefined
+      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
+  return (
+    <MarkdownBody
+      localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
+      markdown={row.text}
+      source={source}
+      taskComments={WHOLE_TEXT}
+      tree={row.tree}
+    />
   );
 }
 
@@ -645,12 +702,14 @@ function Words({
   near,
   onQuote,
   beside = false,
+  ref,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
   readonly beside?: boolean;
+  readonly ref?: Ref<HTMLDivElement> | undefined;
 }): ReactNode {
   const quiet = isRemoved(row.state);
   const tone = quiet
@@ -659,22 +718,14 @@ function Words({
       ? "text-page-ink"
       : "text-page-words";
   if (row.text === "") return null;
-  const source =
-    row.kind === "answer"
-      ? undefined
-      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
     <QuotableText onQuote={onQuote}>
       <div
+        ref={ref}
         className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
       >
         {near ? (
-          <MarkdownBody
-            markdown={row.text}
-            source={source}
-            taskComments={WHOLE_TEXT}
-            tree={row.tree}
-          />
+          <TreeRowMarkdown issueKey={issueKey} row={row} />
         ) : (
           <span className="whitespace-pre-wrap">{row.text}</span>
         )}
@@ -691,10 +742,62 @@ function FoldMark({ folded }: { readonly folded: boolean }): ReactNode {
   );
 }
 
-function menuHead(row: Row): string {
+interface Ending {
+  readonly word: string;
+  readonly by: Actor | undefined;
+  readonly at: string | undefined;
+}
+
+function endingOf(row: Row): Ending | undefined {
+  const closed = closedOf(row);
+  if (closed !== undefined) return { at: closed.at, by: closed.by, word: closedWord(closed.kind) };
+  if (!isRemoved(row.state)) return undefined;
+  const { at, by } = removalOf(row);
+  return { at, by, word: stateWord(row.kind, row.state) };
+}
+
+function menuWords(row: Row): string {
   const state = stateWord(row.kind, row.state);
   const kind = TREE_WORDS.kinds[row.kind];
-  return state === "" ? kind : `${kind} · ${state}`;
+  return endingOf(row) !== undefined || state === "" ? kind : `${kind} · ${state}`;
+}
+
+function MenuHead({ row }: { readonly row: Row }): ReactNode {
+  const ending = endingOf(row);
+  return (
+    <>
+      {menuWords(row)}
+      {row.by === undefined ? null : (
+        <>
+          {" · "}
+          <Who actor={row.by} />
+        </>
+      )}
+      {row.at === null ? null : (
+        <>
+          {" · "}
+          <Timestamp at={row.at} />
+        </>
+      )}
+      {ending === undefined ? null : (
+        <span className="block" data-tree-menu-ending="">
+          {ending.word}
+          {ending.by === undefined ? null : (
+            <>
+              {` ${TREE_WORDS.by} `}
+              <Who actor={ending.by} />
+            </>
+          )}
+          {ending.at === undefined ? null : (
+            <>
+              {" · "}
+              <Timestamp at={ending.at} />
+            </>
+          )}
+        </span>
+      )}
+    </>
+  );
 }
 
 function useAnswersTap(element: RefObject<HTMLElement | null>): void {
@@ -719,6 +822,7 @@ function TreeRowView({
   mayWrite,
   maySettle,
   pending,
+  unsaved = false,
   note,
   editing,
   draft,
@@ -738,10 +842,19 @@ function TreeRowView({
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
-  const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
+  const under = underWords(row, note);
+  const holdsFields =
+    isProposalKind(row.kind) ||
+    closed !== undefined ||
+    (row.kind === "post" && row.node.failed_deliveries !== undefined) ||
+    under === "line";
+  const fieldsGap = holdsFields ? "mt-1" : under === "narrow" ? "mt-1 @min-[600px]/tree:mt-0" : "";
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
+  const answerable = row.kind === "question" && closed === undefined && mayAnswer;
+  const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
+  const [questionWords, setQuestionWords] = useState<HTMLDivElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
       ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
@@ -803,23 +916,25 @@ function TreeRowView({
         </button>
         {menuOpen ? (
           <TreeBulletMenu
-            head={menuHead(row)}
             items={menuItems}
+            label={menuWords(row)}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
             row={row.id}
-          />
+          >
+            <MenuHead row={row} />
+          </TreeBulletMenu>
         ) : null}
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
-        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6`}
         data-tree-words=""
         ref={words}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
-          <Editor draft={draft} hands={hands} id={row.id} />
+          <Editor draft={draft} hands={hands} id={row.id} issueKey={issueKey} />
         ) : row.kind === "answer" && answering ? (
           <TreeAnswer
             answering
@@ -832,7 +947,7 @@ function TreeRowView({
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
               <span className="float-left mr-2 max-w-full font-semibold text-page-decision">
-                {row.chosen.join(", ")}
+                {isNear ? <ChosenLabels row={row} /> : row.chosen.join(", ")}
               </span>
             ) : null}
             <Words
@@ -844,11 +959,19 @@ function TreeRowView({
             />
           </div>
         ) : (
-          <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
+          <Words
+            issueKey={issueKey}
+            near={isNear}
+            onQuote={quote}
+            ref={row.kind === "question" ? setQuestionWords : undefined}
+            row={row}
+          />
         )}
         {row.kind === "question" && closed === undefined ? (
           mayAnswer ? (
             <TreeAnswer
+              actionsSlot={actionsSlot}
+              questionWords={questionWords}
               answering={answering}
               askId={row.node.id}
               issueKey={issueKey}
@@ -865,12 +988,14 @@ function TreeRowView({
       >
         {decided ? (
           <span data-tree-decision="">{TREE_WORDS.decided}</span>
+        ) : isOpenQuestion(row) ? (
+          <OpenMargin issueKey={issueKey} row={row} />
         ) : (
           <span aria-hidden>{marginWord(row.kind)}</span>
         )}
       </span>
       <div
-        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-3 ${personLine ? "pl-3" : ""}`}
+        className={`@container/fields col-start-1 -col-end-1 row-start-2 min-w-0 @min-[300px]/tab:col-start-3 ${fieldsGap}`}
         data-tree-fields=""
       >
         <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-2 xl:grid-cols-[76px_minmax(0,1fr)]">
@@ -882,9 +1007,22 @@ function TreeRowView({
               note={note}
               pending={pending}
               row={row}
+              unsaved={unsaved}
             />
           ) : (
-            <ByLine issueKey={issueKey} note={note} row={row} />
+            <UnderLine
+              covered={answerable && answering}
+              issueKey={issueKey}
+              note={note}
+              row={row}
+            />
+          )}
+          {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
+            <TreeMentionFailures
+              attempts={row.node.failed_deliveries}
+              issueKey={issueKey}
+              row={row}
+            />
           )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (
@@ -893,7 +1031,11 @@ function TreeRowView({
               data-tree-reason=""
             >
               {isNear ? (
-                <MarkdownBody markdown={closed.reason} taskComments={WHOLE_TEXT} />
+                <MarkdownBody
+                  markdown={closed.reason}
+                  taskComments={WHOLE_TEXT}
+                  tree={closed.reason_tree}
+                />
               ) : (
                 <span className="whitespace-pre-wrap">{closed.reason}</span>
               )}
@@ -902,6 +1044,17 @@ function TreeRowView({
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>
+      {answerable ? (
+        // The Answer button's place: in a narrow tree at the end of the line under the words, where
+        // the kind word stands; in a wide one in the margin, on the answer field's last line. Either
+        // way the open question keeps no line of its own for it, so the question with its field is
+        // as high as the question with its answer row under it once the answer is sent.
+        <span
+          className={`col-start-3 row-start-2 self-start justify-self-end @min-[600px]/tree:col-start-4 @min-[600px]/tree:row-start-1 @min-[600px]/tree:mb-1 @min-[600px]/tree:self-end @min-[600px]/tree:pl-3 ${answering ? "" : "invisible"}`}
+          ref={setActionsSlot}
+          {...{ [ANSWER_ACTIONS]: row.node.id }}
+        />
+      ) : null}
     </div>
   );
 }

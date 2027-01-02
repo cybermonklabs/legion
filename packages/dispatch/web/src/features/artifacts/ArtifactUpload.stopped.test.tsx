@@ -1,18 +1,19 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { appendToDraft } from "../conversation/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import {
   ArtifactDropZone,
@@ -250,7 +251,7 @@ test("pressing Upload again after a stopped press sends that press's summary, no
   }
 });
 
-test("a stopped press holds the summary field at its own summary, and Upload sends that", async () => {
+test("a stopped press holds the summary field at its own summary, the Tab key passes it by, and Upload sends that", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
@@ -277,9 +278,13 @@ test("a stopped press holds the summary field at its own summary, and Upload sen
     expect(summary).toHaveAttribute("aria-disabled", "true");
     expect(summary).toHaveAttribute("readonly");
     expect(summary).toHaveAccessibleDescription(SUMMARY_HELD_TEXT);
+    const press = screen.getByRole("button", { name: "Upload" });
+    act(() => press.focus());
     await user.tab({ shift: true });
+    expect(press).not.toHaveFocus();
+    expect(summary).not.toHaveFocus();
+    await user.type(summary, " changed");
     expect(summary).toHaveFocus();
-    await user.keyboard(" changed");
     expect(summary).toHaveValue("First draft");
 
     uploadArtifact.mockResolvedValue(UPLOADED);
@@ -556,6 +561,49 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
   }
 });
 
+test("a draft's Retry pressed while the document the file would replace is still read keeps the focus in the page as it goes", async () => {
+  jest.useFakeTimers();
+  const missing = new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" });
+  const base = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText")
+    .mockRejectedValueOnce(missing)
+    .mockReturnValue(base.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(400, { code: "BAD_REQUEST", error: "refused" }))
+    .mockResolvedValue(UPLOADED);
+  const view = renderWith(
+    <main>
+      <DraftHarness />
+    </main>
+  );
+
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    // user-event's paste carries text, never the file this field uploads.
+    fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(100);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000, 100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveFocus();
+
+    await act(async () => base.reject(missing));
+    await tick(100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(2);
+    expect(retry).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
+  } finally {
+    base.reject(new Error("the row is over"));
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an upload the reader stopped says what Upload does, staged and let go", async () => {
   jest.useFakeTimers();
@@ -629,6 +677,68 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
     realClock();
+  }
+});
+
+test.each([
+  { drawn: true, name: "is still drawn is said there alone", rows: [] },
+  {
+    drawn: false,
+    name: "has left is said in Pending changes",
+    rows: [
+      {
+        label: "Upload of chart.png",
+        refusal: { message: "the file is too large" },
+        status: "refused",
+      },
+    ],
+  },
+])("a draft's upload that Dispatch refuses while its box $name", async ({ drawn, rows }) => {
+  const refused = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(refused.promise);
+  const view = renderWith(<DraftHarness />);
+  try {
+    fireEvent.paste(screen.getByTestId("draft"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    if (!drawn) view.rerender(null);
+    await act(async () => {
+      refused.reject(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }));
+    });
+    expect(writesOf(view.queryClient).rows()).toMatchObject(rows);
+    expect(screen.queryAllByRole("alert")).toHaveLength(drawn ? 1 : 0);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("an upload whose box is gone and whose document changed since stays in Pending changes with no Retry, and says what to do", async () => {
+  const refused = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(refused.promise);
+  const view = renderWith(<DraftHarness />);
+  try {
+    fireEvent.paste(screen.getByTestId("draft"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await act(async () => refused.reject(new ApiError(409, CHANGED_UNDER_IT)));
+    const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+    expect(row.textContent).toStartWith(
+      "Not saved: Upload of chart.png — the version it replaces is no longer the current one. Read what is there now, then make this change again."
+    );
+    expect(within(row).getAllByRole("button")).toEqual([
+      within(row).getByRole("button", { name: "Discard" }),
+    ]);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
   }
 });
 
@@ -821,44 +931,45 @@ test.each([
   }
 );
 
-test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the artifacts again", async () => {
+const LIST = ["artifacts", "CORE-1"];
+const ONE_ARTIFACT = ["artifacts", "CORE-1", "notes-md"];
+const ISSUE = ["issue", "CORE-1"];
+
+function holdReads(client: QueryClient): void {
+  for (const key of [LIST, ONE_ARTIFACT, ISSUE]) client.setQueryData(key, {});
+}
+
+function readAgain(client: QueryClient): (readonly string[])[] {
+  return [LIST, ONE_ARTIFACT, ISSUE].filter((key) => client.getQueryState(key)?.isInvalidated);
+}
+
+test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the list of artifacts alone", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
-    (_owner, _input, bounds) => {
-      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      const made = uploadArtifact.mock.calls.length;
-      if (made > 2) return Promise.reject(new ApiError(409, CHANGED_UNDER_IT));
-      return Promise.reject(made > 1 ? refusedBeforeKey() : unreachable);
-    }
-  );
-
+  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
   const view = renderHarness();
-  const invalidate = spyOn(view.queryClient, "invalidateQueries");
+  holdReads(view.queryClient);
 
   try {
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     await user.upload(screen.getByLabelText("Upload artifact"), [file]);
     await tick(0);
     await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
+    await untilUploadRefused(uploadArtifact);
 
     const [first, second] = uploadArtifact.mock.calls;
     expect(second?.[2].key).toBe(first?.[2].key);
     expect(screen.getByRole("alert").textContent).toBe(
-      "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
-        "retries it. With a Retry, it can be stored twice."
+      "Dispatch has not confirmed the upload: it may have been stored. Dispatch's last answer: " +
+        '"This attempt was forbidden". Pressing Upload again retries it. With a Retry, it can be ' +
+        "stored twice."
     );
-    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
-      { exact: true, queryKey: ["artifacts", "CORE-1"] },
-    ]);
+    expect(readAgain(view.queryClient)).toEqual([LIST]);
 
+    uploadArtifact.mockRejectedValue(new ApiError(409, CHANGED_UNDER_IT));
     await user.click(screen.getByRole("button", { name: "Upload" }));
     await untilAttempted(uploadArtifact, 3);
     await tick(0);
@@ -868,7 +979,6 @@ test("an upload refused before its key was read, after a lost answer, says it ma
     );
   } finally {
     view.unmount();
-    invalidate.mockRestore();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
     realClock();
@@ -878,31 +988,19 @@ test("an upload refused before its key was read, after a lost answer, says it ma
 test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
-    (_owner, _input, bounds) => {
-      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(
-        uploadArtifact.mock.calls.length > 1 ? refusedBeforeKey() : unreachable
-      );
-    }
-  );
+  const uploadArtifact = uploadLostThenRefused("/api/v1/issues/CORE-1/artifacts");
   const view = renderWith(<DraftHarness />);
-  const invalidate = spyOn(view.queryClient, "invalidateQueries");
+  holdReads(view.queryClient);
   const doubt =
-    "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice.";
+    'Dispatch has not confirmed the upload: it may have been stored. Dispatch\'s last answer: "This attempt was forbidden". With a Retry, it can be stored twice.';
   const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
 
   try {
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [chart] } });
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
+    await untilUploadRefused(uploadArtifact);
     expect(said()).toBe(doubt);
-    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
-      { exact: true, queryKey: ["artifacts", "CORE-1"] },
-    ]);
+    expect(readAgain(view.queryClient)).toEqual([LIST]);
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await untilAttempted(uploadArtifact, 3);
@@ -910,8 +1008,196 @@ test("a draft's upload refused before its key was read, after a lost answer, say
     expect(said()).toBe(doubt);
   } finally {
     view.unmount();
-    invalidate.mockRestore();
     uploadArtifact.mockRestore();
+    realClock();
+  }
+});
+
+const STORED_NOTES = {
+  delete_count: 2,
+  markdown: "# Notes\n",
+  token: "sha256:now",
+  version: 2,
+  unsettled: false,
+};
+
+test("an upload whose document could not be read says in Pending changes that nothing was uploaded, and its Retry reads the document again, once", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const lost = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(lost.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(
+      new ApiError(409, { code: "KEY_IN_FLIGHT", error: "the first attempt is running" }, 1_000)
+    )
+    .mockResolvedValue(UPLOADED);
+  const view = renderWith(<DraftHarness />);
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    const refused = (reads: number) =>
+      onRealTurns(
+        () =>
+          ownerArtifactText.mock.calls.length === reads &&
+          writesOf(view.queryClient).rows()[0]?.status === "refused",
+        `the upload refused after ${reads} reads of its document`
+      );
+    await act(async () => lost.reject(unreachable));
+    await refused(1);
+    const row = () => within(screen.getByTestId("pending-writes")).getByRole("listitem");
+    const said =
+      "Not saved: Upload of notes.md — Could not read the document this upload would replace, so nothing was uploaded.";
+    expect(row().textContent).toStartWith(said);
+
+    ownerArtifactText.mockImplementation(() => Promise.reject(unreachable));
+    await user.click(within(row()).getByRole("button", { name: "Retry" }));
+    await refused(2);
+    expect(row().textContent).toStartWith(said);
+    expect(uploadArtifact).not.toHaveBeenCalled();
+
+    ownerArtifactText.mockResolvedValue(STORED_NOTES);
+    await user.click(within(row()).getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, 1);
+    await tick(2_000);
+    expect(uploadArtifact).toHaveBeenCalledTimes(2);
+    expect(ownerArtifactText).toHaveBeenCalledTimes(3);
+    for (const [, sent] of uploadArtifact.mock.calls) {
+      expect(sent.precondition).toEqual({ document: "sha256:now" });
+      expect(sent.delete_count).toBe(2);
+    }
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
+test("Upload pressed for one file while its document is read holds the Upload of a file chosen after it until the first is sent", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const read = Promise.withResolvers<typeof STORED_NOTES>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(read.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderHarness();
+  try {
+    const first = new File(["content"], "notes.md", { type: "text/markdown" });
+    const second = new File(["bytes"], "chart.png", { type: "image/png" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [first]);
+    await tick(0);
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    await user.upload(screen.getByLabelText("Upload artifact"), [second]);
+    await tick(0);
+    expect(screen.getByRole("button", { name: "Upload" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("status").textContent).toBe("Uploading artifact…");
+
+    await act(async () => read.resolve(STORED_NOTES));
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    expect(uploadArtifact.mock.calls.map(([, sent]) => fileSent(sent))).toEqual([first]);
+    expect(screen.getByText("chart.png")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload" })).not.toHaveAttribute("aria-disabled");
+
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    await untilAttempted(uploadArtifact, 2);
+    await tick(1_000);
+    expect(uploadArtifact.mock.calls.map(([, sent]) => fileSent(sent))).toEqual([first, second]);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
+function ImmediateHarness(): ReactNode {
+  const upload = useArtifactUpload({ issue: "CORE-1" }, { immediate: true });
+  return (
+    <ArtifactDropZone upload={upload}>
+      <ArtifactUploadRow upload={upload} />
+    </ArtifactDropZone>
+  );
+}
+
+test("a file that uploads as it is chosen says that it uploads while the document it would replace is read", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const read = Promise.withResolvers<typeof STORED_NOTES>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(read.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderWith(<ImmediateHarness />);
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [file]);
+    await tick(0);
+    expect(uploadArtifact).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toBe("Uploading artifact…");
+
+    await act(async () => read.resolve(STORED_NOTES));
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
+test("a draft's Retry says that it goes while the document is read, and another upload that ends meanwhile does not let a second press through", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const read = Promise.withResolvers<typeof STORED_NOTES>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText")
+    .mockResolvedValueOnce(STORED_NOTES)
+    .mockReturnValue(read.promise);
+  const chartStored = Promise.withResolvers<typeof UPLOADED>();
+  const refused = new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" });
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockReturnValueOnce(chartStored.promise)
+    .mockRejectedValueOnce(refused)
+    .mockResolvedValue(UPLOADED);
+  const view = renderWith(<DraftHarness />);
+  const paste = async (file: File, attempts: number) => {
+    fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    await untilAttempted(uploadArtifact, attempts);
+    await tick(0);
+  };
+  try {
+    const notes = new File(["content"], "notes.md", { type: "text/markdown" });
+    await paste(new File(["bytes"], "chart.png", { type: "image/png" }), 1);
+    await paste(notes, 2);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    const held = () => within(screen.getByRole("alert")).getByRole("button");
+    expect(held()).toHaveAttribute("aria-disabled", "true");
+    expect(ownerArtifactText).toHaveBeenCalledTimes(2);
+
+    await act(async () => chartStored.resolve(UPLOADED));
+    await tick(0);
+    expect(held()).toHaveAttribute("aria-disabled", "true");
+    await user.click(held());
+    await tick(0);
+    expect(ownerArtifactText).toHaveBeenCalledTimes(2);
+
+    await act(async () => read.resolve(STORED_NOTES));
+    await untilAttempted(uploadArtifact, 3);
+    await tick(1_000);
+    expect(uploadArtifact).toHaveBeenCalledTimes(3);
+    expect(fileSent(uploadArtifact.mock.calls[2]?.[1])).toBe(notes);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
     realClock();
   }
 });

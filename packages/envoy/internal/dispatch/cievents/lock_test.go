@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func rawOf(t *testing.T, msg Message) Raw {
@@ -24,8 +26,8 @@ func rawOf(t *testing.T, msg Message) Raw {
 
 // Two batches that apply the same two check runs in opposite orders, in two transactions at once,
 // never deadlock: the check_run handler's Lock takes both runs' rows in check_run_id order before
-// either batch's first savepoint (plan W2-E1 Step 3). Each batch's handler waits after its first
-// message until the other batch has applied its own first message, or three seconds, so without
+// either batch's first savepoint. Each batch's handler waits after its first message until the
+// other batch has applied its own first message, or waits for this one's transaction, so without
 // the lock each transaction holds one run and waits for the other's: the control, with the lock
 // left out, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: no Lock (the
 // first case deadlocks; fails).
@@ -46,22 +48,25 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 			}
 
 			var arrivals atomic.Int32
-			both := make(chan struct{})
 			handler := CheckRunHandler()
 			if !tc.lock {
 				handler.Lock = nil
 			}
+			otherIsHere := func() bool {
+				if arrivals.Load() == 2 {
+					return true
+				}
+				var waits bool
+				err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+					where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waits)
+				return err == nil && waits
+			}
 			applyRun := handler.Apply
 			handler.Apply = func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 				applied, err := applyRun(ctx, tx, msg)
-				if msg.ID == "delivery-10" || msg.ID == "delivery-20" {
-					if arrivals.Add(1) == 2 {
-						close(both)
-					}
-					select {
-					case <-both:
-					case <-time.After(3 * time.Second):
-					}
+				if err == nil && (msg.ID == "delivery-10" || msg.ID == "delivery-20") {
+					arrivals.Add(1)
+					err = testwait.InHelper("handler.Apply", "the other batch to apply its first message, or to wait for this one's transaction", otherIsHere)
 				}
 				return applied, err
 			}

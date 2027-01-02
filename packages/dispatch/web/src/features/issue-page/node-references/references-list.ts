@@ -9,6 +9,7 @@ import type {
 } from "../../../api/types";
 import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
+import { edgeCase } from "../../refs/edge-names";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";
 import { citesPost } from "../../refs/post-citation";
@@ -119,7 +120,7 @@ export function referenceRows(
       at: held?.at ?? edge.created_at,
       code: line.code,
       key,
-      kind: edge.kind,
+      kind: edgeCase(edge.kind, edge.node.kind),
       nodeKind,
       ref: item?.ref ?? edge.node.ref,
       source: edge.node.issue_key ?? edge.node.project,

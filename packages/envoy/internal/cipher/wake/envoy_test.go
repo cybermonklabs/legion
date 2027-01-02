@@ -36,6 +36,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
+func (*accountTokens) Forget() {}
+
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
 func listenerClient(t *testing.T) *http.Client {
@@ -96,8 +98,8 @@ func (l *listenerStandIn) sent() []listenerSend {
 	return sent
 }
 
-// With no lane named, a wake goes to the listener's send route as the broker's own account, whose
-// token is read for each call, and the broker writes one line with the event the listener stored and
+// With no lane named, a wake goes to the listener's send route under the token that the broker's
+// account gives for that send, and the broker writes one line with the event the listener stored and
 // the session.
 func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
 	t.Parallel()

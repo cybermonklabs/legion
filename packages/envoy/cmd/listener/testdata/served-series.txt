@@ -1,6 +1,8 @@
 # TYPE envoy_active_interests gauge
 # TYPE envoy_active_sessions gauge
 # TYPE envoy_delivery_duration_seconds histogram
+# TYPE envoy_dispatch_endpoint_duration_seconds histogram
+# TYPE envoy_dispatch_endpoint_requests_total counter
 # TYPE envoy_edge_session_writes_total counter
 # TYPE envoy_expiry_front_overdue_seconds gauge
 # TYPE envoy_expiry_walk_known_from_age_seconds gauge
@@ -18,17 +20,28 @@
 # TYPE envoy_listener_ci_copy_stale_epoch_answers_total counter
 # TYPE envoy_listener_direct_refusals_total counter
 # TYPE envoy_listener_durable_outcomes_total counter
+# TYPE envoy_listener_finished_body_refused_total counter
 # TYPE envoy_listener_full_registration_writes_total counter
 # TYPE envoy_listener_handovers_pending_total counter
 # TYPE envoy_listener_interest_row_held_total counter
 # TYPE envoy_listener_interest_rows_held gauge
 # TYPE envoy_listener_legacy_subjects_total counter
 # TYPE envoy_listener_oidc_issuer_discovered gauge
+# TYPE envoy_listener_presence_writes_total counter
 # TYPE envoy_listener_proxy_refusals_total counter
 # TYPE envoy_listener_record_writes_total counter
 # TYPE envoy_listener_registrations_total counter
 # TYPE envoy_listener_reports_dropped_total counter
 # TYPE envoy_listener_requests_total counter
+# TYPE envoy_listener_role_group_number gauge
+# TYPE envoy_listener_role_group_read_age_seconds gauge
+# TYPE envoy_listener_role_group_stopped gauge
+# TYPE envoy_listener_role_group_store gauge
+# TYPE envoy_listener_role_lane_messages_elsewhere_total counter
+# TYPE envoy_listener_role_pass_subscribed gauge
+# TYPE envoy_listener_role_question_subscribed gauge
+# TYPE envoy_listener_role_sends_too_large_for_service_total counter
+# TYPE envoy_listener_role_try_again_total counter
 # TYPE envoy_listener_start_time_seconds gauge
 # TYPE envoy_listener_wakes_without_project_total counter
 # TYPE envoy_messages_naked_total counter
@@ -60,6 +73,7 @@
 # TYPE envoy_session_delivery_awaiting_receipt gauge
 # TYPE envoy_session_delivery_expiries_total counter
 # TYPE envoy_session_delivery_handover_receipts_total counter
+# TYPE envoy_session_delivery_history_evicted_total counter
 # TYPE envoy_session_delivery_open_receipts gauge
 # TYPE envoy_session_delivery_open_receipts_total counter
 # TYPE envoy_session_delivery_outcomes_total counter
@@ -67,11 +81,640 @@
 # TYPE envoy_session_delivery_presence_backlog gauge
 # TYPE envoy_session_delivery_refusals_total counter
 # TYPE envoy_session_messages_stored_after_last_seen_total counter
+# TYPE envoy_session_moves_bucket_missing gauge
+# TYPE envoy_session_moves_last_complete_scan_timestamp_seconds gauge
+# TYPE envoy_session_moves_last_way_back_timestamp_seconds gauge
+# TYPE envoy_session_moves_listener_start_timestamp_seconds gauge
+# TYPE envoy_session_moves_oldest_unfinished_timestamp_seconds gauge
 # TYPE envoy_session_relay_moves_total counter
 # TYPE envoy_sessions_reaped_total counter
 # TYPE envoy_sessions_without_consumer gauge
+# TYPE envoy_source_messages_refused_total counter
 # TYPE envoy_stopped_interests gauge
 # TYPE envoy_unreadable_subject_total counter
 # TYPE envoy_unreadable_subjects gauge
 # TYPE envoy_webhook_body_refused_total counter
 # TYPE envoy_webhook_ci_lane_total counter
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_list",le="5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="interests_unfollow",le="5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="other",le="5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sends_resolve",le="5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_roles",le="5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="+Inf"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.005"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.01"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.025"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.05"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.25"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="0.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="1"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="10"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="2.5"}
+envoy_dispatch_endpoint_duration_seconds_bucket{endpoint="sessions_successors",le="5"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="interests_list"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="interests_unfollow"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="other"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="sends_resolve"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="sessions_roles"}
+envoy_dispatch_endpoint_duration_seconds_count{endpoint="sessions_successors"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="interests_list"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="interests_unfollow"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="other"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="sends_resolve"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="sessions_roles"}
+envoy_dispatch_endpoint_duration_seconds_sum{endpoint="sessions_successors"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_list",outcome="bad_request"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_list",outcome="dropped"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_list",outcome="interests"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_list",outcome="unavailable"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_unfollow",outcome="bad_request"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_unfollow",outcome="dropped"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_unfollow",outcome="removed"}
+envoy_dispatch_endpoint_requests_total{endpoint="interests_unfollow",outcome="unavailable"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="bad_request"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="connected"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="dropped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="handed_off"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="no_receiver"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="not_found"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="outside_projects"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="owner"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="refused"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="registration"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="session"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="still_registered"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped_registration"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unavailable"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unknown"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="bad_request"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="dropped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="roles"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="unavailable"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_successors",outcome="bad_request"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_successors",outcome="dropped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_successors",outcome="successors"}
+envoy_dispatch_endpoint_requests_total{endpoint="sessions_successors",outcome="unavailable"}
+envoy_listener_interest_row_held_total{writer="relay restart",cause="absent"}
+envoy_listener_interest_row_held_total{writer="relay restart",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after create",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after create",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after delete",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after delete",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after registration",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after registration",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="role takeover",cause="absent"}
+envoy_listener_interest_row_held_total{writer="role takeover",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="unanswered registration",cause="absent"}
+envoy_listener_interest_row_held_total{writer="unanswered registration",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="unsubscribe",cause="absent"}
+envoy_listener_interest_row_held_total{writer="unsubscribe",cause="undecodable"}
+envoy_listener_presence_writes_total{outcome="failed"}
+envoy_listener_presence_writes_total{outcome="other"}
+envoy_listener_presence_writes_total{outcome="unkeyable"}
+envoy_listener_presence_writes_total{outcome="written"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="full"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="refused"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="stopped"}
+envoy_listener_start_time_seconds{machine="served-series"}
+envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"}
+envoy_listener_wakes_without_project_total{kind="agent_message",cause="unread"}
+envoy_listener_wakes_without_project_total{kind="followed_topic",cause="no_entry"}
+envoy_listener_wakes_without_project_total{kind="followed_topic",cause="unread"}
+envoy_listener_wakes_without_project_total{kind="role_message",cause="not_a_legion_role"}
+envoy_origin_copies_too_large_total{path="drain"}
+envoy_origin_copies_too_large_total{path="handover"}
+envoy_origin_copies_too_large_total{path="lane"}
+envoy_origin_copies_too_large_total{path="other"}
+envoy_origin_copies_too_large_total{path="relay"}
+envoy_origin_copies_too_large_total{path="takeover"}
+envoy_origin_headers_dropped_total{path="drain",source="agent"}
+envoy_origin_headers_dropped_total{path="drain",source="dispatch"}
+envoy_origin_headers_dropped_total{path="drain",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="drain",source="envoy"}
+envoy_origin_headers_dropped_total{path="drain",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="drain",source="github"}
+envoy_origin_headers_dropped_total{path="drain",source="human"}
+envoy_origin_headers_dropped_total{path="drain",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="drain",source="other"}
+envoy_origin_headers_dropped_total{path="drain",source="program"}
+envoy_origin_headers_dropped_total{path="drain",source="slack"}
+envoy_origin_headers_dropped_total{path="drain",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="handover",source="agent"}
+envoy_origin_headers_dropped_total{path="handover",source="dispatch"}
+envoy_origin_headers_dropped_total{path="handover",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="handover",source="envoy"}
+envoy_origin_headers_dropped_total{path="handover",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="handover",source="github"}
+envoy_origin_headers_dropped_total{path="handover",source="human"}
+envoy_origin_headers_dropped_total{path="handover",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="handover",source="other"}
+envoy_origin_headers_dropped_total{path="handover",source="program"}
+envoy_origin_headers_dropped_total{path="handover",source="slack"}
+envoy_origin_headers_dropped_total{path="handover",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="keep",source="agent"}
+envoy_origin_headers_dropped_total{path="keep",source="dispatch"}
+envoy_origin_headers_dropped_total{path="keep",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="keep",source="envoy"}
+envoy_origin_headers_dropped_total{path="keep",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="keep",source="github"}
+envoy_origin_headers_dropped_total{path="keep",source="human"}
+envoy_origin_headers_dropped_total{path="keep",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="keep",source="other"}
+envoy_origin_headers_dropped_total{path="keep",source="program"}
+envoy_origin_headers_dropped_total{path="keep",source="slack"}
+envoy_origin_headers_dropped_total{path="keep",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="lane",source="agent"}
+envoy_origin_headers_dropped_total{path="lane",source="dispatch"}
+envoy_origin_headers_dropped_total{path="lane",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="lane",source="envoy"}
+envoy_origin_headers_dropped_total{path="lane",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="lane",source="github"}
+envoy_origin_headers_dropped_total{path="lane",source="human"}
+envoy_origin_headers_dropped_total{path="lane",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="lane",source="other"}
+envoy_origin_headers_dropped_total{path="lane",source="program"}
+envoy_origin_headers_dropped_total{path="lane",source="slack"}
+envoy_origin_headers_dropped_total{path="lane",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="late",source="agent"}
+envoy_origin_headers_dropped_total{path="late",source="dispatch"}
+envoy_origin_headers_dropped_total{path="late",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="late",source="envoy"}
+envoy_origin_headers_dropped_total{path="late",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="late",source="github"}
+envoy_origin_headers_dropped_total{path="late",source="human"}
+envoy_origin_headers_dropped_total{path="late",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="late",source="other"}
+envoy_origin_headers_dropped_total{path="late",source="program"}
+envoy_origin_headers_dropped_total{path="late",source="slack"}
+envoy_origin_headers_dropped_total{path="late",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="other",source="agent"}
+envoy_origin_headers_dropped_total{path="other",source="dispatch"}
+envoy_origin_headers_dropped_total{path="other",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="other",source="envoy"}
+envoy_origin_headers_dropped_total{path="other",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="other",source="github"}
+envoy_origin_headers_dropped_total{path="other",source="human"}
+envoy_origin_headers_dropped_total{path="other",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="other",source="other"}
+envoy_origin_headers_dropped_total{path="other",source="program"}
+envoy_origin_headers_dropped_total{path="other",source="slack"}
+envoy_origin_headers_dropped_total{path="other",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="relay",source="agent"}
+envoy_origin_headers_dropped_total{path="relay",source="dispatch"}
+envoy_origin_headers_dropped_total{path="relay",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="relay",source="envoy"}
+envoy_origin_headers_dropped_total{path="relay",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="relay",source="github"}
+envoy_origin_headers_dropped_total{path="relay",source="human"}
+envoy_origin_headers_dropped_total{path="relay",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="relay",source="other"}
+envoy_origin_headers_dropped_total{path="relay",source="program"}
+envoy_origin_headers_dropped_total{path="relay",source="slack"}
+envoy_origin_headers_dropped_total{path="relay",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="route",source="agent"}
+envoy_origin_headers_dropped_total{path="route",source="dispatch"}
+envoy_origin_headers_dropped_total{path="route",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="route",source="envoy"}
+envoy_origin_headers_dropped_total{path="route",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="route",source="github"}
+envoy_origin_headers_dropped_total{path="route",source="human"}
+envoy_origin_headers_dropped_total{path="route",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="route",source="other"}
+envoy_origin_headers_dropped_total{path="route",source="program"}
+envoy_origin_headers_dropped_total{path="route",source="slack"}
+envoy_origin_headers_dropped_total{path="route",source="whatsapp"}
+envoy_origin_headers_dropped_total{path="takeover",source="agent"}
+envoy_origin_headers_dropped_total{path="takeover",source="dispatch"}
+envoy_origin_headers_dropped_total{path="takeover",source="dispatch-repair"}
+envoy_origin_headers_dropped_total{path="takeover",source="envoy"}
+envoy_origin_headers_dropped_total{path="takeover",source="ghostwispr"}
+envoy_origin_headers_dropped_total{path="takeover",source="github"}
+envoy_origin_headers_dropped_total{path="takeover",source="human"}
+envoy_origin_headers_dropped_total{path="takeover",source="legion-daemon"}
+envoy_origin_headers_dropped_total{path="takeover",source="other"}
+envoy_origin_headers_dropped_total{path="takeover",source="program"}
+envoy_origin_headers_dropped_total{path="takeover",source="slack"}
+envoy_origin_headers_dropped_total{path="takeover",source="whatsapp"}
+envoy_registrations_refused_total{cause="answer_store_error"}
+envoy_registrations_refused_total{cause="answer_unrecorded"}
+envoy_registrations_refused_total{cause="body_too_large"}
+envoy_registrations_refused_total{cause="broker_token_required"}
+envoy_registrations_refused_total{cause="broker_unreachable"}
+envoy_registrations_refused_total{cause="caller_address_missing"}
+envoy_registrations_refused_total{cause="consumer_error"}
+envoy_registrations_refused_total{cause="consumer_limit"}
+envoy_registrations_refused_total{cause="content_type_not_json"}
+envoy_registrations_refused_total{cause="delegation_only"}
+envoy_registrations_refused_total{cause="edge_bus_unavailable"}
+envoy_registrations_refused_total{cause="edge_credential_refused"}
+envoy_registrations_refused_total{cause="edge_release_failed"}
+envoy_registrations_refused_total{cause="host_not_allowed"}
+envoy_registrations_refused_total{cause="identity_issuer_unavailable"}
+envoy_registrations_refused_total{cause="identity_token_refused"}
+envoy_registrations_refused_total{cause="interest_plan_conflict"}
+envoy_registrations_refused_total{cause="invalid_json"}
+envoy_registrations_refused_total{cause="invalid_session_id"}
+envoy_registrations_refused_total{cause="known_record_unreadable"}
+envoy_registrations_refused_total{cause="membership_held"}
+envoy_registrations_refused_total{cause="membership_lapsed"}
+envoy_registrations_refused_total{cause="method"}
+envoy_registrations_refused_total{cause="no_grant"}
+envoy_registrations_refused_total{cause="not_ready"}
+envoy_registrations_refused_total{cause="not_requested"}
+envoy_registrations_refused_total{cause="other"}
+envoy_registrations_refused_total{cause="path_elsewhere"}
+envoy_registrations_refused_total{cause="path_too_old"}
+envoy_registrations_refused_total{cause="path_unknown"}
+envoy_registrations_refused_total{cause="port"}
+envoy_registrations_refused_total{cause="private_projects_unknown"}
+envoy_registrations_refused_total{cause="proxied_without_broker_token"}
+envoy_registrations_refused_total{cause="rate_limited"}
+envoy_registrations_refused_total{cause="registration_move_refused"}
+envoy_registrations_refused_total{cause="registration_not_proven"}
+envoy_registrations_refused_total{cause="registration_repair_failed"}
+envoy_registrations_refused_total{cause="registry_unavailable"}
+envoy_registrations_refused_total{cause="repositories_unknown"}
+envoy_registrations_refused_total{cause="repository_not_in_project"}
+envoy_registrations_refused_total{cause="session_id_missing"}
+envoy_registrations_refused_total{cause="session_id_reserved"}
+envoy_registrations_refused_total{cause="session_not_bound"}
+envoy_registrations_refused_total{cause="store_unavailable"}
+envoy_registrations_refused_total{cause="token_check_failed"}
+envoy_registrations_refused_total{cause="token_not_active"}
+envoy_registrations_refused_total{cause="token_not_admitted"}
+envoy_registrations_refused_total{cause="token_refused"}
+envoy_registrations_refused_total{cause="tokens_opening"}
+envoy_registrations_refused_total{cause="too_large"}
+envoy_registrations_refused_total{cause="topic_not_in_project"}
+envoy_registrations_refused_total{cause="unauthorized"}
+envoy_session_consumer_restarts_total{reason="lost"}
+envoy_session_consumer_restarts_total{reason="other"}
+envoy_session_consumer_restarts_total{reason="redeliver"}
+envoy_session_consumer_restarts_total{reason="repair"}
+envoy_session_delivery_expiries_total{reason="kept_hour"}
+envoy_session_delivery_expiries_total{reason="other"}
+envoy_session_delivery_expiries_total{reason="session_gone"}
+envoy_session_delivery_expiries_total{reason="stream_removed"}
+envoy_session_delivery_outcomes_total{outcome="dead_letter"}
+envoy_session_delivery_outcomes_total{outcome="done"}
+envoy_session_delivery_outcomes_total{outcome="expired"}
+envoy_session_delivery_outcomes_total{outcome="gap"}
+envoy_session_delivery_outcomes_total{outcome="nak"}
+envoy_session_delivery_outcomes_total{outcome="other"}
+envoy_session_delivery_outcomes_total{outcome="received"}
+envoy_session_delivery_outcomes_total{outcome="redelivered"}
+envoy_session_delivery_outcomes_total{outcome="refused"}
+envoy_session_delivery_outcomes_total{outcome="sent"}
+envoy_session_delivery_owed_oldest_seconds{recipient_state="live"}
+envoy_session_delivery_owed_oldest_seconds{recipient_state="other"}
+envoy_session_delivery_owed_oldest_seconds{recipient_state="unresponsive"}
+envoy_session_delivery_refusals_total{reason="ambiguous_key"}
+envoy_session_delivery_refusals_total{reason="another_session_form"}
+envoy_session_delivery_refusals_total{reason="answer_unknown"}
+envoy_session_delivery_refusals_total{reason="dispatch_project_unread"}
+envoy_session_delivery_refusals_total{reason="forged_source"}
+envoy_session_delivery_refusals_total{reason="forged_topic"}
+envoy_session_delivery_refusals_total{reason="frame_unread"}
+envoy_session_delivery_refusals_total{reason="lane_direct_get"}
+envoy_session_delivery_refusals_total{reason="lane_header_block"}
+envoy_session_delivery_refusals_total{reason="lane_message_id"}
+envoy_session_delivery_refusals_total{reason="not_in_project"}
+envoy_session_delivery_refusals_total{reason="other"}
+envoy_session_delivery_refusals_total{reason="private_project_not_named"}
+envoy_session_delivery_refusals_total{reason="project_not_held"}
+envoy_session_delivery_refusals_total{reason="prototype_key"}
+envoy_session_delivery_refusals_total{reason="session_list"}
+envoy_session_delivery_refusals_total{reason="too_large"}
+envoy_session_delivery_refusals_total{reason="topic_mismatch"}
+envoy_session_relay_moves_total{kind="binding"}
+envoy_session_relay_moves_total{kind="machine"}
+envoy_session_relay_moves_total{kind="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="agent",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="dispatch-repair",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="envoy",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="ghostwispr",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="github",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="human",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="legion-daemon",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="other",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="program",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="slack",path="takeover"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="drain"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="durable"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="handover"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="lane"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="other"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="relay"}
+envoy_source_messages_refused_total{reason="forged_source",source="whatsapp",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="other"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="agent",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="other"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="dispatch",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="other"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="dispatch-repair",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="other"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="envoy",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="other"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="ghostwispr",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="github",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="github",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="github",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="github",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="github",path="other"}
+envoy_source_messages_refused_total{reason="other",source="github",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="github",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="human",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="human",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="human",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="human",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="human",path="other"}
+envoy_source_messages_refused_total{reason="other",source="human",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="human",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="other"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="legion-daemon",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="other",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="other",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="other",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="other",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="other",path="other"}
+envoy_source_messages_refused_total{reason="other",source="other",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="other",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="program",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="program",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="program",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="program",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="program",path="other"}
+envoy_source_messages_refused_total{reason="other",source="program",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="program",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="other"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="slack",path="takeover"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="drain"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="durable"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="handover"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="lane"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="other"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="relay"}
+envoy_source_messages_refused_total{reason="other",source="whatsapp",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="agent",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="dispatch-repair",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="envoy",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="ghostwispr",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="github",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="human",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="legion-daemon",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="other",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="program",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="slack",path="takeover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="drain"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="durable"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="handover"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="lane"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="other"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="relay"}
+envoy_source_messages_refused_total{reason="topic_mismatch",source="whatsapp",path="takeover"}
+envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="handover_record"}
+envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_role"}
+envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}
+envoy_unreadable_subject_total{stream="KV_envoy_roles",writer="role_claim"}
+envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="handover_record"}
+envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="listener_role"}
+envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}
+envoy_unreadable_subjects{stream="KV_envoy_roles",writer="role_claim"}

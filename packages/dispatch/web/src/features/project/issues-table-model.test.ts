@@ -8,11 +8,10 @@ import {
   compareGroups,
   defaultView,
   facetCounts,
-  isEpic,
   isQueued,
+  issueQueryStart,
   matchesFilters,
   matchesSearch,
-  mergeMembers,
   queuedInOrder,
   readSelection,
   readUrl,
@@ -141,7 +140,7 @@ test("URL round trip preserves Board status and label params plus every table co
       { id: "priority", desc: true },
       { id: "key", desc: false },
     ],
-    grouping: ["epic"],
+    grouping: ["claim"],
     search: "two words",
     page: 3,
     pageSize: 25,
@@ -158,6 +157,50 @@ test("URL round trip preserves Board status and label params plus every table co
   expect(readUrl(writeUrl(new URLSearchParams(), { ...defaultView, filters: [] })).filters).toEqual(
     []
   );
+});
+
+test.each(["group=epic", "sort=epic", "sort=-epic", "f.epic=CORE-9%20%C2%B7%20Platform"])(
+  "an address with %s opens the list without that part, and with the rest",
+  (part) => {
+    const rest = "status=testing&q=parser&f.priority=0&page=2&size=25";
+    const opened = readUrl(new URLSearchParams(`${part}&${rest}`));
+    expect(opened).toEqual(readUrl(new URLSearchParams(rest)));
+    expect(opened.filters).toEqual([
+      { id: "status", value: ["testing"] },
+      { id: "priority", value: ["0"] },
+    ]);
+    expect([...writeUrl(new URLSearchParams(`${part}&${rest}`), opened).keys()].sort()).toEqual(
+      [...new URLSearchParams(rest).keys()].sort()
+    );
+  }
+);
+
+test("an address that sorts by epic among other columns keeps the other columns", () => {
+  expect(readUrl(new URLSearchParams("sort=epic,-priority")).sorting).toEqual([
+    { id: "priority", desc: true },
+  ]);
+});
+
+test("an issue labelled epic is a row as each other issue is, and is queued as they are", () => {
+  const rows = buildItems(
+    [
+      issue("CORE-1", { labels: ["epic", "legion"], title: "Platform" }),
+      issue("CORE-2", { labels: ["legion"], parent: "CORE-1", title: "Parser" }),
+      issue("CORE-3", { title: "Scanner" }),
+    ],
+    (actor) => actor.id
+  );
+  expect(rows.map(({ issue, queue }) => [issue.key, queue])).toEqual([
+    ["CORE-1", 1],
+    ["CORE-2", 2],
+    ["CORE-3", undefined],
+  ]);
+  expect(
+    rows.filter((row) => matchesSearch(row, "Platform")).map(({ issue }) => issue.key)
+  ).toEqual(["CORE-1"]);
+  expect(rows.filter((row) => matchesSearch(row, "epic")).map(({ issue }) => issue.key)).toEqual([
+    "CORE-1",
+  ]);
 });
 
 test("Start next ranks the selected rows in queue order and skips the ones already ahead", () => {
@@ -185,17 +228,9 @@ test("Start next ranks the selected rows in queue order and skips the ones alrea
   ]);
 });
 
-test("the legion and epic labels are matched case-insensitively", () => {
+test("the legion label is matched case-insensitively", () => {
   expect(isQueued(issue("A", { labels: ["Legion"] }))).toBe(true);
   expect(isQueued(issue("A", { labels: ["LEGION"], status: "testing" }))).toBe(false);
-  expect(isEpic(issue("A", { labels: ["Epic"] }))).toBe(true);
-  expect(isEpic(issue("A", { labels: ["epic"], status: "done" }))).toBe(false);
-  const rows = buildItems(
-    [issue("A", { labels: ["Epic"] }), issue("B", { parent: "A", labels: ["Legion"] })],
-    (actor) => actor.id
-  );
-  expect(rows.find((row) => row.issue.key === "B")?.queue).toBe(1);
-  expect(rows.find((row) => row.issue.key === "B")?.epicKey).toBe("A");
 });
 
 test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still sets it", () => {
@@ -205,7 +240,6 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
   const rows = buildItems(
     [held, issue("B")],
     (actor) => actor.id,
-    [],
     (row) => row.key === "B"
   );
   const picked = [{ id: "claim", value: [UNCLAIMED_FACET] }];
@@ -220,47 +254,6 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
   const fromLink = readUrl(new URLSearchParams("unclaimed=1"));
   expect(fromLink.filters.find(({ id }) => id === "claim")?.value).toEqual([UNCLAIMED_FACET]);
   expect(writeUrl(new URLSearchParams(), fromLink).get("unclaimed")).toBe("1");
-});
-
-test("an open root labelled epic is a row of its own, and equal titles never merge groups", () => {
-  const rows = buildItems(
-    [
-      issue("A", { labels: ["epic"], title: "Same" }),
-      issue("B", { labels: ["epic"], title: "Same" }),
-      issue("C", { parent: "A" }),
-      issue("D", { parent: "C" }),
-      issue("E", { parent: "B" }),
-    ],
-    (actor) => actor.id
-  );
-  expect(rows.find((row) => row.issue.key === "A")?.epicKey).toBe("A");
-  expect(rows.find((row) => row.issue.key === "B")?.epicKey).toBe("B");
-  expect(rows.find((row) => row.issue.key === "D")?.epicKey).toBe("A");
-  expect(rows.find((row) => row.issue.key === "D")?.epic).not.toBe(
-    rows.find((row) => row.issue.key === "E")?.epic
-  );
-});
-
-test("a closed intermediate parent does not hide an open root epic", () => {
-  const rows = buildItems(
-    [issue("A", { labels: ["epic"] }), issue("C", { parent: "B" })],
-    (actor) => actor.id,
-    [issue("B", { parent: "A", status: "done" })]
-  );
-  expect(rows.find((row) => row.issue.key === "C")?.epicKey).toBe("A");
-});
-
-test("a merge crosses closed intermediates but does not flatten an open subtree", () => {
-  const rows = [
-    issue("A", { labels: ["epic"] }),
-    issue("B", { parent: "A", status: "done" }),
-    issue("C", { parent: "B" }),
-    issue("D", { parent: "C" }),
-    issue("E", { parent: "A" }),
-    issue("F", { parent: "B", status: "done" }),
-    issue("G", { parent: "F" }),
-  ];
-  expect(mergeMembers(rows, "A")).toEqual(["C", "E", "G"]);
 });
 
 test("an unknown status keeps its own text and its place in the picks", () => {
@@ -295,8 +288,7 @@ test("the Key column filters by typed text", () => {
 });
 
 test("groups order by number inside a name, with the empty group last", () => {
-  expect(compareGroups("epic", "CORE-2 · Two", "CORE-10 · Ten")).toBeLessThan(0);
-  expect(compareGroups("epic", "No epic", "CORE-10 · Ten")).toBeGreaterThan(0);
+  expect(compareGroups("claim", "worker 2", "worker 10")).toBeLessThan(0);
   expect(compareGroups("claim", "Nobody", "zoe")).toBeGreaterThan(0);
   expect(compareGroups("assignee", "Unassigned", "alice")).toBeGreaterThan(0);
 });
@@ -359,7 +351,7 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   const state = {
     ...defaultView,
     sorting: [{ id: "key", desc: true }],
-    grouping: ["epic"],
+    grouping: ["claim"],
     search: "rank",
     page: 2,
     pageSize: 25,
@@ -367,7 +359,7 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   };
   const scoped = writeUrl(new URLSearchParams("sort=-priority&q=other"), state, "advances");
   expect(scoped.get("advances.sort")).toBe("-key");
-  expect(scoped.get("advances.group")).toBe("epic");
+  expect(scoped.get("advances.group")).toBe("claim");
   expect(scoped.get("advances.q")).toBe("rank");
   expect(scoped.get("advances.page")).toBe("3");
   expect(scoped.get("advances.size")).toBe("25");
@@ -430,4 +422,62 @@ test("only a view its read answers in the server's order draws before the whole 
     { ...opened, page: 9 },
   ];
   for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
+});
+
+test("document table addresses express only departures from each query's starting view", () => {
+  const query = { labels: ["verified"], projects: [], statuses: [], priorities: [] };
+  const unfiltered = issueQueryStart(query);
+  const start = issueQueryStart({ ...query, statuses: ["todo"], priorities: ["P2", "none"] });
+  const other = new URLSearchParams("only=CORE-1&list2.page=3&list1.group=status&list1.q=ignored");
+  expect(readUrl(other, "list1", SERVER_ORDER, unfiltered)).toMatchObject({
+    sorting: [],
+    grouping: [],
+    filters: [],
+    search: "",
+    page: 0,
+    pageSize: 50,
+    selection: null,
+  });
+  const defaulted = readUrl(other, "list1", SERVER_ORDER, start);
+  expect(defaulted.filters).toEqual([
+    { id: "status", value: ["todo"] },
+    { id: "priority", value: ["2", ""] },
+  ]);
+  expect(writeUrl(other, defaulted, "list1", SERVER_ORDER, start).toString()).toBe(
+    "only=CORE-1&list2.page=3"
+  );
+  const address = writeUrl(
+    other,
+    {
+      ...defaulted,
+      sorting: [{ id: "key", desc: true }],
+      filters: [],
+      page: 1,
+      pageSize: 25,
+    },
+    "list1",
+    SERVER_ORDER,
+    start
+  );
+  expect([...address]).toEqual([
+    ["only", "CORE-1"],
+    ["list2.page", "3"],
+    ["list1.sort", "-key"],
+    ["list1.nofilter", "1"],
+    ["list1.nofilter", "priority"],
+    ["list1.page", "2"],
+    ["list1.size", "25"],
+  ]);
+  expect(readUrl(address, "list1", SERVER_ORDER, start)).toMatchObject({
+    sorting: [{ id: "key", desc: true }],
+    filters: [],
+    page: 1,
+    pageSize: 25,
+  });
+  expect(readUrl(address, "list2", SERVER_ORDER, start)).toMatchObject({
+    sorting: [],
+    filters: defaulted.filters,
+    page: 2,
+    pageSize: 50,
+  });
 });

@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// BacklinkCounts is how many edges point at each of ids, in one grouped query: the number a
+const backlinkCountStatementTimeout = 170 * time.Second
+
+// QueueBacklinkCounts queues in b the count of the edges that point at each of ids, in one grouped
+// query, and reads its rows into counts: the number a
 // list carries beside a row, counted the same way the rows behind it are listed. It unions only
 // the arms of graph_edges that can point at a node of toKind - the six mention arms every kind
 // has and the structural arms declared for that kind (backlinkArms) - and counts them in one
@@ -30,44 +33,13 @@ import (
 // node from two paragraphs counts 2, and a document's block pointing at the node counts once
 // whatever its link's kind. An edge at a current block of a counted item is counted as that
 // item's, since the item's own read lists it (readEdgeRows): a comment citing one part of an ask
-// counts once for that ask. A node with no inbound edge is absent from the result; the caller
+// counts once for that ask. A node with no inbound edge is absent from counts; the caller
 // decides what zero means.
 //
-// It is the sequential half of the one count: QueueBacklinkCounts's statements, sent on q as a
-// pipeline of their own, so the statement runs under the same bound (backlinkCountStatementTimeout)
-// and is read with the same scan as for a caller that counts beside its other reads (the issue
-// read's own count), and the two paths cannot drift. The pipeline is one round trip, the count's
-// own.
-func BacklinkCounts(
-	ctx context.Context,
-	q BatchQueryer,
-	who model.Actor,
-	toKind string,
-	ids []string,
-	excludeKinds []string,
-) (map[string]int, error) {
-	counts := make(map[string]int, len(ids))
-	batch := &pgx.Batch{}
-	if err := QueueBacklinkCounts(ctx, batch, who, toKind, ids, excludeKinds, counts); err != nil {
-		return nil, err
-	}
-	if batch.Len() == 0 {
-		return counts, nil
-	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
-	return counts, nil
-}
-
-const backlinkCountStatementTimeout = 170 * time.Second
-
-// QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
-// rows into counts, for a caller that counts beside its other reads instead of spending a round
-// trip on it (the issue read's own count, api.getIssue). No id queues
-// nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
-// table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
-// ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
+// It is for a caller that counts beside its other reads instead of spending a round trip on it (the
+// issue read's own count, issues.getIssue). No id queues nothing and leaves counts as it is, so a
+// caller need not ask whether it has any. A kind the arm table does not declare is refused before
+// anything is queued.
 //
 // The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
 // given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
@@ -88,15 +60,29 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 	return nil
 }
 
+// backlinkCountStatement is the count's statement and its arguments. A kind that is no key of
+// the arm table is refused before any SQL is built: the count has no arms to read for it, and
+// would otherwise be silently low.
+//
+// The acting credential is bound as $3, which every arm's visibility predicate names: an edge
+// whose source who may not see raises no count. Each arm binds its source's predicate whole,
+// whatever the source's kind, where the list (readEdgeRows) binds it through the gate
+// (authorOnlyGate). The gate and predicate agree on every row the store's writers store, so a count
+// and its list agree on every such row. The count is
+// held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which tests every
+// source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
+// no writer reserves so among them.
+//
+// One address is bound as itself rather than as an array, so the planner knows the read
+// addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
+// generic plan; the issue read forces a custom plan because its backlink counts vary widely.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
 	if !ok {
 		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
 	}
-	if rewrite, ok := ctx.Value(countStatementKey{}).(CountStatement); ok {
-		statement = rewrite(statement, toKind, excludeKinds, one)
-	}
+	runBeforeCountStatement(ctx, &statement, toKind, excludeKinds, one)
 	var addresses any = ids
 	if one {
 		addresses = ids[0]
@@ -106,39 +92,6 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 		args = append(args, excludeKinds)
 	}
 	return statement, args, nil
-}
-
-// BacklinkCountRead is the count's statement over many addresses of toKind, as BacklinkCounts sends
-// it for two or more, with what it binds at $2 and, where excludeKinds names any, at $4: $1 is the
-// addresses (text[]) and $3 the acting credential (VisibilityArg). The Inbox's one read (package
-// inbox) splices it in over the asks of its page, which may be one ask or none, so it binds the
-// array form whatever the count.
-func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, kinds, excluded any, err error) {
-	statement, ok := backlinkCountSQL(toKind, excludeKinds, false)
-	if !ok {
-		return "", nil, nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
-	}
-	if len(excludeKinds) > 0 {
-		excluded = excludeKinds
-	}
-	return statement, nodeKinds, excluded, nil
-}
-
-// CountStatement is a test's rewrite of a count's statement: given the statement this build sends
-// for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
-// address as itself, it answers the statement to send in its place, which binds the same
-// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
-// 1c54deae, and use statements with a count or an arm doubled as negative controls. They also
-// use the frozen statements as slow controls for count plan checks.
-type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
-
-type countStatementKey struct{}
-
-// WithCountStatement is ctx with rewrite, which every count read under it (BacklinkCounts,
-// QueueBacklinkCounts) sends its statement through. Only a test sets it: no code of Dispatch
-// does, so every count a deployment reads is backlinkCountSQL's.
-func WithCountStatement(ctx context.Context, rewrite CountStatement) context.Context {
-	return context.WithValue(ctx, countStatementKey{}, rewrite)
 }
 
 // scanBacklinkCounts reads the rows the count statement returns into counts, which a node with no
@@ -160,6 +113,19 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 	return rows.Err()
 }
 
+// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the arms of graph_edges
+// that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
+// rule out left out. It binds the addresses as $1 - one address as itself and two or more as an
+// array, which is what one says (backlinkCountStatement) - the node kinds this build reads as
+// $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not empty, those
+// kinds as $4. ok is false for a kind backlinkArms does not declare, the one kind
+// QueueBacklinkCounts refuses; it is a builder of its own so a test can read the statement
+// QueueBacklinkCounts runs and hold its plan to an index on every arm.
+//
+// The kind is written into each arm as a literal rather than a parameter because the statement
+// text already differs per kind, and a literal lets the planner know how selective each arm's
+// to_kind predicate is; only a kind backlinkArms declares reaches that, so nothing a caller names
+// is ever written into a statement.
 func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
 	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one}, excludeKinds)
 	if !ok {
@@ -232,6 +198,16 @@ func (t backlinkTarget) addressed() string {
 
 const backlinkSeen = "$3"
 
+// A projection row says for itself which relation holds its edges: while it names no node the
+// table does, and from the moment it names one the tuples do (migration 20261109215947). The
+// two sets never overlap, because the writer that states a row's tuples names its node on the
+// row in the same transaction, and the store's reading answers a tuple only while the row that
+// names it carries its node (projectionCarries). graph_edges carries both tests the same way, so
+// an arm of this count answers exactly what the view's arm answers at every instant, including
+// for the rows a previous release wrote and for a block past the address bound, which name no
+// node and are answered by the table for as long as that is so, and for a row a previous release
+// deleted, which neither answers. A document_blocks row alone holds its edge on both sides of that
+// moment, in the view and here (backlinkArm.named).
 func rowNamesNoNode(column string) string { return column + ` is null` }
 
 func projectionCarries(table, fromKind, alias string) string {
@@ -251,8 +227,9 @@ func blockRefCarries(fromKind, alias string) string {
 			and projected.to_id = ` + alias + `.to_id)`
 }
 
-// TupleKinds is every relation kind this build writes as tuples and graph_edges answers from
-// them, sorted: a block's in_document and mentions, the pointer kinds the installed block schema
+// TupleKinds is every relation kind this build writes as tuples and graph_edges answers, from
+// them but for in_document, sorted: a block's in_document, which the view answers from the block's
+// document_blocks row, and its mentions, the pointer kinds the installed block schema
 // declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
 // followed_by, and a decision block's from_ask and decided_by, which the
 // arm renders through the block_refs row of the pair as it renders a block's every other link, and
@@ -261,7 +238,7 @@ func blockRefCarries(fromKind, alias string) string {
 // (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of
 // a node of the kinds cybermonklabs/legion#4193 adds (graphstore.KindInteraction and the three
 // beside it). It is the list the view's tuple arm renders (migrations 20261109215947,
-// 20261125163554 and 20261126050002) and
+// 20261125163554 and 20261126050002), in_document aside, and
 // the list the announcer writes into server_build_announcements.tuple_kinds (startup.Deps), which
 // is how the release that deletes an old arm of the view reads whether the release a rollback
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
@@ -288,11 +265,12 @@ func TupleKinds() []string {
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
 // one node, in one read of an index that leads with the far end and one sort of what that read
-// reaches. Three indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// reaches. Four indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
 // graph_tuples_current_in and graph_tuples_requirement_check_in key the far end, then the near
-// end, for the graph's own reads into a node, under predicates of literals: kinds of node and
-// graph_edges' own tests of kinds; this read writes toKind as a literal, so the planner reads
-// through one of those where its callers' narrow proves its test and it costs less. Its rows
+// end, for the graph's own reads into a node, and graph_tuples_person_nodes_in for a person's list
+// of nodes, under predicates of literals: kinds of node and those reads' own tests of kinds; this
+// read writes toKind as a literal, so the planner reads through one of those where its callers'
+// narrow proves its test and it costs less. Its rows
 // answer asserted, which the caller keeps them by, so a relation whose newest tuple retracts it
 // is absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
@@ -387,14 +365,16 @@ type backlinkArm struct {
 	toID      string
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the node_kind column of the arm's own row, which the arm answers
-	// only while it is null, and tupleKind the kind the store states the edge under, which is
-	// the view's kind except for a block's membership of its document, stated as in_document
-	// and rendered as part_of. projectedIn is the table that row is in, which the store's
-	// reading joins (projectionCarries). An arm that names none of them reads its own table
-	// alone, as every arm did before the store existed.
+	// only while it is null, and tupleKind the kind the store states the edge under.
+	// projectedIn is the table that row is in, which the store's reading joins
+	// (projectionCarries). An arm that names none of them reads its own table alone.
 	projected   string
 	tupleKind   string
 	projectedIn string
+	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
+	// its node, as the view's two arms over that table do. A row that names one counts only while
+	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
+	named string
 	// storedFrom makes the arm the store's alone: the current tuples of kind out of a node of one
 	// of these kinds, which graph_edges answers from the tuples with no projection row behind
 	// them (its tuple arm's store class, migration 20261126050002). Such an arm reads no table
@@ -423,8 +403,11 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if where != "" {
 		where += ` and `
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+	visible := VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+	if a.named != "" {
+		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
+	}
+	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.tupleKind == "" {
 		return read
 	}
@@ -468,6 +451,21 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 	graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindMessage, graphstore.KindRisk,
 }}
 
+// backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
+// kind is a literal and whose target is a node of that kind, and each edge kind the view's tuple
+// arm answers into that kind from the store alone, as an arm of that kind (storedFrom).
+// QueueBacklinkCounts refuses a kind that is no key of this table, so a node kind a newer build adds
+// to the graph is counted only once its arms are declared here; a role and a page are present
+// and empty, because no arm of the view but the mention arms targets either, and an entry that is
+// present but empty is counted from the mention arms alone rather than refused. Tests outside this
+// package use a copy of these keys (refstest.BacklinkKinds).
+//
+// Each arm reads only the relations it needs to reach the address it points at and leaves out
+// the joins the view makes only to date an edge. Dropping them preserves every row:
+// components.snapshot_id (0037 line 38), component_depends' (project_key, from_id) and
+// (project_key, to_id) foreign keys (0037 lines 47-48) and issue_component_members.issue_key
+// (0038 line 21) are each a not-null foreign key to the primary key the view joins, so each of
+// those joins finds exactly one row.
 var backlinkArms = map[string][]backlinkArm{
 	"issue": {
 		{kind: "child_of", from: `issues i`, alias: "i", where: `i.parent_key is not null`, toID: `i.parent_key`,
@@ -496,10 +494,12 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "asks"},
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
+		// The document_blocks primary key (artifact_id, block_id). The row holds the block's
+		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
-			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
+			fromKind: "block", fromID: `d.node_id`, named: `d.node_kind`},
 		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
-		// ref_key; a block's membership is in_document, so this arm counts none of it.
+		// ref_key, and no block's membership.
 		lensStandsOn,
 	},
 	"ask": {
@@ -601,6 +601,21 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 }
 
+// mentionBacklinkArms is the arms of graph_edges whose edge kind and target kind are columns
+// rather than literals: refs, the four tables of block references, and the store's own tuples,
+// which hold the links of a document block whose row names its node. Every node kind gets those
+// six, since a mention can name any node; a document's block gets a seventh, an answered ask's
+// shaped, which points at a block alone. The target kind is written as a literal (see
+// QueueBacklinkCounts), and excludeKinds the caller's excluded edge kinds, bound as $4 - on these arms
+// the edge kind is a column, so an exclusion is a predicate and never drops an arm, and an empty
+// list adds nothing.
+//
+// Each arm carries the visibility predicate of the node its mention comes from, whole
+// (backlinkCountStatement): the refs arm's source kind is a column of the kinds a refs row's source
+// can be (refsSources), so it binds the registry over every one of them at once (VisibleEnd, over
+// the from side's spelling of an id), and each block arm's source is a block of the kind its table
+// holds (VisibleKind). The arms over the store's tuples test the source's state and its predicate
+// out of one read of its row (liveVisibleNode).
 func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string {
 	exclude := ""
 	if len(excludeKinds) > 0 {

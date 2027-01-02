@@ -2,6 +2,7 @@ package text
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -21,8 +22,23 @@ type Origins struct {
 	key string
 }
 
+// NewOrigins is the origins of canonical and then of each of others, in that order, each written as
+// a URL with an optional base path. A value that is empty, or names no scheme and host, is skipped,
+// so a deployment with no server URL reads only the others.
 func NewOrigins(canonical string, others ...string) Origins {
-	return parseOrigins(append([]string{canonical}, others...))
+	var origins Origins
+	var key strings.Builder
+	for _, value := range append([]string{canonical}, others...) {
+		parsed, err := url.Parse(value)
+		if value == "" || err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			continue
+		}
+		origins.urls = append(origins.urls, parsed)
+		key.WriteString(parsed.String())
+		key.WriteByte('\n')
+	}
+	origins.key = key.String()
+	return origins
 }
 
 // ServerOrigins is the list of origins a Dispatch server reads dashboard links of, in this order:
@@ -34,26 +50,7 @@ func NewOrigins(canonical string, others ...string) Origins {
 // parseServer, which trims one from each base path: together they read a server URL ending in `//`
 // as the one ending in `/`.
 func ServerOrigins(canonical string, served, former []string) Origins {
-	raw := make([]string, 0, 1+len(served)+len(former))
-	raw = append(raw, strings.TrimSuffix(canonical, "/"))
-	raw = append(raw, served...)
-	return parseOrigins(append(raw, former...))
-}
-
-func parseOrigins(raw []string) Origins {
-	var origins Origins
-	var key strings.Builder
-	for _, value := range raw {
-		parsed, err := url.Parse(value)
-		if value == "" || err != nil || parsed.Scheme == "" || parsed.Host == "" {
-			continue
-		}
-		origins.urls = append(origins.urls, parsed)
-		key.WriteString(parsed.String())
-		key.WriteByte('\n')
-	}
-	origins.key = key.String()
-	return origins
+	return NewOrigins(strings.TrimSuffix(canonical, "/"), slices.Concat(served, former)...)
 }
 
 // Key is the origins spelled out, one URL per line, in their order: two Origins of one key read

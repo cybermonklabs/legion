@@ -1,0 +1,132 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# keep
+_SEARCH_PARTS = {
+    "mailrules_log_losses_test": "^TestTheNewerListWinsAfterEachLoss$$/^two_losses_in_the_log$$",
+    "mailrules_loss_in_each_store_test": "^TestTheNewerListWinsAfterEachLoss$$/^one_loss_in_each_store$$",
+    "mailrules_new_log_test": "^TestTheNewerListWinsAfterEachLoss$$/^a_new_log_identity$$",
+    "mailrules_service_list_test": "^TestListShortRuleModel$$/^service_list$$",
+}
+
+go_library(
+    name = "mailrules",
+    srcs = [
+        "gap.go",
+        "give_again.go",
+        "handover.go",
+        "handover_renewal.go",
+        "index.go",
+        "leaving.go",
+        "list.go",
+        "list_base.go",
+        "list_base_read.go",
+        "list_identity.go",
+        "list_rights.go",
+        "list_write.go",
+        "look.go",
+        "mailbox_recovery.go",
+        "move.go",
+        "names.go",
+        "page.go",
+        "receipt.go",
+        "reconcile.go",
+        "refusal.go",
+        "refusal_finish.go",
+        "replay_page.go",
+        "report.go",
+        "report_counts.go",
+        "stretch.go",
+        "topic_list.go",
+        "topics.go",
+        "unseen.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/mailrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/listenerwire/native"],
+)
+
+go_test(
+    name = "mailrules_test",
+    size = "small",
+    srcs = [
+        "fanout_row_test.go",
+        "gap_test.go",
+        "give_again_test.go",
+        "handover_renewal_test.go",
+        "handover_test.go",
+        "leaving_test.go",
+        "list_base_normalize_test.go",
+        "list_base_test.go",
+        "list_base_write_test.go",
+        "list_handover_write_test.go",
+        "list_identity_test.go",
+        "list_last_write_test.go",
+        "list_limits_test.go",
+        "list_loss_test.go",
+        "list_number_test.go",
+        "list_program_write_test.go",
+        "list_rights_test.go",
+        "list_short_action_test.go",
+        "list_short_adapter_test.go",
+        "list_short_host_test.go",
+        "list_short_judge_test.go",
+        "list_short_model_test.go",
+        "list_short_state_test.go",
+        "list_short_steps_test.go",
+        "list_stay_test.go",
+        "list_test.go",
+        "list_topics_model_test.go",
+        "list_write_test.go",
+        "look_test.go",
+        "mailbox_recovery_test.go",
+        "move_test.go",
+        "names_test.go",
+        "page_record_test.go",
+        "page_test.go",
+        "receipt_test.go",
+        "reconcile_model_end_test.go",
+        "reconcile_model_test.go",
+        "reconcile_repair_test.go",
+        "reconcile_test.go",
+        "recovery_edges_test.go",
+        "refusal_finish_test.go",
+        "refusal_test.go",
+        "replay_page_test.go",
+        "report_list_test.go",
+        "report_test.go",
+        "split_chain_test.go",
+        "topics_bounds_test.go",
+        "topics_bus_test.go",
+        "topics_test.go",
+        "unseen_test.go",
+        "whole_wanted_test.go",
+    ],
+    args = [
+        "-test.skip",
+        "|".join(_SEARCH_PARTS.values()),
+    ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":mailrules"],
+    env_inherit = [
+        "ENVOY_LIST_RULE_MIRROR",
+        "ENVOY_LIST_RULE_MODEL",
+        "ENVOY_LIST_RULE_STATES",
+    ],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "mailrules_test",
+        args = [
+            "-test.run",
+            search,
+        ],
+    )
+    for name, search in _SEARCH_PARTS.items()
+]

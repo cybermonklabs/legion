@@ -94,7 +94,7 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	}
 	r.stepRecordsRig.githubRepository = standIn.options.repository
 	if base := r.world.basePull; base != nil {
-		r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
+		r.standIn.seedRigBasePull(*base)
 	}
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r

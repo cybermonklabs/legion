@@ -286,11 +286,11 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 			}
 			outbox := New(rig.deps(t))
 			outbox.clock = clocktest.New(time.Time{})
-			outbox.afterIntentPassArmed = func(wait time.Duration) {
+			setAfterIntentPassArmed(t, outbox, func(wait time.Duration) {
 				armsMu.Lock()
 				defer armsMu.Unlock()
 				arms = append(arms, wait)
-			}
+			})
 			atRest := restReading(t, outbox)
 			t.Cleanup(runOn(t, outbox))
 

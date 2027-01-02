@@ -19,9 +19,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 			return Recovery{}
 		}
@@ -61,9 +58,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
 			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
 			works = append(works, job.Name)
@@ -118,7 +112,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-zsh",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
-	"Install the prepush strace recorder",
 	"Pull the test container images",
 	"Check the test Docker's contract",
 	"Read the service's settings back",

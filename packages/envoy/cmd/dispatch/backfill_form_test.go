@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,17 @@ func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it runs backfill-block-ids, which installs pmdoc's process-wide block schema.
+func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "XDG_CONFIG_HOME": t.TempDir()})
+	code := runSubcommand(context.Background(), []string{"backfill-block-ids"}, env, &stdout, &stderr)
+	if printed := stdout.String() + stderr.String(); code != 0 || !strings.Contains(printed, "backfill-block-ids: documents=0\n") {
+		t.Errorf("backfill-block-ids over a database with no document exited %d and printed %q; want exit 0 and a documents=0 line", code, printed)
 	}
 }
 

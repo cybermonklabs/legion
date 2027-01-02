@@ -27,8 +27,9 @@ var (
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
-// version a Define body names (POST /api/v2/definitions's version) that its document does not
-// have, which the version routes answer the same way.
+// version a Define body names (POST /api/v2/definitions's version), or the query of GET
+// /api/v2/artifacts/{id}/spec-form names, that its document does not have, which the version routes
+// answer the same way.
 var (
 	//carry:part issues_conditions.go
 	//carry:part projects_conditions.go
@@ -52,9 +53,14 @@ var (
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
 	//carry:part search_conditions.go
-	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
-	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
+	// build stored: a name that no chunk can have, or one whose map no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
+	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
+	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
+	// UTF-8, answered INVALID_UTF8.
+	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 	//carry:part agents_conditions.go
 )
 
@@ -249,7 +255,7 @@ var (
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
 	//carry:part documents_conditions.go
-	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// SourceMapReadsAtCapacity is a source map read (GET /assets/{chunk}.js.map) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the
 	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
@@ -261,10 +267,9 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
-	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
-	AsOfUnreadable = Condition{"as_of unreadable"}
+	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
+	// the row does not answer at a past time (apiform.RefuseFormAtCut).
+	FormNotServedAtACut = Condition{"form not served at a cut"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
 	QueryOwnersConflict = Condition{"query owners conflict"}

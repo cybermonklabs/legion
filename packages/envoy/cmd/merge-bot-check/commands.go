@@ -14,6 +14,7 @@ type options struct {
 	members                                                              []causeMember
 	staging                                                              bool
 	refPrefix, since, until                                              string
+	sharedCache                                                          string
 	githubTokenCommand                                                   string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
@@ -32,7 +33,6 @@ var subcommands = []subcommand{
 	githubStackCommand(),
 	writerCommand(),
 	failingFirst(goalCommand()),
-	failingFirst(privateNamesCommand()),
 	untouchedCommand(),
 	verdictTimeCommand(),
 }

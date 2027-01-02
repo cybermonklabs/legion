@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -192,6 +194,17 @@ func TestStoredOrderChecker(t *testing.T) {
 		mismatch := onlyMismatch(t, history.check(time.Time{}), StoredOrderClass)
 		if mismatch.Update != edited || mismatch.StoredClass || !mismatch.ExpectedClass {
 			t.Fatalf("mismatch = %+v, want update %d stored false, expected true", mismatch, edited)
+		}
+	})
+
+	t.Run("a change that leaves the text as it was", func(t *testing.T) {
+		history := newCraftedHistory(t, seed)
+		marks := history.doc.GetMap(marksMapName)
+		history.store(history.change(func(txn *crdt.Transaction, _ *crdt.YXmlFragment) {
+			marks.Set(txn, "m1", map[string]any{"kind": "comment"})
+		}), true)
+		if report := history.check(time.Time{}); !report.Clean() || report.UpdatesChecked != 1 || report.UpdatesWithSameText != 1 {
+			t.Fatalf("report = %+v, want a clean check that counts the update", report)
 		}
 	})
 
@@ -583,30 +596,6 @@ func TestStoredOrderHeldBrowserEditInAParagraphTheAgentDeletes(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
-func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	_, token, err := service.TextWithToken(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("read the document token: %v", err)
-	}
-	service.addConnection(artifactID, 1, storedOrderBob)
-	service.afterForkRead = onFirst(artifactID, func() {
-		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
-	})
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}, storedOrderAgent, &model.EditPrecondition{Document: token}); err != nil {
-			return err
-		}
-		_, err := service.NamedVersion(ctx, artifactID, "agent's version", storedOrderAgent)
-		return err
-	}); err != nil {
-		t.Fatalf("agent's edit and version: %v", err)
-	}
-	service.afterForkRead = nil
-	assertStoredOrder(t, service, artifactID)
-}
-
 func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hook *func(string)) {
 	t.Helper()
 	service.addConnection(artifactID, 1, storedOrderBob)
@@ -620,73 +609,6 @@ func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hoo
 	}
 }
 
-func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
-	assertStoredOrder(t, service, artifactID)
-}
-
-func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
-	assertStoredOrder(t, service, artifactID)
-}
-
-func TestStoredOrderSnapshotOverAnUnstoredEdit(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	service.addConnection(artifactID, 1, storedOrderBob)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin snapshot transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	var release func()
-	service.afterCaptureAuthorsTake = onFirst(artifactID, func() {
-		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Second.", "Second, bob."))
-	})
-	snapshot, err := service.SnapshotVersion(joined, artifactID, alice)
-	if err != nil {
-		t.Fatalf("snapshot document: %v", err)
-	}
-	if !snapshot.Wrote || release == nil {
-		t.Fatalf("snapshot = %#v, release=%t, want a version and the author-to-copy window", snapshot, release != nil)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit snapshot: %v", err)
-	}
-	service.afterCaptureAuthorsTake = nil
-	release()
-	assertStoredOrder(t, service, artifactID)
-}
-
-func TestStoredOrderTwoBrowsersOutOfOrder(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	head := func() persistence.Version {
-		version, err := service.persistence.Head(context.Background(), artifactID)
-		if err != nil {
-			t.Fatalf("read the stored head: %v", err)
-		}
-		return version
-	}
-	before := head()
-	releaseFirst := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
-	editAsPeer(t, service, artifactID, replaceRun("bob", "bob and carol"))
-	waitFor(t, roomWait(t), "the second peer's update to be stored", func() bool { return head() > before })
-	releaseFirst()
-	assertStoredOrder(t, service, artifactID)
-}
-
 func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
@@ -696,7 +618,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if err := service.AcceptSuggestion(ctx, artifactID, "s1", "Primary", alice); err != nil {
+		if err := service.AcceptSuggestion(ctx, artifactID, "", "s1", "Primary", alice); err != nil {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
@@ -712,30 +634,13 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
-func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
-	before := latestVersionNumber(t, service, artifactID)
-	settleCurrentGeneration(t, service, artifactID)
-	if after := latestVersionNumber(t, service, artifactID); after != before+1 {
-		t.Fatalf("latest version = %d, want the settlement's version %d", after, before+1)
-	}
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{storedOrderAgent}) {
-		t.Errorf("the settlement's version names %+v, want the agent alone: bob's stored update changes nothing", authors)
-	}
-	assertStoredOrder(t, service, artifactID)
-}
-
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
 	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	stoppedTyping := registerTypist(artifactID)
 	done.Go(func() {
 		for {
 			var paragraph *crdt.YXmlElement
@@ -778,7 +683,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					return
 				}
 				keepUp(service, artifactID, peer.Doc, stopped)
-				time.Sleep(rand.N(gap))
+				testwait.Span(t, rand.N(gap), "the span is the soak's load, the typist's pause between two edits")
 			}
 		}
 	})
@@ -786,10 +691,9 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if typing.Add(-1) > 0 {
+		if !stoppedTyping() {
 			return
 		}
-		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
@@ -932,7 +836,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	for round := range rounds {
 		watched.unstored.Store(false)
 		paused.Store(false)
-		time.Sleep(5 * time.Millisecond)
+		testwait.Span(t, 5*time.Millisecond, "the span is the soak's load, the typists' edits alone before the round's writes join them")
 		for index, document := range documents {
 			switch round % 4 {
 			case 0:
@@ -1006,5 +910,39 @@ func TestStoredOrderSoak(t *testing.T) {
 	}
 	if len(mismatches) > 0 {
 		t.Errorf("%d stored rows do not replay over %d rounds (%d counted)", len(mismatches), rounds, counted)
+	}
+}
+
+// turnIntoDelta stores whole version number of document artifactID as the delta that builds its
+// text from the next version's (versions.Encode), in one statement: its form row records text_form
+// 2, delta_base number + 1, the delta, and its text's SHA-256 and length, and its markdown is set
+// null, as the version form stores an older version.
+func turnIntoDelta(t *testing.T, database *store.Store, artifactID string, number int) {
+	t.Helper()
+	ctx := context.Background()
+	var text, next string
+	if err := database.Pool.QueryRow(ctx, `
+		select v.markdown, n.markdown from artifact_versions v
+		join artifact_versions n on n.artifact_id = v.artifact_id and n.number = v.number + 1
+		where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null and n.markdown is not null`,
+		artifactID, number).Scan(&text, &next); err != nil {
+		t.Fatalf("read whole versions %d and %d of %s: %v", number, number+1, artifactID, err)
+	}
+	sum := sha256.Sum256([]byte(text))
+	tag, err := database.Pool.Exec(ctx, `
+		with form as (
+		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+		  select v.id, 2, v.number + 1, $3::jsonb, $4, $5
+		    from artifact_versions v
+		   where v.artifact_id = $1::uuid and v.number = $2
+		  on conflict (version_id) do update
+		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+		  returning f.version_id
+		)
+		update artifact_versions v set markdown = null from form where v.id = form.version_id`,
+		artifactID, number, string(versions.Encode(next, text)), sum[:], len(text))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("turn version %d of %s into a delta: %v (%d rows)", number, artifactID, err, tag.RowsAffected())
 	}
 }

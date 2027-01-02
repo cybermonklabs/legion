@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Envoy's read service gives the mail of a replaced session to the one that replaces it. A session names
+  the older ones with `replaces` in its call `list`, and the answer says for each one what became of it.
+  The service hands the mail over at once where the older session is known to be gone. Else it keeps the
+  request in the new key `look.<session>` of `envoy_session_records`, and a new duty, `looks`, goes
+  through these requests once a minute.
+  The mail stays with the newer session while that one is there, and after that as long as its last entry
+  stands. A replaced session that signs in again gets its own mail back.
+  A session keeps the names of the newest 1,000 that it replaced.
+  The alert `envoy_catchup_handover_old` is new: a handover that has to stand was not written again for two
+  days, so the older session's mail is a day from being lost. `alerts/README.md` says what to do.
+  `envoy_catchup_cases_total` has two new cases, `handover_old` and `left_out_stays`.
+  No deployment runs the service yet.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-8632

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/principal"
 )
 
@@ -37,9 +37,6 @@ const (
 	PrincipalGroup  = "group"
 )
 
-// PrincipalKinds are the kinds a project access row grants.
-var PrincipalKinds = []string{PrincipalPerson, PrincipalGroup}
-
 var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // ValidGroupName reports whether name is the name of a group: lowercase letters, digits, dots,
@@ -58,13 +55,15 @@ func PersonPrincipal(email string) (string, error) {
 	return login, nil
 }
 
+const memberKindQuery = `select member_kind from people where email = $1`
+
 // MemberKind is the member kind of the person login names, MemberNone when no people row holds
 // them. Its error names the read that failed and never the login: every caller knows whom it
 // asked, and a caller that logs the error would otherwise write a person's email
 // (TestNoAccessErrorNamesAPerson).
 func MemberKind(ctx context.Context, q store.Queryer, login string) (model.MemberKind, error) {
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1`, model.CanonicalLogin(login)).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery, model.CanonicalLogin(login)).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.MemberNone, nil
 	}
@@ -84,18 +83,19 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // takes no lock finds that the removal owes the revocation of the person's machine logins
 // (RemovalOwes), since the person's approve does not wait for the lock and is refused while
 // another holds it; a removal that finds it owes only under the project's lock takes it then
-// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup, DeleteGroup)
-// takes the name and then the projects its delete sweeps; a write of a project's list that names a
-// group takes the same name before the project (LockForAccessWrite), so a delete of that group and
+// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup and DeleteGroup,
+// which only test builds hold) takes the name and then the projects its delete sweeps; a write of a
+// project's list that names a group takes the same name before the project (LockForAccessWrite), so a delete of that group and
 // the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
-// write, seeing the delete committed, finds no group. Each lock of this package lifts the
-// session's default statement_timeout while keeping any bound the transaction set of its own
-// (store.ExecLockWait), since its holder may rightly hold it past the role's default, and the
-// statements after it run under the bound in force before.
+// write, seeing the delete committed, finds no group. Each advisory lock this package takes itself
+// lifts the session's default statement_timeout while keeping any bound the transaction set of its
+// own, unless that bound equals the default the connection recorded (each through its row of
+// advisorystore), since its holder may rightly hold it past the role's default, and the statements
+// after it run under the bound in force before.
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
+	if _, err := advisorystore.LockAccessGroupName(name).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -210,8 +210,8 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
-// transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
+// transfer (SetOwner), a group's write (PutGroup, in test builds alone), and a project's create,
+// whose default assignee the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
@@ -219,13 +219,13 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // the owner, hold what they read to it too: a stored owner who is not a full member does not act as
 // one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1 for share`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery+` for share`)
 }
 
 // OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
 // capability check can ask it on its read-only transaction.
 func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery)
 }
 
 func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string) (string, error) {
@@ -245,8 +245,8 @@ func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string)
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
-// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
-// project its owner already owns is answered as it is, and nothing is written: no event, no record.
+// they lose it (loseProjects). A project its owner already owns is answered as it is, and nothing is
+// written: no event, no record, no note.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -271,7 +271,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+		if err := loseProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
@@ -308,12 +308,16 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // back. A revision has to stand for one switch. So no row changes its state, and where the clock is
 // not ahead of the newest row, the next revision is a random step above it: a database that was
 // restored can have given the very next number to another switch before. It appends
-// project.access_changed in tx.
+// project.access_changed in tx. A project that has the visibility already gets no event, since
+// nobody loses it, and no switch where its newest one says the same: committed for a private
+// project, cancelled or none for a public one. So a write of public cancels a switch that is
+// preparing.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (record_project_made_private), so a switch made by an SQL statement
-// alone records them too; it does not withdraw what sessions read while the project was public.
+// alone records them too; it does not withdraw what sessions read while the project was public. The
+// note of it for the secrets broker comes from writeVisibility, so an SQL statement alone writes none.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -326,13 +330,35 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if visibility == model.ProjectPrivate {
 		state = switchCommitted
 	}
+	if event.ID == 0 {
+		projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
+		if err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if says := projects[key]; says.Explained() && says.NewestState != switchPreparing {
+			return access, event, nil
+		}
+	}
 	if err := addSwitch(ctx, tx, key, state, by); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
 }
 
+// writeVisibility also writes a note for the secrets broker where the project turns private.
 func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	access, err := readProjectWritten(ctx, tx, key)
+	if err != nil || access.Visibility == visibility {
+		return access, model.Event{}, err
+	}
+	if visibility == model.ProjectPrivate {
+		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -340,7 +366,7 @@ func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, vis
 }
 
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
+	if _, err := advisorystore.LockSlackChannels().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -368,7 +394,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
 	var restricts bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where visibility = 'private')
+		select exists (select 1 from projects where visibility is distinct from 'public')
 			or exists (select 1 from people where member_kind = 'restricted')
 	`).Scan(&restricts); err != nil {
 		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
@@ -404,8 +430,9 @@ func principalOf(kind, principal string) (string, error) {
 	return "", fmt.Errorf("%w: a principal is a person or a group, not %q", ErrPrincipalInput, kind)
 }
 
-// AddPrincipal names a person or a group on project key's access list; a principal the list
-// names already stays as it was. A group must exist. It appends project.access_changed in tx.
+// AddPrincipal names a person or a group on project key's access list. A group must exist. It
+// appends project.access_changed in tx. A project whose list names the principal already is
+// answered as it is, and nothing is written: no event, no record.
 func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -415,7 +442,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var project, group, listed bool
+	var project, group, already, inserted bool
 	var size int
 	if err := tx.QueryRow(ctx, `
 		with target as (
@@ -436,8 +463,8 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 			returning 1
 		)
 		select exists (select 1 from target), $2 = 'person' or exists (select 1 from named_group),
-			exists (select 1 from already) or exists (select 1 from inserted), (select rows from size)
-	`, key, kind, name, by, MaxPrincipals).Scan(&project, &group, &listed, &size); err != nil {
+			exists (select 1 from already), exists (select 1 from inserted), (select rows from size)
+	`, key, kind, name, by, MaxPrincipals).Scan(&project, &group, &already, &inserted, &size); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("list a %s on project %s: %w", kind, key, err)
 	}
 	switch {
@@ -445,7 +472,10 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	case !group:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupNotFound, name)
-	case !listed:
+	case already:
+		access, err := readProjectWritten(ctx, tx, key)
+		return access, model.Event{}, err
+	case !inserted:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: project %s names %d already", ErrListFull, key, size)
 	}
 	change := model.AccessPersonAdded
@@ -458,8 +488,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
 // name leaves it as it was. It appends project.access_changed in tx, whose record names the
 // principal only where the list did, so nobody is told of a loss that they did not have. Each person
-// the list admitted through the principal who no longer sees the project leaves it on every session
-// tied to them as a project it reached (accessrule.RecordReachedProjects).
+// the list admitted through the principal who no longer sees the project loses it (loseProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -500,7 +529,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
+	if err := loseProjects(ctx, tx, []string{key}, admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
@@ -511,46 +540,85 @@ func admittedGroupMembersSQL(nameExpr string) string {
 		where member.group_name = ` + nameExpr + `)`
 }
 
-// TieSession records a broker-proved session's canonical login (model.CanonicalLogin). It
-// preserves every past owner for SessionContentClause and appends a tie only when login is not
-// the sole newest owner. The new tie is strictly later than the previous one, even if the
-// database clock did not advance. The person lock orders the tie with project access changes,
-// and the session lock orders proofs of the same session across processes. Both locks wait as
-// every lock of this package does (store.ExecLockWait). A separate statement reads the newest rows
-// after the locks are held, so it sees ties committed while it waited.
+// SessionProof is what the broker says of a session's name beside a token that names the session
+// and a person. A token keeps the person that it, or the grant it was made from, was given, also
+// after the broker gives the name to another person, so the token alone does not say whose session
+// it is now.
+type SessionProof int
+
+const (
+	// ProofUnasked is a token whose answer can be one that Dispatch kept from before a handover of
+	// the session's name.
+	ProofUnasked SessionProof = iota
+	// ProofHeld is a token for which the broker, asked again for this proof, named no other person
+	// as the holder of the session's name.
+	ProofHeld
+	// ProofHeldByAnother is a token whose session's name another person holds, by the same answer.
+	ProofHeldByAnother
+)
+
+// ErrSessionHolderUnasked is TieSession's answer, with nothing written, to a proof that would take
+// the session from another person and is ProofUnasked. The broker is asked under none of the locks
+// of TieSession, so the caller asks it and calls again.
+var ErrSessionHolderUnasked = errors.New("the session is another person's, and the broker was not asked who holds its name")
+
+// TieSession records a broker-proved session's canonical login (model.CanonicalLogin), and answers
+// whether login is the session's sole newest owner after it. It preserves every past owner for
+// SessionContentClause and appends a tie only when login is not the sole newest owner. A proof of
+// ProofHeldByAnother makes nobody the newest of a session that has an owner: it is recorded just
+// before the newest one, once. Every other new tie is strictly later than the previous one, even
+// if the database clock did not advance. The person lock orders the tie with project access
+// changes, and the session lock orders proofs of the same session across processes
+// (lockSessionTie). A separate statement reads the newest rows after the locks are held, so it
+// sees ties committed while it waited.
 // A committed change announces itself on events.SessionAccessChannel.
-func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return TieSessionIn(ctx, tx, session, login)
+func TieSession(ctx context.Context, pool *store.Pool, session, login string, proof SessionProof) (newest bool, err error) {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		newest, err = TieSessionIn(ctx, tx, session, login, proof)
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
+		return false, fmt.Errorf("tie a session to its person: %w", err)
 	}
-	return nil
+	return newest, nil
 }
 
 // TieSessionIn is TieSession in the caller's transaction tx, which must be read committed: under a
 // stricter isolation the statement after the locks does not see a tie committed while they waited.
-func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		with person_locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-		)
-		select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
-	`, session, login, store.SessionOwnerLock); err != nil {
-		return err
+func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string, proof SessionProof) (newest bool, err error) {
+	if err := lockSessionTie(ctx, tx, session, login); err != nil {
+		return false, err
 	}
-	_, err := tx.Exec(ctx, `
-		with written as (
-			insert into session_owners (session_id, login, first_at)
-			select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+	if err := tx.QueryRow(ctx, `
+		with held as (
+			select coalesce(bool_and(login = $2), false) as tied, coalesce(bool_and(login = $2), true) or $3 as newest,
+				max(first_at) as at
 			from (`+newestSessionOwners("$1")+`) newest
-			having not coalesce(bool_and(login = $2), false)
+		), written as (
+			insert into session_owners (session_id, login, first_at)
+			select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+				else at - interval '1 microsecond' end
+			from held
+			where not tied and (newest or $4 and not exists (
+				select 1 from session_owners where session_id = $1 and login = $2))
 			returning 1
 		)
-		select `+events.AnnounceSessionAccess+` from written
-	`, session, login)
-	return err
+		select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
+	`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&newest, nil); err != nil {
+		return false, err
+	}
+	if !newest && proof == ProofUnasked {
+		return false, ErrSessionHolderUnasked
+	}
+	return newest, nil
+}
+
+func lockSessionTie(ctx context.Context, sender advisorystore.BatchSender, session, login string) error {
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	locks.Queue(batch, advisorystore.LockSessionOwnerShared(login))
+	locks.Queue(batch, advisorystore.LockSessionTie(session))
+	return locks.Send(ctx, sender, batch).Close()
 }
 
 // newestSessionOwners selects the newest session_owners rows, login and first_at, of the session
@@ -579,6 +647,23 @@ func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login
 		return false, fmt.Errorf("read whose session %q is: %w", session, err)
 	}
 	return another, nil
+}
+
+// SessionOfPersonSQL is SessionOfPerson as an SQL condition over two SQL expressions, session and login.
+func SessionOfPersonSQL(session, login string) string {
+	return `(select coalesce(bool_and(newest.login = ` + login + `), false) from (` + newestSessionOwners(session) + `) newest)`
+}
+
+// SessionOfPerson reports whether the newest ties of session all name login. An untied session
+// answers false, so this is not the opposite of SessionOfAnotherPerson. login is canonical
+// (model.CanonicalLogin).
+func SessionOfPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
+	defer Span(ctx)()
+	var own bool
+	if err := q.QueryRow(ctx, `select `+SessionOfPersonSQL("$1", "$2"), session, login).Scan(&own); err != nil {
+		return false, fmt.Errorf("read whether the session %q is a person's own: %w", session, err)
+	}
+	return own, nil
 }
 
 // appendProjectChange appends the event naming change on project key, records beside it what the

@@ -17,6 +17,30 @@ import (
 // after the commit (dispatch://INFRA-7343). It settles one attempt row - comment_deliveries keyed
 // by (comment, target, attempt), message_deliveries by (message, attempt) - and its post, target
 // and attempt are that row's.
+//
+// EventID is nil only for an attempt that an older build left and whose event the relay did not find.
+// EventOwner and EventSeq are the event's ordering key: the owner key that events.Broker locks, and
+// the event's seq in that owner, 0 for an ownerless message's event, which its id orders.
+//
+// DedupeID is the idempotency key that every sender of the attempt row sends it under. A message's
+// Retry in the mode of an earlier attempt repeats that attempt's key, so two intents of a message can
+// carry one.
+//
+// ClaimedAt has the value of the attempt row's claimed_at while the relay holds the intent.
+//
+// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it right
+// before its send, and an unsent try clears only the time that it wrote, while its publisher hold
+// still stands. A try includes looking up the session, so one that the look-up's answer ends has a
+// first try and no send. The listener's take-over window counts from it, since an intent held behind
+// an earlier event of its owner is tried long after its creation.
+//
+// LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
+// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+//
+// PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
+// selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
+// IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim
+// returns, since an unsent try may have cleared the time that the selection read.
 type DeliveryIntent struct {
 	ID             string
 	PostKind       string
@@ -31,29 +55,16 @@ type DeliveryIntent struct {
 	Reason         string
 	Delivery       string
 	ConnectedOnly  bool
-	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
-	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
-	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
-	// attempt repeats that attempt's key, so two intents of a message can carry one.
-	DedupeID      string
-	State         string
-	AttemptCount  int
-	NextAttemptAt *time.Time
-	ClaimedAt     *time.Time
-	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its send. An unsent try clears only the time it wrote while its publisher hold
-	// still stands. A try includes looking up the session, so one that the look-up's answer ends has
-	// a first try and no send. The listener take-over window is counted from it, which an intent
-	// held behind an earlier event of its owner reaches long after its creation.
-	FirstTriedAt *time.Time
-	LastError    *string
-	CreatedAt    time.Time
-	SettledAt    *time.Time
-	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
-	// since an unsent try may have cleared the time the selection read. The relay also sets it when
-	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
-	PastBound bool
+	DedupeID       string
+	State          string
+	AttemptCount   int
+	NextAttemptAt  *time.Time
+	ClaimedAt      *time.Time
+	FirstTriedAt   *time.Time
+	LastError      *string
+	CreatedAt      time.Time
+	SettledAt      *time.Time
+	PastBound      bool
 }
 
 // GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.
@@ -209,18 +220,16 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // Fence is the outbox's hold on one relay's writes (RelayFunc). Hold locks the outbox's
 // publisher hold inside a transaction of the relay, as that transaction's last statement before
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
-// nothing; nil holds nothing, a relay a test runs with no outbox. OnAnswered is the outbox's kill
-// point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
-// it once the listener has answered its send and before any write that records the answer, and
-// never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production. Deadline is when the hold
-// ends, nil for a relay that a test runs with no outbox: a send that waited before it left reads it,
-// and the relay answers ErrFencePassed where it had passed.
+// nothing; nil holds nothing, a relay a test runs with no outbox. Deadline is when the hold ends, nil
+// for a relay that a test runs with no outbox: a send that waited before it left reads it, and the
+// relay answers ErrFencePassed where it had passed.
 type Fence struct {
+	FenceHooks
 	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered  func()
 	OnDelivered func(destination string)
 	Deadline    func() time.Time
+	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
+	OnAcknowledged func(roundTrip time.Duration)
 }
 
 // ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
@@ -235,17 +244,17 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 	return f.Hold(ctx, tx)
 }
 
-// Answered calls f.OnAnswered, where it is set.
-func (f Fence) Answered() {
-	if f.OnAnswered != nil {
-		f.OnAnswered()
-	}
-}
-
 // Delivered calls f.OnDelivered, where it is set.
 func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
 		f.OnDelivered(destination)
+	}
+}
+
+// Acknowledged calls f.OnAcknowledged, where it is set.
+func (f Fence) Acknowledged(roundTrip time.Duration) {
+	if f.OnAcknowledged != nil {
+		f.OnAcknowledged(roundTrip)
 	}
 }
 
@@ -270,8 +279,9 @@ type SendTurn struct {
 	sent     bool
 }
 
-// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
-// listener or on Dispatch's own queue: the relay made no send.
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers where nothing was sent: it called
+// neither the listener nor the role service and queued nothing, or the role service answered that
+// it made no send.
 var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
 
 // RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that

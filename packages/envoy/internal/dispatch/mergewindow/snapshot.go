@@ -8,16 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// GitHubReadBound limits the age of a completed repository read's start time.
-// The reconciler stores that start time as read_at only after the read completes.
-// A repair pass's partial read renews it with the pass's start, only where the read made every
-// read owed at the repository's turn and the window's events were applied through that start.
-// A read_at older than this bound makes the repository unread
-// as a whole (Snapshot.Unread), and the window gives way (Snapshot.GiveWay, GivesWay).
+// GitHubReadBound limits the age of the repository's recorded GitHub observation.
+// A complete read records its start as read_at after reading any CODEOWNERS file it needs.
+// A bounded repair pass renews read_at with its start only after it settles the pending reads
+// and catches up with the events through that start.
+// An older observation makes the repository unread and the window gives way.
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
-// Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again once a read renews read_at.
+// Pull-request heads without a known queued pull request get action_required until a fresh read.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
@@ -109,7 +107,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		pr.Rank = rankOf(p, in.Issues)
 		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
 		s.PullRequests[i] = pr
-		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
+		newer = newer || queuedAndRead(&pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
 	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer || queueDisorder(in.Queue) != "" {
 		s.QueueUnread = "the merge queue of " + in.Repo

@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -39,6 +41,8 @@ const (
 	// TurnsLookback bounds the read of the gateway's calls to their newest partitions: a session
 	// whose last model call is older reads as none in that time.
 	TurnsLookback = 7 * 24 * time.Hour
+	// SeriesTimeout bounds one request's read of the pods' series, and one refresh of their bindings.
+	SeriesTimeout = 30 * time.Second
 
 	restartWindow = "15m"
 	endWindow     = "1h"
@@ -46,7 +50,6 @@ const (
 	guestWindow   = "4m59s"
 	guestMinute   = "59s"
 
-	seriesTimeout         = 30 * time.Second
 	bigQueryTimeout       = 15 * time.Minute
 	optionalSeriesTimeout = 10 * time.Second
 	askedFor              = 24 * time.Hour
@@ -212,7 +215,7 @@ type Reader struct {
 
 // New uses client for the server's authorized Google requests. BigQuery sources require db,
 // the Dispatch database shared by all replicas. Refreshes run on lifetime.
-func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db MetricsDB) *Reader {
+func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db *store.Pool) *Reader {
 	cfg.MonitoringAPI = cmp.Or(cfg.MonitoringAPI, defaultMonitoringAPI)
 	cfg.BigQueryAPI = cmp.Or(cfg.BigQueryAPI, defaultBigQueryAPI)
 	r := &Reader{cfg: cfg, client: client, lifetime: lifetime, now: now, series: map[Session]podSeries{}}
@@ -288,7 +291,7 @@ func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session
 		}
 		read.pods = append(read.pods, session.Pod)
 	}
-	ctx, cancel := context.WithTimeout(ctx, seriesTimeout)
+	ctx, cancel := context.WithTimeout(ctx, SeriesTimeout)
 	defer cancel()
 	group, groupCtx := errgroup.WithContext(ctx)
 	for at, read := range batches {

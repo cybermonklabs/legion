@@ -74,7 +74,7 @@ func (r *Reader) cachedBindings() (map[string]Binding, error, bool) {
 
 func (r *Reader) refreshBindings() (map[string]Binding, error) {
 	now := r.now()
-	ctx, cancel := context.WithTimeout(r.lifetime, seriesTimeout)
+	ctx, cancel := context.WithTimeout(r.lifetime, SeriesTimeout)
 	defer cancel()
 	group, groupCtx := errgroup.WithContext(ctx)
 	var sandboxes, pods []promSample

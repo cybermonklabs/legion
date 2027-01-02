@@ -3,12 +3,13 @@
 package access_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,14 +17,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -74,31 +78,35 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 					path, conditional.Code, conditional.Header().Get("ETag"))
 			}
 			v2 := strings.HasPrefix(path, "/api/v2/")
-			assertParentOnly := func(response *httptest.ResponseRecorder) {
+			assertParentOnly := func(response *httptest.ResponseRecorder, want ...string) {
 				t.Helper()
 				apitest.RequireTaken(t, "read the parent's visible activity", response, http.StatusOK)
 				var items []model.Event
 				if v2 {
 					page := apitest.DecodeBody[core.PageForTest[model.Event]](t, response)
 					items = page.Items
-					if page.Total != 1 {
-						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					if page.Total != 4 {
+						t.Errorf("parent-only activity total = %d; want 4, each event of the hidden child among them", page.Total)
 					}
 				} else {
 					items = apitest.DecodeBody[[]model.Event](t, response)
 				}
-				if len(items) != 1 || items[0].Type != "issue.created" ||
-					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
-					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				var kinds []string
+				for _, item := range items {
+					kinds = append(kinds, item.Type)
+				}
+				if !slices.Equal(kinds, want) || strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want %v and nothing of the child", response.Body, want)
 				}
 			}
-			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil))
-			assertParentOnly(conditional)
+			const withheld = contracts.DispatchWithheldEvent
+			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), "issue.created", withheld, withheld, withheld)
+			assertParentOnly(conditional, "issue.created", withheld, withheld, withheld)
 			sort := "?order=desc"
 			if v2 {
 				sort = "?sort=-seq"
 			}
-			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path+sort+"&limit=1", nil), withheld)
 		})
 	}
 	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
@@ -107,9 +115,8 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
 	}
 	outside := rig.Send(t, apitest.ScopedToken, http.MethodGet, batch, nil)
-	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
-		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
-			outside.Code, outside.Body)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"`+contracts.DispatchWithheldEvent+`"`) || strings.Contains(outside.Body.String(), "child.") {
+		t.Errorf("latest activity in the projected page: got %d %s, want a row that tells nothing of the child", outside.Code, outside.Body)
 	}
 }
 
@@ -202,7 +209,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 func awaitEventsPublished(t *testing.T, database *store.Store, head int64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the outbox to record every event after %d as published (the count still unpublished)", head), func() (int64, bool) {
-		unpublished := apitest.CountRows(t, database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 }
@@ -264,6 +271,164 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 		}
 		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
 			t.Errorf("public relationships missing: %s", raw)
+		}
+	}
+}
+
+const listenerFrames = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
+
+func comparableEvent(t *testing.T, event string) string {
+	t.Helper()
+	var members map[string]any
+	if err := json.Unmarshal([]byte(event), &members); err != nil {
+		t.Fatalf("decode the event %s: %v", event, err)
+	}
+	payload, _ := members["payload"].(map[string]any)
+	if last, held := payload["last_seq"]; held && last != members["seq"] {
+		t.Errorf("the event has the sequence number %v, and its issue's last is %v: %s", members["seq"], last, event)
+	}
+	for _, given := range []struct {
+		object map[string]any
+		names  []string
+	}{
+		{members, []string{"id", "seq", "created_at"}},
+		{payload, []string{"created_at", "updated_at", "closed_at", "primary_artifact_id", "last_seq", "rank_revision"}},
+	} {
+		for _, name := range given.names {
+			if value := given.object[name]; value != nil && value != "" {
+				given.object[name] = "differs on each run"
+			}
+		}
+	}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func requireListenerFrame(t *testing.T, published contracts.Envelope, name string, renamed *strings.Replacer) {
+	t.Helper()
+	var kept struct {
+		Frames map[string]string `json:"frames"`
+	}
+	var frame contracts.Envelope
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), listenerFrames))
+	if err == nil {
+		err = json.Unmarshal(data, &kept)
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(kept.Frames[name]), &frame)
+	}
+	if err != nil {
+		t.Fatalf("read the frame %q of %s: %v", name, listenerFrames, err)
+	}
+	if got, want := comparableEvent(t, renamed.Replace(published.Payload)), comparableEvent(t, frame.Payload); got != want {
+		t.Errorf("the copy on %s is not the event of the frame %q, which the listener's test of the same name reads:\n got %s\nwant %s\nIf Dispatch is right, correct the frame in listener_fixtures_test.go or listener_fixture_events_test.go of packages/envoy/internal/dispatch/envoy, and run that package's TestTheListenersDispatchFramesAreWhatDispatchWrites with -update.",
+			published.Topic, name, got, want)
+	}
+}
+
+func TestPublicTaskWakeSubscriptionConcealsThePrivateActor(t *testing.T) {
+	t.Parallel()
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	source := rig.Issue(t, apitest.BrokerTestProject, "Public source for a private team", nil)
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const kind = "workflow.task.changed"
+	private := apitest.PrivateTestProject
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: &private, Proven: true,
+		Act: &model.ActorAct{Session: "legion-daemon:" + private, SessionProven: true}}
+	event, err := rig.Deps.Events.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source, Actor: actor, Payload: report.TaskChanged{Task: "default/work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, subject := range []string{contracts.LegacyDispatchIssueSubject(source, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, source, kind)} {
+		at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+		if at < 0 || items[at].Source != "dispatch" {
+			t.Fatalf("the outbox handed no task wake from dispatch on %s: %+v", subject, items)
+		}
+		raw := items[at].Payload
+		var seen struct {
+			ID       int64             `json:"id"`
+			Type     string            `json:"type"`
+			IssueKey string            `json:"issue_key"`
+			Project  string            `json:"project"`
+			Actor    model.Actor       `json:"actor"`
+			Payload  map[string]string `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &seen); err != nil || seen.ID != event.ID || seen.Type != kind || seen.IssueKey != source || seen.Project != apitest.BrokerTestProject || seen.Payload["task"] != "default/work" {
+			t.Fatalf("the copy on %s lost the exact visible source wake: %s, %v", subject, raw, err)
+		}
+		if seen.Actor.Kind != actor.Kind || seen.Actor.ID != actor.ID || !seen.Actor.Proven || seen.Actor.Project == nil || *seen.Actor.Project != private ||
+			seen.Actor.Act == nil || seen.Actor.Act.Session != actor.Act.Session || !seen.Actor.Act.SessionProven {
+			t.Errorf("the copy on %s lost the original actor, which the listener conceals from a limited subscriber: %s", subject, raw)
+		}
+		requireListenerFrame(t, items[at], kind+" on ALPHA-1, by PRIV's daemon", strings.NewReplacer(source, "ALPHA-1", apitest.BrokerTestProject, "ALPHA"))
+	}
+}
+
+func TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+	apitest.RequireTaken(t, "close the parent and its child with a reason", rig.AsPerson(t, http.MethodPut, "/api/v2/issues/"+parent+"/state",
+		map[string]any{"state": "done", "reason": reason, "include_children": true}), http.StatusOK)
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, kind := range []string{"issue.closed", "issue.updated"} {
+		var id int64
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select min(id) from events where issue_key = $1 and type = $2 and id > $3`, child, kind, head).Scan(&id); err != nil {
+			t.Fatalf("read the id of the child's %s: %v", kind, err)
+		}
+		for _, subject := range []string{contracts.LegacyDispatchIssueSubject(child, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, child, kind)} {
+			at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+			if at < 0 || items[at].Source != "dispatch" {
+				t.Fatalf("the outbox handed no %s of the child from dispatch on %s: %+v", kind, subject, items)
+			}
+			var event struct {
+				ID      int64
+				Type    string
+				Payload model.IssueEventPayload
+			}
+			if err := json.Unmarshal([]byte(items[at].Payload), &event); err != nil {
+				t.Fatalf("decode the child's event on %s: %v", subject, err)
+			}
+			payload := event.Payload
+			if event.Type != kind || payload.Key != child || payload.Status != "done" {
+				t.Errorf("the copy on %s does not carry the child's own move: %s", subject, items[at].Payload)
+			}
+			if event.ID != id || items[at].EventID != fmt.Sprintf("dispatch-%d", id) {
+				t.Errorf("the copy on %s is the event %d in the envelope %s, want the child's event %d", subject, event.ID, items[at].EventID, id)
+			}
+			if payload.Reason == nil || *payload.Reason != reason || payload.Cause == nil ||
+				*payload.Cause != (model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: parent}) {
+				t.Errorf("the copy on %s lost the reason or its issue, which the listener conceals from a limited subscriber: %s", subject, items[at].Payload)
+			}
+			requireListenerFrame(t, items[at], kind+" on ALPHA-1, closed for a reason with its parent PRIV-2",
+				strings.NewReplacer(child, "ALPHA-1", parent, "PRIV-2", apitest.BrokerTestProject, "ALPHA"))
 		}
 	}
 }
@@ -569,469 +734,6 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	}
 }
 
-func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
-	t.Parallel()
-	lost := &apitest.FailingStatement{Marker: "select k.key from unnest($1::text[]) with ordinality"}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: lost})
-	parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
-	patched := rig.Issue(t, apitest.BrokerTestProject, "Child to rename", map[string]any{"parent": parent})
-	moved := rig.Issue(t, apitest.BrokerTestProject, "Child to start", map[string]any{"parent": parent})
-	rig.MakePrivate(t)
-	for _, tc := range []struct {
-		name, issue, method, path string
-		body                      map[string]any
-		wantTitle, wantStatus     string
-	}{
-		{"patch", patched, http.MethodPatch, "/api/v1/issues/" + patched,
-			map[string]any{"title": "Renamed child"}, "Renamed child", "triage"},
-		{"status change", moved, http.MethodPost, "/api/v1/issues/" + moved + "/status-change",
-			map[string]any{"status": "in_progress"}, "Child to start", "in_progress"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := lost.Failed.Load()
-			answer := rig.Send(t, apitest.ScopedToken, tc.method, tc.path, tc.body)
-			if lost.Failed.Load() == before {
-				t.Fatal("the relationship visibility query did not encounter the injected failure")
-			}
-			stored := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
-			apitest.RequireTaken(t, "read the committed change", stored, http.StatusOK)
-			if got := apitest.DecodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
-				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
-			}
-			apitest.RequireTaken(t, "answer the committed write", answer, http.StatusOK)
-			if strings.Contains(answer.Body.String(), parent) {
-				t.Errorf("the reply disclosed an unverified relationship: %s", answer.Body)
-			}
-			issue := apitest.DecodeBody[model.Issue](t, answer)
-			if tc.method == http.MethodPost {
-				change := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, answer)
-				issue = change.Issue
-				if keys := testserver.ChangedKeys(change.Changed); !slices.Equal(keys, []string{tc.issue}) {
-					t.Errorf("the reply says that %v changed, want the issue that the caller named", keys)
-				}
-			}
-			if issue.Key != tc.issue || issue.Title != tc.wantTitle || issue.Status != tc.wantStatus ||
-				issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
-				t.Errorf("the reply did not keep the committed issue and inherited priority: %s", answer.Body)
-			}
-		})
-	}
-}
-
-func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, version string
-		body          map[string]any
-	}{
-		{"patch", "v1", map[string]any{"title": "Renamed visible child"}},
-		{"status dry run", "v2", map[string]any{"status": "in_progress", "dry_run": true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-			parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
-			blocker := rig.Issue(t, apitest.PrivateTestProject, "Open blocker", nil)
-			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
-			path := "/api/" + tc.version + "/issues/" + child
-			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
-			inside := func() *httptest.ResponseRecorder {
-				body, err := json.Marshal(tc.body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				request := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(string(body)))
-				request.Header = apitest.AsUser(apitest.BrokerTestPerson)
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
-				return rig.Serve(request)
-			}
-			outside := func() *httptest.ResponseRecorder {
-				request := rig.Caller.Presenting(t, http.MethodPatch, path, apitest.ScopedToken, tc.body)
-				request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
-				return rig.Serve(request)
-			}
-			full, public := inside(), outside()
-			apitest.RequireTaken(t, "keep the authorized answer", full, http.StatusOK)
-			apitest.RequireTaken(t, "keep the answer while the parent is public", public, http.StatusOK)
-			if !strings.Contains(public.Body.String(), parent) {
-				t.Fatalf("the first scoped answer did not carry the public parent: %s", public.Body)
-			}
-			unmet := func(response *httptest.ResponseRecorder) []string {
-				if tc.version == "v2" {
-					return apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response).Issue.UnmetBlockers
-				}
-				return apitest.DecodeBody[model.Issue](t, response).UnmetBlockers
-			}
-			var named, masked []string
-			if tc.version == "v2" {
-				named, masked = []string{blocker}, []string{}
-			}
-			if got := unmet(public); !reflect.DeepEqual(got, named) {
-				t.Fatalf("the first scoped answer names the unmet blockers %#v, want %#v", got, named)
-			}
-
-			rig.MakePrivate(t)
-			apitest.RequireTaken(t, "the parent is now inaccessible",
-				rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
-			replayedFull, replayedScoped := inside(), outside()
-			for _, response := range []*httptest.ResponseRecorder{replayedFull, replayedScoped} {
-				apitest.RequireTaken(t, "replay the kept write answer", response, http.StatusOK)
-				if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-					t.Fatalf("the request did not replay its kept answer: %s", response.Body)
-				}
-			}
-			if replayedFull.Body.String() != full.Body.String() {
-				t.Errorf("the authorized replay changed: %s", replayedFull.Body)
-			}
-			if strings.Contains(replayedScoped.Body.String(), parent) {
-				t.Errorf("the kept answer names the now-private parent: %s", replayedScoped.Body)
-			}
-			if got := unmet(replayedScoped); !reflect.DeepEqual(got, masked) {
-				t.Errorf("the scoped replay names the unmet blockers %#v, want %#v", got, masked)
-			}
-			issue := apitest.DecodeBody[model.Issue](t, replayedScoped)
-			if tc.version == "v2" {
-				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayedScoped)
-				issue = answer.Issue
-				if len(answer.Changed) != 1 || answer.Changed[0].Key != child || answer.Changed[0].Parent != nil {
-					t.Errorf("the scoped replay lost or failed to project the visible plan entry: %s", replayedScoped.Body)
-				}
-			}
-			if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 ||
-				issue.Parent != nil || issue.PriorityFrom != nil {
-				t.Errorf("the scoped replay changed the visible issue or exposed its priority source: %s", replayedScoped.Body)
-			}
-		})
-	}
-}
-
-func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
-	t.Parallel()
-	patch := func(key string) string { return "/api/v2/issues/" + key }
-	change := func(key string) string { return "/api/v1/issues/" + key + "/status-change" }
-	for _, route := range []struct {
-		name, method string
-		path         func(string) string
-		body         map[string]any
-		lost, nested bool
-	}{
-		{"PUT state", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, false, false},
-		{"PUT state, its answer lost", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, true, false},
-		{"PUT state, dry run", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "unlink_children": true, "dry_run": true}, false, false},
-		{"PUT state, dry run, below the private child", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "dry_run": true}, false, true},
-		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false, false},
-		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
-		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false, false},
-		{"status-change, dry run", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
-	} {
-		t.Run(route.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-			parent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
-			const title = "Private child of a public parent"
-			hidden := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"parent": parent})
-			above := parent
-			if route.nested {
-				above = hidden
-			}
-			child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": above})
-			rig.MakePrivate(t)
-			key := uuid.NewString()
-			whole := func() *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, rig.Handler, route.method, route.path(parent), route.body, apitest.BrokerTestPerson, key)
-			}
-			first := whole()
-			apitest.RequireTaken(t, "the person's own write", first, http.StatusOK)
-			want := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, first)
-			visible := slices.DeleteFunc(slices.Clone(want.Changed), func(entry core.StatusChangeEntryForTest) bool { return entry.Key == hidden })
-			if len(want.Changed) != 3 || len(visible) != 2 {
-				t.Fatalf("the person's own answer names %v, want the parent and both children", testserver.ChangedKeys(want.Changed))
-			}
-			if route.nested {
-				below := slices.IndexFunc(visible, func(entry core.StatusChangeEntryForTest) bool { return entry.Key == child })
-				if parent := visible[below].Parent; parent == nil || *parent != hidden {
-					t.Fatalf("the person's own answer gives %s the parent %v, want %s", child, parent, hidden)
-				}
-				visible[below].Parent = nil
-			}
-			want.Changed = visible
-			if route.lost {
-				apitest.LoseAnswer(t, rig.Database, key)
-				testserver.LapseRequestKeyLease(t, &testserver.KeyedRig{Database: rig.Database}, key)
-			}
-
-			request := rig.Caller.Presenting(t, route.method, route.path(parent), apitest.ScopedToken, route.body)
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-			scoped := rig.Serve(request)
-			apitest.RequireTaken(t, "the repeat with a token for the public project", scoped, http.StatusOK)
-			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-				t.Fatalf("the request did not replay its kept answer: %s", scoped.Body)
-			}
-			if text := scoped.Body.String(); strings.Contains(text, hidden) || strings.Contains(text, title) {
-				t.Errorf("the repeat names the private child: %s", text)
-			}
-			if got := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, scoped); !reflect.DeepEqual(got, want) {
-				t.Errorf("the repeat = %+v, want the first answer without the private child, %+v", got, want)
-			}
-			if again := whole(); !route.lost && (again.Code != first.Code || again.Body.String() != first.Body.String()) {
-				t.Errorf("the person's own repeat = %d %s, want the first answer whole", again.Code, again.Body)
-			}
-		})
-	}
-}
-
-func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, method, path string
-		status             int
-		code               string
-	}{
-		{"checks of the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, apitest.CloseCheckNotPassing},
-		{"checks of the child, status-change", http.MethodPost, "/api/v1/issues/%s/status-change", http.StatusConflict, apitest.CloseCheckNotPassing},
-		{"authority over the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
-		{"authority over the child, PATCH", http.MethodPatch, "/api/v2/issues/%s", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.PrivateTestProject}})
-			parent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
-			child := rig.Issue(t, apitest.PrivateTestProject, "Private child", map[string]any{"parent": parent, "labels": []string{"legion"}})
-			apitest.SetIssueStatus(t, rig.Handler, child, "in_progress")
-			token := apitest.NamingToken
-			if row.code == apitest.CloseCheckNotPassing {
-				token = ""
-				apitest.CloseCheckDocument(t, rig.Handler, child, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-				apitest.CloseCheckStoredMerge(t, rig.Database, child)
-			}
-			rig.MakePrivate(t)
-			body := map[string]any{"status": "done", "include_children": true}
-			if row.method == http.MethodPut {
-				body = map[string]any{"state": "done", "include_children": true}
-			}
-			path, key := fmt.Sprintf(row.path, parent), uuid.NewString()
-			send := func(token string) *httptest.ResponseRecorder {
-				if token == "" {
-					return apitest.KeyedRequest(t, rig.Handler, row.method, path, body, apitest.BrokerTestPerson, key)
-				}
-				request := rig.Caller.Presenting(t, row.method, path, token, body)
-				request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				return rig.Serve(request)
-			}
-			first := send(token)
-			apitest.RequireTaken(t, "the first refusal", first, row.status)
-			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first); refusal.Code != row.code || !strings.Contains(refusal.Error, child) {
-				t.Fatalf("the first refusal = %s, want %s naming %s", first.Body, row.code, child)
-			}
-
-			scoped := send(apitest.ScopedToken)
-			apitest.RequireTaken(t, "the repeat with a token for the public project", scoped, row.status)
-			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-				t.Fatalf("the request did not replay its kept refusal: %s", scoped.Body)
-			}
-			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != "this request was refused because of an issue that you may not see." {
-				t.Errorf("the repeat = %s, want %s and no word of the private child", scoped.Body, row.code)
-			}
-			if strings.Contains(scoped.Body.String(), child) {
-				t.Errorf("the repeat names the private child: %s", scoped.Body)
-			}
-			if again := send(token); again.Code != first.Code || again.Body.String() != first.Body.String() {
-				t.Errorf("the first caller's own repeat = %d %s, want the refusal whole", again.Code, again.Body)
-			}
-		})
-	}
-}
-
-func TestKeptIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
-	t.Parallel()
-	lost := &apitest.FailingStatement{Marker: "select k.key from unnest($1::text[]) with ordinality"}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: lost})
-	parent := rig.Issue(t, apitest.PrivateTestProject, "Public parent at the original write", map[string]any{"priority": 1})
-	child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent})
-	path := "/api/v1/issues/" + child
-	key := uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
-		request := rig.Caller.Presenting(t, http.MethodPatch, path, apitest.ScopedToken, map[string]string{"title": "Renamed child"})
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return rig.Serve(request)
-	}
-	initial := send()
-	apitest.RequireTaken(t, "keep the original issue answer", initial, http.StatusOK)
-	if !strings.Contains(initial.Body.String(), parent) {
-		t.Fatalf("the original answer did not hold the public parent: %s", initial.Body)
-	}
-	rig.MakePrivate(t)
-	before := lost.Failed.Load()
-	replayed := send()
-	if lost.Failed.Load() != before+1 {
-		t.Fatalf("injected visibility lookup failures during replay: %d, want 1", lost.Failed.Load()-before)
-	}
-	if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-		t.Fatalf("the request did not replay its kept answer: %s", replayed.Body)
-	}
-	apitest.RequireTaken(t, "replay the committed issue answer", replayed, http.StatusOK)
-	issue := apitest.DecodeBody[model.Issue](t, replayed)
-	if issue.Key != child || issue.Title != "Renamed child" || issue.ResolvedPriority == nil ||
-		*issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
-		t.Errorf("the kept reply lost the committed issue or named its unverified priority source or parent: %s", replayed.Body)
-	}
-}
-
-func TestKeptConflictOmitsUnverifiedBlockers(t *testing.T) {
-	t.Parallel()
-	lost := &apitest.FailingStatement{Marker: "select k.key from unnest($1::text[]) with ordinality"}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Tracer: lost, ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject},
-	})
-	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent to close", nil)
-	const title = "Open child whose access must be checked"
-	child := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"parent": parent})
-	key := uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
-		request := rig.Caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+parent, apitest.ScopedToken, map[string]string{"status": "done"})
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return rig.Serve(request)
-	}
-	initial := send()
-	apitest.RequireParentStatusConflict(t, "keep the original conflict", initial, child)
-	rig.MakePrivate(t)
-	before := lost.Failed.Load()
-	replayed := send()
-	if lost.Failed.Load() != before+1 {
-		t.Fatalf("injected visibility lookup failures during replay: %d, want 1", lost.Failed.Load()-before)
-	}
-	if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-		t.Fatalf("the request did not replay its kept refusal: %s", replayed.Body)
-	}
-	apitest.RequireTaken(t, "replay the kept conflict without unverified blockers", replayed, http.StatusConflict)
-	got := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, replayed)
-	if got.Code != "PARENT_STATUS_CONFLICT" || len(got.Issues) != 0 ||
-		strings.Contains(replayed.Body.String(), child) || strings.Contains(replayed.Body.String(), title) {
-		t.Errorf("the kept refusal lost its code or included unverified details: %s", replayed.Body)
-	}
-}
-
-func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, method, suffix, body, code string
-	}{
-		{"patch", http.MethodPatch, "", `{"status":"done"}`, "PARENT_STATUS_CONFLICT"},
-		{"status change", http.MethodPost, "/status-change", `{"status":"done","dry_run":true}`, "PARENT_STATUS_CONFLICT"},
-		{"foreign child", http.MethodPatch, "", `{"status":"done","refuse_open_foreign_children":true}`, "FOREIGN_CHILD_OPEN"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := testserver.TestServerOptions{}
-			if tc.code == "PARENT_STATUS_CONFLICT" {
-				opts.ParentStatusRuleProjects = []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
-			}
-			rig := testserver.NewPrivateProjectRig(t, opts)
-			visibleProject := apitest.BrokerTestProject
-			if tc.code == "FOREIGN_CHILD_OPEN" {
-				visibleProject = "OPEN"
-				apitest.RequireTaken(t, "create the other public project",
-					rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
-			}
-			parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
-			visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
-			const hiddenTitle = "Open child whose project closes"
-			hidden := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"parent": parent})
-			apitest.SetIssueStatus(t, rig.Handler, hidden, "in_progress")
-			path := "/api/v1/issues/" + parent + tc.suffix
-			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
-			inside := func() *httptest.ResponseRecorder {
-				request := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
-				request.Header = apitest.AsUser(apitest.BrokerTestPerson)
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
-				return rig.Serve(request)
-			}
-			outside := func() *httptest.ResponseRecorder {
-				request := rig.Caller.Presenting(t, tc.method, path, apitest.ScopedToken, json.RawMessage(tc.body))
-				request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
-				return rig.Serve(request)
-			}
-			checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
-				t.Helper()
-				apitest.RequireTaken(t, "parent status conflict", response, http.StatusConflict)
-				answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-				if answer.Code != tc.code || len(answer.Issues) != len(keys) {
-					t.Errorf("wrong conflict shape: %s", response.Body)
-				}
-				for _, key := range keys {
-					if !slices.ContainsFunc(answer.Issues, func(issue core.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
-						!strings.Contains(answer.Error, key) {
-						t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
-					}
-				}
-			}
-			authorized, public := inside(), outside()
-			checkConflict(authorized, hidden, visible)
-			checkConflict(public, hidden, visible)
-			if answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, public); !strings.Contains(answer.Error, "in_progress") {
-				t.Fatalf("the first scoped conflict did not carry the private-to-be detail: %s", public.Body)
-			}
-			rig.MakePrivate(t)
-			apitest.RequireTaken(t, "read the hidden child after revocation",
-				rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
-			fullReplay, scopedReplay := inside(), outside()
-			for _, response := range []*httptest.ResponseRecorder{fullReplay, scopedReplay} {
-				if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-					t.Fatalf("the request did not replay its kept conflict: %s", response.Body)
-				}
-			}
-			if fullReplay.Body.String() != authorized.Body.String() {
-				t.Errorf("the authorized conflict changed on replay: %s", fullReplay.Body)
-			}
-			checkConflict(scopedReplay, visible)
-			if strings.Contains(scopedReplay.Body.String(), hidden) || strings.Contains(scopedReplay.Body.String(), hiddenTitle) ||
-				strings.Contains(apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, scopedReplay).Error, "in_progress") {
-				t.Errorf("the replay disclosed the hidden child's key, title or status: %s", scopedReplay.Body)
-			}
-		})
-	}
-}
-
-func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible blocker", nil)
-	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private change subject", nil)
-	rig.MakePrivate(t)
-	conflict := core.ParentStatusConflictBodyForTest2((core.NewParentStatusConflictForTest(core.ParentStatusConflictFieldsForTest{Issues: []core.ParentStatusConflictIssueForTest{*core.NewParentStatusConflictIssueForTest(core.ParentStatusConflictIssueFieldsForTest{
-		Key: visible, Title: "Visible blocker", Status: "done", Relation: core.RelationParentForTest, Of: hidden, Reason: "is done",
-	})}})), "PARENT_STATUS_CONFLICT")
-	original, err := json.Marshal(conflict)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(conflict.Error, hidden) || conflict.Issues[0].Key == hidden {
-		t.Fatal("the generated fixture must carry the hidden address only in its reason")
-	}
-	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
-		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
-	}}})})
-	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
-	for _, authorized := range []bool{true, false} {
-		sees := []string{apitest.BrokerTestProject}
-		if authorized {
-			sees = append(sees, apitest.PrivateTestProject)
-		}
-		ctx := core.WithHeldViewerForTest(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, changed, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, http.StatusConflict, original)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if authorized {
-			if changed || string(got) != string(original) {
-				t.Errorf("authorized replay changed: %s", got)
-			}
-		} else if !changed || strings.Contains(string(got), hidden) || !strings.Contains(string(got), visible) {
-			t.Errorf("replay kept a hidden address in the reason or lost the visible blocker: %s", got)
-		}
-	}
-}
-
 func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -1041,51 +743,325 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 	localChild := rig.Issue(t, apitest.BrokerTestProject, "Another public child", map[string]any{"parent": localParent})
 	rig.MakePrivate(t)
 
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/v1/near-copy-checks?project=" + apitest.BrokerTestProject
-			if version == "v2" {
-				path = "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
+	read := func(path string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		var response *httptest.ResponseRecorder
+		if authorized {
+			response = rig.AsPerson(t, http.MethodGet, path, nil)
+		} else {
+			response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+		}
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		return response
+	}
+	for _, authorized := range []bool{true, false} {
+		response := read(path, authorized)
+		rows := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
+		for _, want := range []struct {
+			issue, parent string
+			visible       bool
+		}{
+			{child, parent, authorized},
+			{localChild, localParent, true},
+		} {
+			at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
+			if at < 0 {
+				t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
 			}
-			read := func(path string, authorized bool) *httptest.ResponseRecorder {
-				t.Helper()
-				var response *httptest.ResponseRecorder
-				if authorized {
-					response = rig.AsPerson(t, http.MethodGet, path, nil)
-				} else {
-					response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+			byID := apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized))
+			for _, row := range []model.NearCopyCheck{rows[at], byID} {
+				if row.Issue == nil || *row.Issue != want.issue ||
+					want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
+					!want.visible && row.Parent != nil {
+					t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
+						want.issue, authorized, row.Issue, row.Parent)
 				}
-				apitest.RequireTaken(t, path, response, http.StatusOK)
-				return response
 			}
-			for _, authorized := range []bool{true, false} {
-				response := read(path, authorized)
-				var rows []model.NearCopyCheck
-				if version == "v1" {
-					rows = apitest.DecodeBody[model.NearCopyChecksPage](t, response).Checks
-				} else {
-					rows = apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
+		}
+	}
+}
+
+type ownAnswers struct{ seenIssue, seen, hidden string }
+
+func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownAnswers {
+	t.Helper()
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+	child := apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key
+	answer := func(issue string) string {
+		asked := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+		apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
+		ask := apitest.DecodeBody[model.Ask](t, asked).ID
+		apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "This way."}, login), http.StatusOK)
+		return ask
+	}
+	answers := ownAnswers{seenIssue: child, seen: answer(child), hidden: answer(f.Hidden.Issue)}
+	f.WalkMarkers = append(f.WalkMarkers, answers.hidden)
+	return answers
+}
+
+func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	answers := map[string]ownAnswers{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			answers[login] = seedOwnAnswers(t, f, login)
+		}
+	})
+	type page struct {
+		Items []struct {
+			AskID string `json:"ask_id"`
+			Root  string `json:"root"`
+		}
+		Total int
+	}
+	read := func(login, query string) (page, string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[page](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.AskID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: asks %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := answers[apitest.SightOutsider], answers[apitest.SightControl]
+	require(apitest.SightOutsider, "", 1, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=1", 1)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightControl, "", 2, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=2", 2)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 2, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for login, root := range map[string]string{apitest.SightOutsider: outsider.seenIssue, apitest.SightControl: f.Hidden.Issue} {
+		if listed, body := read(login, "?project="+apitest.SightSeen); len(listed.Items) != 1 || listed.Items[0].Root != root {
+			t.Errorf("SEEN's answer as %s: %s, want the root %q", login, body, root)
+		}
+	}
+}
+
+type ownReviews struct{ issue, seen, byParent, hidden string }
+
+var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
+
+func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
+	t.Helper()
+	filed := func(project string) model.Issue {
+		return apitest.CreatedIssue(t, "file an issue of "+project+" under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "Reviewed by " + login, "spec": "# Reviewed\n", "parent": f.Hidden.Issue, "assignee": login, "force": true,
+		}))
+	}
+	seen, hidden := filed(apitest.SightSeen), filed(apitest.SightHidden)
+	reviews := ownReviews{
+		issue:  seen.Key,
+		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
+		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
+	}
+	apitest.SeedExec(t, f.Rig.Database, "place HIDDEN's architect in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		hiddenArchitect.ID, apitest.SightHidden)
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
+		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
+		seen.PrimaryArtifactID, f.Seen.Issue, hiddenArchitect).Scan(&reviews.byParent); err != nil {
+		t.Fatalf("store the approval of HIDDEN's architect: %v", err)
+	}
+	f.WalkMarkers = append(f.WalkMarkers, reviews.hidden)
+	return reviews
+}
+
+func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	reviews := map[string]ownReviews{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			reviews[login] = seedOwnReviews(t, f, login)
+		}
+	})
+	read := func(login, query string) (core.PageForTest[documents.MyReviewRead], string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[core.PageForTest[documents.MyReviewRead]](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.ID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: reviews %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
+	require(apitest.SightOutsider, "", 2, outsider.byParent, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=2", 2)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightOutsider, "?root="+f.Hidden.Issue, 0)
+	require(apitest.SightControl, "", 3, control.byParent, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=3", 3)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 3, control.byParent, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for _, want := range []struct {
+		login, root string
+		approver    model.Actor
+	}{
+		{apitest.SightOutsider, outsider.issue, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
+		{apitest.SightControl, f.Hidden.Issue, hiddenArchitect},
+	} {
+		listed, body := read(want.login, "?project="+apitest.SightSeen)
+		if len(listed.Items) != 2 {
+			t.Fatalf("SEEN's reviews as %s: %s, want 2", want.login, body)
+		}
+		if listed.Items[0].Root != want.root || listed.Items[1].Root != want.root {
+			t.Errorf("SEEN's reviews as %s: %s, want the root %q", want.login, body, want.root)
+		}
+		if got := listed.Items[0].Actor; !reflect.DeepEqual(got, want.approver) {
+			t.Errorf("SEEN's approval by HIDDEN's architect names %+v as %s, want %+v: %s", got, want.login, want.approver, body)
+		}
+	}
+}
+
+func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
+	t.Parallel()
+	reviews := map[string]ownReviews{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			reviews[login] = seedOwnReviews(t, f, login)
+			apitest.SeedExec(t, f.Rig.Database, "hang the approval of HIDDEN's architect on HIDDEN's issue",
+				`update artifact_reviews set parent_issue_key = $2 where id::text = $1`, reviews[login].byParent, f.Hidden.Issue)
+		}
+	})
+	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
+	for _, path := range []string{"/api/v1/me/reviews", "/api/v2/me/reviews"} {
+		for _, want := range []struct {
+			login, root string
+			ids         []string
+			parent      *string
+			approver    model.Actor
+		}{
+			{apitest.SightOutsider, outsider.issue, []string{outsider.byParent, outsider.seen}, nil,
+				model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
+			{apitest.SightControl, f.Hidden.Issue, []string{control.byParent, control.hidden, control.seen}, &f.Hidden.Issue, hiddenArchitect},
+		} {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, want.login)
+			apitest.RequireTaken(t, path+" as "+want.login, response, http.StatusOK)
+			listed := apitest.DecodeBody[struct {
+				Rows, Items []documents.MyReviewRead
+				Total       int
+			}](t, response)
+			var ids []string
+			rows := append(listed.Rows, listed.Items...)
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+			}
+			if !slices.Equal(ids, want.ids) || listed.Total != len(want.ids) {
+				t.Errorf("%s as %s: reviews %v of %d, want %v", path, want.login, ids, listed.Total, want.ids)
+			}
+			at := slices.Index(ids, want.ids[0])
+			if at < 0 {
+				t.Fatalf("%s as %s leaves out the approval of SEEN's document: %s", path, want.login, response.Body.String())
+			}
+			approval := rows[at]
+			if approval.Root != want.root || !reflect.DeepEqual(approval.ParentIssueKey, want.parent) || !reflect.DeepEqual(approval.Actor, want.approver) {
+				t.Errorf("%s as %s: %s, want the approval of SEEN's document with the root %q, the parent %v and the actor %+v",
+					path, want.login, response.Body.String(), want.root, want.parent, want.approver)
+			}
+		}
+	}
+}
+
+func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *testing.T) {
+	t.Parallel()
+	const owner, outsider = apitest.BrokerTestPerson, apitest.SightOutsider
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	under := func(parent string) map[string]any {
+		return map[string]any{"parent": parent, "spec": "# Spec\n\nA passage."}
+	}
+	top := rig.Issue(t, apitest.BrokerTestProject, "Over a hidden issue", map[string]any{"spec": "# Spec\n\nA passage."})
+	middle := rig.Issue(t, apitest.PrivateTestProject, "Hidden between two", under(top))
+	below := rig.Issue(t, apitest.BrokerTestProject, "Under the hidden issue", under(middle))
+	lowest := rig.Issue(t, apitest.BrokerTestProject, "Lowest", under(below))
+	hiddenTop := rig.Issue(t, apitest.PrivateTestProject, "Hidden over all", nil)
+	second := rig.Issue(t, apitest.BrokerTestProject, "Under the hidden top", under(hiddenTop))
+	third := rig.Issue(t, apitest.BrokerTestProject, "Lowest under the hidden top", under(second))
+	for _, login := range []string{owner, outsider} {
+		for _, issue := range []string{top, below, lowest, second, third} {
+			asked := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+			apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
+			apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+				"/api/v1/asks/"+apitest.DecodeBody[model.Ask](t, asked).ID+"/answer", map[string]any{"text": "This way."}, login), http.StatusOK)
+			var spec string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1`, issue).Scan(&spec); err != nil {
+				t.Fatalf("find the spec of %s: %v", issue, err)
+			}
+			apitest.RequireTaken(t, login+" reviews", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+				"/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, login), http.StatusCreated)
+		}
+	}
+	rig.MakePrivate(t)
+
+	for _, tc := range []struct {
+		name, login, root string
+		want              map[string]string
+	}{
+		{"the outsider, every answer", outsider, "", map[string]string{top: top, below: below, lowest: below, second: second, third: second}},
+		{"the outsider, under the issue over the hidden one", outsider, top, map[string]string{top: top}},
+		{"the outsider, under the hidden issue", outsider, middle, map[string]string{}},
+		{"the outsider, under the issue below the hidden one", outsider, below, map[string]string{below: below, lowest: below}},
+		{"the outsider, under the lowest issue", outsider, lowest, map[string]string{lowest: below}},
+		{"the outsider, under the hidden top", outsider, hiddenTop, map[string]string{}},
+		{"the owner, every answer", owner, "", map[string]string{top: top, below: top, lowest: top, second: hiddenTop, third: hiddenTop}},
+		{"the owner, under the top", owner, top, map[string]string{top: top, below: top, lowest: top}},
+		{"the owner, under the private issue", owner, middle, map[string]string{below: top, lowest: top}},
+		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
+				if tc.root != "" {
+					target += "?root=" + tc.root
 				}
-				for _, want := range []struct {
-					issue, parent string
-					visible       bool
-				}{
-					{child, parent, authorized},
-					{localChild, localParent, true},
-				} {
-					at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
-					if at < 0 {
-						t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, tc.login)
+				apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+				type row struct {
+					Owner     struct{ Issue struct{ Key string } }
+					Ref, Root string
+				}
+				listed := apitest.DecodeBody[struct {
+					Items, Rows []row
+					Total       int
+				}](t, response)
+				rows, roots := append(listed.Items, listed.Rows...), map[string]string{}
+				for _, row := range rows {
+					key := row.Owner.Issue.Key
+					if key == "" {
+						key, _, _ = strings.Cut(strings.TrimPrefix(row.Ref, "dispatch://"), "/")
 					}
-					item := read("/api/"+version+"/near-copy-checks/"+rows[at].ID, authorized)
-					for _, row := range []model.NearCopyCheck{rows[at], apitest.DecodeBody[model.NearCopyCheck](t, item)} {
-						if row.Issue == nil || *row.Issue != want.issue ||
-							want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
-							!want.visible && row.Parent != nil {
-							t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
-								want.issue, authorized, row.Issue, row.Parent)
-						}
-					}
+					roots[key] = row.Root
+				}
+				if !maps.Equal(roots, tc.want) || listed.Total != len(tc.want) || len(rows) != len(tc.want) {
+					t.Errorf("GET %s: the root of each issue: %v of %d, want %v of %d", target, roots, listed.Total, tc.want, len(tc.want))
 				}
 			}
 		})

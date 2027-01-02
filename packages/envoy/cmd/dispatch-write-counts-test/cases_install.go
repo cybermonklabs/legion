@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 )
 
 const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.down.sql"
@@ -197,7 +198,7 @@ const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert o
 
 func duplicateObject(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.DuplicateObject) ||
-		err != nil && store.TextNamesSQLState(err.Error(), pgerrcode.DuplicateObject)
+		err != nil && sqlstatetest.InText(err.Error(), pgerrcode.DuplicateObject)
 }
 
 func caseI(ctx context.Context, c *caseRun) error {
@@ -325,7 +326,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 		if err != nil {
 			return err
 		}
-		if store.TextNamesSQLState(string(logged), pgerrcode.DuplicateObject) || strings.Contains(string(logged), "already exists") {
+		if sqlstatetest.InText(string(logged), pgerrcode.DuplicateObject) || strings.Contains(string(logged), "already exists") {
 			duplicates++
 		}
 	}
@@ -396,7 +397,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	}
 	creators := 0
 	for i, a := range attempts {
-		if a.Error != "" && !store.TextNamesSQLState(a.Error, pgerrcode.DuplicateObject) {
+		if a.Error != "" && !sqlstatetest.InText(a.Error, pgerrcode.DuplicateObject) {
 			c.fail("i/race", "racing attempt %d ended in %s, want success or already installed", i+1, a.Error)
 		}
 		if a.Created {

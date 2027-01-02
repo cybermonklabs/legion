@@ -157,12 +157,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		}
 	}
 	for _, want := range wants {
-		var until, started time.Time
-		var cause, setBy *string
-		if err := h.database.Pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
-			Scan(&until, &started, &cause, &setBy); err != nil {
-			t.Fatalf("read the row of %s: %v", want.scope, err)
-		}
+		until, started, cause, setBy := ratelimittest.RecordedHold(t, h.database, want.scope)
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
@@ -218,11 +213,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	for range 50 {
 		record(10, time.Minute)
 	}
-	var first, last time.Time
-	if err := h.database.Pool.QueryRow(ctx, `select started_at, until from github_rate_limits where scope = $1`, githubapp.InstallationScope(10)).
-		Scan(&first, &last); err != nil {
-		t.Fatalf("read the row of installation 10: %v", err)
-	}
+	last, first, _, _ := ratelimittest.RecordedHold(t, h.database, githubapp.InstallationScope(10))
 	_, got := holds.Take("10")
 	if len(got) != 1 || got[0].HoldID != githubrate.HoldID(githubapp.InstallationScope(10), first) ||
 		!got[0].StartedAt.Equal(first) || !got[0].Until.Equal(last) || !last.After(first.Add(time.Minute)) {
@@ -308,12 +299,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 		{githubapp.AppScope, githubrate.StopsAll, "", githubrate.CauseSecondaryLimit},
 		{"redelivery", githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseOwnBackoff},
 	} {
-		var until, started time.Time
-		var cause, setBy *string
-		if err := h.database.Pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
-			Scan(&until, &started, &cause, &setBy); err != nil {
-			t.Fatalf("read the row of %s: %v", want.scope, err)
-		}
+		until, started, cause, setBy := ratelimittest.RecordedHold(t, h.database, want.scope)
 		if nullable(cause) != string(want.cause) || nullable(setBy) != "dispatch-backoff/1" {
 			t.Errorf("the row of %s holds cause %s set by %s, want %s set by dispatch-backoff/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}

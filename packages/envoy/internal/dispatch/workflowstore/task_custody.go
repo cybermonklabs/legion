@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -21,6 +22,7 @@ var (
 	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
+	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -114,14 +116,17 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task)
+	inputs, ready := w.taskInputs(*task, false)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	fix := ""
 	replacingUnreported := previous != nil && previous.Report == nil
+	released := w.releasedFix(slot)
 	if replacingUnreported {
 		fix = previous.FixCheck
+	} else if released != nil {
+		fix = released.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -152,10 +157,74 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 			return report.TaskGrant{}, false, err
 		}
 	}
+	if released != nil {
+		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
+			return report.TaskGrant{}, false, err
+		}
+	}
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
 		return report.TaskGrant{}, false, err
 	}
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
+}
+
+// RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
+// The caller holds the issue owner lock and changes the repository in the same transaction.
+func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) error {
+	hasAttempts, err := IssueHasTaskAttempts(ctx, tx, issue)
+	if err != nil || !hasAttempts {
+		return err
+	}
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		task := w.Plan.TaskByKey(slot.Key)
+		a := w.Attempt(slot.Attempt)
+		if task == nil || !w.usesIssueRepository(*task) || a == nil || !a.Current ||
+			!w.usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
+			a.PassStands || a.Delivered || slot.CompletedWithoutCommit {
+			continue
+		}
+		launch := a.LatestLaunch()
+		placement := a.PreparedPlacement
+		if launch != nil && launch.Placement != nil {
+			placement = launch.Placement
+		}
+		if placement != nil && placement.Repository != "" && (strings.EqualFold(placement.Repository, corrected) ||
+			w.Repository == nil || !strings.EqualFold(placement.Repository, *w.Repository)) {
+			continue
+		}
+		if launch != nil && !launch.Retired {
+			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
+				return err
+			}
+		}
+		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
+		fix := ""
+		if unsettled {
+			fix = a.FixCheck
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
+		if err != nil {
+			return err
+		}
+		if unsettled {
+			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+				return err
+			}
+		}
+		changed = append(changed, slot.ID)
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
+	opening, _ := w.TaskOpeningPull(task)
+	return task.Repository == "" && task.PullRequest == 0 && opening == nil
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
@@ -250,6 +319,43 @@ func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.
 	return nil
 }
 
+func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
+	if slot.Attempt != "" {
+		return nil
+	}
+	owner := w.ReleaseOwner(slot)
+	if owner == nil || owner.Report != nil || owner.FixCheck == "" || w.byAttempt[owner.ID].round == "" ||
+		!slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+			return slices.Contains(r.Members, owner.ID) && slices.Contains(r.Released, owner.ID)
+		}) {
+		return nil
+	}
+	return owner
+}
+
+func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
+	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
+		return err
+	}
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, released.ID)
+		if member < 0 || !slices.Contains(r.Released, released.ID) {
+			continue
+		}
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
+			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
 		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
@@ -287,14 +393,14 @@ func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
 
 // RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
 func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
-	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true)
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true, false)
 }
 
 // PreparedOutsideRegistrationReady permits the original holder to complete the existing launch binding.
 func (w *TaskWorkflow) PreparedOutsideRegistrationReady(a *TaskAttempt, number, readiness int64) bool {
 	latest := w.retainedOutsideLaunch(a, number)
 	return latest != nil && latest.Session == "" && latest.Placement != nil &&
-		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true)
+		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true, false)
 }
 
 func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
@@ -311,15 +417,18 @@ func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *Atte
 
 // LaunchAllowed reports whether the selected attempt can confirm a launch.
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	return w.launchAllowed(a, false)
+	return w.launchAllowed(a, false, false)
 }
 
-func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
+	}
+	if ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+		return false
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -328,7 +437,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -340,7 +449,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	}) {
 		return true
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
@@ -349,13 +458,13 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, false)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
-func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
-		return w.generatedInputs(duty)
+		return w.generatedInputs(duty, replayMerger)
 	}
 	return w.CurrentInputs(task)
 }
@@ -393,7 +502,18 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
+		return false
+	}
+	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
+	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
+	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
+	// run again.
+	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+	})
+	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
@@ -498,8 +618,14 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 		return nil
 	}
 	if duty, generated := generatedTaskOf(key); generated {
+		if duty.role == generatedProduction {
+			if w.ReleaseOwner(slot) != nil {
+				return slot
+			}
+			return nil
+		}
 		source, _ := w.generatedSource(duty)
-		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+		if source == nil {
 			return nil
 		}
 		return slot
@@ -569,6 +695,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
+	held := w.Attempt(slot.Attempt)
+	outsideOnCancelledIssue := w.cancelledClose && held != nil && held.TeamIssue != "" && held.TeamIssue != w.Issue
+	if !w.Open && !outsideOnCancelledIssue {
+		return result, false, ErrTaskIssueClosed
+	}
 	retired := w.retiredOutsideLaunchesWithoutEnd(slot)
 	if !personAttested && len(retired) != 0 {
 		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
@@ -609,35 +740,46 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 			return result, false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
+	if _, err := tx.Exec(ctx, retireLaunchesSQL, w.Issue, []string{slot.Key}); err != nil {
 		return result, false, err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt
-	// The releasing team's view of dependencies cannot erase an accepted result.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
-		kept = a.ID
+	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
+	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
+	if slot.Key != PlanningTaskKey && held != nil &&
+		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+		kept = held.ID
 	}
+	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
+		return result, false, err
+	}
+	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+		return result, false, err
+	}
+	result.Launches = recorded
+	return result, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) releaseSlot(ctx context.Context, tx pgx.Tx, slot *TaskSlot, kept string) error {
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
-		return result, false, err
+		return err
 	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]
 		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
 			r.Released = append(r.Released, slot.Attempt)
 			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-				return result, false, err
+				return err
 			}
 		}
 	}
+	if held := w.Attempt(slot.Attempt); held != nil {
+		held.Current = false
+	}
 	slot.Attempt, slot.ClosedAt = "", nil
 	w.setSlotResultAttempt(slot, kept)
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
-		return result, false, err
-	}
-	result.Launches = recorded
-	return result, true, w.custodyChanged(ctx, tx, slot)
+	return nil
 }
 
 func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end LaunchEnd, ended []LaunchEnd, requireBinding bool) error {
@@ -709,48 +851,40 @@ func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt stri
 // Scope evidence names the launch's session, or no session for a stopped
 // generation; Dispatch keeps the launch's own session with it.
 func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, project string, value report.LaunchExecution) (string, bool, error) {
-	var task, teamRun, teamProject, binding, session string
-	var model *string
-	var ended *time.Time
-	var prior *report.TaskScopeEnd
-	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end
-		from workflow_task_attempts a
-		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
-		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
-		issue, attempt, number).Scan(&task, &teamRun, &teamProject, &binding, &session, &model, &ended, &prior)
+	launch, err := ReadTaskLaunchExecution(ctx, tx, issue, attempt, number)
 	if err != nil {
 		return "", false, err
 	}
-	if project == "" || teamProject != project {
+	if project == "" || launch.TeamProject != project {
 		return "", false, ErrTaskExecutionAuthority
 	}
-	if !taskTeamMatches(teamRun, teamProject, value.TeamRun, project) || binding != value.BindingID {
+	if !taskTeamMatches(launch.TeamRun, launch.TeamProject, value.TeamRun, project) || launch.BindingID != value.BindingID {
 		return "", false, ErrTaskStale
 	}
 	if proof := value.ScopeEnd; proof != nil {
 		if !proof.Valid() {
 			return "", false, ErrTaskScopeInput
 		}
-		if proof.Session != session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
+		if proof.Session != launch.Session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
 			return "", false, ErrTaskStale
 		}
 		// Confirmation can commit before the executing daemon saves the session locally.
 		// The exact binding still names the witnessed process; keep Dispatch's session with it.
 		bound := *proof
-		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), session
-		if prior != nil && (prior.Kind != bound.Kind || prior.Session != bound.Session ||
-			prior.Generation != bound.Generation || !prior.At.Equal(bound.At)) {
+		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), launch.Session
+		if launch.ScopeEnd != nil && (launch.ScopeEnd.Kind != bound.Kind || launch.ScopeEnd.Session != bound.Session ||
+			launch.ScopeEnd.Generation != bound.Generation || !launch.ScopeEnd.At.Equal(bound.At)) {
 			return "", false, ErrTaskScopeConflict
 		}
 		value.ScopeEnd = &bound
 	}
-	if value.ExecutionModel != nil && model != nil && *value.ExecutionModel != *model ||
-		value.EndedAt != nil && ended != nil && !value.EndedAt.Equal(*ended) {
+	if value.ExecutionModel != nil && launch.Model != nil && *value.ExecutionModel != *launch.Model ||
+		value.EndedAt != nil && launch.EndedAt != nil && !value.EndedAt.Equal(*launch.EndedAt) {
 		return "", false, ErrTaskExecutionConflict
 	}
-	if (value.ExecutionModel == nil || model != nil) && (value.EndedAt == nil || ended != nil) &&
-		(value.ScopeEnd == nil || prior != nil) {
-		return task, false, nil
+	if (value.ExecutionModel == nil || launch.Model != nil) && (value.EndedAt == nil || launch.EndedAt != nil) &&
+		(value.ScopeEnd == nil || launch.ScopeEnd != nil) {
+		return launch.Task, false, nil
 	}
 	_, err = tx.Exec(ctx, `update workflow_run_launches
 		set execution_model = coalesce(execution_model, $4),
@@ -758,7 +892,7 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 		    scope_end = coalesce(scope_end, $6::jsonb)
 		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
 		issue, attempt, number, value.ExecutionModel, value.EndedAt, value.ScopeEnd)
-	return task, err == nil, err
+	return launch.Task, err == nil, err
 }
 
 // RecordTaskLaunchIdentity adds GitHub IDs to a task launch's placement that recorded none, and keeps
@@ -825,41 +959,57 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 	return subject
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
+// LaunchTurn is where a launch number stands among the launches of a task attempt. A seal consumes its
+// number, so a launch after sealed numbers stands where the first of them would have stood.
+type LaunchTurn struct {
+	Number int64
+	// First is the attempt's first launch, confirmed already or not.
+	First bool
+	// Next is a launch that the attempt does not hold yet and that is its first, or comes right after its latest one once that one is retired.
+	Next bool
+}
+
+// LaunchTurn reads where a launch number stands among the launches and the sealed numbers of an attempt.
+func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskAttempt, number int64) (LaunchTurn, error) {
+	turn := LaunchTurn{Number: number}
+	latest, want := a.LatestLaunch(), int64(1)
+	if latest != nil {
+		if number <= latest.Number {
+			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		if !latest.Retired {
+			return turn, nil
+		}
+		want = latest.Number + 1
+	}
+	err := q.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
+			and not coalesce(bool_or(launch = $4), false)
+		from workflow_run_launch_seals
+		where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
+		w.Issue, a.ID, want, number).Scan(&turn.Next)
+	turn.First = turn.Next && latest == nil
+	return turn, err
+}
+
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, turn LaunchTurn, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
+	latest := a.LatestLaunch()
+	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
+		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
+		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
-	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
+	if !w.launchAllowed(a, false, replayMerger) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
 		return report.Confirmation{}, ErrTaskStale
 	}
-	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		want := int64(1)
-		if latest != nil {
-			want = latest.Number + 1
-			if !latest.Retired {
-				return report.Confirmation{}, ErrTaskStale
-			}
-		}
-		if launch.Number < want {
-			return report.Confirmation{}, ErrTaskStale
-		}
-		// A seal consumes its exact number. Every number before the requested one must be accounted for.
-		var available bool
-		err := tx.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
-				and not coalesce(bool_or(launch = $4), false)
-			from workflow_run_launch_seals
-			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
-			w.Issue, a.ID, want, launch.Number).Scan(&available)
-		if err != nil {
-			return report.Confirmation{}, err
-		}
-		if !available {
+		if !turn.Next {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
@@ -874,7 +1024,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				comparison = evidence
 			}
 		}
-		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+		err := tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
 				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)

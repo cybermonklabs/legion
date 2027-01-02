@@ -56,7 +56,7 @@ func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, p
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, nil, cache)
 	return response
 }
 
@@ -238,7 +238,7 @@ func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", nil)
 	request.Header.Set(SourceHeader, SourceGitHub)
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, nil, cache)
 	if response.Code != http.StatusOK || response.Body.String() != checkRunsTrimmed || response.Header().Get(SourceHeader) != SourceGitHub {
 		t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
 	}

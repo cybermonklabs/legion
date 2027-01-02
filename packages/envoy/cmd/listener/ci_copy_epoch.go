@@ -115,8 +115,7 @@ func (c *ciCopyEpoch) ask(ctx context.Context) (int64, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, storeRequestWaitOr(3*time.Second))
 	defer cancel()
-	sent := time.Now()
-	epoch, err := bus.StreamEpochFromLeader(ctx, conn, cievidence.CopiesStream)
+	epoch, sent, err := bus.StreamEpochFromLeader(ctx, conn, cievidence.CopiesStream)
 	if err == nil {
 		c.reportStale(epoch, sent)
 	}

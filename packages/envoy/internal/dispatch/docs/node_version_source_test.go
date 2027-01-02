@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"reflect"
 	"regexp"
@@ -456,35 +457,5 @@ func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *test
 	var refused *NewerContentError
 	if !errors.As(err, &refused) || !errors.Is(err, ErrDocNewerContent) {
 		t.Fatalf("version 2, declaring schema version %d, = %+v (%v), want a NewerContentError", reads+1, newer, err)
-	}
-}
-
-func turnIntoDelta(t *testing.T, database *store.Store, artifactID string, number int) {
-	t.Helper()
-	ctx := context.Background()
-	var text, next string
-	if err := database.Pool.QueryRow(ctx, `
-		select v.markdown, n.markdown from artifact_versions v
-		join artifact_versions n on n.artifact_id = v.artifact_id and n.number = v.number + 1
-		where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null and n.markdown is not null`,
-		artifactID, number).Scan(&text, &next); err != nil {
-		t.Fatalf("read whole versions %d and %d of %s: %v", number, number+1, artifactID, err)
-	}
-	sum := sha256.Sum256([]byte(text))
-	tag, err := database.Pool.Exec(ctx, `
-		with form as (
-		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
-		  select v.id, 2, v.number + 1, $3::jsonb, $4, $5
-		    from artifact_versions v
-		   where v.artifact_id = $1::uuid and v.number = $2
-		  on conflict (version_id) do update
-		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
-		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
-		  returning f.version_id
-		)
-		update artifact_versions v set markdown = null from form where v.id = form.version_id`,
-		artifactID, number, string(versions.Encode(next, text)), sum[:], len(text))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("turn version %d of %s into a delta: %v (%d rows)", number, artifactID, err, tag.RowsAffected())
 	}
 }

@@ -23,8 +23,6 @@ import (
 
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
 
-// sweepKind is the kind of the object that pattern names, empty where it names none that a sweep
-// can make.
 func sweepKind(pattern string) string {
 	_, versioned, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/"), "/")
 	kind, object, _ := strings.Cut(versioned, "/")
@@ -161,8 +159,8 @@ var sweepLeftOut = []struct {
 		reason: "it needs the person scope, which the sweep's token does not hold, and refuses that token before the project check",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}",
-			"DELETE /api/v1/projects/{key}/access/persons/{email}",
 			"DELETE /api/v2/artifacts/{id}",
+			"DELETE /api/v2/issues/{key}/check-in",
 			"DELETE /api/v2/projects/{key}/access/persons/{email}",
 			"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 			"POST /api/v1/artifacts/{id}/rebuild",
@@ -171,14 +169,13 @@ var sweepLeftOut = []struct {
 			"POST /api/v1/asks/{id}/answer",
 			"POST /api/v1/asks/{id}/decline",
 			"POST /api/v1/asks/{id}/instructed-rewrites",
-			"POST /api/v1/asks/{id}/rewrites",
 			"POST /api/v2/artifacts/{id}/rebuilds",
 			"POST /api/v2/artifacts/{id}/reviews",
 			"POST /api/v2/asks/{id}/instructed-rewrites",
 			"POST /api/v2/asks/{id}/rewrites",
 			"PUT /api/v1/asks/{id}/asked-of",
-			"PUT /api/v1/projects/{key}/access",
-			"PUT /api/v1/projects/{key}/access/persons/{email}",
+			"PUT /api/v2/asks/{id}/rewrite",
+			"PUT /api/v2/issues/{key}/check-in",
 			"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
 			"PUT /api/v2/projects/{key}/access",
 			"PUT /api/v2/projects/{key}/access/persons/{email}",
@@ -186,9 +183,6 @@ var sweepLeftOut = []struct {
 	},
 }
 
-// sweepVisits holds the sweep of t to every composed project write but those that sweepLeftOut
-// leaves out of it, whose reasons it answers by route. A listed route that the sweep does reach is
-// then no route of its class, and fails it.
 func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 	t.Helper()
 	composed := map[string]bool{}
@@ -211,8 +205,6 @@ func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 	}), leftOut
 }
 
-// A route that admits the project's own daemon alone refuses another project's credential even
-// where the project is public, and states no OwnProjectOnly.
 func servesItsOwnProjectAlone(route core.ApiRouteForTest) bool {
 	return route.OwnProjectOnly || route.Caller.Kind == core.CallerProjectDaemonForTest
 }
@@ -231,12 +223,10 @@ func sweepTokens(rig *testserver.PrivateProjectRig, route core.ApiRouteForTest) 
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	visits, leftOut := sweepVisits(t)
-	// Each route is a direct child of the test: under a serial subtest, the routes' wait for a
-	// parallel slot is charged to the test as its own time.
 	for _, served := range projectWriteRoutes() {
 		route, method, pattern := apptest.RouteName(served), served.Method, served.Pattern
 		t.Run("each route/"+route, func(t *testing.T) {
@@ -387,7 +377,7 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "PUB"}})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	mixed := rig.Issue(t, apitest.BrokerTestProject, "Closed with mixed children", nil)

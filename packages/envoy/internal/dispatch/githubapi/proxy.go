@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -105,12 +106,28 @@ type kind struct {
 	// of the kind needs: the one GitHub's read of it needs, and for a head's check runs and workflow
 	// runs both lists', which the dashboard joins, so neither is stored while the other cannot be.
 	permissions []string
+	// sharesSpellings is set where one answer serves every spelling of the repository's name,
+	// which GitHub reads case-insensitively. A head's check runs and workflow runs keep their
+	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
+	sharesSpellings bool
+	sight           func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
+	answeredSight   func(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error)
+	missing         func(match []string) proxyResponse
 }
 
 var headPermissions = []string{"checks", "actions"}
 
 var kinds = []kind{
-	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }, stored: storedPullRequest, permissions: []string{"pull_requests"}},
+	{
+		group:           referenceGroup,
+		query:           func(rawQuery string) bool { return rawQuery == "" },
+		stored:          storedPullRequest,
+		permissions:     []string{"pull_requests"},
+		sharesSpellings: true,
+		sight:           sightOfNumber,
+		answeredSight:   answeredSightOfNumber,
+		missing:         missingNumber,
+	},
 	{
 		group:       checksGroup,
 		query:       func(rawQuery string) bool { return queryHolds(rawQuery, pageQuery, "") },
@@ -118,6 +135,12 @@ var kinds = []kind{
 		stales:      workflowRunsOfCommit,
 		stored:      storedCheckRuns,
 		permissions: headPermissions,
+		sight: func(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
+			return reader.Commit(r.Context(), repository, match[checksGroup])
+		},
+		missing: func(match []string) proxyResponse {
+			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+match[checksGroup], "checks/runs#list-check-runs-for-a-git-reference")
+		},
 	},
 	{
 		group:       runsGroup,
@@ -125,6 +148,12 @@ var kinds = []kind{
 		trim:        trimmedTo[workflowRuns]("workflow runs"),
 		stored:      storedWorkflowRuns,
 		permissions: headPermissions,
+		sight: func(r *http.Request, reader Reader, repository string, _ []string) (Sight, error) {
+			return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
+		},
+		missing: func([]string) proxyResponse {
+			return proxyResponse{status: http.StatusOK, contentType: "application/json", body: []byte(`{"total_count":0,"workflow_runs":[]}` + "\n")}
+		},
 	},
 }
 
@@ -199,14 +228,20 @@ func (u *undecodable) Unwrap() error { return u.err }
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
 //
-// Requests for one path share one read of GitHub, by a flight of its own and not by singleflight: an
-// answer that outdates other paths also marks the reads of them that still run as stale, and
-// singleflight shows neither the keys that run nor a call's state.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
-	proxyREST(w, r, client, facts, proxyResponses)
+// Requests for one path, or for one pull request or issue in any case of its repository's name,
+// share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
+// other paths also marks the reads of them that still run as stale, and singleflight shows neither
+// the keys that run nor a call's state.
+//
+// What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
+// does not have, or for a repository that it does not know, before the facts or GitHub are asked. So
+// does a pull request or an issue that reader hides by its repository, its number, its title or its
+// branch, as GitHub answers them.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
+	proxyREST(w, r, client, facts, reader, proxyResponses)
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		apirefusal.Write(w, r, apirefusal.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
@@ -223,6 +258,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	read, group := kindOf(match)
 	if _, _, err := reponame.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
 		refusePath(w, r)
+		return
+	}
+	if reader != nil && answeredHidden(w, r, reader, read, name, match) {
 		return
 	}
 	target := "/" + path
@@ -282,32 +320,78 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
-		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
-		if err == nil {
-			if limited := githubapp.RateLimit(status, header, body); limited != nil {
-				err = limited
-			}
+	ask := func(target string) (proxyRead, error) {
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
+		key := responseKey{client: client, path: target}
+		if read.sharesSpellings {
+			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
 		}
-		if err != nil {
-			var incomplete *githubapp.ResponseReadError
-			if errors.As(err, &incomplete) {
-				return proxyResponse{status: incomplete.Status}, err
+		return cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+			body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
+			if err == nil {
+				if limited := githubapp.RateLimit(status, header, body); limited != nil {
+					err = limited
+				}
 			}
-			return proxyResponse{}, err
-		}
-		contentType := header.Get("Content-Type")
-		if status == http.StatusOK && read.trim != nil {
-			if body, err = read.trim(body); err != nil {
+			if err != nil {
+				var incomplete *githubapp.ResponseReadError
+				if errors.As(err, &incomplete) {
+					return proxyResponse{status: incomplete.Status}, err
+				}
 				return proxyResponse{}, err
 			}
-			contentType = "application/json"
+			contentType := header.Get("Content-Type")
+			if status == http.StatusOK && read.trim != nil {
+				if body, err = read.trim(body); err != nil {
+					return proxyResponse{}, err
+				}
+				contentType = "application/json"
+			}
+			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
+		})
+	}
+	answer, err := ask(target)
+	if answeredFailure(w, r, target, answer, err) {
+		return
+	}
+	if reader != nil && read.answeredSight != nil && answer.status == http.StatusOK {
+		unseen := func(answer proxyResponse) bool {
+			sight, err := read.answeredSight(r.Context(), reader, name, answer)
+			return answeredUnseen(w, r, read, name, match, sight, err)
 		}
-		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
-	})
-	if answer.failedStatus != 0 || answer.failedErr != nil {
+		if unseen(answer.proxyResponse) {
+			return
+		}
+		if match[referenceGroup] != "" && answersPullAsIssue(answer.proxyResponse) {
+			target := "/repos/" + name + "/pulls/" + numberNamed(match)
+			pull, err := ask(target)
+			if answeredFailure(w, r, target, pull, err) {
+				return
+			}
+			if pull.status != http.StatusOK {
+				pull.write(w)
+				return
+			}
+			if unseen(pull.proxyResponse) {
+				return
+			}
+		}
+	}
+	answer.write(w)
+}
+
+func (p proxyRead) kept() bool { return p.failedStatus != 0 || p.failedErr != nil }
+
+func (p proxyRead) write(w http.ResponseWriter) {
+	if p.kept() {
+		w.Header().Set("Age", strconv.FormatInt(int64(p.keptAge/time.Second), 10))
+	}
+	p.proxyResponse.write(w)
+}
+
+func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
+	if answer.kept() {
 		seconds := int64(answer.keptAge / time.Second)
-		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		if answer.failedErr != nil {
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
@@ -316,12 +400,12 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 	} else if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, r, target, limited)
-		return
+		return true
 	}
 	if answer.status/100 == 5 {
 		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "status", answer.status)
 		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub answered "+strconv.Itoa(answer.status))
-		return
+		return true
 	}
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
@@ -337,14 +421,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			message = bad.answer()
 		}
 		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, message)
-		return
+		return true
 	}
-	if answer.contentType != "" {
-		w.Header().Set("Content-Type", answer.contentType)
-	}
-	w.Header().Set(SourceHeader, SourceGitHub)
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(answer.body)
+	return false
 }
 
 func refusePath(w http.ResponseWriter, r *http.Request) {

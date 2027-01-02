@@ -423,7 +423,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	}
 	first, second := store(), store()
 	leaveUnconfirmed(t, observer, sessionID, 2)
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	collect := func(t *testing.T, session *sessionStandIn) []relayedFrame {
 		t.Helper()
 		return []relayedFrame{
@@ -458,7 +458,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		proxy.Cut()
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(bus.RelayReplyDone)})
-		relays.setOwned(false)
+		relays.clearOwned(nil)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, len(linesIn(logs, handOverFailed, map[string]any{"session_id": sessionID})) > 0
@@ -471,7 +471,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 		proxy.Restore()
 		reconnected(t, from)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		frames = collect(t, standIn)
 		requireFrames(t, frames, first, second)
 	}) {
@@ -491,11 +491,11 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pulledBefore = len(rig.harness.logs.String())
 		server.Stop(t)
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
-		relays.setOwned(false)
+		relays.clearOwned(nil)
 		server.Start(t)
 		reconnected(t, pulledBefore)
 		again := startSessionStandIn(t, uri, sessionID, nil)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		requireFrames(t, collect(t, again), first, second)
 	}) {
 		return

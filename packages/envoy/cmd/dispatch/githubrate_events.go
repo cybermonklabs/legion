@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -30,15 +32,15 @@ import (
 var dispatchGitHubCallers = []string{
 	core.GitHubCaller,
 	githubapi.GitHubProxyCaller,
-	core.ResultsCaller,
-	api.CheckStatesGitHubCaller,
+	checkkit.ResultsCaller,
+	apidelivery.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),
 	cievents.RepairCaller,
-	delivery.CIResultsRepairCaller,
 	string(githubreads.WebhookRedelivery),
 	cireconcile.VerifyCaller,
+	delivery.AppCoverageCaller,
 	delivery.ParentPullRequestsCaller,
 	delivery.IntakeCaller,
 	mergewindow.GitHubCaller,
@@ -46,6 +48,7 @@ var dispatchGitHubCallers = []string{
 	mergecancel.GitHubCaller,
 	rateReadingCaller,
 	mergeStateCaller,
+	ciCompareCaller,
 	githubrate.Other,
 }
 
@@ -154,9 +157,10 @@ func githubRatePublish(store githubRateStore, publications *metrics.Counter) git
 }
 
 func githubRatePass(store githubRateStore, ready githubrateevents.Ready, counter *githubrate.Counter, scopes *githubRateScopes,
-	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
+	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, firstAfter time.Duration, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
 	return githubrateevents.NewPass(githubrateevents.Config{
 		Identity: identity, Counter: counter, Accumulator: counter.Accumulator(), Scopes: scopes.scopes,
 		Publish: githubRatePublish(store, publications), Ready: ready, Log: log, Clock: clk, StopBy: stopBy,
+		FirstAfter: firstAfter,
 	})
 }

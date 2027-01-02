@@ -7,21 +7,35 @@ go_library(
     srcs = [
         "answer_writer.go",
         "body_checks.go",
+        "cli.go",
         "compare.go",
         "doc.go",
         "mount.go",
         "mount_nohooks.go",
         "mount_testhooks.go",
+        "patterns.go",
+        "policy.go",
         "query.go",
+        "read.go",
+        "schema.go",
+        "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/dispatchwire"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/absent",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
+    ],
 )
 
 go_test(
     name = "routing_test",
+    size = "small",
+    timeout = "short",
     srcs = ["mount_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/platform/routing/routing_test.tsv",
     embed = [":routing"],
 )

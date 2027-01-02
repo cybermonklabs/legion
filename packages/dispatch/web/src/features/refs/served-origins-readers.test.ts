@@ -17,7 +17,7 @@ import { citedReferences as rowCitedReferences } from "../issue-page/row-referen
 import { headRefs } from "./head-refs";
 import { citedReferences, warmMarkdownRenderer } from "./markdown-engine";
 import { collectReferenceAnchors } from "./RefLink";
-import { useWholeRouteRead } from "./reference-target";
+import { useWholeRouteRead } from "./reference-queries";
 import { nodeRouteFromHref, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
 import { Unfurl } from "./Unfurl";

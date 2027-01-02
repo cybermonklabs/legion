@@ -3,9 +3,10 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import type { GraphEdge } from "../../api/types";
+import type { Actor, GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
+import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -34,11 +35,23 @@ export interface TextReferenceNeeds {
   readonly prefixes: readonly string[];
 }
 
-export interface TextSource {
-  readonly kind: "artifact" | "ask" | "comment" | "message";
+interface TextSourceIdentity {
   readonly id: string;
   readonly issue: string | undefined;
   readonly document: string | null | undefined;
+}
+
+export type TextSource = TextSourceIdentity &
+  (
+    | { readonly kind: "message"; readonly authorKind: Actor["kind"] | undefined }
+    | {
+        readonly kind: "artifact" | "ask" | "comment";
+        readonly authorKind?: Actor["kind"] | undefined;
+      }
+  );
+
+export function isSessionMessage(source: TextSource | undefined): boolean {
+  return source?.kind === "message" && source.authorKind === "session";
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -54,14 +67,33 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 }
 
 export function textSourceOf(
-  kind: TextSource["kind"] | undefined,
+  kind: Exclude<TextSource["kind"], "message"> | undefined,
   id: string | null | undefined,
   issue: string | null | undefined,
   document: string | null | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind?: Actor["kind"]
 ): TextSource | undefined {
-  return kind === undefined || id === null || id === undefined || id === ""
-    ? undefined
-    : { document, id, issue: issue ?? undefined, kind };
+  if (kind === undefined || id === null || id === undefined || id === "") {
+    return undefined;
+  }
+  const identity = { document, id, issue: issue ?? undefined };
+  if (kind === "message") {
+    return { ...identity, kind, authorKind };
+  }
+  return { ...identity, kind, ...(authorKind === undefined ? {} : { authorKind }) };
 }
 
 export function documentSourceOf(
@@ -79,7 +111,8 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     kind,
     holder.id,
     node.issue_key,
-    kind === "artifact" ? holder.id : holder.question_document
+    kind === "artifact" ? holder.id : holder.question_document,
+    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
   );
 }
 
@@ -127,6 +160,8 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 const blockIdCharacter = /[A-Za-z0-9_-]/;
+
+const keyAtStart = new RegExp(issueKeyPattern, "y");
 
 const referenceSpace = /[\t\n\f\r\p{Z}]/u;
 
@@ -199,24 +234,12 @@ function keyEnds(text: string, end: number): boolean {
 }
 
 function keyAt(text: string, start: number): number | undefined {
-  let end = start + 1;
-  while (end < text.length && /[A-Z0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
-  const letters = end - start;
-  if (
-    letters < 2 ||
-    letters > 10 ||
-    end + 1 >= text.length ||
-    text.charAt(end) !== "-" ||
-    !/[1-9]/.test(text.charAt(end + 1))
-  ) {
+  keyAtStart.lastIndex = start;
+  const key = keyAtStart.exec(text);
+  if (key === null) {
     return undefined;
   }
-  end += 2;
-  while (end < text.length && /[0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
+  const end = start + key[0].length;
   return keyEnds(text, end) ? end : undefined;
 }
 

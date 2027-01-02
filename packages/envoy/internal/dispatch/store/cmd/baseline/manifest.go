@@ -57,11 +57,17 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration, d
 			findings = append(findings, finding{"coverage", fmt.Sprintf("the manifest pins %s; the source commit's runner records %s", got.Line(), pinned.Line())})
 		}
 	}
-	repeated, err := guardStatements(source, covers[len(covers)-1].Version, declared)
+	cut := covers[len(covers)-1].Version
+	repeated, err := guardStatements(source, cut, declared)
 	if err != nil {
 		findings = append(findings, finding{"coverage", err.Error()})
 	}
-	for _, statement := range repeated {
+	_, _, _, roles := byPlace(source, cut, declared)
+	revokes, err := plainRevokes(source, cut, slices.Concat(declared, dumpedBlocks), roles)
+	if err != nil {
+		findings = append(findings, finding{"coverage", err.Error()})
+	}
+	for _, statement := range slices.Concat(repeated, revokes) {
 		if !slices.Contains(held, statement) {
 			findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline does not repeat a statement whose work no dump carries: %s", statement)})
 		}

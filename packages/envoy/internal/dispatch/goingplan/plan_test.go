@@ -120,6 +120,8 @@ func TestBuildPlanRejectsInvalidDependencyOrArgument(t *testing.T) {
 		{"invalid type", `"priority"`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","priority":"low"}`)}},
 		{"invalid range", `"priority"`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","priority":4}`)}},
 		{"invalid combination", "labels_add", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":[],"labels_add":["x"]}`)}},
+		{"long label", `argument "labels" item 0 must be at most 40`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":["`+strings.Repeat("x", 41)+`"]}`)}},
+		{"too many labels", `argument "labels" must be at most 20`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":["x"`+strings.Repeat(`,"x"`, 20)+`]}`)}},
 		{"CLI-only argument", "remove_external_link", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","remove_external_link":"https://example.test"}`)}},
 		{"initial document", `"spec"`, []agentwire.PlanChange{change("dispatch_issue", `{"project":"DSP","title":"New parent","spec":"# Initial spec"}`)}},
 		{"forward need", "not an earlier change", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","title":"New"}`, 1), create}},

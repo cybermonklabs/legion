@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -167,17 +168,6 @@ func mustRegisterHolding(t *testing.T, database *store.Store, commit, setting st
 		t.Fatalf("register a process holding %q: %v", setting, err)
 	}
 	return registration
-}
-
-// ageHeartbeat sets the row's heartbeat to age before the database's now(), the clock the
-// registry measures by.
-func ageHeartbeat(t *testing.T, database *store.Store, id string, age time.Duration) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(),
-		`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, id, age.Seconds())
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("age process %s's heartbeat by %v: %v (%d rows)", id, age, err, tag.RowsAffected())
-	}
 }
 
 // heartbeatADayAhead dates the row's heartbeat a day after the database's now(), so the row is
@@ -408,7 +398,7 @@ func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
 			first, last, peers[0].StartedAt, peers[1].StartedAt, publication)
 	}
 	// A lapsed heartbeat runs admit again. It must update the registry, not either build clock.
-	ageHeartbeat(t, db, registrations[0].ID, 2*LiveWindow)
+	processestest.AgeHeartbeat(t, db, registrations[0].ID, 2*LiveWindow)
 	if refusal, err := registrations[0].renew(ctx); refusal != nil || err != nil {
 		t.Fatalf("renewing the lapsed registration: refusal %v, error %v", refusal, err)
 	}
@@ -481,9 +471,9 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want := func(what string, got Process) {
 		t.Helper()
 		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
-			!got.FileStore || !got.ExcerptsOwedByDocument || got.KeywordSpecVectors != KeywordSpecVectors || got.PredatesFleetColumns() ||
+			!got.FileStore || !got.ExcerptsOwedByDocument || got.PredatesFleetColumns() ||
 			!got.SearchUpkeep {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document, keyword spec vectors %d and search upkeep", what, got, KeywordSpecVectors)
+			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document and search upkeep", what, got)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
@@ -608,8 +598,8 @@ func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T
 	fake := clocktest.New(time.Now())
 	fresh := mustRegisterHolding(t, database, "c1", "K0", fake)
 	stale := mustRegisterHolding(t, database, "c1", "K0", fake)
-	ageHeartbeat(t, database, fresh.ID, 14*time.Second)
-	ageHeartbeat(t, database, stale.ID, 16*time.Second)
+	processestest.AgeHeartbeat(t, database, fresh.ID, 14*time.Second)
+	processestest.AgeHeartbeat(t, database, stale.ID, 16*time.Second)
 
 	if got := liveIDs(t, database); !slices.Equal(got, []string{fresh.ID}) {
 		t.Errorf("live = %v, want only the process whose heartbeat is 14 s old (%s), not the 16 s one (%s)", got, fresh.ID, stale.ID)
@@ -623,7 +613,7 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	database := storetest.Open(t)
 	registration := mustRegisterHolding(t, database, "c1", "K0", fake)
-	ageHeartbeat(t, database, registration.ID, time.Hour)
+	processestest.AgeHeartbeat(t, database, registration.ID, time.Hour)
 
 	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a registered process aged past the live window")
 }
@@ -673,8 +663,8 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	old := mustRegisterHolding(t, database, "c1", "K0", held)
 	recent := mustRegisterHolding(t, database, "c1", "K0", held)
 	live := mustRegisterHolding(t, database, "c1", "K0", held)
-	ageHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
-	ageHeartbeat(t, database, recent.ID, 9*time.Minute)
+	processestest.AgeHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
+	processestest.AgeHeartbeat(t, database, recent.ID, 9*time.Minute)
 
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(PruneInterval)
@@ -749,7 +739,7 @@ func TestARowOfAGoneProcessReadsAsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	heldClock := clocktest.New(time.Now())
 	mine := mustRegisterHolding(t, database, "this-build", "K0", heldClock)
-	ageHeartbeat(t, database, mine.ID, -time.Hour)
+	processestest.AgeHeartbeat(t, database, mine.ID, -time.Hour)
 	for _, fleet := range []struct {
 		name  string
 		older bool
@@ -873,13 +863,13 @@ func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 	default:
 	}
 
-	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
+	processestest.AgeHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
 	if refusal, err := registration.renew(ctx); refusal != nil || err != nil {
 		t.Fatalf("the heartbeat of the lapsed process: refusal=%v error=%v", refusal, err)
 	}
 	testwait.Receive(t, "the membership wake after the lapsed process rejoined", members)
 
-	ageHeartbeat(t, database, registration.ID, PruneAge+time.Minute)
+	processestest.AgeHeartbeat(t, database, registration.ID, PruneAge+time.Minute)
 	if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
 		t.Fatalf("prune = %d, %v; want the one aged row", pruned, err)
 	}
@@ -922,7 +912,7 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 			database := storetest.Open(t)
 			peer := mustRegister(t, database, "c1", c.peer)
 			if c.stale {
-				ageHeartbeat(t, database, peer.ID, LiveWindow+time.Second)
+				processestest.AgeHeartbeat(t, database, peer.ID, LiveWindow+time.Second)
 			}
 			fake := newAdmissionClock()
 			results := make(chan registered, 1)
@@ -973,6 +963,13 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	setInterval(t, &LiveWindow, 24*time.Hour)
 	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
+	settings := []string{"K0", "K1"}
+	registrations := make([]*storetest.RunningStatements, len(settings))
+	stores := make([]*store.Store, len(settings))
+	for i := range settings {
+		registrations[i] = registrationStatements()
+		stores[i] = storetest.TracedStore(t, database, registrations[i])
+	}
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("open the transaction holding the registry: %v", err)
@@ -984,10 +981,14 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 
 	fake := newAdmissionClock()
 	pending := make(chan registered, 2)
-	for _, setting := range []string{"K0", "K1"} {
-		startRegister(t, database, fake, "c1", setting, pending)
+	for i, setting := range settings {
+		startRegister(t, stores[i], fake, "c1", setting, pending)
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	for _, registration := range registrations {
+		if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, registration, pending); early {
+			t.Fatalf("a registration returned (%v) before both queued behind the held registry", got.err)
+		}
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the registry: %v", err)
 	}
@@ -1020,6 +1021,13 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	if got := liveAt(t, database, heartbeatAt(t, database, admitted.ID)); !slices.Equal(got, []string{admitted.ID}) {
 		t.Errorf("live as of the admitted process's last beat = %v, want the one registration accepted, %s, alone", got, admitted.ID)
 	}
+}
+
+func registrationStatements() *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		takesRegistryLock := strings.Contains(sql, "pg_advisory_xact_lock") && len(args) == 1 && args[0] == advisorystore.ProcessRegistryKey
+		return takesRegistryLock || strings.Contains(sql, "server_processes")
+	})
 }
 
 // A process killed without deregistering leaves a row that counts as live until LiveWindow after
@@ -1076,7 +1084,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 		// move below is made. It is dated before the move, since the move fires Register's next try
 		// at once, so that try reads the row at the age it has on Register's clock: live while
 		// that clock is short of LiveWindow, and lapsed from the try at LiveWindow on.
-		ageHeartbeat(t, database, dead, fake.Now().Add(HeartbeatInterval).Sub(lastBeat))
+		processestest.AgeHeartbeat(t, database, dead, fake.Now().Add(HeartbeatInterval).Sub(lastBeat))
 		fake.Advance(HeartbeatInterval)
 		next, returned := awaitTry(t, fake, results)
 		if returned {
@@ -1176,7 +1184,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 		t.Fatalf("open the transaction holding the registry's lock: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatalf("take the registry's lock: %v", err)
 	}
 	change(tx)
@@ -1185,7 +1193,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 	}
 }
 
-// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
+// holdsRegistryLock reads whether backend pid holds the registry's lock (LockRegistry), on
 // database's own connection, which no link carries. It takes no *testing.T, since it runs on the
 // goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
 // half as classid and its low half as objid, with objsubid 1.
@@ -1196,7 +1204,7 @@ func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 			select from pg_locks
 			 where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
 			   and database = (select oid from pg_database where datname = current_database())
-			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), registryLock).Scan(&locked)
+			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), advisorystore.ProcessRegistryKey).Scan(&locked)
 	return locked, err
 }
 
@@ -1489,7 +1497,7 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	<-registration.stopped
 	// A row still live is stamped and nothing else is read: the heartbeat reads the instance
 	// only where its row dropped out of Live and it has to rejoin (renew).
-	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
+	processestest.AgeHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
 
 	// Each call is bounded, so the pair that waits on each other ends rather than hanging the
 	// test; the bound is far above what either takes.
@@ -1555,7 +1563,7 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	}
 }
 
-// EarlierLegionIntake uses the prune age to count a process until its row can be pruned.
+// EarlierKeywordSpecVectors uses the prune age to count a process until its row can be pruned.
 // The store cannot import this package, so the two declarations must agree.
 func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	t.Parallel()
@@ -1565,21 +1573,11 @@ func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 }
 
 // A process registers at this build's Legion state intake (LegionStateIntake), which no Instance
-// carries, so a fleet of this build alone holds no earlier one. A row of a build before it names
-// no legion_state_intake and reads the column's default, 0: EarlierLegionIntake counts it while its
-// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), not once it is older.
-func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
+// carries.
+func TestAProcessRegistersThisBuildsLegionStateIntake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
-	earlier := func(what string) bool {
-		t.Helper()
-		found, err := EarlierLegionIntake(context.Background(), database.Pool)
-		if err != nil {
-			t.Fatalf("%s: read the fleet's Legion intakes: %v", what, err)
-		}
-		return found
-	}
 	var intake int
 	if err := database.Pool.QueryRow(context.Background(),
 		`select legion_state_intake from server_processes where instance = $1`, registration.ID).Scan(&intake); err != nil {
@@ -1587,30 +1585,6 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	}
 	if intake != LegionStateIntake {
 		t.Errorf("the registered row's legion_state_intake is %d, want this build's %d", intake, LegionStateIntake)
-	}
-	if earlier("a fleet of this build alone") {
-		t.Error("a fleet of this build alone holds an earlier Legion intake, want none")
-	}
-
-	// A process of the build before this one: it writes the owner lock protocol, and no Legion
-	// state intake.
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
-		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
-		t.Fatalf("insert a row as the build before this one writes it: %v", err)
-	}
-	if !earlier("a live row of an earlier build") {
-		t.Error("a live row of an earlier build is not an earlier Legion intake, want it to be")
-	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
-	if !earlier("a row of an earlier build that stopped heartbeating inside the window") {
-		t.Errorf("a row of an earlier build silent for %s is not an earlier Legion intake, want it counted until %s", store.OwnerLockLegacyWindow-time.Minute, store.OwnerLockLegacyWindow)
-	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
-	if earlier("a row of an earlier build silent past the window") {
-		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
 
@@ -1705,64 +1679,28 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 	if !earlier("a live row of an earlier build") {
 		t.Error("a live row of an earlier build does not count as one that reads no narrowed keyword version, want it to")
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
+	processestest.AgeHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
 	if !earlier("a row of an earlier build that stopped heartbeating inside the window") {
 		t.Errorf("a row of an earlier build silent for %s does not count, want it counted until %s", store.OwnerLockLegacyWindow-time.Minute, store.OwnerLockLegacyWindow)
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
+	processestest.AgeHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
 	if earlier("a row of an earlier build silent past the window") {
 		t.Errorf("a row of an earlier build silent for %s counts, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
 
-// Live reads each process's keyword registration: KeywordSpecVectors for this build, and 0
-// for a registered row at 0. NarrowingKeywordVersions names the live processes at
-// KeywordSpecVectors alone: neither the live earlier process nor a registered process whose
-// heartbeat is older than LiveWindow.
-func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	registration := mustRegister(t, database, "c1", "K0")
-	insert := func(what string, vectors int) string {
-		t.Helper()
-		var id string
-		if err := database.Pool.QueryRow(ctx, `
-			with registered as (
-				insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-				values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
-				returning instance
-			), keywords as (
-				insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-				select instance, $2::integer from registered
-			)
-			select instance::text from registered`, fingerprints(t, "K0"), vectors).Scan(&id); err != nil {
-			t.Fatalf("insert %s: %v", what, err)
-		}
-		return id
+func liveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if err := LockRegistry(ctx, tx); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
 	}
-	earlier := insert("a row of a build before this one, at keyword_spec_vectors 0", 0)
-	lapsed := insert("a row of this build", KeywordSpecVectors)
-	ageHeartbeat(t, database, lapsed, LiveWindow+time.Second)
-
-	if got := liveProcess(t, database, registration.ID).KeywordSpecVectors; got != KeywordSpecVectors {
-		t.Errorf("the registered process reads keyword_spec_vectors %d, want this build's %d", got, KeywordSpecVectors)
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
 	}
-	if got := liveProcess(t, database, earlier).KeywordSpecVectors; got != 0 {
-		t.Errorf("the row of the earlier build reads keyword_spec_vectors %d, want its registration's 0", got)
-	}
-	narrowing, err := NarrowingKeywordVersions(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the live processes that narrow keyword versions: %v", err)
-	}
-	var ids []string
-	for _, process := range narrowing {
-		ids = append(ids, process.ID)
-	}
-	if !slices.Equal(ids, []string{registration.ID}) {
-		t.Errorf("NarrowingKeywordVersions = %v, want only the registered process %s: not the earlier build's %s, nor %s, silent past LiveWindow",
-			ids, registration.ID, earlier, lapsed)
-	}
+	return shape, nil
 }
 
 func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
@@ -1776,7 +1714,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		got, err := LiveGoingRunShape(ctx, tx)
+		got, err := liveGoingRunShape(ctx, tx)
 		if err != nil || got != want {
 			t.Fatalf("live run shape = %d, %v, want %d", got, err, want)
 		}
@@ -1815,7 +1753,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatal(err)
 	}
 	instance := Instance{SigningKeys: keys, GoingRunShape: newer + 1}
@@ -1837,10 +1775,10 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	}
 	read := make(chan readResult, 1)
 	go func() {
-		got, err := LiveGoingRunShape(ctx, recovery)
+		got, err := liveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
-	if result, returned := storetest.WaitForQueuedBehind(t, gate, recovery.Conn().PgConn().PID(), read); returned {
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, store.BackendPID(recovery), read); returned {
 		t.Fatalf("capability read returned before registration released the gate: %+v", result)
 	}
 	if err := gate.Commit(ctx); err != nil {
@@ -1878,13 +1816,13 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Hour)
+	processestest.AgeHeartbeat(t, database, registration.ID, LiveWindow+time.Hour)
 	decision, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = decision.Rollback(context.Background()) })
-	if got, err := LiveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
+	if got, err := liveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
 		t.Fatalf("shape without the lapsed process = %d, %v", got, err)
 	}
 	held, err := registration.pool.Acquire(ctx)

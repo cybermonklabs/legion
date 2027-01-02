@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"iter"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func elementVersions(since, creatableSince int) BlockElementVersions {
@@ -60,13 +61,6 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
-// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
-func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
-	return versions, declared
-}
-
 type compiledManifest struct {
 	schema                   BlockSchema
 	types                    map[string]BlockTypeSchema
@@ -85,11 +79,12 @@ type compiledManifest struct {
 	admitted                 map[string]map[string]bool
 	placed                   map[string]bool
 	maxSince                 int
-	json                     []byte
-	source                   []byte
-	serial                   uint64
-	digest                   string
-	defaultsMoved            uint64
+	// json is the manifest as GET /api/v2/block-schema serves it (SchemaJSON), held as compiled
+	// so a reader takes the whole manifest in one load rather than encoding it again per request.
+	json   []byte
+	source []byte
+	serial uint64
+	digest string
 }
 
 var active atomic.Pointer[compiledManifest]
@@ -112,33 +107,8 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
-func (m *compiledManifest) succeed() {
-	served := active.Load()
-	m.defaultsMoved = served.defaultsMoved
-	if !m.keepsDefaultsOf(served) {
-		m.defaultsMoved = m.serial
-	}
-	m.install()
-}
-
 func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
 	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
-}
-
-func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
-	for name, typ := range earlier.types {
-		kept := m.types[name].Attributes
-		for _, attr := range typ.Attributes {
-			if !earlier.writesDefault(name, attr) {
-				continue
-			}
-			now := BlockAttribute{Name: attr.Name, BlockAttributeSchema: kept.Get(attr.Name)}
-			if !m.writesDefault(name, now) || !reflect.DeepEqual(now.Default, attr.Default) {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // Install makes value, read from the node store, the installed manifest. The store holds the
@@ -155,11 +125,12 @@ func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
 // compileManifest refuses. A value compileManifest refuses installs nothing, and the process
 // keeps the manifest it has. A value whose encoding is the installed manifest's own installs
 // nothing either, so what the process keeps under that manifest (ServedSchema) stays current.
+//
+// A build holds back by its own manifest what it may not create yet (AsServed), so a migration that
+// stages an element raises the store's version alone: the rule and its reason stand in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Stored documents: the block schema".
 func Install(value BlockSchema) error {
-	if built := embedded.schema.Version; value.Version > built {
-		value = asOfVersion(value, built)
-	}
-	value.Nodes, value.Marks = embeddedElements(value.Version)
+	value = AsServed(value)
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
@@ -171,7 +142,7 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.succeed()
+	compiled.install()
 	return nil
 }
 
@@ -336,13 +307,6 @@ func WaitingOpeners(id string) []string {
 	return openers
 }
 
-// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
-// a store that has not yet recorded which types wait on a person's answer.
-// Callers must not modify the returned slice.
-func EmbeddedWaitingTypes() []string {
-	return embedded.waitingOrder
-}
-
 const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
@@ -388,7 +352,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
 		if versions.CreatableSince > value.Version {
 			compiled.uncreatable[element] = true
-		} else {
+		} else if countsAsCreatable(element) {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -633,10 +597,16 @@ func AdmitDeclared(declared int, text string) error {
 		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
-// SchemaCreatable returns R, the highest since among the elements this build may create: a build
-// whose SchemaVersion is R or more reads everything this build writes.
+// SchemaCreatable returns R, the highest since among the elements this build may create, but for
+// the link around a picture and its title (contracts.UncountedImageAttributes): a build whose
+// SchemaVersion is R or more reads everything else that this build writes, and one that does not
+// know those two reads the picture without them.
 func SchemaCreatable() int {
 	return active.Load().creatable
+}
+
+func countsAsCreatable(element Element) bool {
+	return element.Kind != NodeAttributeElement || element.Block != "image" || !slices.Contains(contracts.UncountedImageAttributes, element.Name)
 }
 
 func creatable(element Element) bool {
@@ -657,13 +627,32 @@ func bridgesMinutes(element Element) bool {
 // element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
 // attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
-	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+	held := elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+	return max(held, active.Load().writtenDefaultsSince(doc))
+}
+
+func (m *compiledManifest) writtenDefaultsSince(doc *Node) int {
+	highest := 0
+	Walk(doc, func(node *Node) bool {
+		typ := m.types[node.Type]
+		for _, declared := range typ.Attributes {
+			if _, held := node.Attrs.Block[declared.Name]; held || !m.writesDefault(typ.Name, declared) {
+				continue
+			}
+			eachAttributeElement(typ, declared.Name, declared.Default, func(element Element) bool {
+				highest = max(highest, m.versions[element].Since)
+				return true
+			})
+		}
+		return true
+	})
+	return highest
 }
 
 // LiveDocumentSince returns D, the highest since among the declared elements doc holds, each
 // versioned attribute a node holds a value for among them: a client whose schema version is D or
-// more can represent all of doc in its copy of the live document. It is DocumentSince where no
-// node holds such an attribute.
+// more can represent all of doc in its copy of the live document. An attribute that a typed block
+// lacks counts for nothing here, since the live document does not hold its default.
 func LiveDocumentSince(doc *Node) int {
 	return elementsSince(doc, func(Element) bool { return true })
 }
@@ -687,9 +676,9 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 }
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for or
-// the writer gives its default, each versioned attribute a node holds a value for, and each enum
-// attribute's value. It reports whether yield never returned false.
+// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
+// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
+// whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -699,27 +688,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			attribute := func(name string, value any) bool {
-				if value == nil {
-					return true
-				}
-				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
-					return false
-				}
-				choice, ok := value.(string)
-				return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
-					yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
-			}
 			for name, value := range node.Attrs.Block {
-				if !attribute(name, value) {
-					return false
-				}
-			}
-			for _, declared := range typ.Attributes {
-				if _, held := node.Attrs.Block[declared.Name]; held {
-					continue
-				}
-				if value, written := writtenDefault(typ, declared); written && !attribute(declared.Name, value) {
+				if !eachAttributeElement(typ, name, value, yield) {
 					return false
 				}
 			}
@@ -743,6 +713,18 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		}
 	}
 	return true
+}
+
+func eachAttributeElement(typ BlockTypeSchema, name string, value any, yield func(Element) bool) bool {
+	if value == nil {
+		return true
+	}
+	if !yield(Element{Kind: AttributeElement, Block: typ.Name, Name: name}) {
+		return false
+	}
+	choice, ok := value.(string)
+	return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
+		yield(Element{Kind: ChoiceElement, Block: typ.Name, Attribute: name, Name: choice})
 }
 
 func holdsNodeAttribute(node *Node, name string) bool {
@@ -778,6 +760,12 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, false)
+}
+
+// RefuseUncreatable is what a write that puts written into held's document is refused for
+// (refuseUncreatableFragment).
+func RefuseUncreatable(written, held *Node) error {
+	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
 }
 
 func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {

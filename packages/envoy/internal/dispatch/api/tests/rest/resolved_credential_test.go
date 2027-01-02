@@ -11,13 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,15 +75,15 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
 // route's caller gate that reads a limited credential, to hold it to less than its route (among
-// them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
+// them a delegation-only token's write, GateDelegatedWrite, and a person's pod's token's decision,
 // askKit.Caller) or to admit a CI job's results token alone (callerResultsToken's late
-// part, refusingGate), that admits a credential that holds person past the step writer's late part
+// part, RefusingGate), that admits a credential that holds person past the step writer's late part
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
-// broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
+// broker token names (withinProjectScope, WriteNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads the visibility of a session's conversations
-// (conversationVisibility), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or reads who asks for a session's conversations
+// (conversationViewer), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -103,11 +107,11 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		return request
 	}
 	namedToken := model.Actor{Kind: "session", ID: "s-job", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
-		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}
+		Credential: &model.Credential{Session: "s-job", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}}}
 	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
-		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
+		Credential: &model.Credential{Session: "s-machine", ProjectScope: cipheroauth.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
-		return api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
+		return requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
 	}
 	approveOnly := &model.Credential{ApproveOnly: true, Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	personalCaller := model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}
@@ -120,14 +124,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", ApproveStates: []string{"answered"}}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", ApproveApprovalAsks: true}, Version: core.ApiV2ForTest}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -165,7 +169,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			},
 			func() *http.Request {
 				daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + "ACME", Project: new("ACME"), Proven: true,
-					Credential: &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
+					Credential: &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + "ACME", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
 				request := presented(daemon, http.MethodPost, "/api/v2/projects/ACME/legion-outages")
 				request.SetPathValue("key", "ACME")
 				return request
@@ -175,7 +179,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return api.ServerGateCallerRuleLateForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: core.CallerRuleForTest{Kind: core.CallerResultsTokenForTest}}}), next)
 			},
 			func() *http.Request {
-				results := &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}
+				results := &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}
 				return decided(results, http.MethodPost, "/api/v1/projects/ACME/results")
 			}},
 		{"the project check of a write the deployment owns, for a broker token that names one project",
@@ -235,7 +239,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the delegated write's gate, for a delegation-only token",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateDelegatedWriteForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}, Delegation: core.DelegationResolveForTest}), nil, next)
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Delegation: core.DelegationResolveForTest}}), nil, next)
 			},
 			func() *http.Request {
 				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
@@ -273,7 +277,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := api.ConversationVisibilityForTest(r.Context(), nil); err != nil {
+					if _, err := conversations.ConversationViewerForTest(r.Context(), nil); err != nil {
 						api.ServerWriteHandlerErrorForTest(served, w, r, err)
 						return
 					}
@@ -333,8 +337,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	delegated := model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Credential: &model.Credential{Delegated: true}}
 	proven := model.Actor{Kind: "session", ID: "s-controller", Proven: true, Credential: &model.Credential{}}
 	person, named := "grace@example.test", &model.Actor{Kind: "session", ID: "s-named"}
-	project := "ACME"
-	ofProject := model.Actor{Kind: "session", ID: "s-project", Proven: true, Project: &project, Credential: &model.Credential{Session: "s-project"}}
+	ofProject := model.Actor{Kind: "session", ID: "s-project", Proven: true, Project: new("ACME"), Credential: &model.Credential{Session: "s-project"}}
 	shared := model.Actor{Kind: "service", ID: "shared-agent"}
 	personsAgent := model.Actor{Kind: "service", ID: "person-agent", Owner: &person}
 	const (
@@ -361,14 +364,14 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	}
 	writing := func(fields core.UpdateIssueInput) layer {
 		return answering(func(served *api.ServerForTest, r *http.Request) error {
-			_, err := served.WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
+			_, err := issuekit.Of(served.Server).WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
 			return err
 		})
 	}
 	reading := func(id string) layer {
 		return func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				if served.RequireMessageV2(w, r, id) {
+				if conversationkit.Of(served.Server).RequireMessageV2(w, r, id) {
 					next(w, r)
 				}
 			}
@@ -378,7 +381,14 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		return api.ServerGateDelegatedWriteForTest(served, route, nil, next)
 	}
 	delegatedV2 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
-		return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
+		return api.ServerGateDelegatedWriteForTest(served, route, usecases.MustV2DecoderForTest(route), next)
+	}
+	keyed := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+		keyed := api.ServerKeyedWritesForTest(served, route, next)
+		return func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(contracts.IdempotencyKeyHeader, held)
+			keyed(w, r)
+		}
 	}
 	routes := apptest.ReadOnlyTable()
 	for _, row := range []struct {
@@ -396,9 +406,9 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			delegatedV1, http.StatusForbidden, "DELEGATION_ONLY_TOKEN"},
 		{"a delegated /api/v1 write that replies to a comment", http.MethodPost, "/api/v1/issues/{key}/comments", `{"body":"Please look.","reply_to":"` + held + `"}`, delegated,
 			delegatedV1, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, proven,
+		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, proven,
 			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, ofProject,
+		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, ofProject,
 			api.ServerWithinProjectScopeForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading("no-message"), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
@@ -412,18 +422,20 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		{"a session that a person's credential names and does not prove", http.MethodPost, "/api/v2/issues/{key}/comments", "", personsAgent,
 			naming(personsAgent, named), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a session that a credential of no person names", http.MethodPost, "/api/v2/issues/{key}/comments", "", shared,
-			naming(shared, named), http.StatusOK, ""},
+			naming(shared, named), 0, ""},
 		{"the session that its credential proves", http.MethodPost, "/api/v2/issues/{key}/comments", "", proven,
-			naming(proven, &model.Actor{Kind: "session", ID: proven.ID}), http.StatusOK, ""},
+			naming(proven, &model.Actor{Kind: "session", ID: proven.ID}), 0, ""},
 		{"a write of an issue's status that is none", http.MethodPatch, "/api/v2/issues/{key}", "", proven,
 			writing(core.UpdateIssueInput{Status: new("no-status")}), http.StatusBadRequest, "INVALID_STATUS"},
+		{"a write with a request key", http.MethodPost, "/api/v2/issues/{key}/comments", `{"body":"Please look."}`, proven,
+			keyed, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a write of an issue's assignee", http.MethodPatch, "/api/v2/issues/{key}", "", proven,
 			writing(core.UpdateIssueInput{Assignee: json.RawMessage(`"` + person + `"`)}), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 	} {
 		for named, database := range map[string]*store.Store{"no store": nil, "a store with no pool": {}} {
 			t.Run(row.name+" on "+named, func(t *testing.T) {
 				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler), Store: database}})
-				route := *api.RouteMountedAtForTest(routes, row.method, row.pattern)
+				route := *requestkit.RouteMountedAtForTest(routes, row.method, row.pattern)
 				request := apitest.RawJSONRequest(row.method, "/requested", row.body)
 				request.Header.Set("Authorization", "DPoP presented")
 				request.SetPathValue("key", "ACME")
@@ -432,9 +444,9 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 				api.WithAPIVersionForTest(route.Version, row.layer(served, route, func(http.ResponseWriter, *http.Request) { passed = true }))(
 					response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.caller})))
 				if passed != (row.code == "") {
-					t.Errorf("the handler ran: %t, and it answered %d %s, want %d %s", passed, response.Code, response.Body, row.status, row.code)
+					t.Errorf("the handler ran: %t, and it answered %d %s, want the refusal %q", passed, response.Code, response.Body, row.code)
 				}
-				if row.code == "" {
+				if passed {
 					return
 				}
 				if code := apitest.GateRefusalOf(response).Code; response.Code != row.status || code != row.code {

@@ -1,0 +1,180 @@
+package agentrun_test
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+// onANewDisk is an agent that worked before its disk was lost. Its conversation goes on, and its journal is gone.
+func onANewDisk(t *testing.T) (r *rig, made time.Time) {
+	t.Helper()
+	r = start(t)
+	r.turn("m0", "Earlier work.").next()
+	pass(time.Second)
+	if err := r.end(); err != nil {
+		t.Fatal(err)
+	}
+	pass(time.Hour)
+	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.RemoveAll(r.settings.Saved)); err != nil {
+		t.Fatal(err)
+	}
+	made = time.Now().UTC()
+	r.settings.NewWorkspace = made
+	return r, made
+}
+
+func wantNewWorkspace(t *testing.T, r *rig, made time.Time, says ...bool) {
+	t.Helper()
+	prompts := r.prompts()
+	if len(prompts) != len(says) {
+		t.Fatalf("the program got %d prompts, want %d: %q", len(prompts), len(says), prompts)
+	}
+	for i, want := range says {
+		if got := strings.HasPrefix(prompts[i], "Your workspace was made anew at "+made.Format(time.RFC3339)+". ") && strings.Contains(prompts[i], "are gone"); got != want {
+			t.Errorf("prompt %d says that the workspace is new: %t, want %t: %q", i+1, got, want, prompts[i])
+		}
+	}
+}
+
+func TestTheNextPromptSaysOnceThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		r.launch()
+		pass(time.Hour)
+		wantNewWorkspace(t, r, made, false)
+		r.turn("m1", "Do it.").next()
+		pass(time.Second)
+		r.turn("m2", "Go on.").next()
+		pass(time.Second)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		r.turn("m3", "And this.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Earlier work.", "Do it.", "Go on.", "And this.")
+		wantNewWorkspace(t, r, made, false, true, false, false)
+	})
+}
+
+// endsBetweenLooks plays a turn that ends before the runner looks into the conversation a second time.
+func endsBetweenLooks(turn *agentruntest.Turn) agentruntest.Outcome {
+	time.Sleep(10 * time.Millisecond)
+	return turn.Reply("Done.")
+}
+
+func TestAStopRightAfterTheTurnThatToldOfTheNewWorkspaceDoesNotLetItBeSaidAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		r.agent.Play = endsBetweenLooks
+		r.launch()
+		r.turn("m1", "Do it.")
+		pass(20 * time.Millisecond)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.settings.NewWorkspace = time.Time{}
+		r.launch()
+		r.turn("m2", "Go on.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Earlier work.", "Do it.", "Go on.")
+		wantNewWorkspace(t, r, made, false, true, false)
+	})
+}
+
+func TestTheAgentHearsOfItsNewWorkspaceUntilTheConversationShowsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		play func(*agentruntest.Turn) agentruntest.Outcome
+		ends func(r *rig)
+		says []bool
+	}{
+		// The program has written lines of its own by then, so the next start does not find the workspace newer.
+		"its launcher dies before that": {(*agentruntest.Turn).Hold, func(r *rig) {
+			r.settings.NewWorkspace = time.Time{}
+			r.agent.Play = nil
+			r.dies()
+		}, []bool{false, true, true, false}},
+		"a person stops the turn after that": {func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}, func(r *rig) {
+			r.stopTurn(r.running()).next()
+			r.agent.Play = nil
+		}, []bool{false, true, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, made := onANewDisk(t)
+				r.agent.Play = tc.play
+				r.launch()
+				r.turn("m1", "Do it.")
+				pass(time.Second)
+				tc.ends(r)
+				pass(time.Minute)
+				r.turn("m2", "Go on.").next()
+				pass(time.Second)
+				wantNewWorkspace(t, r, made, tc.says...)
+			})
+		})
+	}
+}
+
+func TestAPromptThatNeverReachedTheModelSaysAgainThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		refused := false
+		r.agent.Refuse = func(prompt string) *acp.RequestError {
+			if refused || !strings.HasSuffix(prompt, "Do it.") {
+				return nil
+			}
+			refused = true
+			return agentruntest.Overloaded().Error
+		}
+		r.launch()
+		r.turn("m1", "Do it.")
+		pass(time.Hour)
+		wantPrompts(t, r, "Earlier work.", "Do it.", "Do it.")
+		wantNewWorkspace(t, r, made, false, true, true)
+	})
+}
+
+func TestAMessageThatTheConversationShowsBehindTheNewWorkspaceIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		var show func()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if strings.HasSuffix(turn.Text(), "Do it.") {
+				show = turn.Show
+				return turn.Hold()
+			}
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").silent()
+		r.crash()
+		show()
+		pass(time.Second)
+		r.launch()
+		if answer, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started {
+			t.Fatalf("m1 got the answer %+v, want that it started: the conversation shows it", answer)
+		}
+		pass(time.Minute)
+		wantPrompts(t, r, "Earlier work.", "Do it.", "was interrupted")
+		wantNewWorkspace(t, r, made, false, true, true)
+	})
+}

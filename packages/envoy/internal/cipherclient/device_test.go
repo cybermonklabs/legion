@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
@@ -195,7 +196,7 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		flow := deviceTimingFlow(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		flow := deviceTimingFlow(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			t.Error("the issuer was polled after its code lapsed")
 			return nil, errors.New("unexpected device poll")
 		}))

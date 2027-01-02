@@ -401,8 +401,8 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 // query's method and target. That limit is noted once it is recorded, so a secondary limit's
 // cause carries the wait its strike holds every process to, past GitHub's own. A limit read in a
 // 200 holds GitHub's own wording of it in place of the answer's body, which is the query's data
-// (GitHub answers the request that spends the last point with its data), since GET /healthz
-// serves the cause with no credential: the envelope's entries that name the limit, or, where it
+// (GitHub answers the request that spends the last point with its data), since the server's log
+// keeps the cause: the envelope's entries that name the limit, or, where it
 // holds none, the headers that name the limit, and never any of the data or an entry about
 // something else. The note carries that wording, and so does the error its caller is given, which
 // a loop notes wrapped. A query GitHub answers is not noted.
@@ -555,8 +555,8 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 }
 
 // A limit GitHub answered a query with at 200 is noted with GitHub's wording of the limit alone,
-// whatever builds the note: the body of such an answer is the query's data, which GET /healthz
-// would serve with no credential. GraphQLRateLimit builds such a limit with that wording and no
+// whatever builds the note: the body of such an answer is the query's data, which the server's log
+// would keep. GraphQLRateLimit builds such a limit with that wording and no
 // Body, and limitNoted, the client's note of a limit GitHub answered, which GraphQL
 // notes every limit it reads with (TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt), carries
 // the limit's text; here it is given each limit as GraphQLRateLimit reads it from the header and
@@ -619,7 +619,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 }
 
 // RateLimitError is an exported struct any package can build, and its
-// text reaches GET /healthz as a cause, served with no credential, however a loop wraps and notes
+// text reaches the server's log as a cause, however a loop wraps and notes
 // it. At a 2xx status a Body is the data the request asked for -- a private repository's, or an
 // installation token the mint answers 201 with -- so neither the error's text nor the client's
 // note of it (limitNoted) carries Body there, whoever filled it. At 403 Body is GitHub's refusal,
@@ -667,7 +667,7 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 
 // A loop notes the error it gave up on in words of its own around it (delivery's recordRead,
 // "<step>: %w"), and where that note is the first on its attempt, before any note the client
-// makes, the error's own text is the cause GET /healthz serves with no credential. A limit GitHub
+// makes, the error's own text is the cause that the server's log keeps. A limit GitHub
 // answered a query with at 200 is such an error, and the body of that answer is the query's data.
 // The error holds GitHub's wording of the limit in place of that body, so neither
 // its text nor the cause carries the data whichever note comes first, and the loop still finds
@@ -1045,9 +1045,6 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 	}
 }
 
-// endingLimits is the shared ledger of a caller whose time ends while GitHub's limit is being
-// recorded: each record first ends the caller's context, as a CI reconcile pass's bound falls just
-// after GitHub answers, and then records through the real ledger.
 type endingLimits struct {
 	Limits
 	end context.CancelFunc
@@ -1265,10 +1262,10 @@ func waitForRESTTurn(t *testing.T, reads ...func(context.Context) error) (turn f
 	granted := make(chan struct{})
 	turn = sync.OnceFunc(func() { close(granted) })
 	t.Cleanup(turn)
-	permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+	permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 		waiting.Add(1)
 		<-granted
-		return nil
+		return func(bool) {}, nil, nil
 	})
 	answered := make(chan error, len(reads))
 	for _, read := range reads {

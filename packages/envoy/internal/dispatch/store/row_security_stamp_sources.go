@@ -442,6 +442,73 @@ func stampSourceUnlockedSQL(columns, table, join, ordering, expressions, variabl
 	return "with source_rows as materialized (select " + columns + " from public." + table + " p where " + join + order + ") select (select count(*) <> 0 from source_rows), " + expressions + " into " + variables + ";"
 }
 
+var stampSourceByID = regexp.MustCompile(`^\(p\.id = t\.\w+\)$`)
+
+func (s cachedStampSource) pinsPrimaryKey(parent RowSecurityTable) bool {
+	order := parent.KeyOrder
+	return (len(order) == 1 || len(order) == 2 && parent.KeyOrderReason != "") &&
+		order[len(order)-1] == "id" && stampSourceByID.MatchString(s.Join)
+}
+
+func (c *stampSourceCache) readsByPrimaryKey(source cachedStampSource, lock sourceLock) bool {
+	return lock.held() && source.pinsPrimaryKey(c.classes[source.Table])
+}
+
+func (c *stampSourceCache) projectAssignment(guardParent bool) string {
+	table := c.classes[c.name]
+	if table.Writer || table.TargetOnly || table.Owner != "" || len(table.Parents) != 1 || table.Parents[0].Copy ||
+		!slices.Equal(c.classes.KeyColumns(c.name), []string{table.KeyColumn()}) || len(c.sources) != 1 {
+		return ""
+	}
+	source := c.sources[0]
+	lock := c.classes.sourceLock(source.stampSource, guardParent)
+	if len(source.facts) != 1 || source.facts[0].kind != stampHome || !c.readsByPrimaryKey(source, lock) {
+		return ""
+	}
+	project := stampFactName(source.facts[0], "project")
+	if missing := c.classes.missingSource(table.Parents, c); missing != "" {
+		project = "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
+	}
+	return "new." + table.KeyColumn() + " := " + project + ";\n"
+}
+
+func (s cachedStampSource) primaryKeyReadSQL() string {
+	expressions, variables := []string{"true"}, []string{s.present}
+	missing := []string{s.present + " := false;"}
+	add := func(fact stampFact, field, expression, absent string) {
+		variable := stampFactName(fact, field)
+		expressions = append(expressions, expression)
+		variables = append(variables, variable)
+		if absent != "" {
+			missing = append(missing, variable+" := "+absent+";")
+		}
+	}
+	const empty = "'{}'::text[]"
+	for _, fact := range s.facts {
+		present, where := "true", ""
+		if fact.predicate != "" {
+			present = "coalesce((" + fact.predicate + "), false)"
+			where = " where " + fact.predicate
+		}
+		switch fact.kind {
+		case stampHome:
+			add(fact, "present", "true", "false")
+			add(fact, "project", "("+fact.expression+")::text", "")
+			add(fact, "owner", "("+fact.owner+")::text", "")
+			add(fact, "parties", "("+fact.parties+")::text[]", "")
+		case stampParties:
+			add(fact, "required", present, "false")
+			add(fact, "parties", ownerIntersection("select "+fact.expression+" as parties"+where), empty)
+		case stampExists:
+			add(fact, "exists", present, "false")
+		default:
+			add(fact, "values", "array(select ("+fact.expression+")::text"+where+")", empty)
+		}
+	}
+	return fmt.Sprintf("  select %s into %s from public.%s p where %s;\n  if not found then %s end if;\n",
+		strings.Join(expressions, ", "), strings.Join(variables, ", "), s.Table, s.Join, strings.Join(missing, " "))
+}
+
 func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, lock sourceLock, nativeKeyOrder, unlockedRead string) (string, error) {
 	when, err := l.lockCondition(name, source, lock)
 	if err != nil {
@@ -502,6 +569,9 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
 			fmt.Fprintf(&sql, "if %s then\n%send if;\n", source.When, unlocked)
 		} else {
+			if c.classes[c.name].primaryKeyRead && c.readsByPrimaryKey(source, lock) {
+				unlocked = source.primaryKeyReadSQL()
+			}
 			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)
 			if err != nil {
 				return "", err
