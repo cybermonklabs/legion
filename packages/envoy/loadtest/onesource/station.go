@@ -30,6 +30,7 @@ type Station struct {
 	Idle     time.Duration
 	Calm     time.Duration
 	Deferred time.Duration
+	Looks    time.Duration
 	Now      func() time.Time
 	Family   func(method, path string) Route
 	Unknown  []int64
@@ -172,7 +173,9 @@ func (s *Station) Migrate(ctx context.Context, build Build) error {
 	if err != nil {
 		return err
 	}
+	stop := s.running(ctx, build)
 	err = process.Wait(ctx)
+	stop()
 	if s.told(build, name, from, err != nil); err != nil {
 		return err
 	}

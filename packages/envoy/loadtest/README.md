@@ -1067,7 +1067,8 @@ Each range of `-event-range` events has a transaction of its own, and eight run 
 The default of 500,000 is for a copy at ten times, so give a small database a small number.
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 
-Where a program runs the migrations of a build itself, its log repeats how long the statements of each one ran, which tables refused it a lock, and how long the copying of the old messages took.
+Where a program runs the migrations of a build itself, its log says once a minute what they run: the verbs of the statement with the names of the database's own tables and functions, how long it has run, and the tables that got the most rows since the last look.
+At its end the log repeats how long the statements of each one ran, which tables refused it a lock, and how long the copying of the old messages took.
 If the migrations fail or a server does not start, the log gives the codes and the names of migrations, tables, constraints and settings in the errors of the build.
 The rest of those words stays in the directory of the run, since it can hold values of a row.
 

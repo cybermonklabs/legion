@@ -441,6 +441,11 @@ func Owed(ctx context.Context, db *pgx.Conn) ([]string, error) { return owed(ctx
 // FirstBuild runs the migrations of an earlier build, and SettleBuild then lets its worker do what it owes.
 func FirstBuild(ctx context.Context, k *Keep, build Build) error { return k.first(ctx, build) }
 
+// Running looks at what the migrate step of a build runs until it is stopped.
+func Running(ctx context.Context, s *Station, build Build) (stop func()) {
+	return s.running(ctx, build)
+}
+
 // SettleBuild starts the worker of a build that leaves work to it and waits for that work.
 func SettleBuild(ctx context.Context, k *Keep, build Build) error { return k.settle(ctx, build) }
 
