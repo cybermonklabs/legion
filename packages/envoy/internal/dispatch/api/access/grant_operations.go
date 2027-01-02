@@ -1,0 +1,165 @@
+package access
+
+import (
+	"context"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/dispatchops/grants"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+// GrantOperations binds the operations on a person's grants to handlers that run on the server that
+// server answers.
+func GrantOperations(server func() *core.Server) []routing.Binding {
+	handle := grantHandlers{server}
+	return []routing.Binding{
+		routing.Bind(grants.List, handle.list, routing.Hooks{}),
+		routing.Bind(grants.End, handle.end, routing.Hooks{}),
+	}
+}
+
+type grantHandlers struct{ server func() *core.Server }
+
+func (h grantHandlers) list(ctx context.Context, in *grants.ListInput) (*grants.ListAnswer, error) {
+	login, client, err := brokerPerson(h.server(), in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	page, err := grants.Pages.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	all, err := grantsOf(ctx, client, login)
+	if err != nil {
+		return nil, err
+	}
+	items, next := keyset.Sort(page.Page, all, func(grant grants.Grant) keyset.Place {
+		return keyset.Place{keyset.IntegerValue(grant.CreatedAt.UnixMicro()), keyset.TextValue(grant.ID)}
+	})
+	return &grants.ListAnswer{Body: dispatchwire.List[grants.Grant]{Items: items, Total: len(all), Next: next}}, nil
+}
+
+func (h grantHandlers) end(ctx context.Context, in *grants.EndInput) (*grants.EndAnswer, error) {
+	s := h.server()
+	kind, id, named := brokerGrant(in.ID)
+	if kind == grants.KindCredential {
+		viewer, err := in.Callers().Viewer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := core.FullMemberRefusal("a restricted member ends no grant of a secret", viewer.(model.Viewer)); err != nil {
+			return nil, err
+		}
+	}
+	login, client, err := brokerPerson(s, in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	if !named {
+		return nil, apicode.Refuse(apicode.CredentialGrantNotFound, "no grant has this id: take one from GET /api/v2/me/grants as it came")
+	}
+	if err := s.BeforeOutsideWrite(ctx); err != nil {
+		return nil, err
+	}
+	call := grants.EndCredential
+	switch kind {
+	case grants.KindMachineLogin:
+		call = grants.EndMachineLogin
+		_, err = client.RevokeMachineLogin(ctx, id, login)
+	case grants.KindSignIn:
+		call = grants.EndSignIn
+		_, err = client.RevokeSignIn(ctx, id, login)
+	default:
+		_, err = client.RevokeByApprover(ctx, id, login)
+	}
+	if err != nil {
+		return nil, &brokerCallError{call: call, err: err}
+	}
+	return &grants.EndAnswer{}, nil
+}
+
+// brokerPerson is the login that the broker knows the acting person by, and the client that asks it.
+func brokerPerson(s *core.Server, callers routing.Callers) (string, *ciphercontrol.Approver, error) {
+	person, err := callers.Person()
+	if err != nil {
+		return "", nil, err
+	}
+	if s.Deps.AgentSecrets == nil {
+		return "", nil, apicode.Refuse(apicode.FeatureOff, brokerOffMessage)
+	}
+	return model.CanonicalLogin(person.(model.Actor).ID), s.Deps.AgentSecrets, nil
+}
+
+func grantID(kind, id string) string { return kind + "." + id }
+
+// brokerGrant is the kind and the broker's id that an id of the list names. The broker's ids are UUIDs, and
+// no other text goes to it.
+func brokerGrant(grant string) (kind, id string, named bool) {
+	kind, id, _ = strings.Cut(grant, ".")
+	switch kind {
+	case grants.KindCredential, grants.KindMachineLogin, grants.KindSignIn:
+	default:
+		return kind, "", false
+	}
+	parsed, err := uuid.Parse(id)
+	return kind, id, err == nil && parsed.String() == id
+}
+
+func grantsOf(ctx context.Context, client *ciphercontrol.Approver, login string) ([]grants.Grant, error) {
+	secrets, err := brokerList(ctx, client.Grants, grants.ListCredentials, login)
+	if err != nil {
+		return nil, err
+	}
+	logins, err := brokerList(ctx, client.MachineLogins, grants.ListMachineLogins, login)
+	if err != nil {
+		return nil, err
+	}
+	signIns, err := brokerList(ctx, client.SignIns, grants.ListSignIns, login)
+	if err != nil {
+		return nil, err
+	}
+	var all []grants.Grant
+	for _, grant := range secrets.Grants {
+		all = append(all, grants.Grant{
+			ID: grantID(grants.KindCredential, grant.GrantID), Kind: grants.KindCredential, CreatedAt: grant.CreatedAt,
+			Credential: &grants.SecretGrant{
+				Names: append([]string{}, grant.Names...), Granted: grant.Granted, RecordID: grant.RecordID, Approver: grant.Approver,
+				DecidedBy: grant.DecidedBy, ExpiresAt: grant.ExpiresAt, Session: grants.GrantSession(grant.Enrollment),
+			},
+		})
+	}
+	for _, login := range logins.Credentials {
+		all = append(all, grants.Grant{
+			ID: grantID(grants.KindMachineLogin, login.CredentialID), Kind: grants.KindMachineLogin, CreatedAt: login.IssuedAt,
+			MachineLogin: &grants.MachineLogin{
+				CredentialID: login.CredentialID, Host: login.Host, Service: login.Service, Subject: login.Subject, Person: login.Person,
+				ApprovedBy: login.ApprovedBy, ExpiresAt: login.ExpiresAt, Expired: login.Expired, DispatchScopes: login.DispatchScopes, Reason: login.Reason,
+			},
+		})
+	}
+	for _, signIn := range signIns.SignIns {
+		all = append(all, grants.Grant{
+			ID: grantID(grants.KindSignIn, signIn.SignInID), Kind: grants.KindSignIn, CreatedAt: signIn.CreatedAt,
+			SignIn: &grants.SignIn{Machine: signIn.Machine, Thumbprint: signIn.Thumbprint, LastUsedAt: signIn.LastUsedAt, Approve: signIn.Approve},
+		})
+	}
+	return all, nil
+}
+
+func brokerList[T any](ctx context.Context, read func(context.Context, string) (ciphercontrol.Answer[T], error), call brokercall.Call, login string) (T, error) {
+	said, err := read(ctx, login)
+	if err != nil {
+		var none T
+		return none, &brokerCallError{call: call, err: err}
+	}
+	return said.Read()
+}

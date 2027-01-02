@@ -49,6 +49,12 @@ var (
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
 )
 
+var (
+	// RestrictedMemberEndsSecretGrant is a restricted member who names the grant of a secret to end it. They
+	// may end a machine login or a sign-in where the secrets broker lets them.
+	RestrictedMemberEndsSecretGrant = Condition{"restricted member ends the grant of a secret"}
+)
+
 // The condition of the routes that read a person's linked GitHub account, which belongs to the
 // immutable account a verified browser sign-in named.
 var (

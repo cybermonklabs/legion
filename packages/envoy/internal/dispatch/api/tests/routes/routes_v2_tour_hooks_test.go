@@ -391,7 +391,8 @@ func brokerRefuses(method, path, code string, status int) func(*testing.T, *test
 
 func brokerAnswers(method, path string, status int, body map[string]string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-		called := strings.ReplaceAll(path, "{id}", request.Path["id"])
+		_, granted, _ := strings.Cut(request.Path["id"], ".")
+		called := strings.NewReplacer("{id}", request.Path["id"], "{grant}", granted).Replace(path)
 		secrets, route := tour.Secrets, method+" "+called
 		secrets.Mu.Lock()
 		before, answered := secrets.Answers[route]
