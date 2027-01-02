@@ -14,19 +14,19 @@ import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
 import { watchScrolls } from "../__tests__/scroll-box";
 import { userOnFakeClock } from "../__tests__/user";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymapScope } from "../features/shell/keymap";
-import { selectedCardBg } from "../theme/classes";
+import { useKeymapScope } from "../hooks/keymap";
+import { selectedCardBg, surfaceMutedHoverBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
   type ColumnFilterRenderer,
   DataTable,
-  DataTableCells,
   type DataTableNames,
   type DataTableProps,
+  DataTableRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { KeymapProvider } from "./KeymapProvider";
 import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
@@ -231,21 +231,22 @@ function Deploys({
               {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
             </ListGroupRow>
           ) : (
-            <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-              <DataTableCells
-                highlight={row.id === highlighted ? selectedCardBg : undefined}
-                row={row}
-              >
-                {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                  <button
-                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                    type="button"
-                  >
-                    Roll back {row.id}
-                  </button>
-                )}
-              </DataTableCells>
-            </tr>
+            <DataTableRow
+              chosen={row.id === highlighted}
+              data-deploy-row={row.id}
+              index={index}
+              measure={measure}
+              row={row}
+            >
+              {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                <button
+                  onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                  type="button"
+                >
+                  Roll back {row.id}
+                </button>
+              )}
+            </DataTableRow>
           )
         }
       </DataTable>
@@ -792,10 +793,18 @@ test("a painted row is painted to its left edge, pinned cells included", async (
     ...(table.querySelector(`[data-deploy-row="${id}"]`)?.querySelectorAll("td") ?? []),
   ];
   const painted = cells("d2");
-  expect(painted[0]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[1]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[2]).not.toHaveClass(...selectedCardBg.split(" "));
-  expect(cells("d1")[0]).not.toHaveClass(...selectedCardBg.split(" "));
+  expect(painted[0]?.parentElement).toHaveClass(selectedCardBg);
+  expect(painted[0]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[1]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[2]).not.toHaveClass("bg-inherit");
+  const resting = cells("d1");
+  expect(resting[0]?.parentElement).toHaveClass(
+    surfaceMutedHoverBg,
+    "hover:*:data-pinned:bg-inherit"
+  );
+  expect(resting[0]).toHaveClass("sticky", "bg-surface");
+  expect(resting[0]).toHaveAttribute("data-pinned");
+  expect(resting[2]).not.toHaveAttribute("data-pinned");
 });
 
 test("a group's heading names the caller's title, with the caller's slot beside it", async () => {
@@ -950,9 +959,7 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
       >
         {({ row, index, measure }) =>
           row === undefined ? null : (
-            <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-              <DataTableCells row={row} />
-            </tr>
+            <DataTableRow data-priority-row={row.id} index={index} measure={measure} row={row} />
           )
         }
       </DataTable>

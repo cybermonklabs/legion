@@ -7,18 +7,18 @@ import (
 
 type storedReading struct {
 	read       WrittenReadBack
-	difference string
+	difference func() string
 	found      []misread
 }
 
 func (s storedReading) misread() misread {
 	switch {
-	case s.difference == "":
+	case s.difference == nil:
 		return misread{}
 	case len(s.found) > 0:
-		return s.found[0]
+		return s.found[0].withReason()
 	}
-	return misread{kind: "doc", reason: s.difference}
+	return misread{kind: "doc", reason: s.difference()}
 }
 
 // ReadWhole reads markdown, the text that doc was rendered as, and answers what it makes. The answer
@@ -46,8 +46,8 @@ func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack
 	if written == nil {
 		written = asWritten(doc)
 	}
-	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
-	if reading.difference != "" {
+	reading = storedReading{read: read, difference: differenceOf(written, read.Tree, skip{})}
+	if reading.difference != nil {
 		reading.found = misreads(written, read.Tree, skip{})
 	}
 	return reading, nil, nil
@@ -71,7 +71,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 		return StoredVerdict{}, err
 	case refused != nil:
 		return refusedStoredVerdict(before, previous, after, refused)
-	case reading.difference == "":
+	case reading.difference == nil:
 		return StoredVerdict{Reading: reading.read.reading}, nil
 	}
 	known, err := storedMisreadsOf(before, previous)
@@ -85,7 +85,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 			continue
 		}
 		if verdict.Refusal == nil {
-			verdict.Refusal, verdict.Block = refuseMisread(found, nil, nil), found.id
+			verdict.Refusal, verdict.Block = refuseMisread(found.withReason(), nil, nil), found.id
 		}
 	}
 	if len(reading.found) == 0 {

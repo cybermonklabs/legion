@@ -416,8 +416,12 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 			}
 		}
 		var err error
-		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, withholding)
-		return err
+		if kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, withholding); err != nil {
+			return err
+		}
+		// This commit comes before the send, so the row's first attempt is the first time the
+		// outbox asks anyone to take it, and a send that never settles keeps it.
+		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.nowFor(row.Kind))
 	}); err != nil {
 		return record.FirstPublish{}, false, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
@@ -2991,7 +2995,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return waits
 	}
-	if err := r.waitForEarlierNotice(row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
+	if err := r.waitForEarlierNotice(ctx, row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
 		return err
 	}
 	var withholding *record.Withholding
@@ -3051,6 +3055,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+		if err := r.stampRefusedTaskEnd(ctx, row); err != nil {
+			return err
+		}
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
 	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}

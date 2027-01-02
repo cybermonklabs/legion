@@ -290,7 +290,7 @@ export function stripJS(
     (checksFireEvent || path.startsWith("packages/proof-editor/src/")) &&
     !path.includes(".test.") &&
     !path.includes("/__tests__/") &&
-    path !== "packages/dispatch/web/src/features/doc/readers-place.ts";
+    path !== "packages/dispatch/web/src/lib/readers-place.ts";
   let offset = 0;
 
   function trivia(end: number) {
