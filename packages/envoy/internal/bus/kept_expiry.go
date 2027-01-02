@@ -70,6 +70,7 @@ type Keep struct {
 	CopyInvalid bool
 	WriterCopy  *KeptCopyIdentity
 	RoleCopy    string
+	On          *LastOn
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -181,6 +182,12 @@ func (k Keep) header() nats.Header {
 		if k.RoleCopy != "" {
 			header.Set(RoleCopyHeader, k.RoleCopy)
 		}
+	}
+	if k.On != nil {
+		if header == nil {
+			header = make(nats.Header, 2)
+		}
+		k.On.set(header)
 	}
 	return header
 }
