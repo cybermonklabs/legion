@@ -617,6 +617,9 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		fmt.Printf("CHECK identity: FAIL: "+format+"\n", args...)
 		t.FailNow()
 	}
+	if err := deleteKeyDirsOfKilledRuns(keyDirBase); err != nil {
+		fail("deleting the copied key of an earlier run that was killed: %v", err)
+	}
 	logFile, err := os.OpenFile(filepath.Join(env.work, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		fail("%v", err)

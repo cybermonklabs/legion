@@ -1,93 +1,117 @@
 package sandbox
 
 import (
-	"cmp"
-	"crypto/rand"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"syscall"
 	"testing"
 )
 
-const keyCopyPattern = "/dev/shm/legion-live-keydir-*"
+const (
+	keyDirBase    = "/dev/shm"
+	keyDirPattern = "legion-live-keydir-*"
+)
 
-func withCopiedKeyDir(read func(name string) (string, error), use func(dir string) error) (err error) {
-	dir, err := os.MkdirTemp(filepath.Split(keyCopyPattern))
+func withKeyDir(base string, use func(dir string) error) (err error) {
+	dir, err := os.MkdirTemp(base, keyDirPattern)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	for _, name := range []string{"key.pem", "enrollment"} {
-		raw, err := read(name)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(raw+"\n"), 0o600); err != nil {
-			return err
-		}
+	lock, err := lockKeyDir(dir)
+	if err != nil {
+		return err
 	}
+	defer lock.Close()
 	return use(dir)
 }
 
-func TestACopiedKeyLiesInMemoryAndIsGoneOnEveryReturn(t *testing.T) {
+func lockKeyDir(dir string) (*os.File, error) {
+	lock, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(&fs.PathError{Op: "flock", Path: dir, Err: err}, lock.Close())
+	}
+	return lock, nil
+}
+
+func deleteKeyDirsOfKilledRuns(base string) error {
+	dirs, err := filepath.Glob(filepath.Join(base, keyDirPattern))
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, dir := range dirs {
+		lock, err := lockKeyDir(dir)
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		failed = append(failed, os.RemoveAll(dir), lock.Close())
+	}
+	return errors.Join(failed...)
+}
+
+func TestACopiedKeyIsGoneOnEveryReturn(t *testing.T) {
 	t.Parallel()
-	failed := errors.New("failed on purpose")
-	for _, tc := range []struct {
-		name              string
-		readErr, checkErr error
-	}{
-		{name: "the checks pass"},
-		{name: "a check fails", checkErr: failed},
-		{name: "the second read fails", readErr: failed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, want := range map[string]error{"the checks pass": nil, "a check fails": errors.New("failed on purpose")} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			key := "made-up key " + rand.Text()
 			var copied string
-			used := false
-			err := withCopiedKeyDir(func(name string) (string, error) {
-				if name == "key.pem" {
-					return key, nil
+			err := withKeyDir(t.TempDir(), func(dir string) error {
+				copied = dir
+				if info, err := os.Stat(dir); err != nil || info.Mode() != os.ModeDir|0o700 {
+					t.Errorf("%s: %v (%v), want a folder that only its owner opens", dir, info, err)
 				}
-				copied = keyCopyOf(t, key)
-				return "made-up enrollment", tc.readErr
-			}, func(dir string) error {
-				used = true
-				if dir != copied {
-					t.Errorf("the checks got the folder %s, and the key lies in %s", dir, copied)
-				}
-				for path, want := range map[string]os.FileMode{dir: 0o700 | os.ModeDir, filepath.Join(dir, "key.pem"): 0o600, filepath.Join(dir, "enrollment"): 0o600} {
-					if info, err := os.Stat(path); err != nil || info.Mode() != want {
-						t.Errorf("%s: %v (%v), want mode %v", path, info, err, want)
-					}
-				}
-				return tc.checkErr
+				writeMadeUpKey(t, dir)
+				return want
 			})
-			if want := cmp.Or(tc.readErr, tc.checkErr); !errors.Is(err, want) {
-				t.Errorf("the copy returned %v, want %v", err, want)
+			if !errors.Is(err, want) {
+				t.Errorf("withKeyDir returned %v, want %v", err, want)
 			}
-			if used != (tc.readErr == nil) {
-				t.Errorf("the checks ran: %t, with the read error %v", used, tc.readErr)
-			}
-			if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the folder %s is still there after the return (%v)", copied, err)
+			if _, err := os.Stat(copied); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s is still there after the return (%v)", copied, err)
 			}
 		})
 	}
 }
 
-func keyCopyOf(t *testing.T, key string) string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(keyCopyPattern, "key.pem"))
+// TestTheNextRunDeletesTheCopiedKeyOfAKilledRunOnly matters because the pod of a killed run can live
+// on and renew its enrollment, and with it the copied key. The kernel frees the lock of a dead run.
+func TestTheNextRunDeletesTheCopiedKeyOfAKilledRunOnly(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	killed, err := os.MkdirTemp(base, keyDirPattern)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range files {
-		if raw, err := os.ReadFile(file); err == nil && strings.TrimSpace(string(raw)) == key {
-			return filepath.Dir(file)
+	writeMadeUpKey(t, killed)
+	err = withKeyDir(base, func(running string) error {
+		writeMadeUpKey(t, running)
+		if err := deleteKeyDirsOfKilledRuns(base); err != nil {
+			return err
 		}
+		if _, err := os.Stat(killed); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s, which no run holds, is still there (%v)", killed, err)
+		}
+		_, err := os.Stat(filepath.Join(running, "key.pem"))
+		return err
+	})
+	if err != nil {
+		t.Errorf("the run beside it lost its copied key: %v", err)
 	}
-	t.Fatalf("no folder %s holds the copied key", keyCopyPattern)
-	return ""
+}
+
+func writeMadeUpKey(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "key.pem"), []byte("made-up key\n"), 0o600); err != nil {
+		t.Error(err)
+	}
 }

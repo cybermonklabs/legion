@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -339,9 +340,16 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 		return err
 	}
 	oldUID, oldIncarnation := worker.loc.Sandbox.PodUID, worker.loc.Incarnation
-	err = withCopiedKeyDir(func(name string) (string, error) {
-		return r.exec(worker, "cat", AgentSecretsKeyDir+"/"+name)
-	}, func(copied string) error {
+	err = withKeyDir(keyDirBase, func(copied string) error {
+		for _, name := range []string{"key.pem", "enrollment"} {
+			raw, err := r.exec(worker, "cat", AgentSecretsKeyDir+"/"+name)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(copied, name), []byte(raw+"\n"), 0o600); err != nil {
+				return err
+			}
+		}
 		devbox := func() (string, int) {
 			out, code := runAgentSecretsOnDevbox(r, copied, "self", "--json")
 			return out, code
