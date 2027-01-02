@@ -169,7 +169,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 				t.Fatalf("old recovery remains: pending=%+v ended=%+v", got.Pending, got.EndedWork)
 			}
 			var sent []notify.Message
-			notices := newTaskwayNotices(registry, st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
+			notices := newTaskwayNotices(registry.Runs, st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
 			notices.pass(ctx)
 			if len(sent) != 1 || sent[0].Target != second.Session {
 				t.Fatalf("launch 2 has no due notice: %+v", sent)
