@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -151,19 +152,35 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 	if session == "" || r.next.start.Issue != r.pull.issue || owner.session == "" || session == owner.session {
 		t.Fatal("the returned branch and tree architect need distinct current sessions")
 	}
+	nameRole := string(f.home.roleToken(r.pull.issue, claim.RoleReviewer))
+	if r.pull.branch != nameRole || nameRole == role || nameRole == architectRole {
+		t.Fatalf("premise: the branch %q must carry the name of a role other than the launch's %s and the architect's %s", r.pull.branch, role, architectRole)
+	}
 	composedReviewPhase(t, "mailbox-registration-start", 0)
 	branch := registerComposedReviewMailbox(t, r, session)
+	branch.label = "the branch holder the launch names"
 	architect := registerComposedReviewMailbox(t, r, owner.session)
+	architect.label = "the tree architect"
 	architect.claim(t, architectRole)
+	named := registerComposedReviewMailbox(t, r, "ses_"+uuid.NewString())
+	named.label = "the holder of the role the branch name suggests"
+	named.claim(t, nameRole)
+	named.awaitHolder(t, nameRole, named.session, "live")
 	composedReviewPhase(t, "mailboxes-registered", 0)
 	stream, err := workflowJetStream(t, f.board.natsURL).Stream(t.Context(), statesNotificationStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.reviewStream = stream
+	start := readComposedReviewStory(t, r, "review-story-start")
+	if !start.stands || start.attempt != r.next.start.Attempt || start.session != session {
+		t.Fatalf("premise: the story starts with the returned implementation %s on session %s and the failed review standing: %+v",
+			r.next.start.Attempt, session, start)
+	}
+	reviewerLaunches := f.workerRuntimes[f.home].launchesOf(r.review.start.Claim)
 
 	row := func(name string, run func(*testing.T)) {
-		t.Run(name, func(t *testing.T) {
+		passed := t.Run(name, func(t *testing.T) {
 			composedReviewPhase(t, "case-start", 0)
 			defer func() {
 				if t.Failed() {
@@ -180,17 +197,22 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 				composedReviewPhase(t, "case-passed", 0)
 			}
 		})
+		if !passed {
+			t.FailNow()
+		}
 	}
 
 	run := func(t *testing.T, inbox composedReviewMailbox, review githubReviewAnswer, actorType, viaRole string, stale bool) {
 		t.Helper()
+		before := readComposedReviewStory(t, r, "before-review-"+strconv.FormatInt(review.ID, 10))
 		event := postComposedReviewNotice(t, r, review, actorType)
 		other := branch
 		if inbox.session == branch.session {
 			other = architect
 		}
-		inbox.receive(t, r, review, viaRole, stale, other)
-		replayComposedReviewNotice(t, r, review, actorType, event, branch, architect)
+		inbox.receive(t, r, review, viaRole, stale, other, other, named)
+		replayComposedReviewNotice(t, r, review, actorType, event, branch, architect, named)
+		requireComposedReviewStory(t, r, before, fmt.Sprintf("review %d", review.ID))
 	}
 
 	row("absent-branch-holder-reaches-tree-architect", func(t *testing.T) {
@@ -203,10 +225,15 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		childReview := r
 		childReview.pull = f.openDeliveryPull(r.listener, child.Key, "managed-child-review", r.pull.base)
 		local := registerComposedReviewMailbox(t, r, "ses_"+uuid.NewString())
+		local.label = "the managed child's local architect"
 		localRole := string(f.home.architectToken(child.Key))
 		local.claim(t, localRole)
 		local.awaitHolder(t, localRole, local.session, "live")
+		architect.claim(t, architectRole)
+		named.claim(t, nameRole)
 		composedReviewPhase(t, "managed-child-and-tree-have-different-architects", 0)
+		before := readComposedReviewStory(t, r, "before-review-815")
+		architectLaunches := f.workerRuntimes[f.home].launchesOf(owner.launch.Claim)
 		review := composedPersonReview(childReview.pull.head, "COMMENTED", 815)
 		review.Body = composedReviewMarker + "person with no branch holder"
 		gate := &composedReviewSendGate{body: review.Body, reached: make(chan struct{}), release: make(chan struct{}), loseReply: true}
@@ -217,9 +244,9 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		select {
 		case <-gate.reached:
 		case <-time.After(5 * time.Second):
-			t.Fatal("the architect send did not reach the lost-reply boundary")
+			t.Fatal("the review did not go to the tree architect at once: no send reached the architect within 5s")
 		}
-		architect.receive(t, childReview, review, architectRole, false, local)
+		architect.receive(t, childReview, review, architectRole, false, local, local, branch, named)
 		branch.claim(t, architectRole)
 		branch.awaitHolder(t, architectRole, branch.session, "live")
 		release()
@@ -230,11 +257,33 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		composedReviewPhase(t, "lost-publish-answer-resolved-for-original-architect", 0)
 		architect.claim(t, architectRole)
 		architect.awaitHolder(t, architectRole, architect.session, "live")
-		replayComposedReviewNotice(t, childReview, review, "User", event, branch, architect, local)
+		replayComposedReviewNotice(t, childReview, review, "User", event, branch, architect, local, named)
+		requireComposedReviewStory(t, r, before, "the managed child's review")
+		if got := f.workerRuntimes[f.home].launchesOf(owner.launch.Claim); got != architectLaunches {
+			t.Fatalf("the managed child's review made the runtime start the tree architect %s %d times, want no start", owner.launch.Claim, got-architectLaunches)
+		}
+	})
+	row("holder-change-before-delivery-reaches-current-holder", func(t *testing.T) {
+		moved := registerComposedReviewMailbox(t, r, "ses_"+uuid.NewString())
+		moved.label = "the session that took the launch role"
+		for i, sender := range composedReviewSenders() {
+			moved.claim(t, role)
+			architect.claim(t, architectRole)
+			named.claim(t, nameRole)
+			moved.awaitHolder(t, role, moved.session, "live")
+			before := readComposedReviewStory(t, r, "before-review-"+strconv.Itoa(840+i))
+			review := sender.review(840+int64(i), r.pull.head, "the branch after its role moved to "+moved.session)
+			event := postComposedReviewNotice(t, r, review, sender.actorType)
+			moved.receive(t, r, review, "", false, branch, branch, architect, named)
+			replayComposedReviewNotice(t, r, review, sender.actorType, event, branch, architect, named, moved)
+			requireComposedReviewStory(t, r, before, fmt.Sprintf("review %d", review.ID))
+		}
 	})
 	row("moved-role-holder-receives-branch-review", func(t *testing.T) {
 		branch.claim(t, role)
+		named.claim(t, nameRole)
 		branch.awaitHolder(t, role, session, "live")
+		before := readComposedReviewStory(t, r, "before-review-816")
 		review := composedPersonReview(r.pull.head, "COMMENTED", 816)
 		review.Body = composedReviewMarker + "branch role moved to another session before the send"
 		review.User.Login = reviewAppLogin
@@ -252,12 +301,15 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.awaitHolder(t, role, architect.session, "live")
 		composedReviewPhase(t, "role-moved-before-send", 0)
 		release()
-		architect.receive(t, r, review, "", false, branch)
-		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect)
+		architect.receive(t, r, review, "", false, branch, branch, named)
+		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect, named)
+		requireComposedReviewStory(t, r, before, "the review whose holder moved during its send")
 	})
 	row("signed-ci-app-review-recipient", func(t *testing.T) {
 		branch.claim(t, role)
+		named.claim(t, nameRole)
 		branch.awaitHolder(t, role, session, "live")
+		before := readComposedReviewStory(t, r, "before-review-817")
 		review := githubReviewAnswer{
 			ID: 817, State: "CHANGES_REQUESTED", CommitID: r.pull.head,
 			Body: composedReviewMarker + "CI application after the branch role moved", SubmittedAt: time.Now().UTC(),
@@ -290,13 +342,16 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.requireQuiet(t)
 		composedReviewPhase(t, "wrong-recipient-success-left-review-owed", 0)
 		r.reviewTransport.wrong.Store(nil)
-		branch.receive(t, r, review, "", false, architect)
-		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect)
+		branch.receive(t, r, review, "", false, architect, architect, named)
+		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect, named)
+		requireComposedReviewStory(t, r, before, "the application review that stayed owed")
 	})
 	row("older-reviewed-commit-stays-distinct-from-current-head", func(t *testing.T) {
 		architect.claim(t, role)
 		architect.claim(t, architectRole)
+		named.claim(t, nameRole)
 		architect.awaitHolder(t, role, architect.session, "live")
+		before := readComposedReviewStory(t, r, "before-review-818")
 		original := r
 		review := composedPersonReview(original.pull.head, "COMMENTED", 818)
 		review.Body = composedReviewMarker + "person reviewing an older commit"
@@ -311,12 +366,16 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		composedReviewPhase(t, "daemon-restarted", 0)
 		architect.claim(t, role)
 		architect.claim(t, architectRole)
+		named.claim(t, nameRole)
 		r.reviewTransport.drop.Store(nil)
-		architect.receive(t, r, review, "", true, branch)
-		replayComposedReviewNotice(t, original, review, "User", event, branch, architect)
+		architect.receive(t, r, review, "", true, branch, branch, named)
+		replayComposedReviewNotice(t, original, review, "User", event, branch, architect, named)
+		requireComposedReviewStory(t, r, before, "the review of the older commit across the restart")
 	})
 	row("holder-lookup-outage-does-not-reroute-the-review", func(t *testing.T) {
 		branch.claim(t, role)
+		named.claim(t, nameRole)
+		before := readComposedReviewStory(t, r, "before-review-819")
 		r.reviewTransport.outageRole.Store(&role)
 		defer r.reviewTransport.outageRole.Store(nil)
 		review := composedPersonReview(r.pull.head, "COMMENTED", 819)
@@ -338,8 +397,10 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.requireQuiet(t)
 		branch.claim(t, role)
 		r.reviewTransport.outageRole.Store(nil)
-		branch.receive(t, r, review, "", false, architect)
-		replayComposedReviewNotice(t, r, review, "User", eventID, branch, architect)
+		branch.receive(t, r, review, "", false, architect, architect, named)
+		branch.stopRenewing()
+		replayComposedReviewNotice(t, r, review, "User", eventID, branch, architect, named)
+		requireComposedReviewStory(t, r, before, "the review during the role lookup outage")
 	})
 	row("foreign-project-citation-does-not-release-a-review", func(t *testing.T) {
 		foreign := f.issue(f.other, "Foreign review citation witness", "backlog", "")
@@ -352,32 +413,108 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.awaitHolder(t, architectRole, owner.session, "live")
 		branch.requireQuiet(t)
 		architect.requireQuiet(t)
+		named.requireQuiet(t)
 	})
 	row("inactive-branch-holder-reaches-tree-architect", func(t *testing.T) {
-		branch.stopRenewing()
 		branch.awaitHolder(t, role, session, "unresponsive")
 		architect.claim(t, architectRole)
+		named.claim(t, nameRole)
 		review := composedPersonReview(r.pull.head, "COMMENTED", 820)
 		review.Body = composedReviewMarker + "person while the branch holder is unresponsive"
 		run(t, architect, review, "User", architectRole, false)
 	})
+	row("no-review-changes-a-verdict-or-starts-work", func(t *testing.T) {
+		requireComposedReviewStory(t, r, start, "every outside review")
+		if got := f.workerRuntimes[f.home].launchesOf(r.review.start.Claim); got != reviewerLaunches {
+			t.Fatalf("the outside reviews launched the reviewer %s, whose work had stopped, %d times, want none", r.review.start.Claim, got-reviewerLaunches)
+		}
+		view := f.workflow("after-outside-review-notices", r.pull.issue)
+		failure := composedReviewAttemptAt(t, view, r.review.start.Attempt)
+		if !composedReviewFailureStands(failure, r.failure) || view.slot(t, composedReviewOwner).Ready ||
+			view.slot(t, composedReviewOwner).Attempt != "" ||
+			view.slot(t, "a").Attempt != r.next.start.Attempt || len(failure.Launches) != 1 {
+			t.Fatalf("outside reviews changed the authored failure, returned work, held acceptance or stopped review: %+v", failure)
+		}
+		composedReviewPhase(t, "verdict-unchanged", 0)
+		mutant := failure
+		report := *failure.Report
+		report.Verdict = "pass"
+		mutant.Report = &report
+		if composedReviewFailureStands(mutant, r.failure) {
+			t.Fatal("the original verdict assertion accepted an altered verdict")
+		}
+		composedReviewPhase(t, "altered-verdict-rejected", 0)
+	})
+}
 
-	view := f.workflow("after-outside-review-notices", r.pull.issue)
+type composedReviewSender struct {
+	kind, login, actorType, state string
+}
+
+func composedReviewSenders() []composedReviewSender {
+	return []composedReviewSender{
+		{kind: "CI application", login: "fixture-ci[bot]", actorType: "Bot", state: "CHANGES_REQUESTED"},
+		{kind: "person", login: "fixture-writer", actorType: "User", state: "COMMENTED"},
+		{kind: "Legion role", login: reviewAppLogin, actorType: "Bot", state: "APPROVED"},
+	}
+}
+
+func (s composedReviewSender) review(id int64, head, subject string) githubReviewAnswer {
+	review := githubReviewAnswer{ID: id, CommitID: head, State: s.state, SubmittedAt: time.Now().UTC(),
+		Body: composedReviewMarker + s.kind + " reviewing " + subject}
+	review.User.Login = s.login
+	return review
+}
+
+type composedReviewStory struct {
+	attempt, session string
+	stands           bool
+	launches         int
+}
+
+func readComposedReviewStory(t *testing.T, r composedFailedReview, label string) composedReviewStory {
+	t.Helper()
+	f := r.fixture
+	view := f.workflow(label, r.pull.issue)
 	failure := composedReviewAttemptAt(t, view, r.review.start.Attempt)
-	if !composedReviewFailureStands(failure, r.failure) || view.slot(t, composedReviewOwner).Ready ||
-		view.slot(t, composedReviewOwner).Attempt != "" ||
-		view.slot(t, "a").Attempt != r.next.start.Attempt {
-		t.Fatalf("outside reviews changed the authored failure, returned work, or held acceptance: %+v", failure)
+	owner := view.slot(t, composedReviewOwner)
+	story := composedReviewStory{attempt: view.slot(t, "a").Attempt, launches: len(f.workerRuntimes[f.home].launchesFor(r.pull.issue)),
+		stands: composedReviewFailureStands(failure, r.failure) && !owner.Ready && owner.Attempt == ""}
+	if story.attempt == r.next.start.Attempt {
+		for _, launch := range composedReviewAttemptAt(t, view, story.attempt).Launches {
+			if launch.Number == r.next.start.Launch {
+				story.session = launch.Session
+			}
+		}
 	}
-	composedReviewPhase(t, "verdict-unchanged", 0)
-	mutant := failure
-	report := *failure.Report
-	report.Verdict = "pass"
-	mutant.Report = &report
-	if composedReviewFailureStands(mutant, r.failure) {
-		t.Fatal("the original verdict assertion accepted an altered verdict")
+	return story
+}
+
+func requireComposedReviewStory(t *testing.T, r composedFailedReview, before composedReviewStory, after string) {
+	t.Helper()
+	got := readComposedReviewStory(t, r, "after-"+strings.ReplaceAll(after, " ", "-"))
+	if !got.stands {
+		t.Fatalf("after %s, the reviewer's recorded failed verdict or the held acceptance changed", after)
 	}
-	composedReviewPhase(t, "altered-verdict-rejected", 0)
+	if got.attempt != before.attempt || got.session != before.session {
+		t.Fatalf("after %s, the current assignment is attempt %s on session %q, want attempt %s on session %q",
+			after, got.attempt, got.session, before.attempt, before.session)
+	}
+	if got.launches != before.launches {
+		t.Fatalf("after %s, the runtime made %d launches for %s, want none", after, got.launches-before.launches, r.pull.issue)
+	}
+}
+
+func (r *composedWorkerRuntime) launchesOf(token claim.Token) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var launches int
+	for _, launch := range r.launches {
+		if launch.spec.Claim == token {
+			launches++
+		}
+	}
+	return launches
 }
 
 func awaitComposedReviewOwed(t *testing.T, r composedFailedReview, event int64, cause string) string {
@@ -472,6 +609,7 @@ const composedReviewRenewal = composedReviewLiveWindow * 90 / 300
 type composedReviewMailbox struct {
 	listener     *idleRigListener
 	session      string
+	label        string
 	streamID     string
 	inbox        <-chan *nats.Msg
 	consumer     jetstream.Consumer
@@ -488,7 +626,7 @@ func registerComposedReviewMailbox(t *testing.T, r composedFailedReview, session
 			select {
 			case inbox <- msg:
 			default:
-				t.Error("Envoy repeatedly relayed the same review")
+				t.Errorf("Envoy repeatedly relayed the same review to %s", session)
 			}
 		} else if msg.Reply != "" {
 			if err := msg.Respond([]byte(idleRigRelayDone)); err != nil {
@@ -584,7 +722,11 @@ func renewComposedReviewMailbox(t *testing.T, listener *idleRigListener, registr
 				return
 			case <-ticker.C:
 			}
-			if err := renew(); err != nil {
+			err := renew()
+			if err != nil {
+				err = renew()
+			}
+			if err != nil {
 				t.Errorf("renew review recipient %s's registration as a running session does: %v", registration["session_id"], err)
 			}
 		}
@@ -637,12 +779,12 @@ func (m composedReviewMailbox) requireQuiet(t *testing.T) {
 	t.Helper()
 	select {
 	case frame := <-m.inbox:
-		t.Fatalf("unexpected outside review reached %s at stream sequence %s", m.session, frame.Header.Get(idleRigStreamSeqHeader))
+		t.Fatalf("unexpected outside review reached %s %s at stream sequence %s", m.label, m.session, frame.Header.Get(idleRigStreamSeqHeader))
 	default:
 	}
 }
 
-func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, review githubReviewAnswer, role string, stale bool, other composedReviewMailbox) {
+func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, review githubReviewAnswer, role string, stale bool, other composedReviewMailbox, quiet ...composedReviewMailbox) {
 	t.Helper()
 	timer := time.NewTimer(9 * time.Second)
 	defer timer.Stop()
@@ -650,7 +792,7 @@ func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, rev
 	select {
 	case frame = <-m.inbox:
 	case <-timer.C:
-		t.Fatalf("Dispatch stored review %d, but Envoy did not relay it to %s", review.ID, m.session)
+		t.Fatalf("Dispatch stored review %d by %s, but Envoy did not relay it to %s %s", review.ID, review.User.Login, m.label, m.session)
 	}
 	topic := idleRigAgentSubjectPrefix + m.session
 	var item listenerwire.Envelope
@@ -675,8 +817,8 @@ func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, rev
 	} else if json.Valid([]byte(text)) {
 		t.Fatalf("review %d reached %s as the architect's notification, not as the branch role's review", review.ID, m.session)
 	}
-	if !composedReviewTextMatches(text, r.pull, review, stale) {
-		t.Fatalf("review %d lost its text, author, state, reviewed commit, head or superseded indication", review.ID)
+	if problem := composedReviewTextFault(text, r.pull, review, stale); problem != "" {
+		t.Fatalf("review %d reached %s with %s", review.ID, m.label, problem)
 	}
 	if stale {
 		relabelled := strings.Replace(text, "Reviewed commit "+review.CommitID, "Reviewed commit "+r.pull.head, 1)
@@ -728,17 +870,34 @@ func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, rev
 		return err == nil && acknowledged(info)
 	})
 	composedReviewPhase(t, "acknowledged-after-reply", sequence)
+	for _, mailbox := range quiet {
+		mailbox.requireQuiet(t)
+	}
 }
 
 func composedReviewTextMatches(text string, pull composedPull, review githubReviewAnswer, stale bool) bool {
-	for _, part := range []string{fmt.Sprintf("GitHub review %d on %s#%d", review.ID, composedSourceRepo, pull.number),
-		review.User.Login, strings.ToUpper(review.State), "Reviewed commit " + review.CommitID,
-		"Current head " + pull.head, review.Body} {
-		if !strings.Contains(text, part) {
-			return false
+	return composedReviewTextFault(text, pull, review, stale) == ""
+}
+
+func composedReviewTextFault(text string, pull composedPull, review githubReviewAnswer, stale bool) string {
+	for _, part := range []struct{ name, want string }{
+		{"no review identity", fmt.Sprintf("GitHub review %d on %s#%d", review.ID, composedSourceRepo, pull.number)},
+		{"no author", review.User.Login},
+		{"no state", strings.ToUpper(review.State)},
+		{"no body", review.Body},
+		{"no current head", "Current head " + pull.head},
+	} {
+		if !strings.Contains(text, part.want) {
+			return part.name + ": want " + strconv.Quote(part.want)
 		}
 	}
-	return strings.Contains(text, "has been superseded") == stale
+	if want := "Reviewed commit " + review.CommitID; !strings.Contains(text, want) {
+		return "another reviewed commit: want " + strconv.Quote(want)
+	}
+	if marked := strings.Contains(text, "has been superseded"); marked != stale {
+		return fmt.Sprintf("superseded indication %t, want %t", marked, stale)
+	}
+	return ""
 }
 
 func composedReviewAddressMatches(frame *nats.Msg, item listenerwire.Envelope, session string) bool {
@@ -1413,7 +1572,7 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	receipt("issue-admitted")
 	branch := claim.IssueBranch(issue.Key)
 	if name == "review-pass-first" {
-		branch = "widget-revision-for-review"
+		branch = string(f.home.roleToken(issue.Key, claim.RoleReviewer))
 	}
 	pull := f.openDeliveryPull(listener, issue.Key, branch, "main")
 	f.reviewPassRequireMergeWindow(pull)
@@ -1622,6 +1781,7 @@ func replayComposedReviewNotice(t *testing.T, r composedFailedReview, review git
 	if replay := attributedComposedReview(t, r, review, actorType, delivery); replay != event {
 		t.Fatal("replaying the signed review changed its Dispatch event identity")
 	}
+	replayComposedReviewHint(t, r, event)
 	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the acknowledged review to leave the outbox", func() bool {
 		var pending bool
 		err := r.fixture.home.pool.QueryRow(t.Context(), `select exists (select 1 from outbox
@@ -1632,10 +1792,6 @@ func replayComposedReviewNotice(t *testing.T, r composedFailedReview, review git
 		}
 		return !pending
 	})
-	for _, mailbox := range mailboxes {
-		mailbox.requireQuiet(t)
-	}
-	composedReviewPhase(t, "same-event-after-replay", 0)
 	info, err := r.reviewStream.Info(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1660,9 +1816,54 @@ func replayComposedReviewNotice(t *testing.T, r composedFailedReview, review git
 		}
 	}
 	if publications != 1 {
-		t.Fatalf("review %d left %d Envoy publications after replay; want exactly one", review.ID, publications)
+		t.Fatalf("review %d left %d Envoy publications after the webhook and its Dispatch event were replayed; want exactly one", review.ID, publications)
 	}
 	composedReviewPhase(t, "one-review-publication-after-replay", 0)
+	for _, mailbox := range mailboxes {
+		mailbox.requireQuiet(t)
+	}
+	composedReviewPhase(t, "same-event-after-replay", 0)
+}
+
+func replayComposedReviewHint(t *testing.T, r composedFailedReview, event int64) {
+	t.Helper()
+	f := r.fixture
+	subject := "notifications.dispatch.issue." + f.home.cfg.Project + "." + r.pull.issue + "." + wireevents.GitHubReviewSubmittedEvent
+	info, err := r.reviewStream.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hint *jetstream.RawStreamMsg
+	for sequence := info.State.LastSeq; sequence >= max(info.State.FirstSeq, 1) && hint == nil; sequence-- {
+		stored, err := r.reviewStream.GetMsg(t.Context(), sequence)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope listenerwire.Envelope
+		if stored.Subject == subject && json.Unmarshal(stored.Data, &envelope) == nil && envelope.Source == "dispatch" &&
+			envelope.EventID == "dispatch-"+strconv.FormatInt(event, 10) {
+			hint = stored
+		}
+	}
+	if hint == nil {
+		t.Fatalf("Dispatch published no notification of review event %d on %s", event, subject)
+	}
+	ack, err := workflowJetStream(t, f.board.natsURL).Publish(t.Context(), hint.Subject, hint.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := r.reviewStream.Consumer(t.Context(), consumernames.DaemonConsumerName(f.home.cfg.Project, consumernames.DaemonDispatch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 9*time.Second, testwait.Poll, "the daemon to settle the replayed notification of review event "+strconv.FormatInt(event, 10), func() bool {
+		info, err := consumer.Info(t.Context())
+		return err == nil && info.AckFloor.Stream >= ack.Sequence
+	})
+	composedReviewPhase(t, "dispatch-event-replayed-to-daemon", ack.Sequence)
 }
 
 func attributedComposedReview(t *testing.T, r composedFailedReview, review githubReviewAnswer, actorType, delivery string) int64 {
