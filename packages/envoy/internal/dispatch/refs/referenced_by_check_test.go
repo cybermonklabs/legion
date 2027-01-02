@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -18,8 +19,8 @@ import (
 // changed_by_run into the issue, which the view names by the document's ref_key and the batch by
 // its uuid (edgeFrom), the check of every candidate answers the rows of the whole read, which
 // sends no batch. The check names its sources twice, on other_id and on the view's own from_id
-// (edgeRowsStatement): a document keeps the first alone, and a test of from_id for a document
-// too drops its changed_by_run row.
+// (edgeRowsStatement), where a document goes by its uuid and by its ref_key: without the second its
+// changed_by_run row is dropped.
 func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
@@ -135,6 +136,52 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 		if scanned == 0 || scanned > float64(len(keys)) {
 			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want some, and at most one each:\n%s",
 				mode, scanned, len(keys), explaintest.Outline(t, plan))
+		}
+	}
+}
+
+// The check of a batch looks up each document that it names: in the plan Postgres builds for the
+// statement's values and in its generic plan, every scan of refs in the check of eight documents
+// searches by from_id. Where a document was left out of that test, Postgres read the links of every
+// document in large tables, to spare itself the reader's access to each link into the issue.
+func TestTheCheckLooksUpEachDocumentItNames(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBlockRefProbe(t, ctx, database.Pool)
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: &model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1")
+	if err != nil {
+		t.Fatalf("read the candidates: %v", err)
+	}
+	keys := make([]inEdgeKey, 0, 8)
+	for _, candidate := range candidates {
+		if candidate.key.fromKind == "artifact" && len(keys) < cap(keys) {
+			keys = append(keys, candidate.key)
+		}
+	}
+	argument, err := readerAccess(who)
+	if err != nil {
+		t.Fatalf("read the reader's access: %v", err)
+	}
+	sql, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(keys)})
+	if err != nil {
+		t.Fatalf("write the check's statement: %v", err)
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: sql + edgeRowsOrder, Args: args}, mode, "json")
+		found := 0.0
+		for _, node := range explaintest.Nodes(t, plan) {
+			switch {
+			case !strings.HasPrefix(node.Index, "refs_") && node.Relation != "refs":
+			case strings.Contains(node.IndexCond, "from_id"):
+				found += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+			default:
+				t.Errorf("under %s the check scans refs by %q, not by the documents it names:\n%s", mode, node.IndexCond, explaintest.Outline(t, plan))
+			}
+		}
+		if found != float64(len(keys)) {
+			t.Errorf("under %s the check finds %.0f links of %d documents in refs, want one of each", mode, found, len(keys))
 		}
 	}
 }

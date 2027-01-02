@@ -398,12 +398,16 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			own += ` and not ` + repliesToABlockOf(item, "g", blocks)
 		}
 		if len(query.list.keys) > 0 {
-			ids := make([]string, len(query.list.keys))
+			ids, documents := make([]string, len(query.list.keys)), []string{}
 			for index, edge := range query.list.keys {
 				ids[index] = edge.fromID
+				if id, parsed := canonicalUUID(edge.fromID); parsed && edge.fromKind == "artifact" {
+					documents = append(documents, id)
+				}
 			}
-			args = append(args, ids)
-			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
+			bind := binder(&args)
+			own += ` and g.from_id = any(array(select unnest(` + bind(ids) + `::text[]) union all
+				select a.ref_key from artifacts a where a.id = any(` + bind(documents) + `::uuid[])))`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own
