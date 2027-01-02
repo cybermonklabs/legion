@@ -283,6 +283,14 @@ describe("the Dismissed window", () => {
   test("a row another tab restores stays drawn in its place while it stays the row under the hand, the focus inside it and nothing scrolled, and once it is not the view draws it no more", async () => {
     let held = dismissedThreads(30);
     const view = openDismissed(() => [held]);
+    const restored: Comment = {
+      ...postedComment("CORE-1", "", "The retry budget is too small."),
+      ask_id: null,
+      author: { id: "bob", kind: "user" },
+      id: "d3",
+      turn: null,
+    };
+    const stillReadable = mockCommentThreadReads([{ comment: restored, replies: [] }]);
     const user = userEvent.setup();
     try {
       const id = dismissedId(3);
@@ -309,6 +317,7 @@ describe("the Dismissed window", () => {
         held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`)
       );
     } finally {
+      stillReadable.mockRestore();
       view.close();
     }
   });

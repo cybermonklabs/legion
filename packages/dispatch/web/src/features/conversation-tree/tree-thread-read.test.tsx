@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { MyRepliesResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock } from "../../__tests__/fake-clock";
 import {
   dwellOn,
@@ -15,7 +15,6 @@ import { answerRequests } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
-import type { MyRepliesResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { replyRow } from "../threads/replies-fixture";
@@ -27,6 +26,7 @@ import {
   askReadOf,
   conversationPage,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   treeNode,
@@ -114,13 +114,15 @@ const NODES: readonly ConversationNode[] = [
   lonePost,
 ];
 
-const UNREAD: MyRepliesResponse = {
-  as_of: "2026-12-21T11:00:00Z",
-  limit: 200,
-  offset: 0,
-  rows: [replyRow(post.id), replyRow(question.id)],
-  total: 2,
-};
+function unreadOf(threads: readonly string[]): MyRepliesResponse {
+  return {
+    as_of: "2026-12-21T11:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: threads.map((thread) => replyRow(thread)),
+    total: threads.length,
+  };
+}
 
 interface DrawnTree {
   readonly words: (row: string) => Element;
@@ -130,19 +132,22 @@ interface DrawnTree {
 
 async function withTree(
   body: (tree: DrawnTree) => Promise<void>,
-  nodes: readonly ConversationNode[] = NODES
+  nodes: readonly ConversationNode[] = NODES,
+  unread: readonly string[] = [post.id, question.id]
 ): Promise<void> {
+  const replies = unreadOf(unread);
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const asks = sampleAsks(nodes);
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
     http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
-    http.get("/api/v1/me/replies", () => Response.json(UNREAD))
+    http.get("/api/v1/me/replies", () => Response.json(replies))
   );
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER.id });
-  client.setQueryData(myRepliesOwnerQuery({ issue: KEY }).queryKey, UNREAD);
+  client.setQueryData(myRepliesOwnerQuery({ issue: KEY }).queryKey, replies);
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage(nodes);
@@ -184,7 +189,7 @@ test("the newest reply of a thread the reader wrote in, a reply to a reply, mark
   });
 });
 
-test("a question under a post is a thread of its own: its comment after the answer marks the question's thread read, its answer's row and a post nobody replied to mark nothing", async () => {
+test("a question under a post is a thread of its own: its comment after the answer marks the question's thread read, its answer's row and a post that is not unread mark nothing", async () => {
   await withTree(async ({ marks, viewport, words }) => {
     await onFakeClock(() => dwellOn(viewport, words(`ask/${question.id}/answer`)));
     await onFakeClock(() => dwellOn(viewport, words(`comment/${lonePost.id}`)));
@@ -192,6 +197,28 @@ test("a question under a post is a thread of its own: its comment after the answ
     await onFakeClock(() => dwellOn(viewport, words(`comment/${afterAnswer.id}`)));
     expect(marks()).toEqual([[question.id, { read_through: afterAnswer.made_at }, keyedAttempt]]);
   });
+});
+
+test("a post and a question that are unread and have no reply, as one that names the reader, mark their own threads read", async () => {
+  const open = treeNode({
+    author: [AGENT],
+    id: "a-open",
+    kind: "ask",
+    made_at: "2026-12-21T10:55:00Z",
+    text: "Who reads the log?",
+  });
+  await withTree(
+    async ({ marks, viewport, words }) => {
+      await onFakeClock(() => dwellOn(viewport, words(`comment/${lonePost.id}`)));
+      await onFakeClock(() => dwellOn(viewport, words(`ask/${open.id}`)));
+      expect(marks()).toEqual([
+        [lonePost.id, { read_through: lonePost.made_at }, keyedAttempt],
+        [open.id, { read_through: open.made_at }, keyedAttempt],
+      ]);
+    },
+    [...NODES, open],
+    [lonePost.id, open.id]
+  );
 });
 
 test("a deleted reply that the tree keeps for the reply under it marks nothing, and the newest reply that still has words marks the thread", async () => {
