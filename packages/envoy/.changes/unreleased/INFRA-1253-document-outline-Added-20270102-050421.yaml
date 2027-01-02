@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch documents open as outline rows. Headings indent their sections, and
+  headings, list items and typed blocks with child rows can fold from the gutter.
+  The editor keeps folds for the current visit.
+time: 2027-01-02T05:04:21Z
+custom:
+    Issue: INFRA-1253

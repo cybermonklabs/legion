@@ -27,6 +27,7 @@ import {
   saysMore,
   unsaved,
 } from "./tree-lines";
+import { linesShape } from "./tree-lines-shape";
 
 export {
   type LiftPlace,
@@ -40,7 +41,7 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
-  readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
+  readonly store: Pick<TreeLineStore, "lineOf" | "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
@@ -62,6 +63,7 @@ export function useTreeLines({
   readAgain,
   onCreated,
   onEdited,
+  optionsOf,
 }: {
   readonly issueKey: string;
   readonly login: string;
@@ -70,10 +72,10 @@ export function useTreeLines({
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
   readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
+  readonly optionsOf?: (key: string) => readonly string[] | undefined;
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
-  const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [live, setLive] = useState<string | null>(() => {
     const waiting = store
       .snapshot()
@@ -97,12 +99,15 @@ export function useTreeLines({
     live,
     onCreated,
     onEdited,
+    optionsOf,
     readAgain,
     readAt,
     treeNow,
   };
   const page = useRef(now);
   page.current = now;
+  const shape = useMemo(() => linesShape(store.snapshot, live), [live, store]);
+  const shown = useSyncExternalStore(store.subscribe, shape, shape);
 
   useEffect(() => store.attach(page), [store]);
 

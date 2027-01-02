@@ -41,14 +41,21 @@ interface EnterRow {
   readonly acts: readonly Act[];
   moveThePagesCaret(pos: number): void;
   pressEnter(keyCode?: number): void;
+  nativeEnter(options?: {
+    cancelable?: boolean;
+    inputType?: string;
+    isComposing?: boolean;
+  }): boolean;
 }
 
-async function withAnEnterRow(row: (enter: EnterRow) => void): Promise<void> {
+async function withAnEnterRow(row: (enter: EnterRow) => void, outline = false): Promise<void> {
   const { schema } = await createHeadlessProof();
   const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
   const plugin = await caretBeforeInput();
   await withDomWindow((window) => {
-    const mount = window.document.body.appendChild(window.document.createElement("div"));
+    const mount = window.document.createElement("div");
+    window.document.body.appendChild(mount);
+    mount.toggleAttribute("data-outline-rows", outline);
     const acts: Act[] = [];
     let recording = false;
     const view: EditorView = new EditorView(mount as unknown as HTMLElement, {
@@ -90,6 +97,15 @@ async function withAnEnterRow(row: (enter: EnterRow) => void): Promise<void> {
             }) as unknown as Event
           );
         },
+        nativeEnter: (options) =>
+          view.dom.dispatchEvent(
+            new window.InputEvent("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              inputType: "insertParagraph",
+              ...options,
+            }) as unknown as Event
+          ),
       });
     } finally {
       view.destroy();
@@ -169,4 +185,36 @@ test("Enter from an input method keeps the blocks that were selected before a cl
     expect(paragraphs(view)).toEqual(["abcdef", "abcde", "f", "abcdef"]);
     expect(acts).toEqual(["read", "selection", "edit"]);
   });
+});
+
+test("a pending native Enter in an outlined paragraph is left to the browser", async () => {
+  await withAnEnterRow(({ moveThePagesCaret, nativeEnter, view }) => {
+    const caret = SECOND_START + 5;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+    moveThePagesCaret(caret);
+    const input = (view as unknown as { input: { lastIOSEnter: number } }).input;
+    const pending = Date.now();
+    input.lastIOSEnter = pending;
+    expect(nativeEnter()).toBe(true);
+    expect(paragraphs(view)).toEqual(["abcdef", "abcdef", "abcdef"]);
+    expect(input.lastIOSEnter).toBe(pending);
+  }, true);
+});
+
+test("native Enter falls through when the outline cannot use the editor command", async () => {
+  for (const { outline, pending, event } of [
+    { outline: false, pending: true },
+    { outline: true, pending: false },
+    { outline: true, pending: true, event: { cancelable: false } },
+    { outline: true, pending: true, event: { isComposing: true } },
+    { outline: true, pending: true, event: { inputType: "insertLineBreak" } },
+  ]) {
+    await withAnEnterRow(({ nativeEnter, view }) => {
+      const input = (view as unknown as { input: { lastIOSEnter: number } }).input;
+      input.lastIOSEnter = pending ? Date.now() : 0;
+      expect(nativeEnter(event)).toBe(true);
+      expect(paragraphs(view)).toEqual(["abcdef", "abcdef", "abcdef"]);
+      expect(Boolean(input.lastIOSEnter)).toBe(pending);
+    }, outline);
+  }
 });

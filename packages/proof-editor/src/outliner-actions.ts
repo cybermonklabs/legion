@@ -119,7 +119,8 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               readThePage(view);
               let handled = false;
               if (fold) {
-                const pos = foldAtSelection(view.state);
+                const outlined = view.dom.closest("[data-outline-rows]") !== null;
+                const pos = foldAtSelection(view.state, outlined);
                 handled = pos !== undefined && toggleFold(view, pos);
               } else if (view.editable && move !== undefined) {
                 const tr = moveSelectedOutline(view.state, move, visibleSiblings(view.state));

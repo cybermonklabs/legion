@@ -1,4 +1,5 @@
-import type { Reporter, TestCase, TestResult } from "@playwright/test/reporter";
+import { basename } from "node:path";
+import type { FullResult, Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 
 import { recordError, recordRow } from "./run-outcome";
 
@@ -9,6 +10,8 @@ export default class FailureReporter implements Reporter {
     TestCase,
     { retry: number; timeout: number; duration: number }[]
   >();
+  private timingSkipped = false;
+  private timingRan = false;
 
   onError(): void {
     recordError();
@@ -16,6 +19,10 @@ export default class FailureReporter implements Reporter {
 
   onTestEnd(test: TestCase, result: TestResult): void {
     recordRow(test.outcome() === "unexpected" || result.status === "interrupted");
+    if (basename(test.location.file) === "outliner-timing.multiprocess.e2e.ts") {
+      if (result.status === "skipped") this.timingSkipped = true;
+      else this.timingRan = true;
+    }
     if (!process.env.XML_OUTPUT_FILE || (result.status === "skipped" && result.duration <= 0))
       return;
     const timings = this.timings.get(test) ?? [];
@@ -24,5 +31,11 @@ export default class FailureReporter implements Reporter {
     const previous = test.annotations.findIndex((annotation) => annotation.type === caseTiming);
     if (previous >= 0) test.annotations.splice(previous, 1);
     test.annotations.push({ type: caseTiming, description: JSON.stringify(timings) });
+  }
+
+  async onEnd(result: FullResult): Promise<{ status: "failed" } | undefined> {
+    if (result.status !== "passed" || !this.timingSkipped || this.timingRan) return undefined;
+    process.stderr.write("UNKNOWN: all outline timing cases were skipped.\n");
+    return { status: "failed" };
   }
 }

@@ -169,6 +169,7 @@ import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
 import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
+import { outlinerRowsPlugin } from "./outliner-rows";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -340,6 +341,7 @@ export interface CreateProofEditorOptions {
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   documentRef?: string;
+  outlineRows?: boolean;
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
@@ -513,6 +515,7 @@ export async function constructProofEditor(
   opts: CreateProofEditorOptions
 ): Promise<ProofEditorConstruction> {
   root.classList.add("proof-editor");
+  root.toggleAttribute("data-outline-rows", opts.outlineRows === true);
   hide(root);
   const claim = {};
   rootsEditors.set(root, claim);
@@ -686,6 +689,7 @@ async function theConstruction(
     .use(listTabPlugin)
     .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
+    .use(opts.outlineRows ? outlinerRowsPlugin : [])
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)

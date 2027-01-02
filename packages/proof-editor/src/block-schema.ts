@@ -444,6 +444,7 @@ export function typedBlockSpec(
     ...(placed ? { parents: type.parents } : { group: "block" }),
     defining: true,
     isolating: true,
+    outlineHost: type.render === "host",
     parseDOM: [
       {
         tag: `section[data-proof-block-type="${type.name}"]`,
