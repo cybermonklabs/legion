@@ -234,11 +234,16 @@
 // clock must be what the files left (clockTime), or the cut stops. Where the two schemas differ, a
 // statement wrote a value of its own run into an object, and the cut stops too. It stops for a time
 // that a file gives without a zone as well, since that is another time in another zone, and for a
-// fixed time that a file stores as text, JSON or a day, since PostgreSQL writes it in the zone of the
-// session. It does not find:
+// fixed time that a file stores as text, JSON, a day or a time without a zone, since PostgreSQL
+// writes it in the zone of the session. A clock too can stand only in a timestamp with time zone: in
+// each other column the baseline's plain clock takes the zone of the server that loads it, so the cut
+// stops there. The second replay starts one minute after the end of the first, so a clock value that
+// a file rounds to the minute differs too. The cut does not find:
 //
 //   - an interval that a file adds to a clock, where the result still lies in the run of that file;
-//   - a clock value that a file rounds in a fixed zone, such as date_trunc('day', now(), 'UTC') or
+//   - a clock value that a file rounds to a step between a minute and an hour, such as 15 minutes, in
+//     each zone: both replays can give the same value;
+//   - a clock value that a file rounds to more than a minute in a fixed zone, such as date_trunc('day', now(), 'UTC') or
 //     date_bin('1 hour', clock_timestamp(), timestamptz '2000-01-01 00:00+00'): both replays give
 //     the same value, and the baseline holds the one of the cut;
 //   - a clock value that a file rounds to a week, a month, a quarter or a year, in each zone: the

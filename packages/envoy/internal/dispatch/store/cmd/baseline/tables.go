@@ -54,6 +54,7 @@ type tableInfo struct {
 
 type columnInfo struct {
 	name, sql, typ string
+	zoned          bool
 }
 
 func (t tableInfo) column(name string) (columnInfo, bool) {
@@ -111,6 +112,7 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 		return tableInfo{}, fmt.Errorf("read the table %s.%s: %w", schema, name, err)
 	}
 	rows, err := q.Query(ctx, `select a.attname, quote_ident(a.attname), format_type(a.atttypid, a.atttypmod),
+			pg_basetype(a.atttypid) = 'timestamptz'::regtype,
 			coalesce((select k.place from unnest(i.indkey) with ordinality k(attnum, place) where k.attnum = a.attnum), 0)
 		from pg_attribute a
 		left join pg_index i on i.indrelid = a.attrelid and i.indisprimary
@@ -123,7 +125,7 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	for rows.Next() {
 		var c columnInfo
 		var position int
-		if err := rows.Scan(&c.name, &c.sql, &c.typ, &position); err != nil {
+		if err := rows.Scan(&c.name, &c.sql, &c.typ, &c.zoned, &position); err != nil {
 			rows.Close()
 			return tableInfo{}, fmt.Errorf("read the columns of %s: %w", table.sql, err)
 		}

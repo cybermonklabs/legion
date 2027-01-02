@@ -180,9 +180,11 @@ func (p *proof) database(ctx context.Context) (testdb.Scratch, func(), error) {
 	return database, func() { dropScratch(ctx, p.log, p.server, database) }, nil
 }
 
+const databaseStays = "baseline: a database of this run is still on the server"
+
 func dropScratch(ctx context.Context, log io.Writer, server string, database testdb.Scratch) {
 	if err := database.Drop(ctx, server); err != nil {
-		_, _ = fmt.Fprintf(log, "baseline: a database of this run is still on the server: %v\n", err)
+		_, _ = fmt.Fprintf(log, "%s: %v\n", databaseStays, err)
 	}
 }
 

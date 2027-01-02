@@ -29,6 +29,7 @@ type kind struct {
 	expression string
 	literal    string
 	assertion  string
+	zoned bool
 	// holds is the assertion as an SQL condition over cell, the cell's column of the row named
 	// row, where versions are those of the files whose statements write the column, and end is the
 	// SQL of the time at which the run of the last file had ended. A null cell fails it: the
@@ -48,6 +49,7 @@ var transactionTime = kind{
 	calls:      []string{"now", "current_timestamp", "transaction_timestamp"},
 	expression: "now()",
 	literal:    "'2000-01-01 00:00:00+00'",
+	zoned:      true,
 	assertion:  "equals the applied_at of a schema_migrations row of the same database",
 	holds: func(_, cell string, _ []int, _ string) string {
 		return "exists (select from public.schema_migrations m where m.applied_at = " + cell + ")"
@@ -90,6 +92,7 @@ var clockTime = kind{
 	calls:      []string{"clock_timestamp", "statement_timestamp"},
 	expression: "clock_timestamp()",
 	literal:    "'2000-01-01 00:00:00+00'",
+	zoned:      true,
 	assertion:  "lies in the run of a file that writes it or inserts into its table, or of the file that wrote its row last: not before the applied_at of that file, and not after the next applied_at",
 	holds: func(row, cell string, versions []int, end string) string {
 		listed := make([]string, len(versions))
@@ -224,6 +227,9 @@ func checkKind(ctx context.Context, databaseURL, label, end string, c column, k 
 	cell, ok := table.column(c.Column)
 	if !ok {
 		return []finding{{"assertion", fmt.Sprintf("%s in %s: the table has no such column", c, label)}}, nil
+	}
+	if k.zoned && !cell.zoned {
+		return []finding{{"assertion", fmt.Sprintf("%s in %s: the column has the type %s, and a baseline computes a value of the kind %s only in a timestamp with time zone, because PostgreSQL converts it to each other type in the time zone of the session; the statements that write the column: %s", c, label, cell.typ, k.name, k.sources)}}, nil
 	}
 	read, err := readRows(ctx, conn, table)
 	if err != nil {
@@ -384,13 +390,20 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no baseline can repeat the REVOKE as it is. ` + repeatsRevoke + ` A baseline that covers the new migration repeats its REVOKE, so the new one needs no list. Add the older REVOKE to the list dumpedBlocks.
 ` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
 `
+	fixedValue = `a fixed value of the type of the column, with no clock and no conversion between types:
+      - for a timestamp with time zone, a time with its zone, such as '2027-01-31 09:00:00+00'
+      - for a timestamp without time zone, a time without a zone, such as '2027-01-31 09:00:00'
+      - for a date, a day, such as '2027-01-31'
+      - for text or JSON, the text itself.
+    Each new database then holds this one value, also when it lies in the past.`
 	ofAVaryingColumn = `A migration writes a value into the column that changes with each run, such as a random number, or with the time zone of the session, such as current_date.
-  - If a clock gives the value and the migration changes it, such as the day current_date, or if the migration gives a fixed time without a zone, such as '2027-01-31' for a column with a time zone: No list can carry such a value, so a new migration on main must write a plain value: a date, or a time with its zone, such as '2027-01-31 09:00:00+00'. In a column of text or JSON, write the text itself. Each new database then holds this one value, also when it lies in the past. ` + inNewDatabase + `
+  - If a clock gives the value and the migration changes it, such as the day current_date, or if the migration gives a fixed time that PostgreSQL converts in the time zone of the session: No list can carry such a value, so a new migration on main must write ` + fixedValue + ` ` + inNewDatabase + `
   - If a function of its own gives the value, such as gen_random_uuid(), and the list kinds does not hold that function, add a kind: the function, the assertion that a check can prove, and the expression that computes the value again.
 `
 	ofAChangedClock = `A migration changed the clock before it stored it, and a baseline would write the clock alone. No list and no kind carries such a value, so a new migration on main must write another one:
+  - If the line gives the type of the column, no clock can stand there, because only a timestamp with time zone can hold one. Write ` + fixedValue + `
   - In place of a clock with an interval, such as now() + interval '30 seconds', write the plain clock, now() or clock_timestamp(), and let the code that reads the row add the interval. Change that code in the same pull request. Do this only if the code adds the interval to this row alone, or if no row of the column holds it. The row of a deployed database holds the interval already, so the same migration must subtract it there: use the statement below once more, with "not exists" in place of "exists". If the row itself must hold the interval, this command must first learn an expression for the column. The cut waits for that change, in the list kinds and the functions that read it, with a test.
-  - In place of a part of the clock, such as its day, write a fixed time with its zone, such as '2027-01-31 09:00:00+00'. Each new database then holds this one value, also when it lies in the past.
+  - In place of a part of the clock, such as its day, write ` + fixedValue + `
   - If each statement stores the plain clock, nothing is lost, but the command cannot tell which file wrote the value, because a later file changed the row. This happens if a file calls a function that an older file made, if a block builds the INSERT at run time, or if the trigger of one file wrote the clock. Write the plain clock into the row again.
 ` + inNewDatabase + `
 `

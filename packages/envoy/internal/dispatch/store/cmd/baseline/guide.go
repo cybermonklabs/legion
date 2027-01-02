@@ -246,7 +246,7 @@ A cut has a branch and a pull request of its own. If the checkout is not on a br
 	_, _ = fmt.Fprintf(c.stderr, `
 Then run this command from the root of the checkout, with one --recorded for each database:
      %[1]s %[2]s <URL> --recorded <name>=<file>
-In a Legion pod, a cut takes 4 to 11 minutes.
+In a Legion pod, a cut takes 5 to 12 minutes.
 
 To calibrate the newest baseline again, without a new cut:
      %[1]s --calibrate

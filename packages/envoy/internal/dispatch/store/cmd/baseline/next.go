@@ -41,6 +41,7 @@ type nextCut struct {
 	calibrate   bool
 	calibration string
 	logins      []string
+	noWait      bool
 }
 
 func runNext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -270,10 +271,10 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	already := len(main.newest.Baseline.Covers)
 	c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-already, already)
 	c.printf("cut: %d files of main stay outside the new baseline, because they came to main after the source commit\n", chosen.filesOfMain-chosen.files)
-	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
+	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 5 to 12 minutes. No file of the checkout changes before the proof holds\n")
 
 	version := c.version(set)
-	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
+	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped, noWait: c.noWait})
 	if asks := (undecided{}); errors.As(err, &asks) {
 		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide(asks.advice, commits)))
 	}
@@ -331,7 +332,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 type verdicts struct{ out io.Writer }
 
 func (v verdicts) Write(entry []byte) (int, error) {
-	if bytes.HasPrefix(entry, []byte("prove: ")) {
+	if bytes.HasPrefix(entry, []byte("prove: ")) || bytes.HasPrefix(entry, []byte(databaseStays)) {
 		return v.out.Write(entry)
 	}
 	return len(entry), nil

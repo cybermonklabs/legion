@@ -104,7 +104,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	commit := repo.commit(set)
 	repo.setMain(commit)
 	ctx := context.Background()
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: shipped})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	repo.setMain(commit)
 	ctx := context.Background()
 	declared := []guard{{file: "0001_guarded.up.sql", statements: []string{"create function bytea_refuse()", "select bytea_refuse()", "drop function bytea_refuse()"}}}
-	inputs := cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: declarations{guards: declared}}
+	inputs := cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: declarations{guards: declared}}
 	text, err := cutBaseline(ctx, &testLog{t: t}, inputs)
 	if err != nil {
 		t.Fatalf("cut: %v", err)
