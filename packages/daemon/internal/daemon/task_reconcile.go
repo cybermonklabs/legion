@@ -675,10 +675,9 @@ func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.Dispatch
 }
 
 const (
-	todoBeforeHoldLine    = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
-	todoNotMoveLine       = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
-	todoStoppedAgainLine  = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
-	todoVerifiedCloseLine = "task custody: the daemon's todo for a person leaves the hold of a root at its verified close, which only a person's own todo admits again"
+	todoBeforeHoldLine   = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
+	todoNotMoveLine      = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoStoppedAgainLine = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
 )
 
 // provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
@@ -2245,20 +2244,9 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	reopen := (change.Resumed || change.OwnTodo) && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	reopen := change.Resumed && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
 	if reopen && shown.Parent == nil && intake.TaskReadmissionFact(shown) != nil && shown.Lifecycle.CloseSeq > hint.Revision {
 		return false, nil
-	}
-	if reopen && !change.Resumed {
-		// The daemon's own todo that a person asked for (an own-write asker that names the person, as
-		// for the person's approval of the root's primary spec) clears the stop in the custody write as
-		// the person's own todo does, so it asks for the root's history first too: else the custody
-		// write would clear the stop while admission refuses that todo, and the root would stand
-		// unstopped at its old generation. The custody write still settles who asked for the todo.
-		var err error
-		if reopen, err = q.askedTodoReadsHistory(ctx, fact); err != nil {
-			return false, err
-		}
 	}
 	if reopen && snapshot.Parent != nil {
 		// A root that began, which Legion records with no parent, asks for its history before a todo
@@ -2365,14 +2353,13 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		return false, err
 	}
 	resume := (change.Resumed || ownResume) && !parked
-	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
-	// person asked for, which the apply transaction's own-write attribution settles.
-	asked := false
+	var askedIssue *record.Issue
 	if snapshot.Open && !stop && !resume && change.OwnTodo && !parked {
-		if asked, err = q.personMayHaveAskedTodo(ctx, fact); err != nil {
+		if askedIssue, err = q.issueWithAskedTodo(ctx, fact); err != nil {
 			return false, err
 		}
 	}
+	asked := askedIssue != nil
 	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
 	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		var superseded bool
@@ -2424,7 +2411,8 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
-	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
+	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") ||
+		asked && !claim.IsTreeRoot(askedIssue.Key, askedIssue.Tree)
 	event := intake.DispatchEventID(hint.Event)
 	preparedStop := options.stop
 	var resumedSources []string
@@ -2531,16 +2519,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			var current *record.Issue
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
-			}
-			// Only a person's own todo after an authorized reopen admits a root at its verified close
-			// (intake.ReadTaskReopenRecovery), so the daemon's todo for a person leaves that root's stop:
-			// else admission would refuse the todo and the root would stand unheld at its old generation.
-			if asked && current.VerifiedClosedRoot() {
-				held := current.StoppedBy
-				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoVerifiedCloseLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
-				})
-				return nil
 			}
 			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
 			// this write clears never leaves the issue unheld outside its tree.
@@ -2681,39 +2659,22 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	return resume || askedResumed, finish(ctx)
 }
 
-// personMayHaveAskedTodo reads whether the daemon's own todo can be the write a person asked for on
-// an issue stopped here: the newest own-write asker below the event names a person for a todo. The
-// apply transaction decides from the settled fact; this read keeps the daemon's other own todos off
-// the resume path.
-func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
-	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+func (q *taskIssueQueue) issueWithAskedTodo(ctx context.Context, fact intake.DispatchIssue) (*record.Issue, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
 		if err != nil || issue == nil || issue.StoppedBy == "" {
-			return false, err
+			return nil, err
 		}
 		askers, err := q.work.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)
 		if err != nil || len(askers) == 0 {
-			return false, err
+			return nil, err
 		}
 		newest := askers[len(askers)-1]
-		return newest.Person != "" && newest.Status == "todo", nil
+		if newest.Person == "" || newest.Status != "todo" {
+			return nil, nil
+		}
+		return issue, nil
 	})
-}
-
-// askedTodoReadsHistory says that the daemon's own todo of an issue stopped here may be the write a
-// person asked for (personMayHaveAskedTodo), on an issue that Legion holds no verified close of. Only a
-// person's own todo after an authorized reopen admits a root after its verified close
-// (intake.ReadTaskReopenRecovery), and the daemon's todo is no such todo, so that root's recovery waits
-// for the person's todo.
-func (q *taskIssueQueue) askedTodoReadsHistory(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
-	closed, err := store.ReadOnly(ctx, q.work.pool, "read whether Legion holds a verified close of the issue", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
-		return issue != nil && issue.VerifiedClosedRoot(), err
-	})
-	if err != nil || closed {
-		return false, err
-	}
-	return q.personMayHaveAskedTodo(ctx, fact)
 }
 
 // sessionResumesOwnStop reports whether a session's todo on a child clears a stop: only the stop that

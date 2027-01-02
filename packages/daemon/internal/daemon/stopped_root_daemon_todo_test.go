@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogether: a person's backlog
-// stops the running root, whose handout is recorded, so its todo asks for its history
-// (TaskRootNeedsHistory). The root then moves back to todo, by the daemon's own write that a person
-// asked for (an own-write asker that names the person, as the outbox records for a person's approval
-// of the root's primary spec) or by the person's own move, and a person then retitles it. Where the
-// stream drops the todo, the retitle's reload reads the todo from the root's own log
-// (recoverMissedTaskStop). Whatever route the todo takes, the custody write and admission must agree:
-// the daemon's todo that a person asked for clears the stop as the person's own todo does, so it reads
-// the root's history first and re-admits the root once at a new generation. A cleared stop at the old
-// generation leaves the root with no hold and no run. The daemon's todo that no person asked for leaves
-// the stop and the generation. The late notifications change nothing.
 func TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogether(t *testing.T) {
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
@@ -44,8 +33,8 @@ func TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogethe
 	}{
 		{name: "control: the person's todo, its notification dropped", by: backlogStopPerson, dropped: true, resumes: true},
 		{name: "control: the daemon's todo no person asked for, its notification dropped", by: daemon, dropped: true},
-		{name: "the daemon's todo a person asked for, its notification delivered", by: daemon, asked: true, resumes: true},
-		{name: "the daemon's todo a person asked for, its notification dropped", by: daemon, asked: true, dropped: true, resumes: true},
+		{name: "the daemon's todo from a legacy approval, its notification delivered", by: daemon, asked: true},
+		{name: "the daemon's todo from a legacy approval, its notification dropped", by: daemon, asked: true, dropped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -132,7 +121,7 @@ func (r *approvalTodoEvents) EventsAfter(ctx context.Context, issue string, afte
 	return nil, errors.New("ranged event reads are unavailable")
 }
 
-func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
+func TestAWorkflowSnapshotKeepsTheStopAfterAMissedDaemonTodo(t *testing.T) {
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
 	for _, tc := range []struct {
@@ -214,15 +203,10 @@ func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
 				}
 			}
 			deliver(later, false)
-			resumes := tc.asked && tc.laterStatus == ""
 			check := func() {
 				t.Helper()
 				got := readIssue(t, rig.w.pool, backlogStopRoot)
-				if resumes {
-					if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
-						t.Fatalf("approval Todo at %d left the root at generation %d, stopped by %q, admitted at %d", todo.Seq, got.Generation, got.StoppedBy, got.ReadmittedSeq)
-					}
-				} else if got.StoppedBy != backlogStopRoot || got.Generation != stopped.Generation || got.ReadmittedSeq != stopped.ReadmittedSeq {
+				if got.StoppedBy != backlogStopRoot || got.Generation != stopped.Generation || got.ReadmittedSeq != stopped.ReadmittedSeq {
 					t.Fatalf("the root at generation %d is stopped by %q at sequence %d and readmitted at %d; want the original generation and the hold",
 						got.Generation, got.StoppedBy, got.StopSeq, got.ReadmittedSeq)
 				}
@@ -237,10 +221,8 @@ func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
 					t.Fatalf("read the missed Todo %d times, want %d", got, wantReads)
 				}
 			}
-			if resumes {
-				deliver(todo, true)
-				check()
-			}
+			deliver(todo, true)
+			check()
 			rig.w.dispatch = rig.client
 			rig.settle(t)
 			check()

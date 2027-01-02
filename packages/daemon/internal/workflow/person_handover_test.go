@@ -175,6 +175,9 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	if got := storedIssue(t, pool, "LEGION-208"); got.StoppedBy != "" {
+		t.Fatalf("premise: the root is stopped by %q, want an unstopped handover", got.StoppedBy)
+	}
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer

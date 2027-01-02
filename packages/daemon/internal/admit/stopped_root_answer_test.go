@@ -74,6 +74,9 @@ func TestAnAnswerOrTheControllersTodoLeavesAStoppedRootUntilItsPersonsTodo(t *te
 				ActorSession: "ses-controller", StatusRole: claim.RoleController, StatusChanged: true})
 			settleOwedPasses(t, rig.pool, rig.admission)
 			requireStillStopped(t, "the controller's own todo")
+			if got := issue(t, rig.pool, ownerRoot); got.DispatchStatus != "todo" {
+				t.Fatalf("the Dispatch mirror after the controller's own todo = %q, want todo", got.DispatchStatus)
+			}
 
 			rig.personMove(ownerRoot, parked, true)
 			rig.personMove(ownerRoot, "todo", true)

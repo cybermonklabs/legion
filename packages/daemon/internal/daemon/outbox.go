@@ -1908,6 +1908,17 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 }
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if payload.Kind == record.PersonHandoverStatusRow {
+		issue, err := r.recordedIssue(ctx, row.Issue)
+		if err != nil {
+			return false, fmt.Errorf("read the stop of %s before its handover: %w", row.Issue, err)
+		}
+		if issue != nil && issue.StoppedBy != "" {
+			r.log.Info("outbox: a person's handover is not written; the root is stopped",
+				"row", row.ID, "issue", row.Issue, "stopped_by", issue.StoppedBy)
+			return false, nil
+		}
+	}
 	person := ""
 	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
 		var err error

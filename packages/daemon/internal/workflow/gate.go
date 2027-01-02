@@ -581,9 +581,6 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 			return intake.Result{}, err
 		}
 		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
-		if handover.root != nil && handover.root.StoppedBy != "" {
-			write.ApprovalSeq = fact.Mark.Seq
-		}
 		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
@@ -682,6 +679,9 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 		return handoverDecision{}, err
 	}
 	if stored != nil {
+		if stored.StoppedBy != "" {
+			return handoverDecision{kind: handoverHeld}, nil
+		}
 		if live, err := record.TreeLive(ctx, e.store, tx, *stored, e.cfg.Steps); err != nil || live {
 			return handoverDecision{}, err
 		}
@@ -703,6 +703,7 @@ const (
 	handoverNone handoverKind = iota
 	handoverQueued
 	handoverRefused
+	handoverHeld
 )
 
 func copyTakes(gate record.DesignGate, fact intake.DispatchArtifact) bool {
