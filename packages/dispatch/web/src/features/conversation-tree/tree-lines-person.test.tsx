@@ -482,13 +482,7 @@ for (const [what, answer] of [
     const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
     try {
       const alice = open("alice");
-      const key = writeOne(alice.view, "The line.");
-      await waitFor(() =>
-        expect(alice.view.result.current.lines[0]?.stored).toMatchObject({
-          id: "c1",
-          kind: "comment",
-        })
-      );
+      const key = await storedLine(alice, "The line.");
       state.answer = answer;
       act(() => alice.view.result.current.type(key, "The line, in other words."));
       act(() => alice.view.result.current.leave(key));
@@ -503,17 +497,19 @@ for (const [what, answer] of [
 }
 
 async function storedLine(
-  view: View,
+  { tree, view }: Pick<ReturnType<typeof open>, "tree" | "view">,
   words: string,
   kind: "post" | "question" = "post"
 ): Promise<string> {
   const key = writeOne(view, words, kind);
+  tree.nodes = [madeRow(kind, words, "c1")];
   await waitFor(() =>
     expect(view.result.current.lines[0]?.stored).toMatchObject({
       id: "c1",
       kind: kind === "post" ? "comment" : "ask",
     })
   );
+  await rest(READ_MS * 3);
   return key;
 }
 
@@ -527,7 +523,7 @@ test("an edit that got no answer is tried again later under its first key", () =
     const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
     try {
       const alice = open("alice");
-      const key = await storedLine(alice.view, "The line.");
+      const key = await storedLine(alice, "The line.");
       state.answer = lost;
       rewrite(alice.view, key, "The line, in other words.");
       await waitFor(() => expect(sent).toHaveLength(2));
@@ -553,7 +549,7 @@ for (const [what, answer] of [
     const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
     try {
       const alice = open("alice");
-      const key = await storedLine(alice.view, "Alice's line.");
+      const key = await storedLine(alice, "Alice's line.");
       state.answer = answer;
       rewrite(alice.view, key, "Alice's other words.");
       await waitFor(() => expect(sent).toHaveLength(2));
@@ -581,14 +577,14 @@ test("a refused edit is not sent again when the page opens, and other words go o
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const alice = open("alice");
-    const key = await storedLine(alice.view, "The line.");
+    const key = await storedLine(alice, "The line.");
     state.answer = refused(403, "FORBIDDEN");
     rewrite(alice.view, key, "Refused words.");
     await waitFor(() => expect(alice.view.result.current.lines[0]?.failed).toBeDefined());
     alice.view.unmount();
 
     state.answer = () => Promise.resolve({ id: "c1" });
-    const again = open("alice");
+    const again = open("alice", { nodes: [madeRow("post", "The line.", "c1")] });
     await rest(20);
     expect(sent).toHaveLength(2);
     rewrite(again.view, key, "Other words.");
@@ -605,7 +601,7 @@ test("words written after an edit that got no answer go out after that edit is s
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const alice = open("alice");
-    const key = await storedLine(alice.view, "The line.");
+    const key = await storedLine(alice, "The line.");
     state.answer = lost;
     rewrite(alice.view, key, "Other words.");
     await waitFor(() => expect(sent).toHaveLength(2));
@@ -630,7 +626,7 @@ for (const what of ["a new line", "an edit"] as const) {
     const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
     try {
       const alice = open("alice");
-      const key = what === "an edit" ? await storedLine(alice.view, "The line.") : undefined;
+      const key = what === "an edit" ? await storedLine(alice, "The line.") : undefined;
       const before = sent.length;
       state.answer = () => late.promise;
       if (key === undefined) writeOne(alice.view, "The words.");
@@ -695,7 +691,7 @@ for (const kind of ["post", "question"] as const) {
       const { restore, sent, state } = server(made(kind));
       try {
         const alice = open("alice");
-        const key = await storedLine(alice.view, `The ${kind}.`, kind);
+        const key = await storedLine(alice, `The ${kind}.`, kind);
         state.answer = running;
         rewrite(alice.view, key, `The ${kind}, in other words.`);
         await waitFor(() => expect(sent).toHaveLength(2));
@@ -941,7 +937,7 @@ for (const [kind, landing, answer] of [
       const { restore, sent, state } = server(made(kind));
       try {
         const alice = open("alice");
-        const key = await storedLine(alice.view, `The ${kind}.`, kind);
+        const key = await storedLine(alice, `The ${kind}.`, kind);
         state.answer = lost;
         rewrite(alice.view, key, `The ${kind}, in other words.`);
         await waitFor(() => expect(sent).toHaveLength(2));
@@ -1009,7 +1005,11 @@ function keptOf(login: string): readonly string[] {
   );
 }
 
-const editInFlight = (view: View, state: { answer: Answer }, sent: readonly Sent[]) =>
+const editInFlight = (
+  { tree, view }: Pick<ReturnType<typeof open>, "tree" | "view">,
+  state: { answer: Answer },
+  sent: readonly Sent[]
+) =>
   onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, () =>
     onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
       const live = () => view.result.current;
@@ -1018,9 +1018,11 @@ const editInFlight = (view: View, state: { answer: Answer }, sent: readonly Sent
         key = live().open({ after: null, parent: null });
       });
       act(() => live().type(key, "Saved"));
+      tree.nodes = [madeRow("post", "Saved", "c1")];
       await waitFor(() =>
         expect(live().lines[0]?.stored).toMatchObject({ id: "c1", kind: "comment" })
       );
+      await rest(READ_MS * 3);
       expect(live().live).toBe(key);
       const first = Promise.withResolvers<unknown>();
       state.answer = () => first.promise;
@@ -1071,14 +1073,14 @@ test("an edit asked to save again while its send is out, whose send then fails a
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const alice = open("alice");
-    const { first, key } = await editInFlight(alice.view, state, sent);
+    const { first, key } = await editInFlight(alice, state, sent);
     alice.view.unmount();
     state.answer = () => Promise.resolve({ id: "c1" });
     first.reject(new SendStoppedError());
     await rest(50);
     expect(sent).toHaveLength(2);
 
-    const again = open("alice");
+    const again = open("alice", { nodes: [madeRow("post", "Saved", "c1")] });
     await waitFor(() => expect(sent).toHaveLength(4));
     expect(sent[2]).toEqual(sent[1] as Sent);
     expect(sent[3]?.words).toBe("Latest edit");
@@ -1101,11 +1103,11 @@ test("an edit whose page is left and opened again while its send is out is not s
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const oldEditor = open("alice");
-    const { first, key } = await editInFlight(oldEditor.view, state, sent);
+    const { first, key } = await editInFlight(oldEditor, state, sent);
     oldEditor.view.unmount();
 
     state.answer = () => newer.promise;
-    const newEditor = open("alice");
+    const newEditor = open("alice", { nodes: [madeRow("post", "Saved", "c1")] });
     await rest(50);
     expect(sent).toHaveLength(2);
     expect(newEditor.view.result.current.sending.has(key)).toBe(true);
@@ -1134,10 +1136,10 @@ for (const when of ["while that tab's edit is out", "after that tab's edit is sa
       const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
       try {
         const oldTab = open("alice");
-        const { first } = await editInFlight(oldTab.view, state, sent);
+        const { first } = await editInFlight(oldTab, state, sent);
         forgetTreeLineStores();
         state.answer = () => replay.promise;
-        const newTab = open("alice");
+        const newTab = open("alice", { nodes: [madeRow("post", "Saved", "c1")] });
         await waitFor(() => expect(sent).toHaveLength(3));
         expect(sent[2]).toEqual(sent[1] as Sent);
         state.answer = () => newer.promise;
@@ -1175,7 +1177,7 @@ test("the answer of an edit the person emptied changes nothing once a second tab
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const oldTab = open("alice");
-    const key = await storedLine(oldTab.view, "The line.");
+    const key = await storedLine(oldTab, "The line.");
     state.answer = () => held.promise;
     rewrite(oldTab.view, key, "The line, emptied next.");
     await waitFor(() => expect(sent).toHaveLength(2));
@@ -1183,7 +1185,7 @@ test("the answer of an edit the person emptied changes nothing once a second tab
     rewrite(oldTab.view, key, "");
     forgetTreeLineStores();
     state.answer = () => Promise.resolve({ id: "c1" });
-    const newTab = open("alice");
+    const newTab = open("alice", { nodes: [madeRow("post", "Saved", "c1")] });
     const row = {
       after: null,
       key: rowLineKey("comment/c1"),
@@ -1249,7 +1251,7 @@ for (const what of ["a new post", "an edit of a post"] as const) {
         state.answer = () => late.promise;
         key = writeOne(first.view, words);
       } else {
-        key = await storedLine(first.view, "The post.");
+        key = await storedLine(first, "The post.");
         state.answer = () => late.promise;
         rewrite(first.view, key, words);
       }
@@ -1264,7 +1266,7 @@ for (const what of ["a new post", "an edit of a post"] as const) {
       await act(async () => late.resolve({ id: "c1" }));
       await waitFor(() => expect(again.view.result.current.sending.has(key)).toBe(false));
       const line = again.view.result.current.lines.find((each) => each.key === key);
-      const stored = { id: "c1", kind: "comment", revision: "1" } as const;
+      const stored = { id: "c1", kind: "comment" } as const;
       expect([line?.stored, line?.savedText, line?.failed, line?.edit]).toEqual([
         what === "a new post" ? stored : { ...stored, revision: "2" },
         words,
@@ -1285,7 +1287,7 @@ test("an explicit sign-out while a send is out leaves nothing of that person in 
   const { restore, sent, state } = server(made("post"));
   try {
     const alice = open("alice");
-    const key = await storedLine(alice.view, "The post.");
+    const key = await storedLine(alice, "The post.");
     state.answer = () => late.promise;
     rewrite(alice.view, key, "The post, in other words.");
     await waitFor(() => expect(sent).toHaveLength(2));
@@ -1352,7 +1354,7 @@ async function unansweredEdit(
   sent: readonly Sent[]
 ): Promise<void> {
   const alice = open("alice");
-  const key = await storedLine(alice.view, `The ${kind}.`, kind);
+  const key = await storedLine(alice, `The ${kind}.`, kind);
   state.answer = lost;
   rewrite(alice.view, key, "Alice's other words.");
   await waitFor(() => expect(sent).toHaveLength(2));
@@ -1436,7 +1438,7 @@ for (const kind of ["post", "question"] as const) {
       const { restore, sent, state } = server(made(kind));
       try {
         const alice = open("alice");
-        const key = await storedLine(alice.view, `The ${kind}.`, kind);
+        const key = await storedLine(alice, `The ${kind}.`, kind);
         state.answer = () => new Promise<unknown>(() => undefined);
         rewrite(alice.view, key, "The first edit.");
         await waitFor(() => expect(sent).toHaveLength(2));
@@ -2629,6 +2631,7 @@ for (const kind of ["post", "requirement"] as const) {
       heard();
       expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
       expect(words(second), "the saved row still stands in the second tab").toEqual([]);
+      first.read([top, rowMade("Begun.", "1")]);
 
       first.store.type(line.key, "Begun. M");
       second.store.drop([line.key]);
@@ -2656,7 +2659,8 @@ for (const kind of ["post", "requirement"] as const) {
         begin(first);
         await Bun.sleep(5);
         expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
-        const second = tabOf([top]);
+        first.read([top, rowMade("Begun.", "1")]);
+        const second = tabOf([top, rowMade("Begun.", "1")]);
         closes.push(second.attach());
         first.store.type(line.key, "Begun. More.");
         heard();
