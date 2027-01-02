@@ -479,9 +479,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
 		must(t, err)
-	case row == &CheckRunJournal:
-		_, err = q.Exec(ctx, `delete from public.check_run_verdicts where false`)
-		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
