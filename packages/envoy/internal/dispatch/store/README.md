@@ -717,7 +717,7 @@ It has the same rights as `dispatch_app`, given to it by name, and the same defa
 An up file names `dispatch_app` alone; a down file that gives a right back names both roles, since no runner follows it.
 At the end of every run the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` what differs and the open policy on each table with row security that `dispatch_app` may use (`request_role_rights.go`).
 The run that makes `dispatch_open` calls it only there, because no server works as that role yet.
-Each later run also calls it after each migration that names a right or a policy, in the migration's transaction, so a server of the release before, which may work as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+Each later run also calls it after each migration that names a right or a policy, unless the file only gives tables the rule of the read-only login (`changesRequestRights`), in the migration's transaction, so a server of the release before, which may work as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
 The function waits for a table, and locks it against every read, only where it makes or drops that policy.
 It takes each rule from `pg_policy` as PostgreSQL stores it (`dispatch_rule_is_false`), because `pg_get_expr` would open the table: so a start with nothing to change waits for no table that somebody holds.
 Where it has to wait, the runner tries again as it does for a migration, for three minutes at most.

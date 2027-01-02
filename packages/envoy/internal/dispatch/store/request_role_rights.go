@@ -15,6 +15,25 @@ const openRoleMigration = 20261229080400
 
 var changesRights = regexp.MustCompile(`(?i)\b(grant|revoke|privileges|policy|row level security)\b`)
 
+var (
+	everyRowRule  = regexp.MustCompile(`(?m)^ *alter table only public\.(\w+) enable row level security;\n *create policy dispatch_every_row on public\.(\w+) using \(true\);\n`)
+	readLoginRule = regexp.MustCompile(`(?m)^ *create policy dispatch_read_login on public\.\w+ as restrictive for select to dispatch_reader, dispatch_row_limited\n[^;]*;\n`)
+)
+
+// changesRequestRights says whether a migration can leave the two request roles with different rights. The rules of the
+// read-only login cannot: its own policy reaches no request role, and dispatch_every_row admits both of them in the
+// transaction that puts its table under row security. They are known by their exact text, and any other text counts as a
+// change, since a step left out wrongly would show only where a server works as the other role.
+func changesRequestRights(sql string) bool {
+	rest := everyRowRule.ReplaceAllStringFunc(sql, func(rule string) string {
+		if tables := everyRowRule.FindStringSubmatch(rule); tables[1] != tables[2] {
+			return rule
+		}
+		return ""
+	})
+	return changesRights.MatchString(readLoginRule.ReplaceAllString(rest, ""))
+}
+
 const equalRequestRolesSQL = `do $$
 begin
   if to_regprocedure('public.dispatch_equal_request_roles()') is not null then

@@ -799,7 +799,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}); err != nil {
 			return executeError{err}
 		}
-		if equalRoles && changesRights.MatchString(migration.SQL) {
+		if equalRoles && changesRequestRights(migration.SQL) {
 			if err := equalRequestRoles(ctx, tx); err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}

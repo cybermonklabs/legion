@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -179,5 +180,62 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 				t.Errorf("a later run with one right made the roles equal %d times, want once with its file and once at its end", calls.count)
 			}
 		})
+	}
+}
+
+// TestAFileOfTheReadLoginsRulesMakesNoRolesEqual: the call reads the whole catalog, and meanwhile the file holds its table
+// against every read. Each control differs from the form of these rules in one place, and has to make the call.
+func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
+	t.Parallel()
+	calls := &roleCalls{}
+	database := openIsolatedStoreWithPool(t, calls.watch)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		secured   = "alter table only public.later_probe enable row level security;\n"
+		everyRow  = "create policy dispatch_every_row on public.later_probe using (true);\n"
+		readLogin = "create policy dispatch_read_login on public.later_probe as restrictive for select to dispatch_reader, dispatch_row_limited\n  using (false);\n"
+		rule      = secured + everyRow + readLogin
+	)
+	for index, file := range []struct {
+		name, sql string
+		calls     int
+	}{
+		{"the rule of a table that had no row security", "set local lock_timeout = '500ms';\n" + rule, 1},
+		{"control: no policy opens the table to requests", secured + readLogin, 2},
+		{"control: the policy opens another table", secured + strings.Replace(everyRow, "later_probe", "later_other", 1) + readLogin, 2},
+		{"control: the policy opens the table to one role", secured + strings.Replace(everyRow, " using", " to dispatch_app using", 1) + readLogin, 2},
+		{"control: the read login's policy reaches a request role", strings.Replace(rule, "dispatch_reader", "dispatch_app", 1), 2},
+		{"control: a right beside the rule", rule + "grant delete on public.later_probe to dispatch_app;\n", 2},
+		{"control: one more policy beside the rule", rule + "create policy later on public.later_probe to dispatch_app using (true);\n", 2},
+	} {
+		version := 20991231000000 + 2*index
+		if err := applyLaterFile(t, database, fmt.Sprintf("%d_later_probe", version+1), `drop table if exists public.later_probe, public.later_other;
+			create table public.later_probe (id integer); create table public.later_other (id integer);
+			insert into public.later_probe values (1); grant select on public.later_probe, public.later_other to dispatch_app;`); err != nil {
+			t.Fatal(err)
+		}
+		*calls = roleCalls{}
+		if err := applyLaterFile(t, database, fmt.Sprintf("%d_later_rule", version+2), file.sql); err != nil {
+			t.Fatalf("%s: %v", file.name, err)
+		}
+		if calls.err != nil || calls.count != file.calls {
+			t.Errorf("%s: the run made the roles equal %d times (%v), want %d, one of them at its end", file.name, calls.count, calls.err, file.calls)
+		}
+		if file.calls != 1 {
+			continue
+		}
+		for _, role := range []string{RequestRole, OpenRole} {
+			var rows int
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), "set local role "+role); err != nil {
+					return err
+				}
+				return tx.QueryRow(t.Context(), "select count(*) from public.later_probe").Scan(&rows)
+			}); err != nil || rows != 1 {
+				t.Errorf("%s: %s reads %d rows of the table (%v), want its one row", file.name, role, rows, err)
+			}
+		}
 	}
 }
