@@ -234,7 +234,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				return s.Issues[parent.Key].Phase == phase.Admitted
 			})
 			composedCapture(t, form+"-state.json", json.RawMessage(raw), r.baseURL, "http://dispatch.example", r.d.base, "http://daemon.example")
-			composedHTTP(t, r, form+"-events.json", http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, http.StatusOK)
+			composedHTTP(t, r, form+"-events.json", http.MethodGet, "/api/v2/issues/"+child.Key+"/events", nil, http.StatusOK)
 			composedDump(t, form+"-daemon.dump", r.cfg.PostgresDSN)
 			composedDump(t, form+"-dispatch.dump", r.scratch.database)
 			composedCapture(t, form+"-operations.json", map[string]any{

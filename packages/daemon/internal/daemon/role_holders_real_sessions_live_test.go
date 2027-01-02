@@ -1252,7 +1252,7 @@ func (r *rhrRun) personDone(issue, session string) rhrDone {
 	var closed logged
 	for after := int64(0); ; {
 		var events []logged
-		r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events)
+		r.dispatch.agentGet(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", issue, after, page), pageOf(&events))
 		for _, e := range events {
 			after = e.Seq
 			if e.Type == "issue.closed" {
@@ -1267,7 +1267,7 @@ func (r *rhrRun) personDone(issue, session string) rhrDone {
 		r.t.Fatalf("%s: Dispatch's log holds no issue.closed event after the person's done", issue)
 	}
 	var stored []json.RawMessage
-	r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, closed.ID), &stored)
+	r.dispatch.agentGet(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", issue, closed.ID), pageOf(&stored))
 	if len(stored) != 1 {
 		r.t.Fatalf("%s: Dispatch answered %d events for id %d, want its one issue.closed", issue, len(stored), closed.ID)
 	}

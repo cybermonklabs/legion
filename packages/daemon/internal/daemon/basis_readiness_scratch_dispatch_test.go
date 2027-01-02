@@ -160,7 +160,7 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 	handled := func(kind string) {
 		t.Helper()
 		var events []scratchEvent
-		r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/events", nil, http.StatusOK, &events)
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/events", nil, http.StatusOK, pageOf(&events))
 		at := slices.IndexFunc(events, func(e scratchEvent) bool {
 			if e.Type != kind {
 				return false

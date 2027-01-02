@@ -84,7 +84,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	}
 	eventsReplies, cancelEventsReplies := replyContext(t)
 	defer cancelEventsReplies()
-	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
+	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v2/issues/"+issue+"/events?sort=-seq&limit=1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 			Labels []string `json:"labels"`
 		} `json:"payload"`
 	}
-	if err := json.NewDecoder(eventsResponse.Body).Decode(&events); err != nil {
+	if err := json.NewDecoder(eventsResponse.Body).Decode(pageOf(&events)); err != nil {
 		t.Fatalf("decode the hand-over's event: %v", err)
 	}
 	if len(events) != 1 || events[0].Seq != after.LastSeq || events[0].Type != "issue.updated" || events[0].Actor.Kind != "session" ||

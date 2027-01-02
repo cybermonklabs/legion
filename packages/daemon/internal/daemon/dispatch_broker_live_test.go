@@ -2528,13 +2528,15 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
 		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
 	}, http.StatusOK, nil)
-	var projectEvents []struct {
-		ID            int64 `json:"id"`
-		Type, Project string
+	var projectEvents struct {
+		Items []struct {
+			ID            int64 `json:"id"`
+			Type, Project string
+		}
 	}
-	r.call(http.MethodGet, "/api/v1/events/log?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
+	r.call(http.MethodGet, "/api/v2/events?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
 	var projectEvent int64
-	for _, event := range projectEvents {
+	for _, event := range projectEvents.Items {
 		if event.Type == "project.updated" && event.Project == rigP {
 			projectEvent = event.ID
 		}
@@ -2545,7 +2547,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var foreignEvents []struct {
 		ID int64 `json:"id"`
 	}
-	r.call(http.MethodGet, "/api/v1/issues/"+r.qIssue+"/events?after=0&limit=1", false, nil, http.StatusOK, &foreignEvents)
+	r.call(http.MethodGet, "/api/v2/issues/"+r.qIssue+"/events?after=0&limit=1", false, nil, http.StatusOK, pageOf(&foreignEvents))
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
@@ -2772,7 +2774,7 @@ const proxyClient = `# The tool run of TestTheProxyServesAToolRunWithOneTradeFor
 # It reads its orders from input.json beside it and writes what it was answered to output.json
 # beside it. In order: one read of a file's version 1, whose bytes it hashes; one comment POST,
 # sent twice under one Idempotency-Key; then pages of GET /api/v1/issues?project=<project> and of
-# GET /api/v1/issues/<key>/events for each issue those pages list, over and over, until the
+# GET /api/v2/issues/<key>/events for each issue those pages list, over and over, until the
 # orders' seconds have passed since its start. It starts at most one request each pace seconds.
 # A request the socket fails is written with status 0 and its error, and is not sent again.
 import hashlib
@@ -2861,11 +2863,11 @@ def main():
                 after = 0
                 while time.monotonic() < deadline:
                     status, _, data = send(
-                        "GET", "/api/v1/issues/%s/events?after=%d&limit=%d" % (key, after, orders["event_page"])
+                        "GET", "/api/v2/issues/%s/events?after=%d&limit=%d" % (key, after, orders["event_page"])
                     )
                     if status != 200:
                         break
-                    events = json.loads(data)
+                    events = json.loads(data)["items"]
                     if events:
                         after = events[-1]["seq"]
                     if len(events) < orders["event_page"]:

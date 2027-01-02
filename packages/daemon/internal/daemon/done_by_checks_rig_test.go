@@ -456,7 +456,7 @@ func (r *doneByChecksRig) awaitAttribution() {
 		const page = 200
 		for after := 0; ; {
 			var events []attribution
-			if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", r.key, after, page), &events); err != nil {
+			if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", r.key, after, page), pageOf(&events)); err != nil {
 				why = err
 				return false
 			}
@@ -509,7 +509,7 @@ func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bo
 	var after int64
 	for {
 		var events []doneByChecksEvent
-		if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events); err != nil {
+		if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", issue, after, page), pageOf(&events)); err != nil {
 			return doneByChecksEvent{}, false, err
 		}
 		for _, event := range events {

@@ -19,7 +19,7 @@ import (
 // dumpScenarioEvents is evidence only. A tree-stop driver calls it when a resume wait times out, so
 // the case's evidence directory holds Dispatch's event log of every issue of the scenario: the keys
 // it names, then every other issue the projects list. Each issue's log is read from
-// GET /api/v1/issues/{key}/events, every page, and written as one JSON array of Dispatch's own
+// GET /api/v2/issues/{key}/events, every page, and written as one JSON array of Dispatch's own
 // events (id, seq, type, actor, payload: the changed fields) to <name>-events-<key>.json. It fails
 // nothing and stops nothing: each error is logged and the next issue is read.
 func dumpScenarioEvents(t *testing.T, base, name string, projects []string, keys ...string) {
@@ -73,12 +73,12 @@ func dumpIssueEvents(base, key string) ([]json.RawMessage, error) {
 	all := []json.RawMessage{}
 	after := -1
 	for range 100 {
-		path := fmt.Sprintf("/api/v1/issues/%s/events?limit=%d", url.PathEscape(key), page)
+		path := fmt.Sprintf("/api/v2/issues/%s/events?limit=%d", url.PathEscape(key), page)
 		if after >= 0 {
 			path += fmt.Sprintf("&after=%d", after)
 		}
 		var events []json.RawMessage
-		if err := dumpRead(base, path, &events); err != nil {
+		if err := dumpRead(base, path, pageOf(&events)); err != nil {
 			return all, err
 		}
 		all = append(all, events...)

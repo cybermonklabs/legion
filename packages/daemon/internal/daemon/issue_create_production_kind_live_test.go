@@ -218,7 +218,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 			Type  string          `json:"type"`
 			Actor json.RawMessage `json:"actor"`
 		}
-		dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+got.ControllerKey+"/events?limit=50", nil, &events)
+		dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/issues/"+got.ControllerKey+"/events?limit=50", nil, pageOf(&events))
 		var created struct {
 			Kind   string `json:"kind"`
 			ID     string `json:"id"`

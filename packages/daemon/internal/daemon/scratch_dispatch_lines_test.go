@@ -59,12 +59,12 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 				})
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1" {
+				if r.URL.Path != "/api/v2" {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			t.Cleanup(server.Close)
-			if response, err := pollClient.Get(server.URL + "/api/v1"); err != nil {
+			if response, err := pollClient.Get(server.URL + "/api/v2"); err != nil {
 				t.Fatal(err)
 			} else {
 				response.Body.Close()

@@ -189,7 +189,7 @@ func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
 func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 	t.Helper()
 	var events []scratchEvent
-	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
+	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/events", nil, pageOf(&events), asSession)
 	return events
 }
 

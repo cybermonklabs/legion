@@ -245,7 +245,7 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 			}
 		}
 		var events []issueEvent
-		dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=50", nil, &events)
+		dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v2/issues/"+key+"/events?limit=50", nil, pageOf(&events))
 		at := slices.IndexFunc(events, func(row issueEvent) bool { return row.Type == "issue.created" })
 		if at < 0 || events[at].Actor.Kind != "session" || events[at].Actor.ID != claim.Session || !events[at].Actor.Proven {
 			t.Errorf("%s: %s's create event does not prove session %s: %+v", id, key, claim.Session, events)

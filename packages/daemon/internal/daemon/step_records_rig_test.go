@@ -654,7 +654,7 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	t := r.t
 	t.Helper()
 	var feed []json.RawMessage
-	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+	if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d", key, moved.LastSeq-1), pageOf(&feed)); err != nil {
 		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
 	var event json.RawMessage

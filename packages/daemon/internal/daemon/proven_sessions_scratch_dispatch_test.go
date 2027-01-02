@@ -246,7 +246,7 @@ func (p *provenSessionsRun) child(title string) (string, error) {
 
 func (p *provenSessionsRun) events(key string) ([]provenSessionsEvent, error) {
 	var events []provenSessionsEvent
-	err := p.personRead("/api/v1/issues/"+key+"/events", &events)
+	err := p.personRead("/api/v2/issues/"+key+"/events", pageOf(&events))
 	return events, err
 }
 

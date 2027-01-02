@@ -260,7 +260,7 @@ func fakeMomentFile(name string) rigWorldFile {
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	r.t.Helper()
 	var events []doneByChecksEvent
-	r.person(http.MethodGet, "/api/v1/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
+	r.person(http.MethodGet, "/api/v2/issues/"+issue+"/events?limit=200", nil, http.StatusOK, pageOf(&events))
 	target := "role:" + string(r.token(claim.RoleArchitect))
 	var move, comment int64
 	var commentID string

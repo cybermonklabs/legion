@@ -1230,7 +1230,7 @@ func scratchDispatchReady(output, addr, base string) bool {
 	if !scratchDispatchListening(output, addr) {
 		return false
 	}
-	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
+	if response, err := pollClient.Get(base + "/api/v2"); err == nil {
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	}
@@ -1396,7 +1396,7 @@ func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v2/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
@@ -1410,7 +1410,7 @@ func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 		t.Fatalf("GET the issue's events = %s", response.Status)
 	}
 	var events []postEvent
-	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
+	if err := json.NewDecoder(response.Body).Decode(pageOf(&events)); err != nil {
 		t.Fatalf("decode the issue's events: %v", err)
 	}
 	return events

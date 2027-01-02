@@ -468,7 +468,7 @@ func (a *admissionCut) sentKeys() []string {
 func statusMoves(t *testing.T, r *tasksRig, key, status string) int {
 	t.Helper()
 	var feed []json.RawMessage
-	if err := r.personRead("/api/v1/issues/"+key+"/events?after=0", &feed); err != nil {
+	if err := r.personRead("/api/v2/issues/"+key+"/events?after=0", pageOf(&feed)); err != nil {
 		t.Fatalf("read the events of %s: %v", key, err)
 	}
 	moves := 0
