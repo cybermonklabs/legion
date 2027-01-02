@@ -22,7 +22,6 @@ import {
   useMediaQuery,
 } from "../../features/shell/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
-import { usePageAddress } from "../../lib/page-address";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
@@ -100,21 +99,20 @@ export function holdsBothPanes(width: number | undefined): boolean | undefined {
   return width === undefined || width === 0 ? undefined : width >= SPLIT_WIDTH;
 }
 
-/** The width of a page's own box `box` inside its padding, read from its layout now. */
-function innerWidth(box: HTMLElement): number {
-  const { paddingLeft, paddingRight } = getComputedStyle(box);
-  return (
-    box.clientWidth - (Number.parseFloat(paddingLeft) || 0) - (Number.parseFloat(paddingRight) || 0)
-  );
-}
-
 /** The width of a page's own box (`box`) inside its padding, read from its layout and kept as
  *  the box changes size; undefined until the box is there. `holdsBothPanes` reads it. */
 export function useBoxWidth(box: HTMLElement | null): number | undefined {
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
-    const measure = () => setWidth(innerWidth(box));
+    const measure = () => {
+      const { paddingLeft, paddingRight } = getComputedStyle(box);
+      setWidth(
+        box.clientWidth -
+          (Number.parseFloat(paddingLeft) || 0) -
+          (Number.parseFloat(paddingRight) || 0)
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);
@@ -125,25 +123,13 @@ export function useBoxWidth(box: HTMLElement | null): number | undefined {
 
 /** Whether the Inbox page draws its phone layout: below the split window width, as on a phone,
  *  and at any window where the page's column (`main-content`) cannot hold the list beside the
- *  reading pane, as beside a docked side panel. The column is read again at each new address,
- *  before the page is drawn, so a page never draws with the width of the page before it. The
- *  page's layout and the shell's way of scrolling it (`useInboxFillsViewport`) read this one
- *  answer. */
+ *  reading pane, as beside a docked side panel. The page's layout and the shell's way of
+ *  scrolling it (`useInboxFillsViewport`) read this one answer. */
 export function useInboxPhonePage(): boolean {
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const { pathname } = usePageAddress();
-  const [narrow, setNarrow] = useState(false);
-  useLayoutEffect(() => {
-    void pathname;
-    const column = document.getElementById("main-content");
-    if (column === null) return;
-    const measure = () => setNarrow(holdsBothPanes(innerWidth(column)) === false);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(column);
-    return () => observer.disconnect();
-  }, [pathname]);
-  return narrow || phone;
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setColumn(document.getElementById("main-content")), []);
+  return holdsBothPanes(useBoxWidth(column)) === false || phone;
 }
 
 /** The layout of an Inbox that draws a reading pane (`pane`, the page) or none (the drawer). */
