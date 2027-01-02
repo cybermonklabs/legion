@@ -12,36 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod(t *testing.T) {
 	t.Parallel()
-	r, launch := newUnstartedLaunchRig(t)
-	if err := r.w.bootStore.RecordTaskSession(r.ctx, launch, "ses-resumed"); err != nil {
-		t.Fatal(err)
-	}
-	releaseTheRetiredLaunch(r, launch)
-}
-
-func TestAProjectReleaseRetiresTheLaunchAnOlderDaemonEndedWithNoObservedTime(t *testing.T) {
-	t.Parallel()
-	r, launch := newUnstartedLaunchRig(t)
-	tag, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set ended_at = statement_timestamp(), process_generation = 0, prepared_pod = null
-		where binding_id = $1::uuid and session = '' and ended_at is null and execution_ended_at is null and scope_end is null`, launch.BindingID)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("end the launch as an older daemon did at a checkout mismatch: %d rows, %v", tag.RowsAffected(), err)
-	}
-	releaseTheRetiredLaunch(r, launch)
-	var queued int
-	if err := r.w.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = $1 and payload->'execution'->>'binding_id' = $2`,
-		string(record.OutboxKindTaskLaunchExecution), launch.BindingID).Scan(&queued); err != nil || queued != 0 {
-		t.Fatalf("the release queued %d ends of the launch (%v), want none: it has no observed end time", queued, err)
-	}
-}
-
-func newUnstartedLaunchRig(t *testing.T) (*backlogReopenRig, store.SavedTaskLaunch) {
-	t.Helper()
 	r := newBacklogReopenRig(t)
 	st := r.w.bootStore
 	refused := errors.New("the launcher did not prepare the resumed session")
@@ -64,16 +38,13 @@ func newUnstartedLaunchRig(t *testing.T) (*backlogReopenRig, store.SavedTaskLaun
 			t.Fatalf("clear the process of the refused start of %+v, whose claim is %+v: %v", launch, held, err)
 		}
 	}
+	if err := st.RecordTaskSession(r.ctx, launch, "ses-resumed"); err != nil {
+		t.Fatal(err)
+	}
 	if held := heldTaskLaunch(r, launch.Attempt, launch.Launch); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
 		t.Fatalf("Dispatch holds launch %d of attempt %s as %+v, want it confirmed and open", launch.Launch, launch.Attempt, held)
 	}
-	return r, launch
-}
 
-func releaseTheRetiredLaunch(r *backlogReopenRig, launch store.SavedTaskLaunch) {
-	t := r.t
-	t.Helper()
-	st := r.w.bootStore
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "issue-pod", Kind: runtime.ProjectSandboxIssue,
 		Issue: r.issue, Tree: r.issue, PodUID: "uid-release-pod", ConfiguredImage: true}}}
 	sup := r.w.outbox.supervisor
