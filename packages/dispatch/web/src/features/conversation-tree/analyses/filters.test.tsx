@@ -8,6 +8,7 @@ import { treeNode } from "../tree-fixtures";
 import type { TreeViewName } from "../views/TreeView";
 import { drawView, refuseReads, viewNodes, viewStep, wordsOf } from "../views/view-fixtures";
 import { findingRead, lensRead, readingOf, riskRead } from "./analysis-fixtures";
+import { withAnalyses } from "./analysis-nodes";
 import { ANALYSIS_WORDS } from "./analysis-words";
 
 beforeAll(async () => {
@@ -22,8 +23,8 @@ afterEach(() => restore());
 
 const ANALYSIS_TEXT = ["Verdict ", "A finding on it.", "The rollout stalls.", "An agent reads it."];
 
-function withAnalyses(nodes: readonly ConversationNode[]): ConversationNode[] {
-  return nodes.map((node, index) => ({
+function analysed(nodes: readonly ConversationNode[]): ConversationNode[] {
+  const given = nodes.map((node, index) => ({
     ...node,
     lenses: [
       lensRead(index + 1, `dispatch://${node.kind}/${node.id}`, {
@@ -35,13 +36,14 @@ function withAnalyses(nodes: readonly ConversationNode[]): ConversationNode[] {
       ? {}
       : { readings: [readingOf(index + 1, "An agent reads it.")] }),
   }));
+  return [...withAnalyses(given)];
 }
 
 const FILTERS: readonly TreeViewName[] = ["spec", "verification", "decisions", "plan"];
 
 for (const view of FILTERS) {
   test(`${view} draws no lens, finding, risk or reading row`, () => {
-    const nodes = withAnalyses(viewNodes());
+    const nodes = analysed(viewNodes());
     const kinds = new Set([...assembleTree(nodes).rows.values()].map((row) => row.kind));
     for (const kind of ["lens", "finding", "risk", "reading"] as const)
       expect(kinds.has(kind)).toBe(true);
