@@ -1,0 +1,21 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+all_files()
+
+harness_test(
+    name = "check_proofs_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/check-proofs",
+        "check_proofs_test",
+    ],
+    cacheable = True,
+    data = [
+        "check_proofs.py",
+        "check_proofs_test.py",
+    ],
+    tags = ["block-network"],
+)

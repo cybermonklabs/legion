@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A link of an issue to a GitHub pull request or issue that is typed in another form than the address of its page is stored as that address, with the typed link, encoded, behind a `#`: one that ends in `.diff` or `.patch`, one of GitHub's API, of `redirect.github.com`, `patch-diff.githubusercontent.com`, `github.dev` or `vscode.dev`, and one with a doubled slash, a zero before the number, a dot after the host or an encoded number. So one search finds every link of a pull request or an issue. A link that begins with the address of the page, such as one to `/files` or to a comment, stays as it is typed, and so does every other link. The longer form adds no repository to the project's list of repositories, decides no pull request's issue and holds no close.
+
+  Once every live server serves this release, the boot repair `rewrite-links` gives each link stored before the same form, and logs `dispatch: stored the links to GitHub by their usual address` with the count. It changes the address of such a link alone. To remove one with `dispatch issue-update --remove-external-link`, give the stored address that `dispatch read` shows.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10020
