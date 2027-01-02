@@ -1,6 +1,7 @@
 package core
 
 import (
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -16,4 +17,5 @@ type PostsDeps struct {
 	// one way to the other. RoleSender sends them, and only a process that relays has it.
 	RolesAtService bool
 	RoleSender     rolesend.Sender
+	RoleHolders    *dispatchenvoy.RoleReader
 }

@@ -222,8 +222,9 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 
 // answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's, or
 // nobody's, before the second send. The mention's delivery then does not name the session, which gets the comment
-// once more for another reason. It sees that copy only where the mention is then kept: a copy under the key of a
-// mention that can still come could take the mention from the session that it comes to.
+// once more for another reason. It sees that copy where the mention is then kept, and where the other session was
+// handed it and has not answered: a copy under the key of a mention that can still come could take the mention from
+// the session that it comes to.
 func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 	d := p.openDatabase(t)
 	dispatch := startDispatch(t, d, true)
@@ -264,14 +265,10 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 			}
 			p.logHeld(t, issue.other, reader)
 			again := p.shown(t, reader)
-			if row.free {
-				requireShownOnce(t, again, comment)
-				return
+			requireShownOnce(t, again, comment)
+			if !row.free {
+				requireShownOnce(t, p.shown(t, next), comment)
 			}
-			if names := contentsOf(t, again); len(names) != 0 {
-				t.Errorf("the reader was shown %q again", names)
-			}
-			requireShownOnce(t, p.shown(t, next), comment)
 		})
 	}
 

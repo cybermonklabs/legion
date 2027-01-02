@@ -109,7 +109,7 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 	}
 }
 
-const attemptRowStatement = "select " + conversationkit.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
+const attemptRowStatement = "select " + conversationkit.MessageDeliveryColumnsForTest + ", coalesce(holder_epoch, 0) from message_deliveries where message_id = $1 and attempt = $2 for update"
 
 func (r *StoreWriterRig) SessionReply() apitest.StoreWriter {
 	var parent string

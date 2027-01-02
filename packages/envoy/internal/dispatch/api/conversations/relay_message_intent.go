@@ -202,6 +202,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
+		publicationNumber: pending.publicationNumber,
 	}, nil, nil
 }
 
@@ -247,25 +248,30 @@ func (m *MessageRelay) createdAt() time.Time { return m.read.CreatedAt }
 
 func (m *MessageRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `
-		update message_deliveries set session_id = $3
+		update message_deliveries set session_id = $3, holder_epoch = case when $3 <> '' then nullif($5::bigint, 0) end
 		where message_id = $1 and attempt = $2 and state = 'pending' and session_id = ''
 		  and `+intentClaimHeldHere("$4"),
-		m.Intent.PostID, m.pending.attempt, m.target.holder(), m.Intent.ID)
+		m.Intent.PostID, m.pending.attempt, m.target.holder(), m.Intent.ID,
+		(&Server{Server: m.S}).heldEpoch(m.Intent.Target, m.target.holderEpoch))
 	return err
 }
 
 func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error) {
-	if m.throughRoleService && !m.target.namesNobody && m.pending.resolved.attemptSessionID == "" && m.target.ResolveError == "" {
-		m.pending.resolved.attemptSessionID, m.pending.resolved.title = m.target.attemptSessionID, m.target.title
+	named := &m.pending.resolved
+	if m.throughRoleService && !m.target.namesNobody && named.attemptSessionID == "" && m.target.ResolveError == "" {
+		named.attemptSessionID, named.title, named.holderEpoch = m.target.attemptSessionID, m.target.title, m.target.holderEpoch
 	}
 	if refused := outcome.refused; refused != nil {
-		m.pending.resolved.attemptSessionID, m.pending.resolved.title = refused.attemptSessionID, refused.title
+		named.attemptSessionID, named.title, named.holderEpoch = refused.attemptSessionID, refused.title, refused.holderEpoch
 	}
 	if outcome.takenByRoleService() && outcome.queued {
-		m.pending.resolved.attemptSessionID, m.pending.resolved.title = "", ""
+		named.attemptSessionID, named.title, named.holderEpoch = "", "", 0
 	}
-	if outcome.reached != "" && outcome.reached != m.pending.resolved.attemptSessionID {
-		m.pending.resolved.attemptSessionID, m.pending.resolved.title = outcome.reached, (&Server{Server: m.S}).storedSessionTitle(ctx, outcome.reached)
+	if outcome.reached != "" {
+		if outcome.reached != named.attemptSessionID || named.title == "" {
+			named.attemptSessionID, named.title = outcome.reached, (&Server{Server: m.S}).storedSessionTitle(ctx, outcome.reached)
+		}
+		named.holderEpoch = outcome.reachedEpoch()
 	}
 	m.title = m.pending.resolved.title
 	answer := relayAnswer{handOn: true}
@@ -296,8 +302,10 @@ func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state re
 		}
 		answer.handOn = held
 	}
-	session := m.pending.resolved.attemptSessionID
-	answer.outcome, answer.claim, answer.answered = outcome, m.pending.AttemptClaim, listenerAnswered{sessionID: &session}
+	answer.outcome, answer.claim = outcome, m.pending.AttemptClaim
+	answer.answered = listenerAnswered{
+		sessionID: new(m.pending.resolved.attemptSessionID), epoch: m.pending.resolved.holderEpoch, raises: outcome.reached != "",
+	}
 	return answer, nil
 }
 
@@ -313,13 +321,28 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	intent := m.Intent
 	answered := in.answered != nil
 	var sessionID *string
+	var epoch uint64
 	if answered {
+		var superseded bool
+		var err error
+		if epoch, superseded, err = (&Server{Server: m.S}).fenceAnswered(ctx, tx, intent.Target, *in.answered, func() error {
+			return lockMessageAttemptTx(ctx, tx, intent.PostID, in.claim.attempt)
+		}); err != nil {
+			return settledAttempt{}, err
+		}
 		sessionID = in.answered.sessionID
+		if superseded {
+			sessionID, m.title = new(""), ""
+		}
 	}
 	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
-		    session_id = case when $9::boolean then $10::text else d.session_id end
+		    session_id = case when $9::boolean then $10::text else d.session_id end,
+		    holder_epoch = case when not $9::boolean then d.holder_epoch when $11::bigint > 0 then $11::bigint
+		                        when d.session_id = $10::text then d.holder_epoch end,
+		    role_send_ended = case when $12::boolean then true else d.role_send_ended end,
+		    payload_left_out = case when $13::boolean then true else d.payload_left_out end
 		from delivery_intents i
 		where i.id = $8 and i.state = 'pending'
 		  and d.message_id = $1 and d.attempt = $2
@@ -328,7 +351,7 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID,
+		answered, sessionID, epoch, in.endedByEnvoy, in.payloadLeftOut,
 	))
 	return m.settled(row), err
 }
@@ -411,7 +434,7 @@ func (s *Server) prepareMessageIntentSend(
 		resolved:     resolved,
 		urgency:      urgency,
 	}
-	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
+	held, err := s.renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
 	if err != nil {
 		return PendingMessageDelivery{}, false, err
 	}
@@ -426,11 +449,14 @@ func (s *Server) prepareMessageIntentSend(
 
 var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
 	`,
-			    session_id = case when $5 then $3 else coalesce(nullif(session_id, ''), $3) end`,
+			    session_id = case when $5 then $3 else coalesce(nullif(session_id, ''), $3) end,
+			    holder_epoch = case
+			        when session_id = $3 or session_id <> '' and not $5 then holder_epoch
+			        when $3 <> '' then nullif($6::bigint, 0) end`,
 	`message_id = $1 and attempt = $2 and state = 'pending' and `+intentClaimHeldHere("$4"),
-	"claimed_at, session_id", "$4")
+	"claimed_at, session_id, publication_number", "$4")
 
-func renewMessageIntentClaimTx(
+func (s *Server) renewMessageIntentClaimTx(
 	ctx context.Context, tx pgx.Tx, messageID, intentID string, pending *PendingMessageDelivery,
 ) (held bool, err error) {
 	if err := lockMessageAttemptTx(ctx, tx, messageID, pending.attempt); err != nil {
@@ -438,9 +464,11 @@ func renewMessageIntentClaimTx(
 	}
 	var claimedAt time.Time
 	var sessionID string
+	var number *int
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
-	).Scan(&claimedAt, &sessionID, nil, nil, nil, nil)
+		s.heldEpoch(pending.resolved.Target, pending.resolved.holderEpoch),
+	).Scan(&claimedAt, &sessionID, &number, nil, nil, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -450,7 +478,7 @@ func renewMessageIntentClaimTx(
 	if sessionID != pending.resolved.attemptSessionID {
 		pending.resolved.holderEpoch = 0
 	}
-	pending.claimedAt, pending.resolved.attemptSessionID = claimedAt, sessionID
+	pending.claimedAt, pending.resolved.attemptSessionID, pending.publicationNumber = claimedAt, sessionID, number
 	return true, nil
 }
 
@@ -463,7 +491,7 @@ func (s *Server) renewMessageIntentClaim(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	next := pending
-	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
+	held, err := s.renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
 	if err != nil || !held {
 		return pending, false, err
 	}
@@ -494,7 +522,7 @@ func (s *Server) unpinStoppedMessageIntent(
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			update message_deliveries set session_id = ''
+			update message_deliveries set session_id = '', holder_epoch = null
 			where message_id = $1 and attempt = $2 and state = 'pending' and session_id = $3
 			  and `+intentClaimHeldHere("$4"),
 			intent.PostID, pending.attempt, pinned, intent.ID,

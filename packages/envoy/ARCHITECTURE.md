@@ -2054,9 +2054,10 @@ The six share one module, which pins their dependency versions, and one image; t
   For an attempt with no `team_seq`, which an earlier build made, a workflow import stored, or whose team issue was closed at its start, every such close counts, whatever its number.
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
-  A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
-  At `DISPATCH_SESSION_DELIVERY=envoy` a process with the `api` role opens it too, and both read there who holds a role: a listener names no holder to Dispatch of a role that the role service serves.
-  It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
+  A process with the `worker` or the `api` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: `worker` runs the outbox, and every role send leaves from there.
+  Both read there who holds a role, since a listener names no holder to Dispatch of a role that the role service serves.
+  At `listener` such a process opens it before it serves, for one question alone: whether the listener still serves every role (`requireListenerServesAll` in `cmd/dispatch`).
+  It takes the `send`, `read` and `holders` endpoints alone, refuses any other subject before it connects, and reads no body.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
   The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
@@ -2086,7 +2087,8 @@ The six share one module, which pins their dependency versions, and one image; t
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each of its calls whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
-  `Role`, which that test does not ask, differs where `Direct` asks the role service: for a holder that is gone, `Client` says that nobody holds the role, and `Direct` gives that session in the state `gone`, since its claim stands and a post that waits for the role can still come to it.
+  `Role`, which that test does not ask, is the same read in both: at `DISPATCH_ROLE_DELIVERY=listener` `Direct` asks the listener through `Client`, and at `service` both ask the role service.
+  There a holder that is gone is that session in the state `gone`, since its claim stands and a post that waits for the role can still come to it, where the listener says that nobody holds the role.
   It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record of each session that registers with it, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
   Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
   The endpoint that `Sessions` asks for the roles names every registered session once, and probes each one that has no registration.
@@ -2797,7 +2799,7 @@ The six share one module, which pins their dependency versions, and one image; t
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
   The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
   The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
-  Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
+  Where `DISPATCH_ROLE_DELIVERY` is `service`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
   It keeps the state of that subscription in each life of the connection, from a connect to the next disconnect (`ReplyPathState`), and, across lives, the last outcome that settled (`ReplyOutcome`) and whether any life was ever confirmed.
   The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
   nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.

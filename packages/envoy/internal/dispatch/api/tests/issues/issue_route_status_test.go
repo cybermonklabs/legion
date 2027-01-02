@@ -456,7 +456,7 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 		 "last_seen":1700000000000,"state":"unresponsive"}
 	]`)
 	cache := &core.RosterCacheForTest{}
-	roster, err := core.RosterCacheRememberForTest(cache, time.UnixMilli(lastSeen), true, "", "", stored)
+	roster, err := core.RosterCacheRememberForTest(cache, time.UnixMilli(lastSeen), true, "", "", stored, nil)
 	if err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}

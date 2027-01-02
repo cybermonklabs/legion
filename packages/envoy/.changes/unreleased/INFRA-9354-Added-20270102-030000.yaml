@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  One more public test kit that only a test can link, `envoybus/roleservicetest`: it runs Envoy's role
+  service on a test's NATS server, gives a group of roles to the listener or to the role service, and plays
+  the sessions that claim roles and read their mail.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-9354

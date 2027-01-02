@@ -32,6 +32,7 @@ func (rig *roleSendRig) atListener(t *testing.T, url string) *api.ServerForTest 
 	deps := *api.ServerDepsForTest(rig.server)
 	deps.Envoy = envoy.New(url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))
 	deps.RoleSender, deps.RolesAtService = nil, false
+	rig.listens = true
 	return testserver.DirectServer(deps)
 }
 
@@ -498,7 +499,7 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 		{"at the try before one that never left", []try{{under(3), away}, {under(5), unsent}}, 3},
 		{"none, as the only try never left", []try{{under(3), unsent}}, 0},
 		{"none, as nobody holds the role at the newest try", []try{{under(3), away}, {nobodyHolds, away}}, 0},
-		{"none, as the newest read tells none", []try{{under(3), away}, {holds(roleHolder, "steer"), away}}, 0},
+		{"none, as the newest read tells none", []try{{under(3), away}, {under(0), away}}, 0},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -526,6 +527,10 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 
 // At listener an attempt names the session before its send goes to it, so that session may have the post, and
 // an answer of the role's next holder does not take its right to reply.
+func atListenerAlone(input *testserver.TestServerOptions) {
+	input.RoleSender, input.RolesAtService, input.RoleHolders = nil, false, nil
+}
+
 func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 	t.Parallel()
 	const first, next = "s-role-holder", "s-role-next"
@@ -539,7 +544,7 @@ func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 		} {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
+				rig := newRoleSendRig(t, atListenerAlone)
 				post := rig.seed(t, kind)
 				rig.exec(t, `update `+kind+`_deliveries set session_id = $2 where `+kind+`_id = $1`, post.ID, first)
 				rig.reads.set(holds(next, "steer"))
@@ -563,7 +568,7 @@ func TestAtListenerAnAnswerNamesNobodyOnAnAttemptThatNamesNobody(t *testing.T) {
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
+			rig := newRoleSendRig(t, atListenerAlone)
 			post := rig.seed(t, kind)
 			rig.reads.set(holds(first, "steer"))
 			if answer := rig.answer(t, post, first, "error"); answer.Code != http.StatusOK {
@@ -613,6 +618,7 @@ func TestTheIntentOfARolesPostRemembersALostAnswerHoweverItEnds(t *testing.T) {
 		{"a later attempt delivered it", both[:1], func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
 			rig.exec(t, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 				select comment_id, target, 2, delivery, $2, 'sent' from comment_deliveries where comment_id = $1`, post.ID, next)
+			rig.older = append(rig.older, post.ID)
 			requireRelayed(t, rig.server, post.ID)
 		}, "superseded"},
 		{"another writer ended the attempt during the next try", both, func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {

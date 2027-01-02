@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  With `DISPATCH_ROLE_DELIVERY=service`, Dispatch asks Envoy's role service who holds a role, and no
+  longer the listener, whatever `DISPATCH_SESSION_DELIVERY` is. Update the role service and the listeners
+  first: an earlier role service does not say who holds a role that a listener serves, so the events for
+  it wait and the replies get 503. Once a later holder of a role has acted for it, Dispatch refuses a
+  former holder's answer to a message for the role with `409 ROLE_HOLDER_SUPERSEDED`. The lists of agents
+  and the route status of issues show each role that the role service serves with its holder there. Where
+  the role service cannot read who holds a role, they keep its last holder, if that session is still
+  listed, and else show the route status `unknown`. A process with the `api` role now needs the role
+  service as one with the `worker` role does: its `/readyz` answers `503` until NATS admits the
+  subscription that the role service's answers arrive on.
+
+  For an `ENVOY_MACHINE_ID` with a slash or a backslash, Dispatch now asks the role service under the id
+  with `%2F` and `%5C` in their place, and the auth service gives it the right to do so from this release
+  on. So for such an id update the auth service before Dispatch. Messages to roles wait in between.
+
+  A message to a role that the role service holds itself now ends when the role service says so: no
+  session confirmed it in 72 hours, or the session refused it. Its issue then gets one comment, also
+  where Dispatch showed the message as sent and it has no reply.
+
+  After Envoy refused or ended a message to a role, a person's Retry of it goes out as a new message.
+  Under the old id Envoy would only repeat its answer for 72 hours. An event that is too large, and one
+  of the controller feed that found no running controller, go out again under a new id too, at most one
+  a minute.
+
+  The migrations add one table, `role_epochs`, and columns to `comment_deliveries`,
+  `message_deliveries`, `kept_delivery_expiries`, `event_recipients` and `route_roster`. The build before
+  ignores them, so going back needs the older image alone, until the first group of roles has moved.
+
+  With `DISPATCH_ROLE_DELIVERY=listener` and `ENVOY_MACHINE_ID`, a server with the `api` or the `worker`
+  role asks the role service at its start, and refuses to start where the role service already serves a
+  group of roles. Where it gets no answer for ten seconds, it logs an error and starts. Where NATS refuses
+  it the right to ask, it logs that error and starts at once. The auth service gives that right from
+  80.0.0 on, so update the auth service first.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-9354

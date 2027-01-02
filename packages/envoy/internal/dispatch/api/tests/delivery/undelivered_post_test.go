@@ -270,6 +270,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
 		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
+	besideAnother := func(failure, author string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
+		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			table, key := post.Kind+"_deliveries", map[string]string{"comment": "comment_id, target", "message": "message_id"}[post.Kind]
+			rig.Exec(t, `
+				insert into `+table+` (`+key+`, attempt, delivery, session_id, state, error, error_author)
+				select `+key+`, 2, delivery, 's-another', 'failed', $2, nullif($3, '')::jsonb from `+table+` where `+post.Kind+`_id = $1
+			`, post.ID, failure, author)
+			keptUntilItsEnd(false)(t, rig, post)
+		}
+	}
 	refusedUntilTheLimit := func(reason string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
 		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			pastTheLimit(3, rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.Refused, Reason: reason}).Failure)(t, rig, post)
@@ -306,6 +316,12 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
+		{"kept, and nobody took it, though the answer to another attempt was lost", besideAnother(receiptTimeout, ""),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no session took it in time (`expired`), but an earlier try may have arrived. " + lookFirst},
+		{"kept, and nobody took it, though a session answered another attempt with an error", besideAnother("No active model on session", `{"kind":"session","id":"s-another"}`),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no session took it in time (`expired`), but an earlier try may have arrived. " + lookFirst},
 		{"refused as a caller until the limit", refusedUntilTheLimit("forbidden_caller"),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not let Dispatch send to this role (`forbidden_caller`). " + sendAgain},

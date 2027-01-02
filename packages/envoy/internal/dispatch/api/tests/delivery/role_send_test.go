@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -56,6 +59,9 @@ func (s *toldRoleSender) Send(_ context.Context, request rolesend.Request) roles
 	}
 	answer := s.next[0]
 	s.next = s.next[1:]
+	if answer.Holder != "" && answer.HolderEpoch == 0 {
+		answer.HolderEpoch = 1
+	}
 	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
 		answer.EventID = request.Envelope.EventID
 	}
@@ -79,11 +85,12 @@ type holderReads struct {
 
 	mu     sync.Mutex
 	answer http.HandlerFunc
+	epoch  uint64
 }
 
 func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
-	reads := &holderReads{answer: nobodyHolds}
+	reads := &holderReads{answer: nobodyHolds, epoch: 1}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("%s %s reached the listener, want no message to a role sent through it", r.Method, r.URL.Path)
@@ -100,10 +107,51 @@ func newHolderReads(t *testing.T) *holderReads {
 	return reads
 }
 
-func (r *holderReads) set(answer http.HandlerFunc) {
+func (r *holderReads) set(answer http.HandlerFunc) { r.setAt(answer, 1) }
+
+func (r *holderReads) setAt(answer http.HandlerFunc, epoch uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.answer = answer
+	r.answer, r.epoch = answer, epoch
+}
+
+func (r *holderReads) lease(role string) (lease native.RoleLeaseRead, err error) {
+	r.mu.Lock()
+	answer, epoch := r.answer, r.epoch
+	r.mu.Unlock()
+	defer func() {
+		if recover() != nil {
+			err = context.DeadlineExceeded
+		}
+	}()
+	response := httptest.NewRecorder()
+	answer(response, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+	switch response.Code {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return native.RoleLeaseRead{Result: native.LeaseResultNoLease}, nil
+	default:
+		return lease, context.DeadlineExceeded
+	}
+	var held listenerwire.RoleHolder
+	told := struct {
+		HolderEpoch *uint64 `json:"holder_epoch"`
+	}{&epoch}
+	if err := errors.Join(json.Unmarshal(response.Body.Bytes(), &held), json.Unmarshal(response.Body.Bytes(), &told)); err != nil {
+		return lease, err
+	}
+	return native.RoleLeaseRead{
+		Result: native.LeaseResultLease, HolderEpoch: *told.HolderEpoch, Holder: &native.RoleLeaseHolder{Session: held.Holder, HolderState: native.HolderLive},
+	}, nil
+}
+
+func (r *holderReads) reader(t *testing.T) *envoy.RoleReader {
+	t.Helper()
+	caller, err := envoy.NewRoleCaller("test-machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envoy.NewRoleReader(caller, apitest.EnvoyRoles(r.lease), clock.Real(), slog.New(slog.DiscardHandler))
 }
 
 func nobodyHolds(w http.ResponseWriter, _ *http.Request) {
@@ -126,21 +174,32 @@ func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortH
 type roleSendRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *api.ServerForTest
 	server   *api.ServerForTest
 	issue    string
 	reads    *holderReads
 	sender   *toldRoleSender
+	older    []string
+	listens  bool
 }
 
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
-	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
+	input := testserver.TestServerOptions{
+		EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true, RoleHolders: rig.reads.reader(t),
+	}
 	for _, option := range options {
 		option(&input)
 	}
 	var deps core.Deps
-	rig.handler, rig.database, deps = testserver.NewTestServer(t, input)
+	rig.handler, rig.database, deps, rig.served = testserver.NewRegisteredTestServer(t, input)
+	rig.listens = !input.RolesAtService
+	t.Cleanup(func() {
+		if !rig.listens {
+			storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...)
+		}
+	})
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -327,7 +386,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 				roleHolder: {title: "Holder", capabilities: []string{capability}},
 			}, map[string]string{servedRole: roleHolder})
 			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.url, nil, false, nil
 			})
 		}
 	}
@@ -748,13 +807,14 @@ func TestAPostTooLargeForTheRoleServiceGoesAsItsSmallCopy(t *testing.T) {
 				}
 				small := whole
 				small.Deadline, small.Envelope.Payload = nil, model.StandInFrame(whole.Envelope.Payload)
+				small.PublicationID = envoybus.KeptAttemptMsgID(whole.Envelope.DedupeKey, servedRole, 2)
 				for _, request := range requests[1:] {
 					if request.Deadline == nil {
 						t.Error("the second send has no deadline")
 					}
 					request.Deadline = nil
 					if !reflect.DeepEqual(request, small) {
-						t.Errorf("the second send is\n%+v, want the first one with its payload left out\n%+v", request, small)
+						t.Errorf("the second send is\n%+v, want the first one with its payload left out, under an id of its own\n%+v", request, small)
 					}
 				}
 
@@ -851,7 +911,15 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				if intents[0].DedupeID != firstKey || intents[1].DedupeID != retryKey {
 					t.Errorf("the intents keep %q and %q, want %q and %q", intents[0].DedupeID, intents[1].DedupeID, firstKey, retryKey)
 				}
-				requireKeys(t, rig.sender.requests(), post, "publish."+firstKey, "publish."+retryKey)
+				keys := []string{"publish." + firstKey, "publish." + retryKey}
+				asked := rig.sender.requests()
+				if kind == listenerwire.DispatchPostMessage {
+					if want := envoybus.KeptAttemptMsgID(keys[1], servedRole, 2); asked[len(asked)-1].PublicationID != want {
+						t.Errorf("the Retry after the refusal went under the id %q, want one of its own, %q", asked[len(asked)-1].PublicationID, want)
+					}
+					asked[len(asked)-1].PublicationID = keys[1]
+				}
+				requireKeys(t, asked, post, keys...)
 			})
 		}
 	})

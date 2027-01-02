@@ -47,8 +47,8 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //     (mayHaveArrived), and sessionID can have that mention (mayHaveReached), returns the mention's key
 //     once nothing of it can still come (mayStillCome), and of several the key of the one that
 //     sessionID most likely has (settledMention.beats). While its try is pending and goes out before
-//     this copy, the copy waits, and where it is kept or goes out later, the copy goes under the
-//     event's own key;
+//     this copy, the copy waits, and where it is kept, goes out later or was handed to a session that
+//     has not answered, the copy goes under the event's own key;
 //   - if, of the attempts it read that are of this event, the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
@@ -217,7 +217,8 @@ type mentionAttempts map[string][]intentCopyAttempt
 var mentionAttemptsSQL = `
 			select d.comment_id::text, d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, i.event_id,
 			       ` + intentAttemptStateSQL("$2") + `, ` + model.MentionSessionSQL("d") + `, ` + model.MentionAbandonedSQL("d") + `, ` + model.MentionAttemptStandsSQL("d") + `,
-			       $2 and d.target like 'role:%' and coalesce(i.last_error = any($3) or i.id = any($4::uuid[]) and i.state = 'pending' and i.first_tried_at is not null and i.last_error is null, false),
+			       $2 and d.target like 'role:%' and coalesce(` + rolesend.MayHaveArrivedSQL("i.last_error") + ` or i.id = any($3::uuid[]) and ` + rolesend.OpenIntentTrySQL("i") + `, false),
+			       $2 and d.target like 'role:%' and d.state = 'sent' and d.reply_id is null,
 			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, '')
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -236,14 +237,14 @@ func loadMentionAttempts(ctx context.Context, db store.Queryer, atService bool, 
 	if len(comments) == 0 {
 		return found, nil
 	}
-	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, atService, rolesend.PossiblyDeliveredCauses, lostIntents)
+	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, atService, lostIntents)
 	if err != nil {
 		return nil, fmt.Errorf("load the attempts of the comments' mentions: %w", err)
 	}
 	var comment string
 	var read intentCopyAttempt
 	if _, err := pgx.ForEachRow(rows, []any{&comment, &read.target, &read.mode, &read.sentAs, &read.attempt, &read.dedupeID, &read.intentEvent,
-		&read.state, &read.sessionID, &read.abandoned, &read.stands, &read.mayHaveArrived,
+		&read.state, &read.sessionID, &read.abandoned, &read.stands, &read.mayHaveArrived, &read.unanswered,
 		&read.holderAtSend, &read.holderEpochAtSend, &read.intentID}, func() error {
 		found[comment] = append(found[comment], read)
 		return nil
@@ -285,9 +286,10 @@ func (d Deps) copyAttempts(
 // and the key its sends go under (mentionAttempt), the attempt's state, the session it names, nil
 // where it names none yet, whether it reads abandoned (model.MentionAbandonedSQL), which ends the
 // wait for every attempt, whether it is of the copy's event (ofEvent), whether no later
-// attempt stands in its place (model.MentionAttemptStandsSQL), and whether it is of a role's mention
+// attempt stands in its place (model.MentionAttemptStandsSQL), whether it is of a role's mention
 // whose answer from the role service was lost: a session can then have the mention that the attempt
-// does not name.
+// does not name, and whether it is of one that the role service handed to a session which has not
+// answered it (unanswered).
 type intentCopyAttempt struct {
 	mentionAttempt
 	// sentAs is the mode that this attempt goes out in, which a Retry chooses anew. mode is the mention's,
@@ -306,6 +308,7 @@ type intentCopyAttempt struct {
 	ofEvent        bool
 	stands         bool
 	mayHaveArrived bool
+	unanswered     bool
 	// holderAtSend and holderEpochAtSend are model.DeliveryIntent.HolderAtSend and HolderEpochAtSend.
 	holderAtSend      *string
 	holderEpochAtSend *int64
@@ -318,12 +321,13 @@ type intentCopyAttempt struct {
 // kept is whether Envoy keeps the attempt's mention for the role's next holder.
 func (a intentCopyAttempt) kept() bool { return model.DeliveryTaken(a.state) && a.sessionID == nil }
 
-// mayStillCome is whether the attempt's mention can reach a session after this moment: Envoy keeps it, or its try
-// is pending. A copy under its key could reach that session first, whose host would then drop the mention. No send
-// is coming for a pending attempt that reads abandoned, unless a later one stands in its place: where that one
-// fails, this one is sent again.
+// mayStillCome is whether the attempt's mention can reach a session after this moment: Envoy keeps it, its try is
+// pending, or the role service handed it to a session that has not answered it. That session may not have read it,
+// and where it then gives the role up, the next holder gets the mention. A copy under its key could reach that
+// session first, whose host would then drop the mention. No send is coming for a pending attempt that reads
+// abandoned, unless a later one stands in its place: where that one fails, this one is sent again.
 func (a intentCopyAttempt) mayStillCome() bool {
-	return a.kept() || a.state == model.DeliveryStatePending && !(a.stands && a.abandoned)
+	return a.kept() || a.unanswered || a.state == model.DeliveryStatePending && !(a.stands && a.abandoned)
 }
 
 // lostFor is what an attempt whose answer was lost leaves for the copy of its event for sessionID, where that session

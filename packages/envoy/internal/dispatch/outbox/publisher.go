@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolefence"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -107,8 +109,8 @@ type Deps struct {
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders), which writes to neither. cmd/dispatch passes one roleresolution.Buckets for
 	// both, reading the role and session buckets on the connection the outbox publishes through
-	// (Publisher), so the publisher hold's test of that connection covers these reads too. Where
-	// Dispatch asks the role service who holds a role, RoleClaims reads on that service's own
+	// (Publisher), so the publisher hold's test of that connection covers these reads too. Wherever
+	// Envoy's role service says who holds a role, RoleClaims asks that service instead, on its own
 	// connection, which the hold's test does not cover.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
@@ -1098,9 +1100,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	}
 	release := event.resolveLost
 	awaitService, awaitWindow := 0, 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller or for its next id (sendState waiting): it blocks the event and costs it no
+	// attempt. The event is read again after waitsFor, the shortest of those waits.
 	waits, waitsOn := false, "a mention's delivery"
+	var waitsFor time.Duration
 	blockers := slices.Clone(event.held)
 	answerLost := false
 	for _, send := range event.sends {
@@ -1143,9 +1147,16 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// so the copy behind it is decided again on the next try (decidePostIntentCopy). It
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
+			waitFor := cmp.Or(send.newIDWait, mentionPendingDelay)
+			if !waits || waitFor < waitsFor {
+				waitsFor = waitFor
+			}
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case errors.Is(send.err, errNewIDWaits):
+				waitsOn = "the next id of a role's copy"
 			}
 		default:
 			release = true
@@ -1179,8 +1190,8 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			d.log().Debug("dispatch outbox: event waits on "+waitsOn, "event_id", event.event.ID)
 			result.state = blocked
 		}
-		if waits && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
-			result.delay = new(mentionPendingDelay)
+		if waits && result.state == blocked && (result.delay == nil || waitsFor < *result.delay) {
+			result.delay = new(waitsFor)
 		}
 		return result
 	}
@@ -1358,7 +1369,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var closing []int64
 	var recipientTries []*float64
 	var recipientTryReasons []string
-	var recipientTryUnknown []bool
+	var recipientTryUnknown, recipientHanded []bool
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		if result.unmarked && result.state == published {
@@ -1413,34 +1424,36 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientTryUnknown = append(recipientTryUnknown, result.earlierTrace)
 			var ago *float64
 			reason := ""
+			handed := false
 			if row.try != nil {
-				ago, reason = new(row.try.ago.Seconds()), row.try.reason
+				ago, reason, handed = new(row.try.ago.Seconds()), row.try.reason, row.try.handed
 			}
 			recipientTries = append(recipientTries, ago)
 			recipientTryReasons = append(recipientTryReasons, reason)
+			recipientHanded = append(recipientHanded, handed)
 		}
 	}
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
-		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
-	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
-		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
-	if err != nil {
-		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
-	}
-	if arms != "" {
-		arms = ",\n" + arms
-	}
-	args = append(args, stored...)
+		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted, recipientHanded}
 	var recordedWarnings, leftOpen []int64
-	batch := &pgx.Batch{}
-	if deadline, ok := ctx.Deadline(); ok {
-		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
-		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
-	}
-	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
-	batch.Queue(`
+	record := func(q recordQueryer) error {
+		arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+			graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
+		if err != nil {
+			return err
+		}
+		if arms != "" {
+			arms = ",\n" + arms
+		}
+		batch := &pgx.Batch{}
+		if deadline, ok := ctx.Deadline(); ok {
+			left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+			batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
+		}
+		batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
+		batch.Queue(`
 		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and token_write = $21 and expires_at > now()
@@ -1471,8 +1484,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		), recipient as (
 			select r.*
 			from unnest($22::bigint[], $23::text[], $24::text[], $25::text[], $26::bigint[], $27::boolean[], $28::boolean[],
-				$30::float8[], $31::text[], $33::boolean[])
-				as r(id, kind, addressee, reason, place, follows_thread, batched, tried_ago, try_reason, first_try_unknown)
+				$30::float8[], $31::text[], $33::boolean[], $36::boolean[])
+				as r(id, kind, addressee, reason, place, follows_thread, batched, tried_ago, try_reason, first_try_unknown, handed)
 			cross join event_record_hold h
 			where h.mine or not r.batched
 		), ordered as materialized (
@@ -1492,10 +1505,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where s.recorded
 		), recipients as (
 			insert into event_recipients as held (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread,
-				first_tried_at, last_try_reason, first_try_unknown)
+				first_tried_at, last_try_reason, first_try_unknown, reached_holder)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
 			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
-			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown
+			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown, r.handed
 			from recipient r
 			join events e on e.id = r.id
 			where r.tried_ago is not null or r.id in (select event_id from recorded)
@@ -1509,7 +1522,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when excluded.first_tried_at is null or held.last_try_reason = $32 then held.last_try_reason
 					else excluded.last_try_reason
 				end,
-				open_try_at = nullif(held.open_try_at, $34)
+				open_try_at = nullif(held.open_try_at, $34),
+				reached_holder = held.reached_holder or excluded.reached_holder
 			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),
@@ -1520,10 +1534,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			(select array_agg(id) from outcome where id = any($29::bigint[]) and state = 'released'),
 			(select array_agg(event_id) from recorded)
 		from event_record_hold
-	`, args...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
-	})
-	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+	`, append(args, stored...)...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
+		})
+		return q.SendBatch(ctx, batch).Close()
+	}
+	if err := deps.lanes.statement(func() error { return inRaisedEpochs(ctx, deps.Store, &reached, record) }); err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
@@ -1543,6 +1559,46 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		}
 	}
 	return holds, events, nil
+}
+
+type recordQueryer interface {
+	store.Queryer
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+func inRaisedEpochs(ctx context.Context, database *store.Store, reached *graphWrite, record func(recordQueryer) error) error {
+	if len(reached.epochs) == 0 {
+		return record(database.Pool)
+	}
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := raiseEpochs(ctx, tx, reached); err != nil {
+			return err
+		}
+		return record(tx)
+	})
+}
+
+func raiseEpochs(ctx context.Context, tx pgx.Tx, reached *graphWrite) error {
+	keys := make(map[string]string, len(reached.epochs))
+	for _, held := range reached.epochs {
+		claim, err := contracts.RoleClaimOf(held.role)
+		if err != nil {
+			return err
+		}
+		keys[held.role] = claim.Key
+	}
+	slices.SortFunc(reached.epochs, func(a, b roleEpoch) int {
+		return cmp.Or(cmp.Compare(keys[a.role], keys[b.role]), cmp.Compare(b.epoch, a.epoch))
+	})
+	for _, held := range reached.epochs {
+		switch err := rolefence.Raise(ctx, tx, held.role, held.epoch); {
+		case errors.Is(err, rolefence.ErrSuperseded):
+			reached.dropHolder(held.role)
+		case err != nil:
+			return err
+		}
+	}
+	return nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

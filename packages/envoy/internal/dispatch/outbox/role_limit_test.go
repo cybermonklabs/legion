@@ -312,6 +312,37 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		rig.requireEventTold(t, event, first, notDelivered, "within 72 hours of its first try (`hold_expired`)")
 	})
 
+	t.Run("a Retry of the comment's mention is on its way to the role's holder", func(t *testing.T) {
+		t.Parallel()
+		const holder, past = "s-holder", 73 * time.Hour
+		rig := newTriedRig(t, true)
+		rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
+		rig.claim(t, rig.route, "s-former", roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.fail(t)
+		rig.listener.answer(holder, answersModeRefused)
+		comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
+			map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
+		event := model.Event{ID: eventOfPost(t, rig.database, "comment.created", comment), Type: "comment.created"}
+		first := rig.now()
+		rig.pass(t)
+		rig.pass(t)
+		if len(rig.asked(fmt.Sprint(event.ID))) == 0 {
+			t.Fatal("the role's copy was not tried before the Retry")
+		}
+
+		rig.take(t)
+		rig.listener.answer(holder, answersOutage)
+		createdAttempt(t, "the Retry", dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+comment+"/deliveries",
+			map[string]any{"target": "session:" + holder, "delivery": "steer"}))
+		rig.pass(t)
+		if publishedAt(t, rig.database, event.ID) != nil {
+			t.Fatal("the role's copy did not wait for the Retry to the role's holder")
+		}
+		rig.exec(t, `update event_recipients set first_tried_at = first_tried_at - $2::interval where event_id = $1`, event.ID, past)
+		rig.comments = len(undeliveredComments(t, rig.database))
+		rig.requireEventTold(t, event, first.Add(-past), notDelivered, rig.failureWords())
+	})
+
 	t.Run("a controller feed at listener", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t, false)
@@ -399,7 +430,7 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(servedIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}},
 	})
 	rig.pass(t)
@@ -742,10 +773,10 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		atBothValues(t, func(t *testing.T, service bool) {
 			rig := newTriedRig(t, service)
 			const holder = "s-holder"
-			rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, relayIssue)
+			rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
 			rig.claim(t, rig.route, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			rig.listener.answer(holder, answersOutage)
-			comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+relayIssue+"/comments",
+			comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
 				map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
 			event := eventOfPost(t, rig.database, "comment.created", comment)
 			rig.pass(t)
@@ -951,11 +982,12 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 		rig.expireNewest(t, event, false)
 		rig.age(t, 72*time.Hour-time.Minute)
 		var sends atomic.Int32
-		rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+		rig.outbox.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 			sends.Add(1)
-			rig.ahead.Store(int64(time.Minute))
 			return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
 		})
+		rig.keepAgain(t)
+		rig.age(t, time.Minute)
 		rig.keepAgain(t)
 		if got := sends.Load(); got != 1 {
 			t.Errorf("the copy was sent %d times, want no smaller retry after its limit", got)
@@ -1175,9 +1207,7 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 		select id, 'session', 's-follower', 'follower', 99, false, true, created_at from events where id = $1
 	`, tried.ID)
 
-	if _, err := store.DeleteUnlistedRecipients(t.Context(), rig.database.Pool, time.Now().Add(-25*time.Hour), func() bool { return false }); err != nil {
-		t.Fatalf("run the deletion pass: %v", err)
-	}
+	deleteUnlistedRecipients(t, rig.database)
 
 	var sessions int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from event_recipients where addressee_kind = 'session'`).Scan(&sessions); err != nil {

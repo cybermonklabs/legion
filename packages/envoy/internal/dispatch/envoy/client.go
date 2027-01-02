@@ -52,6 +52,7 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
+	roles           *RoleReader
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -199,6 +200,12 @@ func WithGoogleIdentity(audience string) Option {
 // the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
 func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
+}
+
+// WithRoleReader makes Role ask roles who holds a role, in place of the listener. What it answers of the
+// holder itself stays the listener's record of that session.
+func WithRoleReader(roles *RoleReader) Option {
+	return func(c *Client) { c.roles = roles }
 }
 
 // New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on

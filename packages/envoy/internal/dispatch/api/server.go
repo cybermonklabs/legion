@@ -242,6 +242,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
+		if input.RoleHolders != nil {
+			options = append(options, envoy.WithRoleReader(input.RoleHolders))
+		}
 		client := envoy.New(envoyURL, options...)
 		directory = client
 		if input.EnvoyDirectory != nil {

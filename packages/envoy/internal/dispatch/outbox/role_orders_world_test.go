@@ -334,7 +334,7 @@ func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesen
 	switch try {
 	case tryDelivered, tryLost, stoppedDelivered, repliedDelivered, repliedLost:
 		w.deliver(holder, request)
-	case tryKept, stoppedKept:
+	case tryKept, stoppedKept, tryUnread:
 		w.away = w.away || holder == w.a
 		w.kept = append(w.kept, request)
 	}
@@ -344,7 +344,7 @@ func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesen
 		w.mu.Lock()
 	}
 	switch try {
-	case tryDelivered, repliedDelivered:
+	case tryDelivered, repliedDelivered, tryUnread:
 		return rolesend.Answer{Outcome: rolesend.Delivered, EventID: "delivered", Holder: holder}
 	case tryKept:
 		return rolesend.Answer{Outcome: rolesend.Stored, EventID: "kept"}
@@ -648,6 +648,8 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		w.disturb(t, "", tryNothing)
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
+	case nextUnread:
+		w.disturb(t, "", tryUnread)
 	case nextRetry, nextRetryEnds:
 		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated {
@@ -687,9 +689,14 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		}
 		w.pass(t)
 	}
-	if o.next == nextRetryEnds {
+	switch o.next {
+	case nextRetryEnds:
 		w.aged = true
 		w.expire(t)
+	case nextUnread:
+		w.mu.Lock()
+		w.take(w.role, w.f)
+		w.mu.Unlock()
 	}
 	return w.judge(t)
 }

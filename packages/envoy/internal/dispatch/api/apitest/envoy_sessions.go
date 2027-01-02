@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -171,4 +172,9 @@ func (r EnvoyRoles) Read(_ context.Context, _ string, body []byte) (envoybus.Rol
 	}
 	answer, err := native.EncodeRoleLeaseRead(read)
 	return envoybus.RoleServiceAnswer{Body: answer}, err
+}
+
+// Holders refuses, since a decision about one role never reads the list of all.
+func (r EnvoyRoles) Holders(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	return envoybus.RoleServiceAnswer{}, errors.New("the stand-in lists no roles")
 }

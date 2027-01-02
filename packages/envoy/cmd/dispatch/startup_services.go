@@ -358,7 +358,7 @@ func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 func (state *startupState) postsDeps() conversations.PostsDepsInput {
 	return conversations.PostsDepsInput{
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
-		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
+		RoleSender: state.roleSender, RoleHolders: state.roleHolders, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}
 }
 

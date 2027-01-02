@@ -642,6 +642,7 @@ exports_files(
     ["fixtures/envoy-native/role-lease-read.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",
     ],
 )

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type RouteRoster struct {
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	Holders    map[string]string `json:"-" dispatch:"private"`
+	Unreadable []string          `json:"-" dispatch:"private"`
 	newest     []string
 	byID       []string
 	hidden     map[string]bool
@@ -305,7 +307,8 @@ const (
 	left join route_roster r on true`
 
 	RouteRosterQuery = routeRosterStateColumns + `,
-	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end` + routeRosterRow
+	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end,
+	       case when r.unreadable_sent_at = r.sent_at then r.unreadable_roles end` + routeRosterRow
 	routeRosterStateQuery = routeRosterStateColumns + routeRosterRow
 )
 
@@ -408,7 +411,8 @@ func (c *RosterCache) scanStored(row pgx.Row, built RouteRoster) (roster RouteRo
 	var reason, retryAfter string
 	var sentAt, expiresAt *time.Time
 	var sessions []byte
-	if err := row.Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
+	var unreadable []string
+	if err := row.Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions, &unreadable); err != nil {
 		return RouteRoster{}, 0, time.Time{}, time.Time{}, err
 	}
 	if sentAt == nil {
@@ -416,7 +420,7 @@ func (c *RosterCache) scanStored(row pgx.Row, built RouteRoster) (roster RouteRo
 	}
 	roster = built
 	if sessions != nil {
-		if roster, err = c.remember(*sentAt, answered, reason, retryAfter, sessions); err != nil {
+		if roster, err = c.remember(*sentAt, answered, reason, retryAfter, sessions, unreadable); err != nil {
 			return RouteRoster{}, 0, time.Time{}, time.Time{}, err
 		}
 	}
@@ -448,7 +452,9 @@ func (s *Server) storedRouteRosterState(ctx context.Context) (roster RouteRoster
 	return roster, expiresAt.Sub(now), now, *sentAt, nil
 }
 
-func (c *RosterCache) remember(sent time.Time, answered bool, reason, retryAfter string, sessions []byte) (RouteRoster, error) {
+func (c *RosterCache) remember(
+	sent time.Time, answered bool, reason, retryAfter string, sessions []byte, unreadable []string,
+) (RouteRoster, error) {
 	roster := storedRosterFailure(reason, retryAfter)
 	if answered {
 		var listed []envoy.Session
@@ -459,6 +465,7 @@ func (c *RosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 			listed[index].State = cmp.Or(listed[index].State, envoy.StateLive)
 		}
 		roster = buildRouteRoster(listed)
+		roster.Unreadable = unreadable
 	}
 	roster.sent = sent
 	return c.keep(roster), nil
@@ -568,16 +575,18 @@ func (s *Server) storeFetchedRosters(ctx context.Context, storage *rosterStorage
 }
 
 const storeRouteRosterQuery = `
-	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
+	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at,
+	                          unreadable_roles, unreadable_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
 	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)
 	             else now() + make_interval(secs => $5::float8) end,
-	        $6::text, $7::text, $3::timestamptz)
+	        $6::text, $7::text, $3::timestamptz, $8::text[], $3::timestamptz)
 	on conflict (id) do update
 	set answered = excluded.answered, sessions = excluded.sessions,
 	    sent_at = excluded.sent_at, expires_at = excluded.expires_at,
 	    reason = excluded.reason, retry_after = excluded.retry_after,
-	    reason_sent_at = excluded.reason_sent_at
+	    reason_sent_at = excluded.reason_sent_at,
+	    unreadable_roles = excluded.unreadable_roles, unreadable_sent_at = excluded.unreadable_sent_at
 	where route_roster.sent_at < excluded.sent_at
 	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`
@@ -597,7 +606,7 @@ func (s *Server) storeRouteRoster(ctx context.Context, sent time.Time, own Route
 	var stored bool
 	err := s.Deps.Store.Pool.QueryRow(storing, storeRouteRosterQuery,
 		own.Answered, sessions, sent, s.Rosters.Ttl.Seconds(), s.Rosters.SilenceTTL.Seconds(),
-		own.Reason, own.RetryAfter).Scan(&stored)
+		own.Reason, own.RetryAfter, own.Unreadable).Scan(&stored)
 	if err == nil {
 		s.Rosters.keep(own)
 		return own, true
@@ -625,7 +634,47 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	case err != nil:
 		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
 	}
-	return buildRouteRoster(sessions)
+	if s.Deps.RoleHolders == nil {
+		return buildRouteRoster(sessions)
+	}
+	held, err := s.Deps.RoleHolders.Holders(ctx)
+	if err != nil {
+		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
+	}
+	var last RouteRoster
+	if len(held.Unreadable) > 0 {
+		if last, _, _, _, err = s.storedRouteRoster(ctx); err != nil {
+			slog.Warn("dispatch: read who last held the roles that cannot be read now; their routes read unknown", "error", err)
+		}
+	}
+	unreadable := giveRolesToTheirHolders(sessions, held, last.Holders)
+	roster := buildRouteRoster(sessions)
+	roster.Unreadable = unreadable
+	return roster
+}
+
+func giveRolesToTheirHolders(listed []envoy.Session, held envoy.HeldRoles, last map[string]string) (unreadable []string) {
+	holderOf := maps.Clone(held.Holders)
+	for role := range held.Unreadable {
+		holderOf[role] = last[role]
+	}
+	rolesOf := make(map[string][]string, len(holderOf))
+	for _, role := range slices.Sorted(maps.Keys(holderOf)) {
+		rolesOf[holderOf[role]] = append(rolesOf[holderOf[role]], role)
+	}
+	unread := maps.Clone(held.Unreadable)
+	for index := range listed {
+		listenersOwn := slices.DeleteFunc(listed[index].Roles, func(role string) bool {
+			_, elsewhere := holderOf[role]
+			return elsewhere
+		})
+		own := rolesOf[listed[index].SessionID]
+		listed[index].Roles = append(listenersOwn, own...)
+		for _, role := range own {
+			delete(unread, role)
+		}
+	}
+	return slices.Sorted(maps.Keys(unread))
 }
 
 func buildRouteRoster(listed []envoy.Session) RouteRoster {
@@ -681,6 +730,11 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	parsed, err := model.ParseRoute(*route)
 	if err != nil {
 		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+	}
+	if parsed.Kind == "role" && slices.Contains(r.Unreadable, parsed.ID) {
+		return model.IssueRouteReach{
+			RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(model.RouteReasonUnreachable),
+		}
 	}
 	holder := ""
 	switch parsed.Kind {

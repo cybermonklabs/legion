@@ -390,6 +390,7 @@ request_invocation_steps link | the repeat keys that the steps of a self-named r
 request_invocations event | each run of a command that named itself, so that its repeats are known
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
+role_epochs observation | the newest number of a holder of each role under which something was recorded in the role's name. Envoy gives each new holder a higher one | nearest issue_role_session_holders: it says who has a role on an issue, and a role also acts where no issue names it
 route_roster observation | the listener's last answer about which sessions are live
 route_roster_session_projects view | the projects of the sessions in an earlier answer of the listener; nothing reads or writes it | from route_roster | until no running release reads it, then INFRA-10021 deletes it
 row_security_switch setting | since when the rules on each row judge what a request may see | nearest key_fill_control: it steers the filling of the keys, and this says whether the rules ask for them

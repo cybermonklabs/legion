@@ -86,10 +86,14 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 
 // RoleDispatch is what the verified identity of a Dispatch service adds to Dispatch: the publish of
 // its own role send subject and of its own question who holds a role, and the subscribe of its own
-// reply prefix, each under the machine id of its entry. A machine id that is not one subject token
-// names no role service caller.
+// reply prefix, each under the machine id of its entry in the listener's spelling
+// (bus.ListenerSpelling), as Dispatch has the question who holds every role. A machine id that is not
+// one subject token names no role service caller.
 func RoleDispatch(machineID string) (Permissions, error) {
-	return roleCaller(native.RoleCallerDispatch, machineID, "", native.RoleSendVerb, native.RoleCallVerbRead)
+	if !native.ValidSubjectToken(machineID) {
+		return Permissions{}, fmt.Errorf("natsgrant: the machine id %q names no role service caller", machineID)
+	}
+	return roleCaller(native.RoleCallerDispatch, bus.ListenerSpelling(machineID), "", native.RoleSendVerb, native.RoleCallVerbRead)
 }
 
 // RoleListenerScope is the scope that the listener of machineID states to the role service with each

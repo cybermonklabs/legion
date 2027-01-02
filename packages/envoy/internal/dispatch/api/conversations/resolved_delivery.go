@@ -33,6 +33,7 @@ type SendOutcome struct {
 	destination     string
 	answer          *rolesend.Answer
 	roundTrip       time.Duration
+	payloadLeftOut  bool
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
@@ -69,6 +70,7 @@ type resolvedDelivery struct {
 	byLimited      bool
 
 	throughRoleService bool
+	publicationNumber  *int
 }
 
 type PreparedDelivery struct{ resolvedDelivery }

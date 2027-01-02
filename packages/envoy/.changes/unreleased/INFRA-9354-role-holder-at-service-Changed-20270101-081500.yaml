@@ -1,13 +1,13 @@
 kind: Changed
 body: |-
-  At `DISPATCH_ROLE_DELIVERY=service` and `DISPATCH_SESSION_DELIVERY=envoy` together, Dispatch asks Envoy's
-  role service who holds a role, and no longer the listener, which names no holder of a role that the role
-  service serves. So a comment or message whose holder does not take its mode fails with that session's id
-  and title, and a reply of the holder is taken as the holder's. Set both before a role moves to the role
-  service. A process with the `api` role alone then opens the role service's connection too, and its
-  `/readyz` names `role_service_replies` while NATS has not given it that right since its start. Update the
-  role service and every listener to `legion-envoy` 95.0.0 or later before Dispatch: with an older one of
-  either, events for a role that a listener serves wait, and a reply that needs its holder gets a 503.
+  At `DISPATCH_ROLE_DELIVERY=service`, Dispatch asks Envoy's role service who holds a role, and no longer
+  the listener, which names no holder of a role that the role service serves. So a comment or message whose
+  holder does not take its mode fails with that session's id and title, and a reply of the holder is taken
+  as the holder's. Set it before a role moves to the role service. A process with the `api` role alone then
+  opens the role service's connection too, and its `/readyz` names `role_service_replies` while NATS has not
+  given it that right since its start. Update the role service and every listener to the release of this
+  Dispatch or a later one first: with an older one of either, events for a role that a listener serves wait,
+  and a reply that needs its holder gets a 503.
 
   When nobody can say who holds a role, the 503 `ENVOY_UNAVAILABLE` says "Envoy did not say who holds
   <role>", where it said "the Envoy listener did not say who holds <role>".

@@ -39,6 +39,8 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
 		{"service with a slash in the id", "service", "a/b", ""},
+		{"service with a backslash in the id", "service", `a\b`, ""},
+		{"listener with an id", "listener", "dispatch", ""},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -56,9 +58,9 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := deliveryListener, ""
+			want, id := deliveryListener, bus.ListenerSpelling(row.machineID)
 			if row.delivery == roleDeliveryService {
-				want, id = roleDeliveryService, row.machineID
+				want = roleDeliveryService
 			}
 			if boot.RoleDelivery != want || boot.RoleCaller.MachineID != id {
 				t.Errorf("the server delivers by %q as %q, want %q as %q", boot.RoleDelivery, boot.RoleCaller.MachineID, want, id)
@@ -200,7 +202,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			boot := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id})
+			caller, spelled := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id}).RoleCaller, bus.ListenerSpelling(id)
 			sends, err := natsgrant.RoleDispatch(id)
 			if err != nil {
 				t.Fatal(err)
@@ -214,6 +216,29 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatalf("connect the role service: %v", err)
 			}
 			t.Cleanup(serving.Close)
+			lease, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{
+				Result: native.LeaseResultLease, HolderEpoch: 3, Holder: &native.RoleLeaseHolder{Session: "ses_reviewer", HolderState: native.HolderLive},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := native.RoleGroupState{Side: native.RoleGroupSideService, Number: 1}
+			page, err := native.EncodeRoleHoldersAnswer(native.RoleHoldersAnswer{
+				Result: native.RoleHoldersResultPage, Small: service, Rest: service,
+				Holders: []native.RoleHeldBy{{HeldRole: native.HeldRole{Role: "reviewer", Project: "INFRA", HolderEpoch: 3}, Session: "ses_reviewer"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for verb, answer := range map[string][]byte{native.RoleCallVerbRead: lease, native.RoleHoldersVerb: page} {
+				if _, err := serving.QueueSubscribe(native.RoleServicePrefix+verb+".>", native.RoleServiceName, func(request *natsgo.Msg) {
+					if _, by, ok := native.ParseRoleServiceSubject(request.Subject); ok && native.ValidRoleServiceReply(request.Reply, by) {
+						_ = request.Respond(answer)
+					}
+				}); err != nil {
+					t.Fatalf("answer the %s calls: %v", verb, err)
+				}
+			}
 			var served logtest.Buffer
 			endpoint, err := roleserver.Serve(serving, storingRoleSender{}, nil, roleserver.NewSends(metrics.New()), slog.New(slog.NewJSONHandler(&served, nil)))
 			if err != nil {
@@ -224,7 +249,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			admin := testnats.Connect(t, hub.AdminURL)
-			requests, err := admin.SubscribeSync(boot.RoleCaller.Subject)
+			requests, err := admin.SubscribeSync(caller.Subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,12 +257,12 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+			client, err := connectRoleService(caller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
 			if err != nil {
 				t.Fatalf("connect Dispatch to the role service: %v", err)
 			}
 			t.Cleanup(client.Close)
-			sender := dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clock.Real(), slog.New(slog.DiscardHandler))
+			sender := dispatchenvoy.NewRoleSender(caller, client, clock.Real(), slog.New(slog.DiscardHandler))
 			const role, key = "INFRA.reviewer", "publish.a-post"
 			message := contracts.Message{Source: "dispatch", Text: "look at this"}
 			answer := sender.Send(ctx, rolesend.Request{
@@ -252,11 +277,18 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read Dispatch's request: %v", err)
 			}
-			if prefix := "_INBOX_envoy.dispatch." + id + ".roles."; !strings.HasPrefix(request.Reply, prefix) {
+			if prefix := "_INBOX_envoy.dispatch." + spelled + ".roles."; !strings.HasPrefix(request.Reply, prefix) {
 				t.Errorf("Dispatch takes its answer on %s, want it under %s", request.Reply, prefix)
 			}
+			reader := dispatchenvoy.NewRoleReader(caller, client, clock.Real(), slog.New(slog.DiscardHandler))
+			if holder, err := reader.Holder(ctx, role); err != nil || holder != (dispatchenvoy.RoleHolder{SessionID: "ses_reviewer", Epoch: 3}) {
+				t.Errorf("the read of %s answered %+v (%v), want ses_reviewer under claim 3", role, holder, err)
+			}
+			if held, err := reader.Holders(ctx); err != nil || held.Holders[contracts.RoleClaimKey("INFRA", "reviewer")] != "ses_reviewer" {
+				t.Errorf("the read of the holders answered %+v (%v), want ses_reviewer for %s", held, err, role)
+			}
 
-			for _, foreign := range []string{"_INBOX.example", "_INBOX_envoy.dispatch." + id + ".outbox.example"} {
+			for _, foreign := range []string{"_INBOX.example", "_INBOX_envoy.dispatch." + spelled + ".outbox.example"} {
 				answers, err := admin.SubscribeSync(foreign)
 				if err != nil {
 					t.Fatal(err)

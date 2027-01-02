@@ -62,6 +62,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	longAgo, old, inside := now.Add(-98*time.Hour), now.Add(-96*time.Hour), now.Add(-time.Hour)
 	const (
 		keptOver       = "an agent's event published before the window and the role service's keep"
+		keptAgain      = "an agent's event published before the window and the role service's keep, and kept again for a role since"
 		personsOld     = "a person's event published before the window"
 		agentsOld      = "an agent's event published before the window"
 		unpublished    = "an agent's event still unpublished, created before the window"
@@ -78,6 +79,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		createdAt, publishedAt     time.Time
 	}{
 		{keptOver, "issue.updated", recipientsAgent, `{}`, longAgo, longAgo},
+		{keptAgain, "issue.updated", recipientsAgent, `{}`, longAgo, longAgo},
 		{personsOld, "ask.answered", recipientsPerson, `{}`, old, old},
 		{agentsOld, "issue.updated", recipientsAgent, `{}`, old, old},
 		{unpublished, "issue.updated", recipientsAgent, `{}`, old, time.Time{}},
@@ -100,6 +102,9 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		{personsOld, "session", "session-reader"},
 		{agentsOld, "role", "reviewer"},
 		{agentsOld, "session", "session-reader"},
+		{keptAgain, "role", "reviewer"},
+		{keptAgain, "role", "planner"},
+		{keptAgain, "session", "session-reader"},
 		{late, "role", "reviewer"},
 		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
@@ -125,6 +130,15 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	for name, id := range events {
 		if _, err := store.Pool.Exec(ctx, `insert into event_recipients_written (event_id) values ($1)`, id); err != nil {
 			t.Fatalf("write the mark of %s: %v", name, err)
+		}
+	}
+
+	for role, settled := range map[string]time.Time{"reviewer": inside, "planner": longAgo} {
+		if _, err := store.Pool.Exec(ctx, `
+			insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			values ($1, $2, 1, 1, 'a-key', $3, $3, $3, 'kept')
+		`, events[keptAgain], role, settled); err != nil {
+			t.Fatalf("write when the event was last kept again for %s: %v", role, err)
 		}
 	}
 
@@ -159,6 +173,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	t.Logf("the deletion pass answered %d rows deleted", deleted)
 
 	want := map[deletionRow]bool{
+		{keptAgain, "role", "reviewer"}:               true,
 		{personsOld, "role", "reviewer"}:              true,
 		{personsOld, "session", "session-reader"}:     true,
 		{agentsOld, "role", "reviewer"}:               true,
