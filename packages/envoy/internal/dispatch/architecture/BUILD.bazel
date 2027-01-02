@@ -20,11 +20,14 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/duty",

@@ -24,7 +24,10 @@ filegroup(
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # gazelle:build_tags basebuild
@@ -37,8 +40,15 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/apirefusal",
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/httpanswer",
+        "//dispatch/internal/roles",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire",
@@ -82,13 +92,11 @@ go_library(
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/api/usecases",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
@@ -97,7 +105,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuetree",
@@ -113,7 +120,6 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",

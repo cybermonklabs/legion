@@ -4,13 +4,16 @@ go_library(
     name = "cipher",
     srcs = ["client.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cipher",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/redirects",
         "@org_golang_x_sync//singleflight",
     ],

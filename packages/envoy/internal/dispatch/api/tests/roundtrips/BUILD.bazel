@@ -28,6 +28,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -39,7 +40,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/model",

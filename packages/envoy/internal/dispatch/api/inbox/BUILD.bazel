@@ -58,8 +58,12 @@ go_library(
         "v2_me.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/inbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -74,7 +78,6 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",

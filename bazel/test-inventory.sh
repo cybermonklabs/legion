@@ -32,7 +32,7 @@ while read -r pattern _; do
 done <<'EXCLUDED'
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in their isolated PromQL parser module
-packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
+dispatch/internal/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no Bazel test runs it: .github/workflows/hub-file-restart-kind.yaml runs scripts/e2e/hub-file-restart-kind.sh, which builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it

@@ -171,7 +171,7 @@ func faultsOf(calls []call, constants []string) []string {
 
 func serverSources(t *testing.T) map[string][]byte {
 	t.Helper()
-	const root = "../../../../.."
+	const root = "../../.."
 	files := map[string][]byte{}
 	visit := func(at string, found fs.DirEntry, err error) error {
 		if err != nil {
@@ -289,7 +289,10 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 		{"an exemption that nothing needs", "cievents/serving.go", "pg_notify(channel, '') from unnest($1::text[]) channel", "pg_notify($1, '')",
 			"cievents/serving.go no longer sends as wakesOfTheLane says"},
 	} {
-		name := path.Join("packages/envoy/internal/dispatch", plant.file)
+		name := path.Join("dispatch/internal", plant.file)
+		if _, moved := source.files[name]; !moved {
+			name = path.Join("packages/envoy/internal/dispatch", plant.file)
+		}
 		before := string(source.files[name])
 		after := strings.Replace(before, plant.old, plant.new, 1)
 		if after == before {

@@ -35,8 +35,12 @@ go_library(
         "workflow_run_report.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/ciphertoken",
@@ -59,7 +63,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/usecases",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",

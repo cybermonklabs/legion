@@ -4,8 +4,11 @@ go_library(
     name = "specreport",
     srcs = ["report.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specreport",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/specgraph"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = ["//dispatch/internal/specgraph"],
 )
 
 go_test(
@@ -14,7 +17,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specreport/specreport_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":specreport"],
-    deps = ["//packages/envoy/internal/dispatch/specgraph"],
+    deps = ["//dispatch/internal/specgraph"],
 )
 
 # keep

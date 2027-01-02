@@ -10,5 +10,5 @@ depends_on:
   dispatch-text: build
   envoy: build
   envoy-listener: build
-paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest, packages/envoy/internal/dispatch/displaymodel]
+paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest, dispatch/internal/displaymodel]
 ---

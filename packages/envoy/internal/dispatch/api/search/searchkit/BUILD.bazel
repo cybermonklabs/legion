@@ -80,8 +80,12 @@ go_library(
         "suggestions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchsettings",
@@ -96,7 +100,6 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/azurefoundry",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/issues",

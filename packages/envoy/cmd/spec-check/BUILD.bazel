@@ -40,8 +40,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/spec-check",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/internal/specgraph",
         "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/runnerlog",
     ] + select({
         "@rules_go//go/platform:aix": [
@@ -120,7 +120,7 @@ go_test(
     ],  # keep
     data = [
         ":spec-check",  # keep
-        "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
+        "//dispatch/internal/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -137,9 +137,9 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/specgraph",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -219,7 +219,7 @@ filegroup(
     name = "files_testdata_all",
     srcs = glob(["testdata/**"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/specgraph:__pkg__",
+        "//dispatch/internal/specgraph:__pkg__",
     ],
 )
 

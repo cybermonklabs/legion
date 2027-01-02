@@ -28,6 +28,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/decisionread",
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
@@ -64,9 +66,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/events",

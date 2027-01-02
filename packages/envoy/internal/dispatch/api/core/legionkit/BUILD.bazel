@@ -24,8 +24,12 @@ go_library(
         "workflow_tasks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -34,7 +38,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",

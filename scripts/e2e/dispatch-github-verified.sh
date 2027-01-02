@@ -701,14 +701,15 @@ step chromium "$every" "$web" chromium_launch
 # $dispatch_tree is the serving commit, which may be from before store/integration and github.
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
+at() { if [ -d "$dispatch_tree/dispatch/internal/$1" ]; then echo "../../dispatch/internal/$1/"; else echo "./internal/dispatch/$1/"; fi; }
 github_tests=(./internal/dispatch/githubapp/)
-[ ! -d "$envoy/internal/dispatch/github" ] || github_tests+=(./internal/dispatch/github/)
+[ ! -d "$envoy/$(at github)" ] || github_tests+=("$(at github)")
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   "${store_tests[@]}"
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
   ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
-  ./internal/dispatch/api/tests/github/ \
+  "$(at api/tests/github)" \
   ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ \
   ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ \
   ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/

@@ -38,7 +38,10 @@ go_library(
     ],
     embedsrcs = ["schema/spec-node.schema.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/text",
@@ -91,7 +94,7 @@ go_test(
         "waits_test.go",
         "yamlinput_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specgraph/specgraph_test.tsv",
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/specgraph/specgraph_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
@@ -99,9 +102,9 @@ go_test(
     embed = [":specgraph"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//dispatch/internal/specgraph/specgraphtest",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",

@@ -66,7 +66,7 @@ var codeNamesRows = []struct {
 func TestCodeNamesIsItsFormWithNoByteCheck(t *testing.T) {
 	t.Parallel()
 	texts := map[string]bool{}
-	for _, dir := range []string{"testdata", "../../../cmd/spec-check/testdata"} {
+	for _, dir := range []string{"testdata", "../../../packages/envoy/cmd/spec-check/testdata"} {
 		read, files := codeNamesTexts(t, dir)
 		if files == 0 {
 			t.Fatalf("%s gives no file", dir)

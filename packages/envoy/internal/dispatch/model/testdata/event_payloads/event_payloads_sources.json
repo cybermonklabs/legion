@@ -2564,7 +2564,7 @@
           "symbol": "appendDeployWritten"
         },
         {
-          "path": "packages/envoy/internal/dispatch/displaymodel/deploys.go",
+          "path": "dispatch/internal/displaymodel/deploys.go",
           "symbol": "Deploy"
         }
       ]
@@ -2582,7 +2582,7 @@
           "symbol": "appendDeployWritten"
         },
         {
-          "path": "packages/envoy/internal/dispatch/displaymodel/deploys.go",
+          "path": "dispatch/internal/displaymodel/deploys.go",
           "symbol": "Deploy"
         },
         {
@@ -2604,7 +2604,7 @@
           "symbol": "appendDeployWritten"
         },
         {
-          "path": "packages/envoy/internal/dispatch/displaymodel/deploys.go",
+          "path": "dispatch/internal/displaymodel/deploys.go",
           "symbol": "Deploy"
         },
         {

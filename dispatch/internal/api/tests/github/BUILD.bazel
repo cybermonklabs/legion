@@ -9,7 +9,7 @@ go_test(
     # keep
     srcs = [],
     args = skipped_tests(),  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/github/github_test.tsv",  # keep
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/api/tests/github/github_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(
         ["testdata/**"],

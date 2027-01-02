@@ -53,6 +53,7 @@ go_test(
     embed = [":eval"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/internal/roles",
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
@@ -63,7 +64,6 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",

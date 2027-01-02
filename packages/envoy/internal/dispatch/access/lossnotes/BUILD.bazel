@@ -4,11 +4,14 @@ go_library(
     name = "lossnotes",
     srcs = ["lossnotes.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access/lossnotes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/metrics",
         "@com_github_jackc_pgx_v5//:pgx",

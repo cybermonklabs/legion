@@ -216,6 +216,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/internal/roles",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
@@ -235,7 +236,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",

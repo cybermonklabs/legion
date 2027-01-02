@@ -32,7 +32,7 @@ paths:
   - packages/envoy/internal/dispatch/workflowstore
   - packages/envoy/internal/dispatch/treelocks
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
-  - packages/envoy/internal/dispatch/decisionread
+  - dispatch/internal/decisionread
   - packages/envoy/internal/dispatch/model/graph_model.go
   - packages/envoy/internal/dispatch/api/apicode/graph_codes.go
   - packages/envoy/internal/dispatch/api/apicode/graph_conditions.go

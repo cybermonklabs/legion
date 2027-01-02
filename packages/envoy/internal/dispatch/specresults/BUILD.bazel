@@ -7,8 +7,12 @@ go_library(
         "specresults.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/specgraph",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -16,7 +20,6 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",

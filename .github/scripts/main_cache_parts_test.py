@@ -63,7 +63,7 @@ class MainGroupsTest(unittest.TestCase):
             'dispatch/internal/telemetry/reader': 'telemetry',
             'packages/envoy/internal/dispatch/api': 'api',
             'packages/envoy/internal/dispatch/api/tests/issues': 'api',
-            'packages/envoy/internal/dispatch/apirefusal': 'dispatch',
+            'dispatch/internal/apirefusal': 'dispatch',
             'packages/envoy/internal/dispatch/store': 'api',
             'packages/envoy/internal/dispatch/store/testdata': 'api',
             'packages/envoy/internal/dispatch/storetest': 'dispatch',

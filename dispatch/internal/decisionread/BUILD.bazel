@@ -4,11 +4,14 @@ go_library(
     name = "decisionread",
     srcs = ["decisions.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/decisionread",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/asks/rows",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",

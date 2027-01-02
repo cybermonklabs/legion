@@ -19,13 +19,16 @@ go_library(
         "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
@@ -69,7 +72,7 @@ go_test(
     ],  # keep
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/dispatch/displaymodel",
+        "//dispatch/internal/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",

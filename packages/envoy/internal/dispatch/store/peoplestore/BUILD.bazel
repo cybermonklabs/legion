@@ -9,9 +9,12 @@ go_library(
         "sessions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
-        "//packages/envoy/internal/dispatch/apirefusal",
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_uuid//:uuid",
