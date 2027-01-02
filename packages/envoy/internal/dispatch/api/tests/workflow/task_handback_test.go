@@ -384,8 +384,9 @@ func TestADispatchThatIgnoresTheHandBackAnswersAConflictAndOpensOnlyWhatTheTeamW
 
 // TestAHandbackOfAnOutsideTaskWaitsForItsRetiredPredecessorsEnd drives an outside team's hand back
 // of an unstarted task through the real route while a retired launch of the same team's grant has
-// no recorded execution end. A failed review gives the team a same-grant replacement, and the team
-// retires the original worker without recording that it stopped, so that worker may still run. The
+// no recorded execution end. After a failed review the team takes the task back, which gives it a
+// same-grant replacement, and the team retires the original worker without recording that it
+// stopped, so that worker may still run. The
 // team reserves the replacement's one launch and records that it never started: the state the
 // daemon gives back, which the daemon's own test answers only from a fake Dispatch. Dispatch must
 // refuse with TASK_HANDBACK_MISMATCH and write nothing, because a slot open for a fresh take beside
@@ -415,11 +416,12 @@ func TestAHandbackOfAnOutsideTaskWaitsForItsRetiredPredecessorsEnd(t *testing.T)
 	work := take("work", "implementer")
 	worker := taker.Worker(t, "session-handback-retired-producer")
 	binding := confirm(work, worker)
-	source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	produced := source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := take("review", "reviewer")
 	reviewer := taker.Worker(t, "session-handback-retired-reviewer")
-	source.ReportFor(t, review, confirm(review, reviewer), reviewer,
+	failed := source.ReportFor(t, review, confirm(review, reviewer), reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	source.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "work", "session-architect", produced, []string{failed.ID})
 	workflow := source.Workflow(t)
 	next := apitest.TaskAttemptIn(t, workflow, apitest.TaskSlotIn(t, workflow, "work").Attempt)
 	if next.ID == work || next.Previous != work || next.TeamRun != team || next.TeamIssue != taker.Issue.Key {
