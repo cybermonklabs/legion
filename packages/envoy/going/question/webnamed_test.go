@@ -165,6 +165,9 @@ func TestAWebQuestionIsNotSearchedBeforeTheSecondQuestionWhenNotEveryProjectWasR
 			if !c.whole && !strings.Contains(run.states[at], `"dispatch_projects_not_all_read":true`) {
 				t.Errorf("the second question was not told that not every project was read: %s", run.states[at])
 			}
+			if !c.whole && run.asked[askWebSearch].Instructions != webSearchQuestion(true) {
+				t.Errorf("the second question is not the one for a cut list of projects: %s", run.asked[askWebSearch].Instructions)
+			}
 		})
 	}
 	t.Run("the earlier words, where the projects read failed", func(t *testing.T) {
@@ -179,6 +182,42 @@ func TestAWebQuestionIsNotSearchedBeforeTheSecondQuestionWhenNotEveryProjectWasR
 			}
 		}
 	})
+}
+
+// TestTheWebQuestionSpeaksOfACutListOfProjectsOnlyWhenTheListIsCut: the question whether a request
+// needs the web adds one sentence where the projects it is given are not all the projects of
+// Dispatch, and is otherwise the question that was measured.
+func TestTheWebQuestionSpeaksOfACutListOfProjectsOnlyWhenTheListIsCut(t *testing.T) {
+	if cut, whole := webSearchQuestion(true), webSearchQuestion(false); cut == whole || !strings.HasPrefix(cut, whole) {
+		t.Fatalf("the question for a cut list does not add to the question for a whole list:\n%s\n%s", cut, whole)
+	}
+	many := make([]projectRead, projectsGiven+1)
+	for at := range many {
+		many[at] = projectRead{Key: fmt.Sprintf("P%03d", at), Name: fmt.Sprintf("Project %d", at)}
+	}
+	ferry := []projectRead{{Key: "FERRY", Name: "Ferry"}}
+	for _, c := range []struct {
+		name     string
+		projects []projectRead
+		read     paged[projectRead]
+		cut      bool
+	}{
+		{name: "control: every project read", projects: ferry, read: paged[projectRead]{whole: true}},
+		{name: "the read failed", read: paged[projectRead]{unread: true}, cut: true},
+		{name: "the read stopped before the end", projects: ferry, read: paged[projectRead]{steps: []int{projectsPage}}, cut: true},
+		{name: "more projects than the question is given", projects: many, read: paged[projectRead]{whole: true}, cut: true},
+	} {
+		a := newAnswer(&fakeRun{}, Request{Words: "what is the newest release of PostgreSQL?"})
+		a.projects, a.projectsRead = c.projects, c.read
+		a.projectsRead.rows = c.projects
+		asked := a.outsideQuestions(nil, nil, []searchWords{{id: "request", words: a.request.Words}})[askWebSearch]
+		if asked.Instructions != webSearchQuestion(c.cut) {
+			t.Errorf("%s: the web question is the one for a cut list %t, want %t", c.name, asked.Instructions == webSearchQuestion(true), c.cut)
+		}
+		if state := a.outsideState(nil, nil); state.ProjectsCut != c.cut {
+			t.Errorf("%s: the state says the list is cut %t, want %t", c.name, state.ProjectsCut, c.cut)
+		}
+	}
 }
 
 func projectsPath(offset int) string {

@@ -639,6 +639,18 @@ func (a *answer) projectsWhole() bool {
 	return a.projectsRead.whole && !a.projectsRead.moved && !a.projectsRead.unread
 }
 
+func (a *answer) projectsCut() bool {
+	return !a.projectsWhole() || len(a.projects) > projectsGiven
+}
+
+func webSearchQuestion(projectsCut bool) string {
+	asked := "Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch, or when `items` already answer it."
+	if projectsCut {
+		asked += " `dispatch_projects_not_all_read` says that `dispatch_projects` lists only some of the projects of Dispatch, so a name in `request` that is not in that list can still be a project of Dispatch."
+	}
+	return asked
+}
+
 func (a *answer) projectNames() []*regexp.Regexp {
 	var names []*regexp.Regexp
 	for _, project := range a.projects {
@@ -701,7 +713,7 @@ type outsideState struct {
 
 func (a *answer) outsideState(things []githubThing, pages []string) outsideState {
 	state := outsideState{Request: a.request.Words, ThisProject: a.pageProject(), WebPages: pages,
-		ProjectsCut: !a.projectsWhole() || len(a.projects) > projectsGiven}
+		ProjectsCut: a.projectsCut()}
 	if a.page != nil {
 		state.ThisIssue = a.page.Key + ": " + a.page.Title
 	}
@@ -735,7 +747,7 @@ func numbered(prefix string, words []string) map[string]string {
 func (a *answer) outsideQuestions(things []githubThing, pages []string, words []searchWords) map[string]agentloop.Question {
 	questions := map[string]agentloop.Question{}
 	if len(words) > 0 {
-		questions[askWebSearch] = noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch, or when `items` already answer it.")
+		questions[askWebSearch] = noul("%s", webSearchQuestion(a.projectsCut()))
 	}
 	if len(words) > 1 {
 		questions[pickSearch] = a.searchWordsQuestion(words)
