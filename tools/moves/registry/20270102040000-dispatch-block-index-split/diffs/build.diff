@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/dispatch/refs/BUILD.bazel b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+index 59d15a39c79f309e7272d16208a1cc35c01b22dc..7906a460582e7ae772e7b0fa9a9f2357ecfed778 100644
+--- a/packages/envoy/internal/dispatch/refs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+@@ -31,9 +31,12 @@ go_library(
+         "block_ages.go",
+         "block_batch.go",
+         "block_containers.go",
++        "block_indexing.go",
++        "block_links.go",
+         "block_nodes.go",
+         "block_numbers.go",
+         "block_stand.go",
++        "block_targets.go",
+         "block_texts.go",
+         "blocks.go",
+         "blocks_respelled.go",
+@@ -46,6 +49,7 @@ go_library(
+         "decision_nodes.go",
+         "decisions_document.go",
+         "direct_posts.go",
++        "document_window_rows.go",
+         "documents.go",
+         "edge_names.go",
+         "edge_statement.go",
+@@ -69,6 +73,7 @@ go_library(
+         "nohooks.go",
+         "nohooks_cache_counts.go",
+         "one_source_seed.go",
++        "owed_blocks.go",
+         "owner_reads.go",
+         "pending.go",
+         "prefix.go",
