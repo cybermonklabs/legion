@@ -460,6 +460,129 @@ func TestWhatOnlyAStartRowSaysReachesAnArchitectByCommand(t *testing.T) {
 	}
 }
 
+func TestACommandArchitectReceivesTheWithdrawalOfTheGateApprovalItsStartSaid(t *testing.T) {
+	t.Parallel()
+	t.Run("confirmed delivery", func(t *testing.T) {
+		commandArchitectGateApprovalWithdrawal(t, false)
+	})
+	t.Run("lost response and a new session", func(t *testing.T) {
+		commandArchitectGateApprovalWithdrawal(t, true)
+	})
+	t.Run("refused before the withdrawal", func(t *testing.T) {
+		r, id, given, restored := queuedGateApprovalWords(t)
+		r.refuse = notify.ErrNoHolder
+		r.run(id)
+		if len(r.tries) != 1 || len(r.sent) != 0 {
+			t.Fatalf("the first attempt made %d requests and sent %+v, want one refusal and no message", len(r.tries), r.sent)
+		}
+		r.refuse = nil
+		takeBackCarriedApproval(t, r.pool, r.records, r.root.Key, r.engine, given, restored)
+		r.run(id)
+		r.run(id)
+		told := oneMessage(t, r.sent, "ses-implementer", workflow.ArchitectGateOpenLabel)
+		if strings.Contains(told.Text, "a person has approved") {
+			t.Errorf("the refreshed words repeat the withdrawn approval: %q", told.Text)
+		}
+		wantRowDone(t, r.pool, id)
+	})
+}
+
+func queuedGateApprovalWords(t *testing.T) (*commandArchitect, int64, record.EventMark, record.EventMark) {
+	t.Helper()
+	r := newCommandArchitect(t)
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.owe(1)
+	r.decide(r.root.Key)
+	given, restored := carryApprovalToRestoredVersion(t, r.pool, r.records, r.root.Key, r.engine)
+	var payload record.SuperviseRequest
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		credited := raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 3})
+		for _, to := range []struct {
+			issue    string
+			audience record.DesignAudience
+		}{{r.root.Key, record.AudienceArchitect}, {r.child.Key, record.AudienceHolder}} {
+			if err := r.records.RaiseTold(ctx, tx, to.issue, to.audience, "", credited, time.Now()); err != nil {
+				return err
+			}
+			if err := r.records.SettleOpening(ctx, tx, to.issue, to.audience, "", false); err != nil {
+				return err
+			}
+		}
+		decided, kept, err := r.engine.ParkedDecisionTask(ctx, tx, r.root)
+		if err != nil {
+			return err
+		}
+		if kept == nil || kept.Approved != 0 || len(kept.Decisions) != 1 {
+			return fmt.Errorf("the start keeps %+v, want one decision and no parked approval", kept)
+		}
+		start, err := workflow.ArchitectStartOf(ctx, tx, r.records, r.engine.RepositoryRenames(), r.engine.GatedSteps(), r.root)
+		if err != nil {
+			return err
+		}
+		payload = record.SuperviseRequest{Entry: 1, Kept: kept, Task: workflow.NarrowRootTask(start, 1, decided)}
+		return nil
+	})
+
+	id := r.architectStart(payload)
+	r.run(id)
+	return r, id, given, restored
+}
+
+func commandArchitectGateApprovalWithdrawal(t *testing.T, lostResponse bool) {
+	t.Helper()
+	r, id, given, restored := queuedGateApprovalWords(t)
+	if lostResponse {
+		r.loses = 1
+	}
+	r.run(id)
+	told := oneMessage(t, r.sent, "ses-implementer", workflow.ArchitectGateOpenLabel,
+		"registered at version 3 and a person has approved that version")
+	if lostResponse {
+		m := r.architect()
+		if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), supervise.EndsWithIssue, claim.RoleImplementer, "the next task needs a new session"); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the architect's ended session to settle", m.Wait)
+		r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
+		if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		r.answerAs("ses-next")
+	} else {
+		wantRowDone(t, r.pool, id)
+	}
+
+	takeBackCarriedApproval(t, r.pool, r.records, r.root.Key, r.engine, given, restored)
+	if lostResponse {
+		var repeats []notify.Message
+		r.runner.reportSender = func(ctx context.Context, message notify.Message) error {
+			if message.IdempotencyKey == told.IdempotencyKey {
+				repeats = append(repeats, message)
+				return nil
+			}
+			return r.send(ctx, message)
+		}
+		r.run(id)
+		if len(repeats) != 1 || repeats[0].Target != told.Target || repeats[0].Text != told.Text || !repeats[0].ConnectedOnly {
+			t.Fatalf("retry sent %+v, want the original words under their key to %s, with no new copy if that session stopped", repeats, told.Target)
+		}
+		wantRowDone(t, r.pool, id)
+	}
+	if err := r.runner.RunOnce(r.ctx); err != nil {
+		t.Fatalf("run the rows the take-back queued: %v", err)
+	}
+	var corrections []notify.Message
+	for _, sent := range r.sent[1:] {
+		if strings.Contains(sent.Text, "no longer stands") {
+			corrections = append(corrections, sent)
+		}
+	}
+	if len(corrections) != 1 || corrections[0].Target != told.Target || !strings.Contains(corrections[0].Text, "approved version 3") {
+		t.Fatalf("after the withdrawal, the daemon sent corrections %+v, want one about version 3 to %s", corrections, told.Target)
+	}
+}
+
 func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)

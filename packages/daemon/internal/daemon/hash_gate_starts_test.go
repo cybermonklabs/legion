@@ -259,13 +259,16 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 		for _, tc := range []struct {
-			mode string
-			hash bool
-			lag  bool
+			mode      string
+			hash      bool
+			lag       bool
+			retracted bool
 		}{
 			{mode: "current Dispatch"},
 			{mode: "Dispatch with a digest verdict", hash: true},
 			{mode: "Dispatch with a digest verdict before intake catches up", hash: true, lag: true},
+			{mode: "Dispatch with a digest verdict after the reopened ask was retracted", hash: true, retracted: true},
+			{mode: "Dispatch with a digest verdict after retraction before intake catches up", hash: true, lag: true, retracted: true},
 		} {
 			t.Run(k.name+" after a take-back from "+tc.mode, func(t *testing.T) {
 				t.Parallel()
@@ -287,15 +290,26 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				if tc.hash {
 					approval["digest_owed"], approval["current_sha256"] = false, fixtureDigest
 				}
-				body, err := json.Marshal(map[string]any{"issue_key": startsRoot, "approval": approval})
-				if err != nil {
-					t.Fatal(err)
+				serveApproval := func() {
+					t.Helper()
+					body, err := json.Marshal(map[string]any{"issue_key": startsRoot, "approval": approval})
+					if err != nil {
+						t.Fatal(err)
+					}
+					client.answer(startsDoc, body)
 				}
-				client.answer(startsDoc, body)
+				serveApproval()
 				takeBack := approvalTakeBack(startsDoc, gate.ApprovedMark.At, 9)
 				takeBack.Key = startsRoot
 				if !tc.lag {
 					applyFact(t, r.pool, "dispatch", "take-back-before-start", takeBack, engine)
+				}
+				applyRetraction := func() {
+					t.Helper()
+					applyFact(t, r.pool, "dispatch", "retract-the-reopened-ask", intake.DispatchAskClosed{
+						Key: startsRoot, Ask: takeBack.Ask, Kind: takeBack.Kind, Artifact: startsDoc, State: "retracted",
+						Actor: dispatch.Actor{Kind: "user", ID: "alice"},
+						Mark:  record.EventMark{Seq: 10, At: takeBack.Mark.At.Add(time.Minute)}}, engine)
 				}
 
 				read := func() record.DesignGate {
@@ -317,6 +331,16 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				if len(seeds) != 1 || seeds[0].ArtifactID != startsDoc {
 					t.Fatalf("the held start queued %+v, want a seed of %s", seeds, startsDoc)
 				}
+				if tc.retracted {
+					approval["state"] = "draft"
+					delete(approval, "ask_id")
+					delete(approval, "waiting_on")
+					client.issues[startsRoot] = dispatch.Issue{Key: startsRoot, Status: "in_progress", LastSeq: 10}
+					serveApproval()
+					if !tc.lag {
+						applyRetraction()
+					}
+				}
 				if err := r.runner.execute(r.ctx, mustOutboxRow(t, startsRoot, seeds[0], r.clock)); err != nil {
 					t.Fatalf("run the queued seed: %v", err)
 				}
@@ -325,6 +349,9 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				}
 				if tc.lag {
 					applyFact(t, r.pool, "dispatch", "take-back-after-seed", takeBack, engine)
+					if tc.retracted {
+						applyRetraction()
+					}
 					if after := read(); !reflect.DeepEqual(after, before) {
 						t.Errorf("applying the delayed take-back changed the recorded gate: before %+v, after %+v", before, after)
 					}

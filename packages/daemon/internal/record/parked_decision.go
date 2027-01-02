@@ -114,12 +114,14 @@ type QueuedChanges struct {
 // and Ask name the answer that gave it, as the daemon recorded them: an approval kept before the daemon recorded
 // them names no answer, and Ask is empty where the answer answered no approval request.
 type KeptApproval struct {
-	Step     DesignStep `json:"step,omitempty"`
-	Artifact string     `json:"artifact,omitempty"`
-	Approved int        `json:"approved,omitempty"`
-	Latest   int        `json:"latest,omitempty"`
-	AnswerAt time.Time  `json:"answer_at,omitzero"`
-	Ask      string     `json:"ask,omitempty"`
+	Step        DesignStep `json:"step,omitempty"`
+	Artifact    string     `json:"artifact,omitempty"`
+	Approved    int        `json:"approved,omitempty"`
+	Latest      int        `json:"latest,omitempty"`
+	AnswerAt    time.Time  `json:"answer_at,omitzero"`
+	Ask         string     `json:"ask,omitempty"`
+	ReviewIssue string     `json:"review_issue,omitempty"`
+	Reviewer    string     `json:"reviewer,omitempty"`
 }
 
 // NamesAnswer says that the approval names the answer that gave it.

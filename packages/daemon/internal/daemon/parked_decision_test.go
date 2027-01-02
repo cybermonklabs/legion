@@ -17,6 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -86,6 +89,588 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 			})
 		}
 	}
+
+	t.Run("withdrawing an answer forgets a parked approval carried from it", func(t *testing.T) {
+		const doc, ref = carriedApprovalDocument, "dispatch://LEGION-1/spec"
+		ctx := t.Context()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		root := noticeTree(t, pool, records, true)
+		steps := config.DesignGateRootIssues.Steps()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+			quietLogger(), workflowtest.Core)
+		given, restored := carryApprovalToRestoredVersion(t, pool, records, root.Key, engine)
+
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, root.Key, supervise.StateQueued)
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
+			supervisor: sup, project: "legion", gatedSteps: steps, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		row := record.OutboxRow{Issue: root.Key, Kind: record.OutboxKindNotice}
+		if err := pool.QueryRow(ctx, `select id, payload, created_at from outbox
+			where issue = $1 and kind = $2 and payload->>'kind' = 'design-approved' and payload->>'version' = '3'`,
+			root.Key, row.Kind).Scan(&row.ID, &row.Payload, &row.CreatedAt); err != nil {
+			t.Fatalf("read the notice queued by the carried approval: %v", err)
+		}
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := payload.(record.Notice)
+		if notice.Ref != ref || notice.Review != restored {
+			t.Fatalf("the approval notice = %+v, want the restored review %v on %s", notice, restored, ref)
+		}
+		if err := runner.notice(ctx, row, notice); err != nil {
+			t.Fatal(err)
+		}
+		kept := keptDecisions(t, pool, records, root.Key)
+		if len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved || kept[0].Version != 3 || !kept[0].At.Equal(restored.At) {
+			t.Fatalf("before take-back the tree keeps %+v, want the carried approval of version 3", kept)
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			task, named, err := engine.ParkedDecisionTask(ctx, tx, root)
+			if err != nil {
+				return err
+			}
+			if named == nil || !strings.Contains(task, "design-approved") {
+				t.Fatalf("the next start says %q with %+v, want the parked approval", task, named)
+			}
+			_, err = record.TellTakenBackOfCatchUp(ctx, tx, records, root.Key, "catch-up-of-carried-approval",
+				"legion-legion-1-architect", "earlier-architect", *named, time.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		root.Phase = phase.Admitted
+		checkGateReport := func(wantApproval bool) {
+			t.Helper()
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				start, err := workflow.ArchitectStartOf(ctx, tx, records, ghrepo.Renames{}, steps, root)
+				if err != nil {
+					return err
+				}
+				task := workflow.ArchitectStartTask(start)
+				if !start.Gate.ToldOpen() || strings.Contains(task, "a person has approved") != wantApproval {
+					t.Errorf("the architect's start says %q, want the gate open with standing approval %t", task, wantApproval)
+				}
+				catchUp, _, err := workflow.TreeCatchUp(ctx, tx, records, steps, root)
+				if err != nil {
+					return err
+				}
+				wantVersion := 0
+				if wantApproval {
+					wantVersion = 3
+				}
+				if len(catchUp.Gates) != 1 || !catchUp.Gates[0].Open || catchUp.Gates[0].Approved != wantVersion {
+					t.Errorf("catch-up gates = %+v, want the open spec gate and approved version %d", catchUp.Gates, wantVersion)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkGateReport(true)
+		takeBackCarriedApproval(t, pool, records, root.Key, engine, given, restored)
+		checkGateReport(false)
+		if after := keptDecisions(t, pool, records, root.Key); len(after) != 0 {
+			t.Errorf("after take-back the tree keeps %+v, want the carried approval forgotten", after)
+		}
+		var corrected string
+		if err := pool.QueryRow(ctx, `select payload->>'session' from outbox where issue = $1 and kind = $2`,
+			root.Key, record.OutboxKindRoleMessage).Scan(&corrected); err != nil || corrected != "earlier-architect" {
+			t.Errorf("correction to %q (read: %v), want it sent to the architect who read the carried approval", corrected, err)
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			for _, unrelated := range []record.ParkedDecision{
+				{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved, Actor: "user:bob", Artifact: doc, Version: 3, At: restored.At},
+				{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved, Actor: "user:alice", Artifact: doc, Version: 4, At: restored.At},
+				{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved, Actor: "user:alice", Artifact: doc, Version: 3, At: restored.At.Add(time.Microsecond)},
+			} {
+				taken, err := record.KeptDecisionTakenBack(ctx, tx, records, unrelated.Mark())
+				if err != nil {
+					return err
+				}
+				if taken {
+					t.Errorf("a different review also appears withdrawn: %+v", unrelated)
+				}
+			}
+			if err := records.OweDecisionAgain(ctx, tx, kept[0]); err != nil {
+				return err
+			}
+			task, named, err := engine.ParkedDecisionTask(ctx, tx, root)
+			if named != nil || strings.Contains(task, "design-approved") {
+				t.Errorf("after an unread delivery returned the withdrawn carry, the next start says %q with %+v", task, named)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if rows := keptDecisions(t, pool, records, root.Key); len(rows) != 0 {
+			t.Errorf("an unread delivery re-owed the withdrawn review: %+v", rows)
+		}
+		if _, err := pool.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
+			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
+			root.Key, ref, record.DecisionDesignApproved, "user:alice", restored.At, restored.Seq, doc, 3); err != nil {
+			t.Fatalf("insert the row of a notice that passed its withdrawal check just before the take-back: %v", err)
+		}
+		if rows := keptDecisions(t, pool, records, root.Key); len(rows) != 1 {
+			t.Fatalf("the late insert kept %+v, want the parked row in storage", rows)
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			task, named, err := engine.ParkedDecisionTask(ctx, tx, root)
+			if named != nil || strings.Contains(task, "design-approved") {
+				t.Errorf("after a late notice parked the withdrawn carry, the next start says %q with %+v", task, named)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if rows := keptDecisions(t, pool, records, root.Key); len(rows) != 0 {
+			t.Errorf("the next start left the late withdrawn review in storage: %+v", rows)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "a readmission after a later edit forgets the carried approval"},
+		{name: "an older readmission with no reviewer stays owed and warns", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := noticeTree(t, pool, records, true)
+			steps := config.DesignGateRootIssues.Steps()
+			var logged bytes.Buffer
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+				slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
+			given, restored := carryApprovalToRestoredVersion(t, pool, records, root.Key, engine)
+			applyFact(t, pool, "dispatch", "change-version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: carriedApprovalDocument,
+				Kind: intake.DispatchArtifactVersion, Version: 4, Mark: record.EventMark{Seq: 11, At: restored.At.Add(time.Hour)}}, engine)
+			readmit := func(ctx context.Context, tx pgx.Tx) error {
+				return admit.KeepStaleApproval(ctx, tx, records, steps, root)
+			}
+			if err := store.Transact(ctx, pool, readmit); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				if _, err := pool.Exec(ctx, `update processed_events set event_id = (event_id::jsonb - 'reviewer')::text
+					where source = 'kept-approval-given' and event_id::jsonb->>'issue' = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var pair record.KeptApproval
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				task, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
+				if err != nil {
+					return err
+				}
+				if kept == nil || kept.Approved != 3 || kept.Latest != 4 || !strings.Contains(task, "approved version 3") {
+					t.Fatalf("before take-back the readmission says %q with %+v, want the approval of v3 below v4", task, kept)
+				}
+				pair = kept.KeptApproval
+				_, err = record.TellTakenBackOfCatchUp(ctx, tx, records, root.Key, "catch-up-with-carried-readmission-approval",
+					"legion-legion-1-architect", "earlier-architect", *kept, time.Now())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			takeBackCarriedApproval(t, pool, records, root.Key, engine, given, restored)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				approved, latest, err := records.ReadmittedApproval(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				if tc.legacy {
+					if approved != 3 || latest != 4 || !strings.Contains(logged.String(), "a take-back could not be matched to an approval") {
+						t.Errorf("legacy approval = %d/%d and take-back log %s, want v3/v4 and an unmatched warning", approved, latest, logged.String())
+					}
+					return nil
+				}
+				if approved != 0 || latest != 0 {
+					t.Errorf("after take-back the readmission pair is %d/%d, want it removed", approved, latest)
+				}
+				if err := records.OweApprovalAgain(ctx, tx, root.Key, pair); err != nil {
+					return err
+				}
+				task, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
+				if kept != nil || strings.Contains(task, "approved version 3") {
+					t.Errorf("after retrying an unread catch-up the next start says %q with %+v", task, kept)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				return
+			}
+			var corrected string
+			if err := pool.QueryRow(ctx, `select payload->>'session' from outbox where issue = $1 and kind = $2`,
+				root.Key, record.OutboxKindRoleMessage).Scan(&corrected); err != nil || corrected != "earlier-architect" {
+				t.Errorf("readmission correction to %q (read: %v), want it sent to the earlier architect", corrected, err)
+			}
+			if err := store.Transact(ctx, pool, readmit); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				approved, latest, err := records.ReadmittedApproval(ctx, tx, root.Key)
+				if err == nil && (approved != 0 || latest != 0) {
+					t.Errorf("a new readmission owes the withdrawn approval as %d/%d", approved, latest)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	t.Run("an older parked review still identifies the withdrawn approval in the gate report", func(t *testing.T) {
+		rig := newHeldTaskRig(t)
+		ctx, root := rig.ctx, rig.root
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, rig.engine)
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			legacy, err := tx.Exec(ctx, `update processed_events set event_id = (event_id::jsonb - 'reviewer')::text
+				where source = 'approval-answer' and event_id::jsonb->>'issue' = $1 and event_id::jsonb->>'version' = '3'`, root.Key)
+			if err != nil {
+				return err
+			}
+			if legacy.RowsAffected() != 1 {
+				t.Fatalf("the legacy fixture rewrote %d review rows, want one", legacy.RowsAffected())
+			}
+			return rig.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/spec",
+				Decision: record.DecisionDesignApproved, Actor: "user:alice", Artifact: carriedApprovalDocument,
+				Version: 3, At: restored.At, Seq: restored.Seq})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
+		if kept := keptDecisions(t, rig.pool, rig.records, root.Key); len(kept) != 0 {
+			t.Errorf("the exact legacy review remains owed: %+v", kept)
+		}
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			report, _, err := workflow.TreeCatchUp(ctx, tx, rig.records, rig.engine.GatedSteps(), root)
+			if err == nil && (len(report.Gates) != 1 || !report.Gates[0].Open || report.Gates[0].Approved != 0) {
+				t.Errorf("legacy gate report = %+v, want the open gate without its withdrawn approval", report.Gates)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("a provisional start's refusal restores an ambiguous approval and the take-back warned", func(t *testing.T) {
+		rig := newHeldTaskRig(t)
+		ctx, root := rig.ctx, rig.root
+		steps := rig.engine.GatedSteps()
+		var logged bytes.Buffer
+		engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+			slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, engine)
+		applyFact(t, rig.pool, "dispatch", "change-version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: carriedApprovalDocument,
+			Kind: intake.DispatchArtifactVersion, Version: 4, Mark: record.EventMark{Seq: 11, At: restored.At.Add(time.Hour)}}, engine)
+		var task string
+		var named []byte
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := admit.KeepStaleApproval(ctx, tx, rig.records, steps, root); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update processed_events set event_id = (event_id::jsonb - 'reviewer')::text
+				where source = 'kept-approval-given' and event_id::jsonb->>'issue' = $1`, root.Key); err != nil {
+				return err
+			}
+			words, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
+			if err != nil {
+				return err
+			}
+			if kept == nil || kept.Approved != 3 || kept.Latest != 4 || kept.Reviewer != "" {
+				t.Fatalf("the start names %q with %+v, want the ambiguous v3/v4 pair", words, kept)
+			}
+			task = words
+			named, err = keptJSON(kept)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		holder, found, err := rig.trees.ReadClaim(ctx, rig.token)
+		if err != nil || !found {
+			t.Fatalf("load the architect's claim: found %t, error %v", found, err)
+		}
+		pending := supervise.Delivery{ID: "outbox:17", Generation: holder.Generation, Task: task, Kept: named, QueuedAt: time.Now()}
+		for _, at := range []time.Time{{}, time.Now()} {
+			pending.ConfirmedAt = at
+			if _, err := rig.trees.PutClaimAndDelivery(ctx, supervise.StoredClaim(holder), pending); err != nil {
+				t.Fatalf("store the start under a provisional confirmation: %v", err)
+			}
+		}
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, engine, given, restored)
+		if !strings.Contains(logged.String(), "a take-back could not be matched to an approval") {
+			t.Errorf("while the ambiguous approval was provisionally confirmed, the take-back logged %s without an unmatched warning", logged.String())
+		}
+		pending.ConfirmedAt = time.Time{}
+		if err := rig.trees.PutDelivery(ctx, holder.Token, pending); err != nil {
+			t.Fatalf("the prompt refusal takes back its provisional confirmation: %v", err)
+		}
+		var approved, latest int
+		if err := rig.pool.QueryRow(ctx, `select approved_version, latest_version from readmitted_approvals
+			where issue = $1 and held_by_claim = $2 and held_by_delivery = $3`, root.Key, holder.Token, pending.ID).Scan(&approved, &latest); err != nil || approved != 3 || latest != 4 {
+			t.Errorf("the unread start holds %d/%d (read: %v), want the ambiguous v3/v4 approval owed again", approved, latest, err)
+		}
+	})
+
+	t.Run("a held start refreshes its gate summary even when it carried no parked decision", func(t *testing.T) {
+		rig := newHeldTaskRig(t)
+		ctx, root := rig.ctx, rig.root
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, rig.engine)
+		steps := rig.engine.GatedSteps()
+		var task string
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			start, err := workflow.ArchitectStartOf(ctx, tx, rig.records, ghrepo.Renames{}, steps, root)
+			if err == nil {
+				task = workflow.ArchitectStartTask(start)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(task, "a person has approved") {
+			t.Fatalf("the original task says %q, want it to name the still-standing approval", task)
+		}
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
+		work := &workflowRuntime{pool: rig.pool, records: rig.records, gatedSteps: steps}
+		delivery := supervise.Delivery{ID: "outbox:17", Entry: 1, Generation: root.Generation, Task: task}
+		holder := supervise.Claim{Token: rig.token, Tree: root.Tree, Issue: root.Key, Role: claim.RoleArchitect}
+		refreshed, kept, _, err := work.rootTask(ctx, holder, delivery)
+		if err != nil || len(kept) != 0 || strings.Contains(refreshed, "a person has approved") ||
+			!strings.Contains(refreshed, workflow.ArchitectGateOpenLabel) {
+			t.Errorf("the held task says %q with kept %q, error %v, want the gate still open and the withdrawn approval omitted", refreshed, kept, err)
+		}
+	})
+
+	t.Run("the recipient of an architect start that reported only the gate receives the take-back", func(t *testing.T) {
+		rig := newHeldTaskRig(t, func(r *heldTaskRig) {
+			r.sup.deps.Store = recordingOwnerTold(r.trees, r.records)
+		})
+		ctx, root := rig.ctx, rig.root
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, rig.engine)
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return rig.engine.StartArchitect(ctx, tx, root)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var startRow int64
+		if err := rig.pool.QueryRow(ctx, `select max(id) from outbox where issue = $1 and payload->>'op' = 'start'
+			and payload->>'role' = 'architect'`, root.Key).Scan(&startRow); err != nil {
+			t.Fatalf("read the architect start queued by the workflow: %v", err)
+		}
+		rig.runRow(startRow)
+		prompts := rig.conn.Prompts()
+		if len(prompts) != 1 || !strings.Contains(prompts[0].Message, "registered at version 3 and a person has approved that version") {
+			t.Fatalf("the architect's prompts = %+v, want it to receive the gate's approval of v3", prompts)
+		}
+		machine, found := rig.sup.Machine(rig.token)
+		if !found {
+			t.Fatal("the architect is missing")
+		}
+		holder := machine.Claim()
+		if err := machine.Handle(ctx, supervise.StreamPromptResult{Claim: rig.token, DeliveryID: prompts[0].DeliveryID,
+			SendID: prompts[0].SendID, Generation: holder.Generation, AgentInvoked: true, Status: "completed"}); err != nil {
+			t.Fatalf("record the start reaching the agent: %v", err)
+		}
+		testwait.Returns(t, "the architect's prompt result is written", machine.Wait)
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
+		var corrected []string
+		if err := rig.pool.QueryRow(ctx, `select coalesce(array_agg(payload->>'session'), '{}'::text[]) from outbox
+			where issue = $1 and kind = $2 and payload->>'body' like '%no longer stands%'`,
+			root.Key, record.OutboxKindRoleMessage).Scan(&corrected); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(corrected, []string{holder.Session}) {
+			t.Errorf("the gate-only start was corrected to %v, want the session %q that received it", corrected, holder.Session)
+		}
+	})
+
+	t.Run("boot replay retries a withdrawal whose carried review could not be read", func(t *testing.T) {
+		ctx := t.Context()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		root := noticeTree(t, pool, records, true)
+		steps := config.DesignGateRootIssues.Steps()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+			quietLogger(), workflowtest.Core)
+		given, restored := carryApprovalToRestoredVersion(t, pool, records, root.Key, engine)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://LEGION-1/spec",
+				Decision: record.DecisionDesignApproved, Actor: "user:alice", Artifact: carriedApprovalDocument,
+				Version: 3, At: restored.At, Seq: restored.Seq})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		event, page := carriedApprovalWithdrawal(root.Key, given, restored)
+		client := &carriedApprovalBootDispatch{seedDispatch: newSeedDispatch(t), event: event}
+		client.answerWith(carriedApprovalDocument+"/reviews", seedAnswer{status: 503, body: []byte(`{"error":"try later"}`)})
+		admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+		admission.HoldForCatchUp(root.Key)
+		work := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client,
+			admission: admission, handlers: []intake.Handler{engine}, log: quietLogger()}
+		boot := catchUpRoot{issue: root, hasCursor: true}
+		if err := work.catchUpWithRetries(ctx, boot); err == nil || !slices.Equal(admission.CatchUpHeld(), []string{root.Key}) {
+			t.Errorf("first boot returned %v and holds %v, want the withdrawal and its tree held for retry", err, admission.CatchUpHeld())
+		}
+		if applied, err := intake.Applied(ctx, pool, "dispatch", []string{intake.DispatchEventID(201)}); err != nil || applied[intake.DispatchEventID(201)] {
+			t.Errorf("the unsuccessful review read marked the withdrawal applied: %+v, error %v", applied, err)
+		}
+		client.answer(carriedApprovalDocument+"/reviews", page)
+		if err := work.catchUpWithRetries(ctx, boot); err != nil || len(admission.CatchUpHeld()) != 0 {
+			t.Errorf("retrying boot returned %v and holds %v, want the withdrawal applied and the tree released", err, admission.CatchUpHeld())
+		}
+		if kept := keptDecisions(t, pool, records, root.Key); len(kept) != 0 {
+			t.Errorf("boot replay still owes %+v after the source answer was taken back", kept)
+		}
+	})
+
+	for _, invoked := range []bool{true, false} {
+		name := "an unrelated turn followed by refusal never receives the approval"
+		if invoked {
+			name = "a start that ran before a provider error still receives the correction"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newHeldTaskRig(t, func(r *heldTaskRig) {
+				r.sup.deps.Store = recordingOwnerTold(r.trees, r.records)
+			})
+			ctx, root := rig.ctx, rig.root
+			given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, rig.engine)
+			ref := "dispatch://" + root.Key + "/spec"
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved,
+					Actor: "user:alice", Artifact: carriedApprovalDocument, Version: 3, At: restored.At, Seq: restored.Seq})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.runRow(rig.enqueueStart())
+			prompts := rig.conn.Prompts()
+			if len(prompts) != 1 || !strings.Contains(prompts[0].Message, ref) {
+				t.Fatalf("prompts = %+v, want one start naming the carried approval", prompts)
+			}
+			machine, found := rig.sup.Machine(rig.token)
+			if !found {
+				t.Fatal("the architect is missing")
+			}
+			holder := machine.Claim()
+			delivery := holder.Pending
+			if delivery == nil || holder.Session == "" {
+				t.Fatalf("the architect holds no pending delivery or no session: %+v", holder)
+			}
+			handle := func(ev supervise.Event) {
+				t.Helper()
+				if err := machine.Handle(ctx, ev); err != nil {
+					t.Fatalf("handle %T for the architect: %v", ev, err)
+				}
+				testwait.Returns(t, "the architect finishes persisting the task event", machine.Wait)
+			}
+			start := supervise.StreamTurnStart{Claim: rig.token, Generation: holder.Generation}
+			if invoked {
+				start.DeliveryID, start.SendID = delivery.ID, prompts[0].SendID
+			}
+			handle(start)
+			if taken := rig.pending(); taken == nil || taken.ConfirmedAt.IsZero() {
+				t.Fatalf("the reported turn left the task unconfirmed: %+v", taken)
+			}
+			if invoked {
+				handle(supervise.StreamPromptResult{Claim: rig.token, DeliveryID: delivery.ID, Generation: holder.Generation,
+					SendID:       prompts[0].SendID,
+					AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+				if owed := rig.pending(); owed == nil || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
+					t.Fatalf("the provider error did not leave the start owed for retry: %+v", owed)
+				}
+			}
+			takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
+			var corrected []string
+			if err := rig.pool.QueryRow(ctx, `select coalesce(array_agg(payload->>'session'), '{}'::text[]) from outbox where issue = $1 and kind = $2
+				and payload->>'body' like '%no longer stands%'`,
+				root.Key, record.OutboxKindRoleMessage).Scan(&corrected); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if invoked {
+				want = []string{holder.Session}
+			}
+			if !slices.Equal(corrected, want) {
+				t.Errorf("corrections went to %v, want %v", corrected, want)
+			}
+			if !invoked {
+				handle(supervise.StreamPromptResult{Claim: rig.token, DeliveryID: delivery.ID, Generation: holder.Generation,
+					SendID: prompts[0].SendID, Status: "aborted"})
+			}
+			work := &workflowRuntime{pool: rig.pool, records: rig.records, gatedSteps: rig.engine.GatedSteps()}
+			task, rewritten, _, err := work.rootTask(ctx, machine.Claim(), *delivery)
+			if err != nil || len(rewritten) != 0 || strings.Contains(task, ref) {
+				t.Errorf("the retried start says %q with kept %q, error %v; want the withdrawn carry left out", task, rewritten, err)
+			}
+		})
+	}
+}
+
+const (
+	carriedApprovalDocument = "artifact-1"
+	carriedApprovalAsk      = "ask-spec"
+)
+
+func carryApprovalToRestoredVersion(t *testing.T, pool *store.Pool, records record.Store, key string, engine *workflow.Engine) (record.EventMark, record.EventMark) {
+	t.Helper()
+	putOutboxGate(t, pool, records, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: carriedApprovalDocument, LatestVersion: 1})
+	given := record.EventMark{Seq: 7, At: approvalGivenAt}
+	restored := record.EventMark{Seq: 10, At: given.At.Add(2 * time.Hour)}
+	original := intake.DispatchArtifact{Key: key, ArtifactID: carriedApprovalDocument, Kind: intake.DispatchArtifactApproved,
+		Version: 1, Ask: carriedApprovalAsk, Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: given, CarryKnown: true}
+	applyFact(t, pool, "dispatch", "approve-version-1", original, engine)
+	applyFact(t, pool, "dispatch", "change-version-2", intake.DispatchArtifact{Key: key, ArtifactID: carriedApprovalDocument,
+		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 8, At: given.At.Add(time.Hour)}}, engine)
+	carry := original
+	carry.Version, carry.Ask, carry.Mark, carry.CarriesVersion = 3, "", restored, new(1)
+	applyFact(t, pool, "dispatch", "carry-approval-to-restored-version-3", carry, engine)
+	return given, restored
+}
+
+func takeBackCarriedApproval(t *testing.T, pool *store.Pool, records record.Store, key string, engine *workflow.Engine, given, restored record.EventMark) {
+	t.Helper()
+	event, page := carriedApprovalWithdrawal(key, given, restored)
+	client := newSeedDispatch(t)
+	client.answer(carriedApprovalDocument+"/reviews", page)
+	queue := &taskIssueQueue{work: &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client, handlers: []intake.Handler{engine}}}
+	if err := queue.applyReviewFact(t.Context(), intake.IssueHint{Issue: key, Revision: 12, Event: 201, Kind: "ask.opened"},
+		func(context.Context, string, int64) (json.RawMessage, bool, error) { return event, true, nil }); err != nil {
+		t.Fatalf("apply the take-back of the original approval: %v", err)
+	}
+}
+
+type carriedApprovalBootDispatch struct {
+	*seedDispatch
+	event json.RawMessage
+}
+
+func (d *carriedApprovalBootDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key, LastSeq: 12}, nil
+}
+
+func (d *carriedApprovalBootDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return []json.RawMessage{d.event}, nil
+}
+
+func carriedApprovalWithdrawal(key string, given, restored record.EventMark) (json.RawMessage, []byte) {
+	opened := restored.At.Add(2 * time.Hour)
+	capture := json.RawMessage(fmt.Sprintf(`[
+		{"id":"review-3","version":3,"state":"approved","kind":"person","carries_version":1,"actor":{"kind":"user","id":"alice"},"created_at":%q,"withdrawn_at":%q},
+		{"id":"review-1","version":1,"state":"approved","kind":"person","carries_version":null,"actor":{"kind":"user","id":"alice"},"created_at":%q,"withdrawn_at":%q}
+	]`, restored.At.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano), given.At.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano)))
+	event := json.RawMessage(fmt.Sprintf(`{"id":201,"issue_key":%q,"seq":12,"type":"ask.opened","notify":true,"created_at":%q,
+		"actor":{"kind":"user","id":"alice"},"payload":{"id":%q,"kind":"approval","approval":{"artifact_id":%q,"version":1,"requested_version":1},
+		"withdrawn_answer":{"user":"alice","at":%q,"selected":["Approve"]}}}`,
+		key, opened.Format(time.RFC3339Nano), carriedApprovalAsk, carriedApprovalDocument, given.At.Format(time.RFC3339Nano)))
+	return event, dispatchtest.RawPage(capture)
 }
 
 func TestTheOpeningOfACarriedGateTellsNoArchitectOfARunningTree(t *testing.T) {

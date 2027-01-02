@@ -127,10 +127,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record RecordApprovalAnswer": func(ctx context.Context, tx pgx.Tx) error {
-			return RecordApprovalAnswer(ctx, tx, fenceApprovalIssue, fenceApprovalArtifact, 1, EventMark{Seq: 1, At: fenceApprovalAt}, fenceApprovalAsk)
+			return RecordApprovalAnswer(ctx, tx, fenceApprovalIssue, fenceApprovalArtifact, 1, EventMark{Seq: 1, At: fenceApprovalAt}, fenceApprovalAsk, "user:reviewer")
 		},
 		approvalWithdrawalRead: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ForgetWithdrawnApproval(ctx, tx, fenceApprovalIssue, fenceApprovalAsk, []string{fenceApprovalArtifact}, fenceApprovalAt)
+			_, err := records.ForgetWithdrawnApproval(ctx, tx, fenceApprovalIssue, fenceApprovalAsk, []string{fenceApprovalArtifact}, fenceApprovalAt, nil)
 			return err
 		},
 		"record Postgres.ForgetReopenedAsk": func(ctx context.Context, tx pgx.Tx) error {

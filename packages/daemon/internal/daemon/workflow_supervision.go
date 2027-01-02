@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -152,7 +154,7 @@ type ownerToldStore struct {
 	records record.Store
 }
 
-func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
+func recordingOwnerTold(st *store.Store, records record.Store) ownerToldStore {
 	return ownerToldStore{Store: st, st: st, records: records}
 }
 
@@ -172,6 +174,62 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 		return false, err
 	}
 	return over, nil
+}
+
+type keptStartPrompt struct {
+	Tree    string          `json:"tree"`
+	Session string          `json:"session"`
+	Kept    json.RawMessage `json:"kept"`
+	First   bool            `json:"first,omitempty"`
+}
+
+func keptStartPromptKey(token claim.Token, generation uint64, sendID string) string {
+	return fmt.Sprintf("kept-start-send:%s:%d:%s", token, generation, sendID)
+}
+
+func (s ownerToldStore) SaveKeptPrompt(ctx context.Context, c supervise.Claim, send runtime.Send, kept []byte, first bool) error {
+	saved, err := json.Marshal(keptStartPrompt{Tree: c.Tree, Session: c.Session, Kept: kept, First: first})
+	if err != nil {
+		return fmt.Errorf("encode what the start of %s sent in %s: %w", c.Token, send.ID, err)
+	}
+	key := keptStartPromptKey(c.Token, c.Generation, send.ID)
+	_, err = s.st.Pool().Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, key, string(saved))
+	return err
+}
+
+func (s ownerToldStore) ReadKeptPrompt(ctx context.Context, c supervise.Claim, generation uint64, send runtime.Send, exact bool, at time.Time) error {
+	key := keptStartPromptKey(c.Token, generation, send.ID)
+	var saved string
+	err := s.st.Pool().QueryRow(ctx, `select event_id from processed_events where source = $1`, key).Scan(&saved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read what the start of %s sent in %s: %w", c.Token, send.ID, err)
+	}
+	var prompt keptStartPrompt
+	if err := json.Unmarshal([]byte(saved), &prompt); err != nil {
+		return fmt.Errorf("decode what the start of %s sent in %s: %w", c.Token, send.ID, err)
+	}
+	if !exact && !prompt.First {
+		return nil
+	}
+	var kept record.KeptDecisions
+	if err := json.Unmarshal(prompt.Kept, &kept); err != nil {
+		return fmt.Errorf("decode what the start of %s told %s: %w", c.Token, prompt.Session, err)
+	}
+	return store.TransactKept(ctx, s.st.Pool(), "record a kept prompt received", func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := s.records.MarkProcessed(ctx, tx, "kept-start-read", key)
+		if err != nil || !fresh {
+			return err
+		}
+		receipt := fmt.Sprintf("kept-start:%s:%s:%s", c.Token, send.Delivery, prompt.Session)
+		if _, err := record.TellTakenBackOfCatchUp(ctx, tx, s.records,
+			prompt.Tree, receipt, string(c.Token), prompt.Session, kept, at); err != nil {
+			return err
+		}
+		return record.MarkKeptToldTo(ctx, tx, s.records, receipt, prompt.Session)
+	})
 }
 
 func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {

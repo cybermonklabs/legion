@@ -40,6 +40,7 @@ type StreamHello struct {
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	SendID     string
 	Generation uint64
 	Again      bool
 	NoWork     bool

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -279,6 +280,120 @@ func TestATakeBackReachesTheArchitectAfterTheDaemonStopsBetweenTheCatchUpsSendAn
 	}
 }
 
+func TestAnUnsentPinnedCatchUpReportsTheOpenGateWithoutItsWithdrawnApproval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		withdraw bool
+		approved int
+	}{
+		{name: "standing approval", approved: 3},
+		{name: "withdrawn approval", withdraw: true, approved: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			d, given, restored := catchUpWithGateApproval(t)
+			d.architectHolds(t, nextArchitectSession)
+			keptCatchUp(t, d.pool, d.records, takeBackRoot, 1, d.now)
+			row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+
+			allow := refuseKeptKeys(t, d.pool)
+			err := d.runner.notice(ctx, row, queued)
+			allow()
+			if sent := d.publisher.published(); err == nil || !strings.Contains(err.Error(), "the test refuses to keep this key") || len(sent) != 0 {
+				t.Fatalf("first attempt returned %v and delivered %s, want the key write to fail before any publication", err, publishesText(sent))
+			}
+			d.write(t, "make the unsent catch-up due again", func(ctx context.Context, tx pgx.Tx) error {
+				return d.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, d.now, err.Error(), nil)
+			})
+			var pinned string
+			if err := d.pool.QueryRow(ctx, `select first_publish->>'payload' from outbox where id = $1`, row.ID).Scan(&pinned); err != nil {
+				t.Fatalf("read the catch-up saved by the first attempt: %v", err)
+			}
+			var saved markedNotice
+			if err := json.Unmarshal([]byte(pinned), &saved); err != nil {
+				t.Fatalf("decode the saved catch-up: %v", err)
+			}
+			if queued.CatchUp.Kept != nil || saved.CatchUp == nil || saved.CatchUp.Kept != nil || len(saved.CatchUp.Gates) != 1 ||
+				!saved.CatchUp.Gates[0].Open || saved.CatchUp.Gates[0].Approved != 3 {
+				t.Fatalf("queued catch-up %+v, saved catch-up %+v, want the open gate's version 3 approval in the snapshot alone", queued.CatchUp, saved.CatchUp)
+			}
+			if tc.withdraw {
+				takeBackCarriedApproval(t, d.pool, d.records, takeBackRoot, d.runner.engine, given, restored)
+			}
+
+			row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+			restarted := d.restarted(d.records)
+			if err := restarted.notice(ctx, row, queued); err != nil {
+				t.Fatalf("retry the unsent catch-up: %v", err)
+			}
+			if len(d.publisher.published()) == 0 {
+				row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+				if err := restarted.notice(ctx, row, queued); err != nil {
+					t.Fatalf("deliver the replacement catch-up: %v", err)
+				}
+			}
+			sent := d.publisher.published()
+			if len(sent) != 1 || sent[0].topic != architectTopic(t, takeBackRoot) {
+				t.Fatalf("the listener delivered %s, want one catch-up to the root architect", publishesText(sent))
+			}
+			notice, ok := sent[0].payload.(record.Notice)
+			if !ok || notice.CatchUp == nil || len(notice.CatchUp.Gates) != 1 {
+				t.Fatalf("the architect received %+v, want a catch-up with the spec gate", sent[0].payload)
+			}
+			gate := notice.CatchUp.Gates[0]
+			if gate.Step != record.DesignStepSpec || gate.Artifact != carriedApprovalDocument || gate.Version != 3 || !gate.Open || gate.Approved != tc.approved {
+				t.Errorf("the architect received gate %+v, want the spec open at version 3 with approved version %d", gate, tc.approved)
+			}
+		})
+	}
+}
+
+func TestAGateOnlyCatchUpWithdrawalCorrectsTheArchitectSessionThatReceivedIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d, given, restored := catchUpWithGateApproval(t)
+	d.architectHolds(t, firstArchitectSession)
+	keptCatchUp(t, d.pool, d.records, takeBackRoot, 1, d.now)
+	row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+	if err := d.runner.notice(ctx, row, queued); err != nil {
+		t.Fatalf("deliver the catch-up before the withdrawal: %v", err)
+	}
+	sent := d.publisher.published()
+	if len(sent) != 1 || sent[0].topic != architectTopic(t, takeBackRoot) {
+		t.Fatalf("the listener delivered %s, want one catch-up to the first architect", publishesText(sent))
+	}
+	notice, ok := sent[0].payload.(record.Notice)
+	if !ok || notice.CatchUp == nil || notice.CatchUp.Kept != nil || len(notice.CatchUp.Gates) != 1 {
+		t.Fatalf("the first architect received %+v, want a catch-up with the spec gate and no kept decision", sent[0].payload)
+	}
+	gate := notice.CatchUp.Gates[0]
+	if gate.Artifact != carriedApprovalDocument || !gate.Open || gate.Approved != 3 {
+		t.Fatalf("the first architect received gate %+v, want its standing approval of version 3", gate)
+	}
+	d.write(t, "finish the delivered catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	})
+
+	d.architectHolds(t, nextArchitectSession)
+	takeBackCarriedApproval(t, d.pool, d.records, takeBackRoot, d.runner.engine, given, restored)
+	if err := d.restarted(d.records).RunOnce(ctx); err != nil {
+		t.Fatalf("run the rows the take-back queued: %v", err)
+	}
+	formerHolderToldOnce(t, d, "approved version 3")
+}
+
+func catchUpWithGateApproval(t *testing.T) (*catchUpDelivery, record.EventMark, record.EventMark) {
+	t.Helper()
+	d := newCatchUpDelivery(t)
+	given, restored := carryApprovalToRestoredVersion(t, d.pool, d.records, takeBackRoot, d.runner.engine)
+	if _, err := d.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2 and payload->>'kind' = 'design-approved'`,
+		takeBackRoot, record.OutboxKindNotice); err != nil {
+		t.Fatalf("clear the standalone approval notices from setup: %v", err)
+	}
+	return d, given, restored
+}
+
 func takeBackWindow(settled bool) string {
 	if settled {
 		return "after the settlement"
@@ -466,7 +581,7 @@ func keptMarkOf(t *testing.T, notice record.Notice, ref string) record.DecisionM
 
 // withoutAnswer answers approval without the answer that gave it, for a check of its version pair alone.
 func withoutAnswer(approval record.KeptApproval) record.KeptApproval {
-	approval.AnswerAt, approval.Ask = time.Time{}, ""
+	approval.AnswerAt, approval.Ask, approval.ReviewIssue, approval.Reviewer = time.Time{}, "", "", ""
 	return approval
 }
 

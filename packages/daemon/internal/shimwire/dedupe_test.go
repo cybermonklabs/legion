@@ -172,7 +172,7 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 					daemon:      from("r2", "d1"),
 					wantForward: false,
 					wantOut: []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}, AgentEnd{},
-						PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+						PromptResult{ID: "r2", AgentInvoked: true, Status: "completed", OriginSendID: "r1"}},
 				},
 			},
 		},
@@ -189,7 +189,7 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 				{
 					daemon:      from("r2", "d1"),
 					wantForward: false,
-					wantOut:     []Frame{ack("r2"), PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+					wantOut:     []Frame{ack("r2"), PromptResult{ID: "r2", AgentInvoked: true, Status: "completed", OriginSendID: "r1"}},
 				},
 			},
 		},

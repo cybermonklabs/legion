@@ -858,7 +858,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 		const standing = "its primary document is registered at version 7 and a person has approved it at version 5, which Dispatch reports current for version 7"
 		gate := record.TreeGate{Steps: steps, Rows: specGates(open)}
-		if said := gateStanding(gate); said != standing || !gate.ToldOpen() {
+		if said := gateStanding(gate, nil); said != standing || !gate.ToldOpen() {
 			t.Errorf("the architect's start says %q (open %t), want %q, open", said, gate.ToldOpen(), standing)
 		}
 		if (record.TreeGate{Steps: steps, Rows: specGates(editClosed(7, 31))}).ToldOpen() {
