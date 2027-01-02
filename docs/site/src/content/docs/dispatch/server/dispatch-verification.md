@@ -79,7 +79,9 @@ Each pass decides each owed issue's open pull requests of its repositories again
 A head passes only where every pull request that decides there passes.
 Where a pull request whose head branch is in the repository itself is open at a head (`pull_request_head_in_repo`, the rule the merge gate reads), the forks there decide nothing; where none is, every pull request there decides.
 Each deciding pull request is decided twice: where the two reads differ, the writer stores and posts nothing for that head and keeps its marks for a later pass.
-A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
+Just before it posts a success, the writer reads the open pull requests at that head again with the same rule.
+It posts the success only while the pull requests that decide there are the ones in the run, each with the issue the run decided it for, and each one's newest stored decision is the one in the run.
+Otherwise it posts nothing for that head and marks its issues owed again.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
 An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
