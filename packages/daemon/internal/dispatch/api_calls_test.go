@@ -678,7 +678,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.ConfirmTaskLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding")))
 		},
 		answer:   map[string]any{"report_write_route": report.DurableWriteRoute},
-		refusals: []string{"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"},
+		refusals: []string{"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", "RUN_REPORT_REVIEW_CHECKS_PENDING"},
 		routes:   []string{"GET /api/v2/openapi", "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"TaskLaunchEligible": {
