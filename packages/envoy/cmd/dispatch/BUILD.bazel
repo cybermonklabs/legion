@@ -326,6 +326,7 @@ go_library(
         "//packages/envoy/pace",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
+        "//packages/envoy/rolefront",
         "//packages/envoy/roleresolution",
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",

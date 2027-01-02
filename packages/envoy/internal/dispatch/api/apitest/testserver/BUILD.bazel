@@ -591,6 +591,7 @@ go_library(
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
+        "//packages/envoy/rolefront",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/webhooktest",
         "@com_github_danielgtaylor_huma_v2//:huma",

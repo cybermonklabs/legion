@@ -62,7 +62,7 @@ func WorkspaceGroupName(address, domain string) (string, error) {
 	switch {
 	case !found || domain == "" || addressDomain != model.CanonicalLogin(domain):
 		return "", fmt.Errorf("%w: %q is no address of the domain %s", ErrGroupAddressInput, address, domain)
-	case !ValidGroupName(WorkspaceGroupPrefix + local):
+	case local == "" || !ValidGroupName(WorkspaceGroupPrefix+local):
 		return "", fmt.Errorf("%w: %q makes no group name: %s and the local part are at most 63 lowercase letters, digits, dots, underscores and dashes",
 			ErrGroupAddressInput, address, WorkspaceGroupPrefix)
 	}
