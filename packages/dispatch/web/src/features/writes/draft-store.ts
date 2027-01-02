@@ -45,7 +45,7 @@ const TEXT_DRAFTS: DraftKind<string> = {
 
 const ENTRY_PREFIX = "dispatch.draft:";
 
-export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
+export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live", "going"] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 

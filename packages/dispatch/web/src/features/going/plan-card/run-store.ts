@@ -1,8 +1,16 @@
 import { api, isRefusal, writeRequest } from "../../../api/client";
+import { shape } from "../../writes/tab-storage";
+import {
+  entriesOf,
+  forgetGoingDraft,
+  keepGoingDraft,
+  keptGoingDraft,
+  resetGoingDrafts,
+} from "../going-drafts";
 import { goingBounds } from "../going-store";
-import type { Choices } from "./plan-review";
+import { type Choices, choicePlan } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
-import { type ChangeRun, type RunPlace, runGone } from "./run-api";
+import { type ChangePlan, type ChangeRun, type RunPlace, runGone } from "./run-api";
 
 export interface KeptRun {
   readonly draft?: string;
@@ -58,6 +66,51 @@ export function keepChoices(id: string, kept: Choices): void {
   for (const listener of listeners) listener();
 }
 
+const keptChoicesShape = shape.record({
+  edits: entriesOf(entriesOf(shape.string)),
+  plan: shape.number,
+  ticks: entriesOf(shape.boolean),
+  values: entriesOf(entriesOf(shape.unknown)),
+  version: shape.string,
+});
+
+export function keepChoicesAcrossReloads(
+  login: string | undefined,
+  id: string,
+  kept: Choices | undefined
+): void {
+  const chosen =
+    kept !== undefined &&
+    [kept.edits, kept.ticks, kept.values].some((one) => Object.keys(one).length > 0);
+  keepGoingDraft(
+    login,
+    `choices:${id}`,
+    chosen
+      ? {
+          edits: kept.edits,
+          plan: kept.on.plan,
+          ticks: kept.ticks,
+          values: kept.values,
+          version: kept.on.version,
+        }
+      : undefined
+  );
+}
+
+export function choicesKeptAcrossReloads(
+  login: string | undefined,
+  id: string | undefined,
+  plan: ChangePlan | undefined
+): Choices | undefined {
+  if (id === undefined || plan?.state !== "waiting") return undefined;
+  const kept = keptGoingDraft(login, `choices:${id}`);
+  if (!keptChoicesShape(kept) || kept.plan !== plan.plan || kept.version !== plan.version) {
+    return undefined;
+  }
+  const { edits, ticks, values } = kept;
+  return { edits, notKept: [], on: choicePlan(plan), ticks, values };
+}
+
 export function keepDraft(id: string, draft: string): void {
   changed(id, (run) => ({ ...run, draft }));
 }
@@ -99,6 +152,7 @@ export function runIsGone(id: string): boolean {
 export function markGone(id: string): void {
   runsGone.add(id);
   stopsOwed.delete(id);
+  forgetGoingDraft(`choices:${id}`);
   if (choices.has(id)) {
     choices = new Map([...choices].filter(([run]) => run !== id));
     for (const listener of listeners) listener();
@@ -129,6 +183,7 @@ export function markReplaced(id: string): void {
 }
 
 export function resetKeptRun(): void {
+  resetGoingDrafts();
   choices = new Map();
   stopsOwed.clear();
   barDraft = undefined;
