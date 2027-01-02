@@ -11,15 +11,21 @@ const (
 	searchSeveralProjects
 )
 
+const searchFilesLeftOut searchProjectScope = 1 << 1
+
+func (scope searchProjectScope) several() bool { return scope&searchSeveralProjects != 0 }
+
+func (scope searchProjectScope) leavesOutFiles() bool { return scope&searchFilesLeftOut != 0 }
+
 func (scope searchProjectScope) of(column string) string {
-	if scope == searchSeveralProjects {
+	if scope.several() {
 		return column + " = any($2::text[])"
 	}
 	return "($2 = '' or " + column + " = $2)"
 }
 
 func (scope searchProjectScope) parameter() string {
-	if scope == searchSeveralProjects {
+	if scope.several() {
 		return "$2::text[]"
 	}
 	return "$2::text"

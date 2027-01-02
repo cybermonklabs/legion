@@ -64,7 +64,39 @@ Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
+A server at `off` leaves every file out of a search's hits and out of its total, also a file whose row is still there.
+Such a row still counts in the average length of a row and in how common a word is, so it can move the order of the other hits a little, until its row is deleted ("Deleting the rows of uploaded files", below).
+The stored counts of words hold the files too, so at `off` a search does not use them for its total and reads the keyword index to the total's end: on a copy of production with 1.4 million rows, the keyword list of a search with a common word took 95 ms without the stored counts and 72 ms with them, at the median.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
+
+**Deleting the rows of uploaded files.**
+
+After a change to `off`, this statement deletes the rows that files still have in the search table.
+Run it with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`, once every Dispatch server runs with `off`: at another value a write to a file brings its row back.
+
+```sql
+set statement_timeout = 0;
+
+do $$
+declare
+  reached uuid := '00000000-0000-0000-0000-000000000000';
+  batch uuid[];
+begin
+  loop
+    perform pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0);
+    select array_agg(artifact_id order by artifact_id) into batch
+      from (select artifact_id from file_text where artifact_id > reached order by artifact_id limit 10) next;
+    exit when batch is null;
+    delete from search_items where kind = 'document' and id = any(batch::text[]);
+    reached := batch[cardinality(batch)];
+    commit;
+  end loop;
+end $$;
+```
+
+It takes ten files at a time under the lock of the queue worker, so that a write waits for one batch at most, and it commits each batch: after a stop, run it again.
+The keyword index counts a deleted row until the next vacuum of `search_items`, which PostgreSQL starts by itself.
+The text of the files stays in `file_text`, and `DISPATCH_FILE_SEARCH=all` later writes the rows again.
 
 **Rebuilding the search table.**
 

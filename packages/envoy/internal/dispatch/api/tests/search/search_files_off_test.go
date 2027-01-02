@@ -1,0 +1,210 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/bits"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// deleteFileItemsSQL is the statement that docs/site/src/content/docs/dispatch/server/search.md
+// gives an operator for the rows that files keep in the search table at DISPATCH_FILE_SEARCH=off.
+const deleteFileItemsSQL = `
+do $$
+declare
+  reached uuid := '00000000-0000-0000-0000-000000000000';
+  batch uuid[];
+begin
+  loop
+    perform pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0);
+    select array_agg(artifact_id order by artifact_id) into batch
+      from (select artifact_id from file_text where artifact_id > reached order by artifact_id limit 10) next;
+    exit when batch is null;
+    delete from search_items where kind = 'document' and id = any(batch::text[]);
+    reached := batch[cardinality(batch)];
+    commit;
+  end loop;
+end $$`
+
+// TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable searches a table where more files
+// than the total counts hold the words of a few other items, and rank above them. With
+// DISPATCH_FILE_SEARCH at uploads and at all, each search finds a file. At off it answers what it
+// answers once the files' rows are deleted: the same hits, total and reach, in each form of a search,
+// with each keyword list, read wide and narrow.
+func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T) {
+	t.Parallel()
+	const files = contracts.SearchTotalCap + 20
+	first, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
+	apitest.CreateInteractionIssue(t, first, "HOME", "Host thread", "")
+	apitest.CreateInteractionIssue(t, first, "SIDE", "Host thread", "")
+	var rows []keywordRow
+	for at := range 2 * len(keywordListKinds) {
+		rows = append(rows, keywordRow{kind: keywordListKinds[at%len(keywordListKinds)], project: "HOME", at: keywordRowsEpoch, text: fmt.Sprintf("the garnet tidewater ledger 4711 r%d of a longer text about other things", at)})
+	}
+	seedKeywordRows(t, database, rows)
+	apitest.SeedExec(t, database, "a document with a file's name", `update artifacts set name = 'upload-notes.md' where slug = 'doc-1' and project_key = 'HOME'`)
+	apitest.SeedExec(t, database, "uploaded text files", `with made as (
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select 'HOME', 'upload-' || n, 'upload-' || n || '.log', 'file', '{"kind":"user","id":"alice"}' from generate_series(1, $1) n returning id)
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select id, 1, '\x', 'text/plain', 0, '', '[]' from made`, files)
+	apitest.SeedExec(t, database, "the files' text", `update file_text set state = 'text', text = 'garnet tidewater garnet tidewater 4711'`)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	spillSearchIndexes(t, database)
+
+	servers := map[string]http.Handler{"a list for each kind, by the table's size": first}
+	for name, options := range map[string]apitest.SearchTestOptions{
+		"a list for each kind, wide":   {KeywordListWideRows: 1},
+		"one list, wide":               {SearchOneKeywordList: true, KeywordListWideRows: 1},
+		"one list, narrow":             {SearchOneKeywordList: true, KeywordListWideRows: 2 * files},
+		"one list, with the live mean": {SearchOneKeywordList: true, SearchLiveMean: true, KeywordListWideRows: 1},
+	} {
+		options.Embedder = &apitest.FakeEmbedder{}
+		servers[name], _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, SearchTestOptions: options})
+	}
+	searches := map[string]string{
+		"a word":                             "q=garnet&keywords_only=true",
+		"a word in one project":              "q=garnet&keywords_only=true&project=HOME",
+		"a word in two projects":             "q=garnet&keywords_only=true&project=HOME&project=SIDE",
+		"quotes":                             "q=%22garnet+tidewater%22&keywords_only=true",
+		"a word and quotes":                  "q=garnet+%22tidewater+garnet%22+OR+%22garnet+tidewater%22&keywords_only=true",
+		"a number":                           "q=4711&keywords_only=true",
+		"the name of a file":                 "q=upload&keywords_only=true",
+		"documents alone":                    "q=garnet&keywords_only=true&kind=document",
+		"documents and comments":             "q=garnet&keywords_only=true&kind=document&kind=comment",
+		"one author's":                       "q=garnet&keywords_only=true&author=alice",
+		"written since":                      "q=garnet&keywords_only=true&from=2001-01-01T00:00:00Z",
+		"written until":                      "q=garnet&keywords_only=true&to=2100-01-01T00:00:00Z",
+		"words that no item holds together":  "q=garnet+basilisk&keywords_only=true",
+		"by meaning and words":               "q=garnet+tidewater",
+		"by meaning and words, in a project": "q=garnet+tidewater&project=HOME",
+	}
+	type answer struct {
+		hits             []string
+		total, reachable int
+		capped           bool
+	}
+	ask := func(t *testing.T, value store.FileSearch) (answers map[string]answer) {
+		t.Helper()
+		database.FileSearch = value
+		answers = map[string]answer{}
+		for server, handler := range servers {
+			for search, query := range searches {
+				name := server + ": " + search
+				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?limit=50&"+query, "alice", ""))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: the search answered %d %s", name, response.Code, response.Body)
+				}
+				var page struct {
+					Items            []displaymodel.SearchResult
+					Total, Reachable int
+					TotalCapped      bool `json:"total_capped"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+					t.Fatalf("%s: read the answer: %v", name, err)
+				}
+				found := answer{total: page.Total, reachable: page.Reachable, capped: page.TotalCapped}
+				for _, hit := range page.Items {
+					name := ""
+					if hit.Artifact != nil {
+						name = hit.Artifact.Name
+					}
+					found.hits = append(found.hits, hit.Kind+" "+hit.ID+" "+hit.Href+" "+name)
+				}
+				slices.Sort(found.hits)
+				answers[name] = found
+			}
+		}
+		return answers
+	}
+	isFile := func(hit string) bool {
+		return strings.Contains(hit, "upload-") && !strings.Contains(hit, "upload-notes")
+	}
+	for name, value := range map[string]store.FileSearch{"uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
+		for search, found := range ask(t, value) {
+			if !slices.ContainsFunc(found.hits, isFile) {
+				t.Errorf("%s: %s finds %d hits and no file among them: %q", name, search, found.total, found.hits)
+			}
+		}
+	}
+	off := ask(t, store.FileSearchOff)
+	operator, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect as an operator does: %v", err)
+	}
+	_, err = operator.Exec(t.Context(), deleteFileItemsSQL)
+	if closed := operator.Close(t.Context()); err != nil || closed != nil {
+		t.Fatalf("delete the files' rows: %v", errors.Join(err, closed))
+	}
+	var left, others int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where a.kind = 'file'), count(*) filter (where a.kind = 'doc')
+		from search_items s join artifacts a on a.id::text = s.id where s.kind = 'document'`).Scan(&left, &others); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || others < 2 {
+		t.Errorf("the statement leaves the rows of %d files and %d documents, want no file's and the documents'", left, others)
+	}
+	for search, want := range ask(t, store.FileSearchAll) {
+		got := off[search]
+		if len(want.hits) == 0 || slices.ContainsFunc(want.hits, isFile) {
+			t.Errorf("with the files' rows deleted, %s finds %q, want hits that are no files", search, want.hits)
+		}
+		if !slices.Equal(got.hits, want.hits) || got.total != want.total || got.reachable != want.reachable || got.capped != want.capped {
+			t.Errorf("at off, %s finds %d of %d (capped %t) %q, want what it finds with the files' rows deleted, %d of %d (capped %t) %q",
+				search, got.reachable, got.total, got.capped, got.hits, want.reachable, want.total, want.capped, want.hits)
+		}
+	}
+}
+
+// TestAStatementWithFileSearchOffIsTheUsualOneWithoutItsFiles: each statement of a search at
+// DISPATCH_FILE_SEARCH=off is the one of the other values, less the clause that lets a file in.
+func TestAStatementWithFileSearchOffIsTheUsualOneWithoutItsFiles(t *testing.T) {
+	t.Parallel()
+	missing := []store.SearchIndexSet{0}
+	for at := range store.PresentSearchIndexes() {
+		missing = append(missing, store.SearchIndexSet(1)<<at)
+	}
+	changed := 0
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
+		left := len(searchkit.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
+		for _, set := range missing {
+			if set != 0 && left != 1 && left != len(searchkit.SearchIndexedKinds) {
+				continue
+			}
+			for form := range 8 {
+				builtin, rerank, lists := form&1 != 0, form&2 != 0, searchkit.SearchKeywordLists(kindLists)
+				if form&4 != 0 {
+					lists = oneList
+				}
+				with, without := searchkit.SearchStatementTextsWithoutFilesForTest(kinds, set, builtin, rerank, lists)
+				for at, text := range with {
+					want := strings.ReplaceAll(text, searchkit.SearchBM25FileOwnerTestForTest, "")
+					if without[at] != want {
+						t.Fatalf("statement %d of the kinds %b, the missing indexes %b and form %b is at off\n%s\nwant\n%s", at, kinds, set, form, without[at], want)
+					}
+					if want != text {
+						changed++
+					}
+				}
+			}
+		}
+	}
+	if changed == 0 {
+		t.Error("no statement has the clause that lets a file in")
+	}
+}

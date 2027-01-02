@@ -115,16 +115,22 @@ func searchBM25OwnerFilterOf(projects searchProjectScope, viewer string, kinds .
 	return filter.String() + "\n\t  else false end)"
 }
 
+const searchBM25FileOwnerTest = `
+	           or a.kind = 'file' and exists (select from file_text f where f.artifact_id = a.id and f.state = 'text')`
+
 func searchBM25OwnerTest(projects searchProjectScope, viewer, kind string) string {
 	switch kind {
 	case "issue":
 		return `exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
 	case "document":
+		files := searchBM25FileOwnerTest
+		if projects.leavesOutFiles() {
+			files = ""
+		}
 		return `exists (select from artifacts a
 	    join projects p on p.key = a.project_key
 	    where a.id = ` + store.CastableUUID("s.id") + `
-	      and (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)
-	           or a.kind = 'file' and exists (select from file_text f where f.artifact_id = a.id and f.state = 'text'))
+	      and (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)` + files + `)
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)`
 	case "comment":

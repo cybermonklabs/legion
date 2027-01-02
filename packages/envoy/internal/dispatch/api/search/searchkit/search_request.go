@@ -49,6 +49,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	withoutFiles   bool
 	rerank         bool
 	lists          SearchKeywordLists
 	liveMean       bool
@@ -74,6 +75,13 @@ func (p SearchParameters) projectScope() searchProjectScope {
 		return searchSeveralProjects
 	}
 	return searchOneProject
+}
+
+func (p SearchParameters) rowScope() searchProjectScope {
+	if p.withoutFiles {
+		return p.projectScope() | searchFilesLeftOut
+	}
+	return p.projectScope()
 }
 
 func (p SearchParameters) namesProjects() bool {

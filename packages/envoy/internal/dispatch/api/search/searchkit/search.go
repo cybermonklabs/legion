@@ -146,6 +146,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
+		parameters.withoutFiles = s.Deps.Store.FileSearch == store.FileSearchOff
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
 		parameters.liveMean = s.Deps.SearchLiveMean
 		if read.Missing.LeavesOut() {
