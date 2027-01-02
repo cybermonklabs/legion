@@ -86,12 +86,12 @@ var acceptedMigrations = []acceptedMigration{{
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:                    20270101082436,
-	path:                       daemon + "/internal/store/migrations/20270101082436_task_fence_triggers.up.sql",
-	fileSHA256:                 "ff6d9568f02c19b7df1e2d86b49f28af2f9509a8e2c93dcaf2f84ca636246ad4",
+	version:                    20270102020259,
+	path:                       daemon + "/internal/store/migrations/20270102020259_task_fence_triggers.up.sql",
+	fileSHA256:                 "b8189b608e9ede7d94569e5b3b16371e9b5d17dc7cca183c3bec45dab1300602",
 	replayProvesNoSchemaChange: true,
 	findings: []string{
-		"SET sha256:79778028deb7e399998b73e9a327d926623f9354431e9e988c903ec01051b4f7",
+		"SET sha256:999f6cb5dc218e462c2d512f465d13c20ba8dba0623238a0786fe35cc98bc4b8",
 		"DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d",
 	},
 	reason: "SET LOCAL lock_timeout sets lock_timeout until the migration's transaction ends. " +
