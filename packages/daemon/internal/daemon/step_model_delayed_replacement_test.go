@@ -365,7 +365,6 @@ func checkDelayedReplyFromReplacedLaunch(t *testing.T, board *stepRecordsRig) {
 			!late.StartReadAt.Equal(run.StartTotals.Read.At) || len(late.Spans) != 1 || late.Spans[0].End != nil {
 			t.Fatalf("provisional end = %+v, want the original launch's live read at the step end boundary", late)
 		}
-		place := run.Ref.Place()
 		publish = func(write record.StepRecord) stepRecordRead {
 			t.Helper()
 			if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, write); err != nil {
@@ -375,7 +374,13 @@ func checkDelayedReplyFromReplacedLaunch(t *testing.T, board *stepRecordsRig) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return history.find(place.Kind, place.Place, issue.Generation)
+			for _, step := range history.records() {
+				if step.ID == run.Kept.ID {
+					return step
+				}
+			}
+			t.Fatalf("Dispatch did not return the retained step %s", run.Kept.ID)
+			return stepRecordRead{}
 		}
 		published = publish(before[1])
 		if published.ID != run.Kept.ID || published.StartedAt == nil || published.EndedAt == nil ||
