@@ -25,6 +25,7 @@ type namedLinks struct {
 	onBlock                model.Comment
 	question               model.Ask
 	first, onFirst         model.Comment
+	head, onHead           model.Comment
 }
 
 func (links namedLinks) ids() map[string]string {
@@ -34,6 +35,7 @@ func (links namedLinks) ids() map[string]string {
 		"blocker's document": links.blocker.PrimaryArtifactID,
 		"root":               links.root.ID, "middle": links.middle.ID, "leaf": links.leaf.ID, "on block": links.onBlock.ID,
 		"question": links.question.ID, "first": links.first.ID, "on first": links.onFirst.ID,
+		"head": links.head.ID, "on head": links.onHead.ID,
 	}
 }
 
@@ -108,6 +110,8 @@ func createNamedLinks(t *testing.T, handler http.Handler, database *store.Store)
 	links.question = apitest.CreatePartAsk(t, handler, links.parent.Key, "Which berth?")
 	links.first = comment(map[string]any{"body": "North.\n\nSouth.", "ask_id": links.question.ID})
 	links.onFirst = comment(map[string]any{"body": "South, then.", "reply_to": links.first.ID, "reply_to_block": "b2"})
+	links.head = comment(map[string]any{"body": "East.\n\nWest."})
+	links.onHead = comment(map[string]any{"body": "West, then.", "reply_to": links.head.ID, "reply_to_block": "b2"})
 	if _, err := database.Pool.Exec(context.Background(), `
 		with source as (
 			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -158,6 +162,7 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		leaf    = "from=dispatch://parent/comment/leaf"
 		onBlock = "from=dispatch://parent/comment/on block"
 		onFirst = "from=dispatch://parent/comment/on first"
+		onHead  = "from=dispatch://parent/comment/on head"
 	)
 	none := []string{}
 	cases := []struct {
@@ -215,6 +220,7 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		{node: onBlock, kinds: "replies_to", v1: []string{"replies_to comment/middle#b2", "replies_to root"}, v2: []string{"replies_to comment/middle#b2", "replies_to root"}, direct: []string{"replies_to comment/middle#b2"}},
 		{node: onFirst, kinds: "replies_to", v1: []string{"replies_to comment/first#b2", "replies_to question"}, v2: []string{"replies_to comment/first#b2", "replies_to question"}},
 		{node: onFirst, kinds: "answers", v1: []string{"answers first"}, v2: []string{"answers first"}},
+		{node: onHead, kinds: "replies_to", v1: []string{"replies_to comment/head#b2", "replies_to head"}, v2: []string{"replies_to comment/head#b2", "replies_to head"}},
 	}
 	for _, view := range graphEdgesAnswers {
 		t.Run(view.name, func(t *testing.T) {
