@@ -81,3 +81,9 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102042601_doc_settlements_pending_closed.up.sql
+20270102042602_meaning_vectors_closed.up.sql
+20270102042603_doc_compaction_owed_closed.up.sql
+20270102042604_text_trees_legacy_closed.up.sql
+20270102042605_text_trees_closed.up.sql
+20270102042606_owed_tables_closed.up.sql

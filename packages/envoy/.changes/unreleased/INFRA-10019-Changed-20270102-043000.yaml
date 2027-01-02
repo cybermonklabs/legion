@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  With row security on, a request of Dispatch reads and writes ten more tables only as the tables' owner, under a rule of its route: the work that documents owe (`doc_settlements_pending`, `doc_compaction_owed`, `artifact_version_pass_owed`, `reference_excerpt_backoff`), the queue and the vectors of the search by meaning (`embedding_queue`, `meaning_vectors`, `meaning_vectors_default`, `meaning_vectors_fill`) and the parsed trees of texts (`text_trees`, `text_trees_legacy`). Five migrations close them, each of which waits for its tables for at most 3 seconds at a time.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10019

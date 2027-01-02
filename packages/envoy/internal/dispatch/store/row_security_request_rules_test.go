@@ -62,14 +62,20 @@ func matchOtherPolicies(t *testing.T) {
 	classes := maps.Clone(RowSecurityClasses)
 	maps.Copy(classes, droppedTables)
 	for path, tables := range map[string][]string{
-		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
-		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
-		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
-		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
-		"migrations/20270101080000_session_tables_closed.up.sql":        {"route_roster_session_projects", "session_projects", "session_reached_projects"},
-		"migrations/20270101222820_search_tables_closed.up.sql":         {"search_term_stats", "search_term_totals", "search_upkeep_counts", "search_upkeep_issues"},
-		"migrations/20270101230000_request_keys_closed.up.sql":          {"request_keys"},
-		"migrations/20270101230001_request_key_steps_closed.up.sql":     {"request_key_steps"},
+		"migrations/20261229080524_other_policies.up.sql":                 otherPoliciesTables,
+		"migrations/20261231050000_file_text_search_owed_closed.up.sql":   {"file_text_search_owed"},
+		"migrations/20261231190000_worker_tables_closed.up.sql":           {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
+		"migrations/20261231204200_request_tables_closed.up.sql":          {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
+		"migrations/20270101080000_session_tables_closed.up.sql":          {"route_roster_session_projects", "session_projects", "session_reached_projects"},
+		"migrations/20270101222820_search_tables_closed.up.sql":           {"search_term_stats", "search_term_totals", "search_upkeep_counts", "search_upkeep_issues"},
+		"migrations/20270101230000_request_keys_closed.up.sql":            {"request_keys"},
+		"migrations/20270101230001_request_key_steps_closed.up.sql":       {"request_key_steps"},
+		"migrations/20270102042601_doc_settlements_pending_closed.up.sql": {"doc_settlements_pending"},
+		"migrations/20270102042602_meaning_vectors_closed.up.sql":         {"meaning_vectors", "meaning_vectors_default"},
+		"migrations/20270102042603_doc_compaction_owed_closed.up.sql":     {"doc_compaction_owed"},
+		"migrations/20270102042604_text_trees_legacy_closed.up.sql":       {"text_trees_legacy"},
+		"migrations/20270102042605_text_trees_closed.up.sql":              {"text_trees"},
+		"migrations/20270102042606_owed_tables_closed.up.sql":             {"artifact_version_pass_owed", "embedding_queue", "meaning_vectors_fill", "reference_excerpt_backoff"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {

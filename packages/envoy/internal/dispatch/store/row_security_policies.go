@@ -91,10 +91,11 @@ var contentPolicies = tableStage{
 // closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
-	"agreements",
-	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
-	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
-	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
+	"agreements", "artifact_version_pass_owed", "doc_compaction_owed", "doc_settlements_pending", "embedding_queue",
+	"meaning_vectors", "meaning_vectors_default", "meaning_vectors_fill", "podview_metric_cache", "push_deliveries",
+	"push_subscriptions", "reference_excerpt_backoff", "request_key_steps", "request_keys", "route_roster_session_projects",
+	"search_term_stats", "search_term_totals", "search_upkeep_counts", "search_upkeep_issues", "session_moves",
+	"session_projects", "session_reached_projects", "text_trees", "text_trees_legacy",
 }
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
