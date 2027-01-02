@@ -63,7 +63,7 @@ interface RefusedReset {
 
 const LISTED_ORDER: readonly KeymapScope[] = [
   "global",
-  ...SCOPE_ORDER.filter((scope) => scope !== "global"),
+  ...SCOPE_ORDER.filter((scope) => scope !== "global" && scope !== "issue" && scope !== "tree"),
 ];
 
 function spoken(key: string): string {
@@ -129,18 +129,20 @@ export function KeyboardShortcutsSection(): ReactNode {
 
   const listed = useMemo(
     () =>
-      KEYMAP_ACTIONS.map((action): ListedAction => {
-        const entry = catalogueEntry(action);
-        const keys = personKeys[action] ?? entry.keys;
-        const verdict = keys.length === 0 ? undefined : refusalOf(action, keys, personKeys);
-        return {
-          action,
-          changed: personKeys[action] !== undefined,
-          entry,
-          keys,
-          notices: verdict?.kind === "accepted" ? noticeLines(action, verdict.notices) : [],
-        };
-      }),
+      KEYMAP_ACTIONS.filter((action) => LISTED_ORDER.includes(catalogueEntry(action).scope)).map(
+        (action): ListedAction => {
+          const entry = catalogueEntry(action);
+          const keys = personKeys[action] ?? entry.keys;
+          const verdict = keys.length === 0 ? undefined : refusalOf(action, keys, personKeys);
+          return {
+            action,
+            changed: personKeys[action] !== undefined,
+            entry,
+            keys,
+            notices: verdict?.kind === "accepted" ? noticeLines(action, verdict.notices) : [],
+          };
+        }
+      ),
     [personKeys]
   );
 

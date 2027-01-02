@@ -4,16 +4,20 @@ body: |-
   shortcuts, that lists every action by scope with its keys. A signed-in person can give an action
   a new key, a second key or no key, and can reset one action or all of them. Each page's actions
   are a fold, shut at first, and words in the filter open the folds that match. A new key is the
-  next key press, or two presses within one second. The section refuses a key that another action
-  of the same page already has, or a key that starts another action's two-key shortcut, and the
-  refusal names that action. It also refuses the browser's own keys, such as Ctrl+F, Ctrl+P and
-  F5, except a default of Dispatch's own such as Ctrl+K. The keys are kept in that browser for that
-  person, and every open tab uses them at once. A change to one action changes only that action in
-  what the browser keeps, so two tabs, or two versions of Dispatch, do not undo each other's keys.
-  The `?` help, the command bar, the rail and the sidebar show the person's keys, and the help
-  links to the section. `y` on a focused link copies its address: the
-  `dispatch://` reference of a link to a Dispatch item, else its URL. A held key acts once unless
-  its action steps through a list.
+  next key press, or two presses within one second. The section refuses a key that another
+  action already has where both act at the same moment: on the same page, on a page shown with it
+  such as the ask card with the Inbox, or in the project List's row keys. It also refuses a key
+  that starts another action's two-key shortcut, and the refusal names that action. It refuses
+  the browser's own keys, such as Ctrl+F, Ctrl+P and F5, except a default of Dispatch's own such
+  as Ctrl+K. The issue page's and the Conversation tab's keys are not in the section yet. The keys
+  are kept in that browser for that person, and every open tab uses them at once. A change to one
+  action changes only that action in what the browser keeps, so two tabs, or two versions of
+  Dispatch, do not undo each other's keys. The `?` help, the command bar, the rail and the
+  sidebar show the person's keys, and the help links to the section. Shift+F and Shift+V open
+  Filter and View on a project's List, and Shift+F opens Filter on the Board. In a text box, the
+  first press of a two-press key is kept as typed when no action of that key acts there. `y` on a
+  focused link copies its address: the `dispatch://` reference of a link to a Dispatch item, else
+  its URL. A held key acts once unless its action steps through a list.
 time: 2027-01-02T05:23:08Z
 custom:
     Issue: INFRA-6252

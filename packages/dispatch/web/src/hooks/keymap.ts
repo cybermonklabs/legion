@@ -474,7 +474,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             continue;
           }
           if (chord.length > presses.length) {
-            partial = true;
+            if (!editable || binding.when?.() !== false) partial = true;
           } else {
             complete = true;
             if (binding.fallback === true) {
