@@ -182,6 +182,7 @@ function entryOf(decision: Decision): DecisionEntry {
     answered_by: null,
     changed_at: decision.changed_at,
     changed_version: decision.changed_version,
+    cited: [],
     decided_by: { id: "planner", kind: "session" },
     declined: false,
     declined_note: null,

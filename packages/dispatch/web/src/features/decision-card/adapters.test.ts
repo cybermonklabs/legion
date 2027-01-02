@@ -13,6 +13,7 @@ function model(fields: Partial<DecisionEntry> = {}): DecisionEntry {
     answered_by: null,
     changed_at: "2026-11-10T12:00:00Z",
     changed_version: 1,
+    cited: [],
     decided_by: null,
     declined: false,
     declined_note: null,

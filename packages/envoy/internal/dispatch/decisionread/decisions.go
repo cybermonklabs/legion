@@ -339,6 +339,55 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 	return links, rows.Err()
 }
 
+const RequirementType = "requirement"
+
+func Citations(ctx context.Context, q store.Queryer, who model.Actor, asks []string) (map[string][]displaymodel.DecisionLink, error) {
+	cited := map[string][]displaymodel.DecisionLink{}
+	if len(asks) == 0 {
+		return cited, nil
+	}
+	rows, err := q.Query(ctx, `
+		select r.to_id, r.node_address, r.block_id, r.created_version, r.created_at,
+		       coalesce(target.excerpt, ''), target.changed_version,
+		       doc.id::text, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
+		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false)
+		from unnest($1::text[]) as w (id)
+		join block_refs r on r.to_kind = '`+graphstore.KindAsk+`' and r.to_id = w.id
+			and r.kind = '`+graphstore.LinkMentions.String()+`' and r.node_kind = '`+refs.BlockNodeKind+`'
+		join document_blocks target on target.node_kind = r.node_kind and target.node_address = r.node_address
+			and target.type = '`+RequirementType+`'
+		join artifacts doc on doc.id = r.artifact_id
+		where `+refs.VisibleKind(refs.BlockNodeKind, "r.node_address", "$2")+`
+		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
+		order by r.to_id, doc.ref_key, r.block_id
+	`, asks, refs.VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read the requirement blocks that cite the asks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ask, address string
+		var link displaymodel.DecisionLink
+		var changedVersion *int
+		var refKey, slug, artifactKind string
+		var issueKey, project, session *string
+		var primary bool
+		if err := rows.Scan(&ask, &address, &link.To.BlockID, &link.CreatedVersion, &link.CreatedAt,
+			&link.To.Text, &changedVersion,
+			&link.ToArtifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary); err != nil {
+			return nil, fmt.Errorf("read a requirement block that cites an ask: %w", err)
+		}
+		link.To.Kind, link.To.ID = refs.BlockNodeKind, address
+		link.To.Document = refs.ArtifactRef(issueKey, stringOf(project), session, slug, artifactKind, primary)
+		link.To.Ref = refs.BlockRef(link.To.Document, link.To.BlockID)
+		if changedVersion != nil {
+			link.To.ChangedVersion = *changedVersion
+		}
+		cited[ask] = append(cited[ask], link)
+	}
+	return cited, rows.Err()
+}
+
 func versionEventRead(doc, number string) string {
 	return `(select e.id from events e
 		        where (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)

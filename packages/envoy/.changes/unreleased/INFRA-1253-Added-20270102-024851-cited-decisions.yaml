@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The decisions read of an issue (`GET /api/v1/issues/{key}/decisions` and its v2 form) gives each question a
+  `cited` list beside `shaped`: each requirement block of a document whose own words cite the question, with
+  the block's place and words. A `shaped` link is one that a writer stated; a `cited` one is a citation in the
+  requirement's words, so a reader can tell the two apart.
+time: 2027-01-02T02:48:51Z
+custom:
+  Issue: INFRA-1253

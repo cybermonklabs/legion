@@ -10,6 +10,7 @@
       "answered_by": null,
       "changed_at": "2026-11-25T22:24:59.641148Z",
       "changed_version": 1,
+      "cited": [],
       "decided_by": {
         "id": "dashboard-planner",
         "kind": "session",
@@ -135,6 +136,7 @@
       "answered_by": "alice",
       "changed_at": "2026-11-25T22:24:59.641148Z",
       "changed_version": 1,
+      "cited": [],
       "decided_by": {
         "id": "alice",
         "kind": "person"
@@ -214,6 +216,7 @@
       "answered_by": null,
       "changed_at": "2026-11-25T22:24:59.641148Z",
       "changed_version": 1,
+      "cited": [],
       "decided_by": {
         "id": "dashboard-planner",
         "kind": "session",
@@ -372,6 +375,7 @@
       "answered_by": null,
       "changed_at": "2026-11-25T22:24:59.641148Z",
       "changed_version": 1,
+      "cited": [],
       "decided_by": {
         "id": "dashboard-planner",
         "kind": "session",
@@ -491,6 +495,7 @@
       "answered_by": null,
       "changed_at": "2026-11-25T22:24:59.752272Z",
       "changed_version": 2,
+      "cited": [],
       "decided_by": {
         "id": "dashboard-planner",
         "kind": "session",

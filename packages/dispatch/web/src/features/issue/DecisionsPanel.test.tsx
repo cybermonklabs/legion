@@ -59,6 +59,7 @@ function entry(
     answered_by: null,
     changed_at: "2026-11-01T00:00:00Z",
     changed_version: 3,
+    cited: [],
     decided_by: { id: "session-1", kind: "session" },
     declined: false,
     declined_note: null,

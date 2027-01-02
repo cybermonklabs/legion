@@ -66,6 +66,7 @@ function item(decision: Partial<DecisionEntry>): DecisionMarginItem {
     answered_by: null,
     changed_at: "2026-10-02T00:00:00Z",
     changed_version: 2,
+    cited: [],
     decided_by: { id: "session-1", kind: "session" },
     declined: false,
     declined_note: null,
