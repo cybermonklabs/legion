@@ -200,6 +200,6 @@ func (s *Server) specOpenQuestions(
 func (s *Server) WarnOfUndecodedQuestions(key string, undecoded []*asks.UndecodableError) {
 	for _, undecodable := range undecoded {
 		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
-			"ask", undecodable.AskID, "issue", key, "err", undecodable)
+			"ask", undecodable.AskID, "issue", key, "value", undecodable.Value, "error", docs.LoggedFault(undecodable))
 	}
 }

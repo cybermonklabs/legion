@@ -39,6 +39,7 @@ type Kit interface {
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
 	ReadBody(r *http.Request) ([]byte, error)
+	LogLackingAsks(ctx context.Context, shown []asks.Shown)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)
