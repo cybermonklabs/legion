@@ -1664,7 +1664,7 @@ test("with a mouse the outline that the focus draws on the header's counts has t
 });
 
 // SLOW(>=2s): the header's seed and a load of the issue
-test("with a mouse at 1024 px the header's assignee takes a press down 44 px of its middle", async ({
+test("with a mouse at 1024 px a press on the header's assignee counts on what is drawn, and Edit title above it keeps all of its own", async ({
   browser,
 }) => {
   const seeded = await seedHeader();
@@ -1679,13 +1679,29 @@ test("with a mouse at 1024 px the header's assignee takes a press down 44 px of 
     await nextFrames(page);
     const assignee = assigneeTrigger(page, seeded.key);
     await expect(assignee).toBeVisible();
-    const area = await pressAreaOf(assignee);
-    expect(area, "what the press area misses and covers").toEqual({
-      covered: [],
-      missed: [],
-      near: expect.any(Number),
-    });
-    expect(area.near, "UNKNOWN: no control stands over or under the assignee").toBeGreaterThan(0);
+    const title = await editTitleButton(page).elementHandle();
+    const reading = await assignee.evaluate((button, title) => {
+      if (title === null) throw new Error("the header lost Edit title");
+      const own = button.getBoundingClientRect();
+      const above = title.getBoundingClientRect();
+      const left = Math.max(own.left, above.left);
+      const right = Math.min(own.right, above.right);
+      const wrong: string[] = [];
+      for (let y = Math.ceil(above.top) + 1; y < own.bottom + 10; y += 1) {
+        const hit = document.elementFromPoint((left + right) / 2, y);
+        const takes = button.contains(hit) ? "assignee" : title.contains(hit) ? "title" : "neither";
+        const drawn =
+          y > own.top && y < own.bottom ? "assignee" : y < above.bottom ? "title" : "neither";
+        if (takes !== drawn) wrong.push(`${y - own.top} px from the assignee's top: ${takes}`);
+      }
+      return { shared: right - left, wrong };
+    }, title);
+    expect(reading.shared, "UNKNOWN: Edit title does not stand over the assignee").toBeGreaterThan(
+      1
+    );
+    expect(reading.wrong, "where a press goes to another button than the one drawn there").toEqual(
+      []
+    );
   } finally {
     await context.close();
   }
