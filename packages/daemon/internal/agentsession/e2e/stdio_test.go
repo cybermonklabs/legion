@@ -303,7 +303,7 @@ func (c *client) loadFrom(sid uuid.UUID, dir string, after *int64) (legionacp.Lo
 func (c *client) resume(sid uuid.UUID, dir string) (legionacp.LoadResult, error) {
 	_, err := c.conn.ResumeSession(c.ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: dir, McpServers: []acp.McpServer{}})
 	if err != nil {
-		return legionacp.LoadResult{}, fmt.Errorf("session/resume (plan Task E3): %w", err)
+		return legionacp.LoadResult{}, fmt.Errorf("session/resume: %w", err)
 	}
 	return legionacp.LoadResult{}, nil
 }

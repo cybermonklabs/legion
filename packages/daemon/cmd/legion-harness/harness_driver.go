@@ -180,6 +180,19 @@ func definitionsIn(dir string) func(string) ([]byte, string, error) {
 	}
 }
 
+// localDirectory answers for the executor this process runs itself: a session/new whose cwd is
+// no directory here names no workspace the tools could use.
+func localDirectory(dir string) (bool, error) {
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
 func (f routeFlags) deployment() (agentdef.Deployment, error) {
 	if f.modelsFile != "" {
 		t, err := agentdef.ReadModelTable(f.modelsFile)
@@ -493,6 +506,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+		DirectoryExists: localDirectory,
 	})
 	if err != nil {
 		return err

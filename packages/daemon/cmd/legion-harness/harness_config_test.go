@@ -48,6 +48,33 @@ func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 	}
 }
 
+func TestHarnessConfigReadsTheGatewayDefaults(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, gateway, agent, executor string
+	}{
+		{"approved keys", "    default_agent: approved-agent\n    default_executor: approved-executor\n", "approved-agent", "approved-executor"},
+		{"earlier keys", "    agent: earlier-agent\n    executor_id: earlier-executor\n", "earlier-agent", "earlier-executor"},
+		{"both", "    agent: earlier-agent\n    executor_id: earlier-executor\n    default_agent: approved-agent\n    default_executor: approved-executor\n", "approved-agent", "approved-executor"},
+	} {
+		cfgFile := writeFile(t, "gateway.yaml", "harness:\n  gateway:\n"+row.gateway)
+		for _, cmd := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessGatewayCommand} {
+			c := cmd(io.Discard, io.Discard)
+			if err := c.ParseFlags([]string{"--config", cfgFile}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.PreRunE(c, nil); err != nil {
+				t.Fatalf("%s %s: %v", row.name, c.Name(), err)
+			}
+			for flag, want := range map[string]string{"agent": row.agent, "executor-id": row.executor} {
+				if got, err := c.Flags().GetString(flag); err != nil || got != want {
+					t.Errorf("%s: %s --%s = %q, %v; want %q", row.name, c.Name(), flag, got, err, want)
+				}
+			}
+		}
+	}
+}
+
 // Control: without the capability check the executor serves instead of rejecting nobody.
 func TestHarnessToolUserChecksAtStart(t *testing.T) {
 	t.Parallel()

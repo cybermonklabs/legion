@@ -42,6 +42,7 @@ type conn struct {
 	promptIDs   map[string]promptRef
 	requests    map[string]struct{}
 	answers     map[string]*answer
+	pending     map[string][]func()
 }
 
 type pendingPrompt struct {
@@ -65,7 +66,7 @@ func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event
 	return &conn{
 		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
-		requests: map[string]struct{}{}, answers: map[string]*answer{},
+		requests: map[string]struct{}{}, answers: map[string]*answer{}, pending: map[string][]func(){},
 	}
 }
 
@@ -101,6 +102,8 @@ func (c *conn) optedIn() bool {
 }
 
 const arrivalKey = "dev.theorem.legion.gateway/arrival"
+
+const keyAnswerID = "dev.theorem.legion.gateway/answerId"
 
 const promptCommitWait = 10 * time.Second
 
@@ -370,6 +373,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	case workspace != nil:
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: workspace.ExecutorID, Dir: workspace.Dir}
 	case !named && params.Cwd != "" && c.g.opts.Executor != "":
+		if err := c.g.workspaceDir(params.Cwd); err != nil {
+			return acp.NewSessionResponse{}, err
+		}
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
 	}
 	sid, err := c.g.log.Create(ctx, actor, spec)
@@ -501,7 +507,7 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 // A prompt always wakes its session, so no prompt waits on a quiet input: a quiet input goes
 // through legionacp.MethodSubmit, which answers at once. A prompt that names no delivery id has
 // one from deliveryReader, so the client's retry of one JSON-RPC request is one input.
-func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
+func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer c.asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
 	a := c.openAnswer(string(params.SessionId), arrival)
@@ -555,7 +561,7 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if end.ended {
 		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
 	}
-	c.awaitEarlierAnswers(a, end.body.InputSeqs)
+	c.awaitEarlierAnswers(ctx, a, end.body.InputSeqs)
 	reason, _ := legionacp.StopReason(string(end.body.Code))
 	resp := acp.PromptResponse{StopReason: reason, Usage: usage(end.body.Usage)}
 	note := turnEndedNote(sid, end.seq, end.body)

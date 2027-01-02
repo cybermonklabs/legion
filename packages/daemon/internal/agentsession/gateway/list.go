@@ -17,7 +17,7 @@ import (
 
 func (c *conn) ListSessions(ctx context.Context, params acp.ListSessionsRequest) (_ acp.ListSessionsResponse, err error) {
 	defer c.asRefusal(&err)
-	actor, err := c.actorOf(params.Meta)
+	actor, err := c.ownActor(params.Meta, acp.AgentMethodSessionList)
 	if err != nil {
 		return acp.ListSessionsResponse{}, actorError("", actor, err)
 	}
@@ -66,7 +66,7 @@ func (c *conn) ListSessions(ctx context.Context, params acp.ListSessionsRequest)
 
 func (c *conn) ResumeSession(ctx context.Context, params acp.ResumeSessionRequest) (_ acp.ResumeSessionResponse, err error) {
 	defer c.asRefusal(&err)
-	actor, err := c.actorOf(params.Meta)
+	actor, err := c.ownActor(params.Meta, acp.AgentMethodSessionResume)
 	if err != nil {
 		return acp.ResumeSessionResponse{}, actorError(string(params.SessionId), actor, err)
 	}
@@ -87,7 +87,13 @@ func (c *conn) ResumeSession(ctx context.Context, params acp.ResumeSessionReques
 	if parent := h.Spec.Parent; parent != nil {
 		return acp.ResumeSessionResponse{}, childRefusal(acp.AgentMethodSessionResume, sid, *parent)
 	}
-	c.stream(sid, h.HeadSeq+1)
+	if h.State != sessionlog.StateEnded {
+		var answerID string
+		if err := metaValue(params.Meta, keyAnswerID, &answerID); err != nil {
+			return acp.ResumeSessionResponse{}, err
+		}
+		c.afterAnswer(answerID, func() { c.stream(sid, h.HeadSeq+1) })
+	}
 	return acp.ResumeSessionResponse{}, nil
 }
 

@@ -138,7 +138,8 @@ func titleEntries(ctx context.Context, tx pg.Tx, entries []SessionEntry) error {
 	}
 	rows, err := tx.Query(ctx, pg.Read(`
 		select p.id, coalesce(left(btrim(regexp_replace(
-			jsonb_path_query_first(opening.body, '$.items[*].content[*] ? (@.type == "input_text").text') #>> '{}',
+			(select string_agg(part #>> '{}', ' ')
+			 from jsonb_path_query(opening.body, '$.items[*].content[*] ? (@.type == "input_text").text') as part),
 			'[[:space:]]+', ' ', 'g')), $2), '')
 		from unnest($1::uuid[]) as p(id)
 		left join lateral (

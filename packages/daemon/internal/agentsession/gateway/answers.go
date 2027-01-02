@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"slices"
 	"sync"
+	"time"
 )
 
 type answer struct {
@@ -49,7 +51,11 @@ func (c *conn) answerSent(id string) {
 	}
 }
 
-func (c *conn) awaitEarlierAnswers(a *answer, inputs []int64) {
+// awaitEarlierAnswers holds this prompt's answer until the connection has written the answer of
+// every prompt of the session that arrived before it and shares the turn that took this one. It
+// waits for a prompt that has not committed yet only as long as promptCommitWait, because a
+// prompt the turn did not take never reaches its answer.
+func (c *conn) awaitEarlierAnswers(ctx context.Context, a *answer, inputs []int64) {
 	if a == nil {
 		return
 	}
@@ -61,19 +67,57 @@ func (c *conn) awaitEarlierAnswers(a *answer, inputs []int64) {
 		}
 	}
 	c.mu.Unlock()
+	slices.SortFunc(earlier, func(x, y *answer) int { return int(x.arrival - y.arrival) })
 	for _, b := range earlier {
-		select {
-		case <-b.appended:
-		case <-c.ctx.Done():
-			return
-		}
-		if !slices.Contains(inputs, b.seq) {
+		if !c.sharesTurn(ctx, b, inputs) {
 			continue
 		}
 		select {
 		case <-b.sent:
+		case <-ctx.Done():
+			return
 		case <-c.ctx.Done():
 			return
 		}
+	}
+}
+
+func (c *conn) sharesTurn(ctx context.Context, b *answer, inputs []int64) bool {
+	select {
+	case <-b.appended:
+		return slices.Contains(inputs, b.seq)
+	default:
+	}
+	timeout := time.NewTimer(promptCommitWait)
+	defer timeout.Stop()
+	select {
+	case <-b.appended:
+		return slices.Contains(inputs, b.seq)
+	case <-timeout.C:
+	case <-ctx.Done():
+	case <-c.ctx.Done():
+	}
+	return false
+}
+
+// afterAnswer runs fn once the connection has written the answer of the request id names. An
+// answer the connection never writes runs nothing: the connection is closing.
+func (c *conn) afterAnswer(id string, fn func()) {
+	if id == "" {
+		fn()
+		return
+	}
+	c.mu.Lock()
+	c.pending[id] = append(c.pending[id], fn)
+	c.mu.Unlock()
+}
+
+func (c *conn) answered(id string) {
+	c.mu.Lock()
+	fns := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	for _, fn := range fns {
+		fn()
 	}
 }

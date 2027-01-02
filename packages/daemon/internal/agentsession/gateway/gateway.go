@@ -59,6 +59,7 @@ type Options struct {
 	SkillDirs          []string
 	Rules              []string
 	Executor           string
+	DirectoryExists    func(dir string) (bool, error)
 	Version            string
 	StdioActor         event.Actor
 	Logger             *slog.Logger
@@ -308,14 +309,6 @@ func (r responseWatch) Write(p []byte) (int, error) {
 	return r.w.Write(p)
 }
 
-func jsonRPCID(raw json.RawMessage) string {
-	var compact bytes.Buffer
-	if json.Compact(&compact, raw) != nil {
-		return string(raw)
-	}
-	return compact.String()
-}
-
 const maxLine = 10 << 20
 
 type deliveryReader struct {
@@ -375,8 +368,9 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 		return out
 	}
 	ordered := method == acp.AgentMethodSessionPrompt || method == acp.AgentMethodSessionCancel
+	answered := method == acp.AgentMethodSessionResume
 	inMeta, inParams := slices.Contains(deliveryInMeta, method), slices.Contains(deliveryInParams, method)
-	if !ordered && (!inMeta && !inParams || len(msg["id"]) == 0) {
+	if !ordered && !answered && (!inMeta && !inParams || len(msg["id"]) == 0) {
 		return out
 	}
 	var params map[string]json.RawMessage
@@ -395,9 +389,14 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 		var sid, id string
 		_ = json.Unmarshal(params["sessionId"], &sid)
 		if len(msg["id"]) > 0 {
-			id = jsonRPCID(msg["id"])
+			id = canonicalID(msg["id"])
 		}
 		if meta[arrivalKey], err = json.Marshal(r.arrive(method, sid, id)); err != nil {
+			return out
+		}
+	}
+	if answered && len(msg["id"]) > 0 {
+		if meta[keyAnswerID], err = json.Marshal(canonicalID(msg["id"])); err != nil {
 			return out
 		}
 	}

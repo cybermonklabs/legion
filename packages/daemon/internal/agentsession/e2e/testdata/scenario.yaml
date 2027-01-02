@@ -420,3 +420,18 @@ rules:
           - name: bash
             input: {command: "until test -f e2e-stock-steer-go; do sleep 0.05; done"}
       - text: e2e-stock-steer done
+  - name: stock-workspace
+    match: e2e-stock-workspace
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo e2e-stock-workspace-tool"}
+      - text: e2e-stock-workspace done
+  - name: stock-other-turn
+    match: e2e-stock-other-turn
+    steps:
+      - text: The other connection's turn answered.
+  - name: stock-own-turn
+    match: e2e-stock-own-turn
+    steps:
+      - text: The resumed connection's turn answered.

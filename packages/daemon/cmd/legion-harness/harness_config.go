@@ -52,10 +52,12 @@ type harnessConfig struct {
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
 	Gateway struct {
-		Agent      string          `yaml:"agent"`
-		Listen     string          `yaml:"listen"`
-		Callers    []harnessCaller `yaml:"callers"`
-		ExecutorID string          `yaml:"executor_id"`
+		Agent           string          `yaml:"agent"`
+		DefaultAgent    string          `yaml:"default_agent"`
+		Listen          string          `yaml:"listen"`
+		Callers         []harnessCaller `yaml:"callers"`
+		ExecutorID      string          `yaml:"executor_id"`
+		DefaultExecutor string          `yaml:"default_executor"`
 	} `yaml:"gateway"`
 	Extensions yaml.Node `yaml:"extensions"`
 }
@@ -146,7 +148,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
-		{"agent", cfgString(cfg.Gateway.Agent)},
+		{"agent", cfgString(cfgFirst(cfg.Gateway.DefaultAgent, cfg.Gateway.Agent))},
 		{"listen", cfgString(cfg.Gateway.Listen)},
 		{"operator", cfg.Operators},
 		{"stdio-actor", cfgString(cfg.StdioActor)},
@@ -167,10 +169,20 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 }
 
 func cfgExecutorID(command string, cfg harnessConfig) []string {
+	gateway := cfgFirst(cfg.Gateway.DefaultExecutor, cfg.Gateway.ExecutorID)
 	if command == "gateway" || cfg.Executor.ID == "" {
-		return cfgString(cfg.Gateway.ExecutorID)
+		return cfgString(gateway)
 	}
 	return cfgString(cfg.Executor.ID)
+}
+
+func cfgFirst(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func cfgString(s string) []string {

@@ -42,7 +42,10 @@ func TestStockClientSessions(t *testing.T) {
 func stockToadProfile(t *testing.T) {
 	r := newRig(t, together)
 	s := r.stockStdio("--agent", "worker")
-	s.initialize(t, nil)
+	caps := s.initialize(t, nil).AgentCapabilities.SessionCapabilities
+	if caps.List == nil || caps.Resume == nil {
+		t.Fatalf("initialize advertised the session capabilities %+v, want list and resume", caps)
+	}
 	cwd := t.TempDir()
 	sid := s.newSession(t, r, cwd, nil)
 	if agent := stockHead(t, r, sid).Spec.Agent; agent != "worker" {
@@ -50,15 +53,18 @@ func stockToadProfile(t *testing.T) {
 	}
 
 	const first, second, third = "e2e-stock-toad: print the directory, then wait at the gate.", "A second message while the turn runs.", "A third message after the stray replies."
+	gate := filepath.Join(cwd, "e2e-stock-toad-go")
 	p1 := s.prompt(sid, first, "")
-	r.waitEvent(sid, "the gate tool to start", event.KindToolStarted, func(ev event.Event) bool {
-		return decode[event.ToolStarted](t, ev).CallID == "toolu_s1_c0"
+	pwdCall := stockCall(t, r, sid, `"pwd"`)
+	gateCall := stockCall(t, r, sid, "e2e-stock-toad-go")
+	stockWait(t, r, sid, "the gate tool to start, the tool that waits for "+gate, event.KindToolStarted, func(ev event.Event) bool {
+		return decode[event.ToolStarted](t, ev).CallID == gateCall
 	})
 	p2 := s.prompt(sid, second, "")
-	testwait.Eventually(t, "the second prompt's input to commit", func() bool {
+	testwait.WithinPolling(t, stockBound, testwait.Poll, "the second prompt's input to commit", func() bool {
 		return len(ofKind(r.events(sid), event.KindInput)) == 2
 	})
-	if err := os.WriteFile(filepath.Join(cwd, "e2e-stock-toad-go"), nil, 0o644); err != nil {
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	end1, end2 := p1.wait(t, stockBound), p2.wait(t, stockBound)
@@ -67,7 +73,7 @@ func stockToadProfile(t *testing.T) {
 	}
 
 	evs := r.events(sid)
-	_, pwd, ok := resultOf(t, evs, "toolu_s0_c0")
+	_, pwd, ok := resultOf(t, evs, pwdCall)
 	want, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		t.Fatal(err)
@@ -126,13 +132,18 @@ func stockDefaultAgent(t *testing.T) {
 	bare := r.stockStdio()
 	bare.initialize(t, nil)
 	_, err := bare.conn.NewSession(r.ctx, acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}})
-	if code, data := refusalOf(t, err); code != -32602 || !strings.Contains(data.Detail, "harness.gateway.agent") || !strings.Contains(data.Detail, "--agent") {
-		t.Fatalf("a session/new with no agent and no default answered %d %q, want -32602 naming harness.gateway.agent and --agent", code, data.Detail)
+	if code, data := refusalOf(t, err); code != -32602 || !strings.Contains(data.Detail, "harness.gateway.default_agent") || !strings.Contains(data.Detail, "--agent") {
+		t.Fatalf("a session/new with no agent and no default answered %d %q, want -32602 naming harness.gateway.default_agent and --agent", code, data.Detail)
 	}
 
 	r.file("agents/other.md", "---\nname: other\ndescription: The end-to-end tests' other agent.\nmodel: mock/mock-model\n---\nYou are the other end-to-end agent.\n")
 	other := r.stockStdio("--agent", "other")
 	other.initialize(t, nil)
+	missing := filepath.Join(r.workDir, "no-such-directory")
+	_, err = other.conn.NewSession(r.ctx, acp.NewSessionRequest{Cwd: missing, McpServers: []acp.McpServer{}})
+	if code, data := refusalOf(t, err); code != -32602 || !strings.Contains(data.Detail, missing) {
+		t.Fatalf("a session/new whose cwd is no directory answered %d %q, want -32602 naming %s", code, data.Detail, missing)
+	}
 	placed := other.newSession(t, r, r.workDir, nil)
 	if h := stockHead(t, r, placed); h.Spec.Agent != "other" || h.Spec.Workspace == nil {
 		t.Fatalf("a session/new under --agent other runs %q with workspace %v, want other with the cwd", h.Spec.Agent, h.Spec.Workspace)
@@ -142,17 +153,20 @@ func stockDefaultAgent(t *testing.T) {
 		t.Fatalf("a session/new whose workspace is null has workspace %+v, want none", *ws)
 	}
 
-	const placedText, unplacedText = "A session with a workspace answers this.", "A session with no workspace answers this."
-	other.prompt(placed, placedText, "").wait(t, stockBound)
-	other.prompt(unplaced, unplacedText, "").wait(t, stockBound)
-	workspaceTools := []string{"bash", "read", "write", "edit"}
-	if tools := stockTools(t, r, placedText); !slices.Contains(tools, "bash") {
-		t.Fatalf("the session with a workspace offered tools %v, want bash among them", tools)
+	const text = "e2e-stock-workspace: run the workspace tool."
+	other.prompt(placed, text, "").wait(t, stockBound)
+	other.prompt(unplaced, text, "").wait(t, stockBound)
+	ran := stockCall(t, r, placed, "e2e-stock-workspace-tool")
+	if _, res, ok := resultOf(t, r.events(placed), ran); !ok || res.Refused || !strings.Contains(resultText(res), "e2e-stock-workspace-tool") {
+		t.Fatalf("the session with a workspace ran %s with the result %+v, want the command's output", ran, res)
 	}
-	for _, tool := range stockTools(t, r, unplacedText) {
-		if slices.Contains(workspaceTools, tool) {
-			t.Fatalf("the session with no workspace offered %s", tool)
-		}
+	refused := stockCall(t, r, unplaced, "e2e-stock-workspace-tool")
+	_, res, ok := resultOf(t, r.events(unplaced), refused)
+	if !ok || !res.Refused || !strings.Contains(resultText(res), "No workspace is attached") {
+		t.Fatalf("the session with no workspace answered %s with %+v, want a refusal naming the missing workspace", refused, res)
+	}
+	if started := ofKind(r.events(unplaced), event.KindToolStarted); len(started) != 0 {
+		t.Fatalf("the session with no workspace started %d tools, want none", len(started))
 	}
 }
 
@@ -197,17 +211,20 @@ func stockPickerProfile(t *testing.T) {
 	b := r.attachStdio()
 	before := stockHead(t, r, sid).HeadSeq
 	resumed := newAsked()
-	b.ask(resumed, func() int64 {
-		h, _ := r.log.Head(r.ctx, sid)
-		return h.HeadSeq
-	}, func() (legionacp.LoadResult, error) { return b.resume(sid, dir) })
+	b.ask(resumed, func() int64 { return stockHead(t, r, sid).HeadSeq }, func() (legionacp.LoadResult, error) { return b.resume(sid, dir) })
 	got := resumed.wait(t, "session/resume on a second connection")
 	if len(got.updates) != 0 || got.head != before {
 		t.Fatalf("session/resume sent %d updates with the head at %d (was %d), want none and no new event", len(got.updates), got.head, before)
 	}
-	b.prompt(sid, "Say something after the resume.", "").wait(t, stockBound)
-	if b.agentText(sid) == "" {
-		t.Fatal("the resumed connection's prompt streamed no agent text")
+
+	const afterResume, ownPrompt = "e2e-stock-other-turn: say something the second connection can read.", "e2e-stock-own-turn: say something after the resume."
+	a.prompt(sid, afterResume, "").wait(t, stockBound)
+	testwait.WithinPolling(t, stockBound, testwait.Poll, "the resumed connection to read the other connection's turn", func() bool {
+		return strings.Contains(b.agentText(sid), "The other connection's turn answered.")
+	})
+	b.prompt(sid, ownPrompt, "").wait(t, stockBound)
+	if text := b.agentText(sid); !strings.Contains(text, "The resumed connection's turn answered.") {
+		t.Fatalf("the resumed connection's own prompt streamed %q, want its turn's answer", text)
 	}
 	for _, n := range b.received() {
 		var seq int64
@@ -228,11 +245,12 @@ func stockSteerProfile(t *testing.T) {
 	cwd := r.mkdir("steer")
 	sid := s.newSession(t, r, cwd, nil)
 	p := s.prompt(sid, "e2e-stock-steer: wait at the gate.", "")
-	r.waitEvent(sid, "the gate tool to start", event.KindToolStarted, nil)
+	gate := filepath.Join(cwd, "e2e-stock-steer-go")
+	stockWait(t, r, sid, "the gate tool to start, the tool that waits for "+gate, event.KindToolStarted, nil)
 	if res := stockSteer(t, s, sid, "Steer into the running turn.", "steer-injected", legionacp.IdlePromptRequired); res.Outcome != legionacp.OutcomeInjected {
 		t.Fatalf("steering during a turn answered %+v, want %s", res, legionacp.OutcomeInjected)
 	}
-	if err := os.WriteFile(filepath.Join(cwd, "e2e-stock-steer-go"), nil, 0o644); err != nil {
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	end := p.wait(t, stockBound)
@@ -251,7 +269,7 @@ func stockSteerProfile(t *testing.T) {
 	if res := stockSteer(t, s, sid, "Start a turn by steering.", "steer-new", ""); res.Outcome != legionacp.OutcomeStartedNewTurn {
 		t.Fatalf("steering with no idleBehavior and no turn running answered %+v, want %s", res, legionacp.OutcomeStartedNewTurn)
 	}
-	r.waitEvent(sid, "the steering's new turn to start", event.KindTurnStarted, func(ev event.Event) bool {
+	stockWait(t, r, sid, "the steering's new turn to start", event.KindTurnStarted, func(ev event.Event) bool {
 		return decode[event.TurnStarted](t, ev).Turn == 2
 	})
 }
@@ -295,28 +313,27 @@ func stockHead(t *testing.T, r *rig, sid uuid.UUID) sessionlog.Head {
 	return h
 }
 
-func stockTools(t *testing.T, r *rig, prompt string) []string {
+func stockWait(t *testing.T, r *rig, sid uuid.UUID, what string, kind event.Kind, match func(event.Event) bool) event.Event {
 	t.Helper()
-	for _, req := range r.model.requests(t) {
-		if !strings.Contains(req.Prompt, prompt) {
-			continue
+	var found event.Event
+	testwait.WithinPolling(t, stockBound, testwait.Poll, what, func() bool {
+		for _, ev := range r.events(sid) {
+			if ev.Kind == kind && (match == nil || match(ev)) {
+				found = ev
+				return true
+			}
 		}
-		var body struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		}
-		if err := json.Unmarshal(req.Request, &body); err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, tool := range body.Tools {
-			names = append(names, tool.Name)
-		}
-		return names
-	}
-	t.Fatalf("the mock model got no request for %q", prompt)
-	return nil
+		return false
+	})
+	return found
+}
+
+func stockCall(t *testing.T, r *rig, sid uuid.UUID, arguments string) string {
+	t.Helper()
+	ev := stockWait(t, r, sid, "a tool call whose arguments hold "+arguments, event.KindToolPlanned, func(ev event.Event) bool {
+		return strings.Contains(string(decode[event.ToolPlanned](t, ev).Args), arguments)
+	})
+	return decode[event.ToolPlanned](t, ev).CallID
 }
 
 func stockSteer(t *testing.T, s *stdioClient, sid uuid.UUID, text, delivery, idle string) legionacp.SteeringResult {
