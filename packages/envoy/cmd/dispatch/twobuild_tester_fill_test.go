@@ -295,7 +295,10 @@ func (w *fillWorld) bulk(t *testing.T, files, blocks, questions int) string {
 		}
 	}
 	t.Logf("the steps before the fill, as the server left them: %s", fillRead[string](t, w, `select format('%s named, %s started, %s done', count(*), count(started_at), count(done_at)) from key_fills`))
-	w.exec(t, `update key_fills set started_at = null, done_at = null, next_block = 0, stale = 0, filled = 0, unsourced = null where table_name <> 'answer_agreements'`)
+	w.exec(t, `update key_fills set started_at = null, done_at = null, next_block = 0, stale = 0, filled = 0, unsourced = null where done_at is null`)
+	if closed := fillRead[string](t, w, `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where done_at is not null`); closed != "answer_agreements, check_ins, embedding_issue_sources, moved_post_writers, search_coverage_issues" {
+		t.Fatalf("the steps that ended before the fill are %s, want production's four and answer_agreements", closed)
+	}
 	w.exec(t, `vacuum analyze`)
 	sizes := fillRead[string](t, w, `select string_agg(format('%s %s rows in %s blocks', c.relname, c.reltuples::bigint, pg_relation_size(c.oid) / 8192), ', ' order by c.relname)
 		from pg_class c where c.relname in ('agreements', 'decision_keeps', 'artifacts', 'asks', 'artifact_versions', 'events', 'graph_tuples') and c.relkind in ('r', 'p')`)
@@ -432,7 +435,9 @@ func (w *fillWorld) start(t *testing.T, prefix string, withState func(p *dispatc
 					began = time.Now()
 					w.note("upload a document", began, w.upload(server, fresh))
 				}
-				time.Sleep(150 * time.Millisecond)
+				if !keyless {
+					time.Sleep(150 * time.Millisecond)
+				}
 			}
 		})
 	}
@@ -516,14 +521,14 @@ func (w *fillWorld) awaitFill(t *testing.T, limit time.Duration) bool {
 			t.Logf("%s: the control row says %s", time.Now().Format("15:04:05.000"), control)
 			last = control
 		}
-		if time.Now().After(deadline) {
-			t.Errorf("FAULT: the fill has not ended after %s: %s", limit, w.fillState(t))
+		if stopped := fillRead[string](t, w, `select coalesce(stopped_because, '') from key_fill_control`); stopped != "" || time.Now().After(deadline) {
+			t.Errorf("FAULT: the fill has not ended within %s: %s", limit, w.fillState(t))
 			return false
 		}
 	}
 }
 
-var fillLogLine = regexp.MustCompile(`(?i)deadlock|40P01|55P03|57014|goes on without|key fill failed|stopped itself|panic`)
+var fillLogLine = regexp.MustCompile(`deadlock detected|SQLSTATE (40P01|55P03|57014)|goes on without|key fill failed|stopped itself|panic:|"severity":"(ERROR|CRITICAL)"`)
 
 func (w *fillWorld) readLogs(t *testing.T, servers map[string]*dispatchProcess) {
 	t.Helper()
@@ -534,7 +539,7 @@ func (w *fillWorld) readLogs(t *testing.T, servers map[string]*dispatchProcess) 
 			if strings.Contains(line, "dispatch: key fill") {
 				fills++
 			}
-			if strings.Contains(line, "level=ERROR") || strings.Contains(line, `"level":"ERROR"`) {
+			if strings.Contains(line, `"severity":"ERROR"`) {
 				byLevel["error"]++
 				if byLevel["error"] <= 5 {
 					t.Logf("%s, an error line: %.600s", name, line)
@@ -670,7 +675,7 @@ func fillBesideLiveAgreements(t *testing.T, duty float64, wal int64) {
 	logs := map[string]*dispatchProcess{"the first server": first, "the second server": second}
 	began := time.Now()
 	load := w.start(t, "client", func(*dispatchProcess) bool { return true }, first, second)
-	time.Sleep(3 * time.Second)
+	time.Sleep(time.Second)
 	opened := time.Now()
 	w.exec(t, `update key_fill_control set duty = $1, wal_bytes_per_second = $2, paused = false`, duty, wal)
 	ended := w.awaitFill(t, 20*time.Minute)
