@@ -17,9 +17,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const markReadIdle = 2 * time.Second
+const (
+	markReadIdle  = 250 * time.Millisecond
+	markReadPause = markReadIdle / 2
+)
 
-var markReaderTurn atomic.Uint32
+var (
+	markReaderTurn  atomic.Uint32
+	errReadersInUse = errors.New("every reader of the holder marks is in use")
+)
 
 type holderMarks struct {
 	conn *nats.Conn
@@ -28,13 +34,24 @@ type holderMarks struct {
 
 // Last reads the role's last mark through a consumer that the leader of the notification stream makes
 // and serves itself (a direct consumer), whose one filter is the mark's subject and which delivers under
-// natsgrant.RoleStorageMarkInbox. The consumer ends markReadIdle after the read stops listening.
+// natsgrant.RoleStorageMarkInbox. The consumer takes a free name of natsgrant.RoleStorageMarkReaders and
+// ends markReadIdle after the read stops listening. While every name is in use, Last asks again each
+// markReadPause until one is free or ctx ends.
 func (m holderMarks) Last(ctx context.Context, role string) (roleservice.HolderMark, error) {
-	mark, err := atLeader(ctx, func(ctx context.Context) (roleservice.HolderMark, error) { return lastMark(ctx, m.conn, role) })
-	if err != nil {
-		return roleservice.HolderMark{}, fmt.Errorf("read the last mark of the holder of role %s: %w", role, err)
+	for {
+		mark, err := atLeader(ctx, func(ctx context.Context) (roleservice.HolderMark, error) { return lastMark(ctx, m.conn, role) })
+		if err == nil {
+			return mark, nil
+		}
+		if !errors.Is(err, errReadersInUse) {
+			return roleservice.HolderMark{}, fmt.Errorf("read the last mark of the holder of role %s: %w", role, err)
+		}
+		select {
+		case <-ctx.Done():
+			return roleservice.HolderMark{}, fmt.Errorf("read the last mark of the holder of role %s: %w: %w", role, context.Cause(ctx), err)
+		case <-time.After(markReadPause):
+		}
 	}
-	return mark, nil
 }
 
 type markRead struct {
@@ -85,9 +102,12 @@ func lastMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.Ho
 		if err := json.Unmarshal(reply.Data, &made); err != nil {
 			return roleservice.HolderMark{}, err
 		}
-		if made.Error == nil || (made.Error.ErrorCode != jetstream.JSErrCodeConsumerAlreadyExists && made.Error.ErrorCode != jetstream.JSErrCodeConsumerExists) {
+		if made.Error == nil || !inUse(made.Error) {
 			break
 		}
+	}
+	if made.Error != nil && inUse(made.Error) {
+		return roleservice.HolderMark{}, fmt.Errorf("%w: %w", errReadersInUse, made.Error)
 	}
 	if made.Error != nil {
 		return roleservice.HolderMark{}, made.Error
@@ -100,6 +120,10 @@ func lastMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.Ho
 		return roleservice.HolderMark{}, fmt.Errorf("the reader of %s delivered no mark: %w", subject, err)
 	}
 	return markOf(delivered, name, subject)
+}
+
+func inUse(refused *jetstream.APIError) bool {
+	return refused.ErrorCode == jetstream.JSErrCodeConsumerAlreadyExists || refused.ErrorCode == jetstream.JSErrCodeConsumerExists
 }
 
 func markOf(delivered *nats.Msg, consumer, subject string) (roleservice.HolderMark, error) {
