@@ -66,7 +66,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("no DISPATCH_CLICKHOUSE_READ_USER: Read = %+v, Reads() = %t, want no read login and no reads", boot.ClickHouse.Read, boot.ClickHouse.Reads())
 		}
 		if options := appContextOptions(boot, routes.AppContextOptions{}); options.Telemetry != nil {
-			t.Error("no DISPATCH_CLICKHOUSE_READ_USER: the router was handed a reader, want none, so the board says telemetry is not configured")
+			t.Error("no DISPATCH_CLICKHOUSE_READ_USER: the router was handed a reader, want none")
 		}
 		boot = resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": " legion_dispatch "}))
 		if boot.ClickHouse.Read.User != "legion_dispatch" || !boot.ClickHouse.Reads() {

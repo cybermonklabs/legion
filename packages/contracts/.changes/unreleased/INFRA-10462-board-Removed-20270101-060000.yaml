@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI documents no longer have a project's Legion board, and the schemas that only it used are gone. The refusal code `LEGION_NOT_CONFIGURED` is gone.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10462

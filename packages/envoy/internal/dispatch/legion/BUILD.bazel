@@ -8,7 +8,6 @@ go_library(
     srcs = [
         "apply.go",
         "batch_projects.go",
-        "board_rules.go",
         "client.go",
         "crowded.go",
         "cursor.go",
@@ -23,8 +22,6 @@ go_library(
         "state_wire_generated.go",
         "store.go",
         "testhooks.go",
-        "tree.go",
-        "waiting_line.go",
         "whole_read.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion",
@@ -59,7 +56,6 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "batch_projects_test.go",
-        "board_rules_test.go",
         "client_test.go",
         "crowded_hooks_test.go",
         "crowded_test.go",
@@ -93,8 +89,6 @@ go_test(
         "state_message_step_role_test.go",
         "state_token_test.go",
         "take_over_test.go",
-        "tree_test.go",
-        "waiting_line_test.go",
         "whole_read_hooks_test.go",
         "whole_read_test.go",
     ],

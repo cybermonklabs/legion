@@ -50,14 +50,13 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // composes over a seeded database and which a daemon of an earlier build serves to a whole read,
 // and observed-state.json, the observed view (`?view=observed`) a whole read asks for
 // (stateView), which `packages/daemon/internal/api`'s TestObservedStateGolden writes from
-// state.json. Of each golden, every field the Legion board takes from a read survives the decode —
-// the settings the board carries, the admission block its header and queue are drawn from, the
-// number of P0 holders its header copies, and each issue's phase and claims — and so does every
-// field a whole read needs to be a good read: daemon.project, which must name the setting's
-// project, daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
-// (fetchWhole); so does daemon.stateRun, which a good read takes as the cursor's run
-// (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one: no
-// reader takes it.
+// state.json. Of each golden, every field one issue's read takes from a read of the daemon survives
+// the decode — the settings, the admission block with its number of P0 holders, and each issue's
+// phase and claims — and so does every field a whole read needs to be a good read: daemon.project,
+// which must name the setting's project, daemon.stateSeq, the cursor's starting point, and the
+// dispatch_url of the settings (fetchWhole); so does daemon.stateRun, which a good read takes as the
+// cursor's run (recordWhole). Of the pull request the decode keeps nothing, though state.json
+// carries one: no reader takes it.
 func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 	t.Parallel()
 	for _, golden := range []string{"state.json", "observed-state.json"} {
@@ -80,10 +79,8 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				t.Fatalf("settings = %d keys, want the daemon's own", len(state.Settings))
 			}
 			if state.Admission.Cap == nil || *state.Admission.Cap == 0 {
-				t.Errorf("admission.cap = 0: the board's header counts the slots in use against it")
+				t.Errorf("admission.cap = 0, want the daemon's own cap")
 			}
-			// The daemon's number of P0 holders, which the board's header gives beside the cap
-			// (dispatch://INFRA-5636): the decode keeps the golden's own value.
 			raw, carried := goldenAdmission(t, body)["p0Holders"]
 			if !carried {
 				t.Fatal("the golden's admission carries no p0Holders, so the P0 holders' decode proves nothing")
@@ -116,8 +113,8 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 					state.Daemon.StateRun, orNone(read.stateRun))
 			}
 
-			// The observations a read of this document writes: the two project rows the board's header
-			// and its settings are read from, a phase for each issue, and nothing of the pull request.
+			// The observations a read of this document writes: the two project rows of the
+			// admission block and the settings, a phase for each issue, and nothing of the pull request.
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++
@@ -160,10 +157,9 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 }
 
 // TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders: the daemon's own body for a caller below the
-// P0 start's entry carries no `admission.p0Holders`, as no state of a daemon before that entry
-// does, and the decode reads it, and the read records it, as no number rather than 0, so the
-// board's header gives null for it (dispatch://INFRA-5636). The rest of the block still decodes,
-// so what is absent is the number alone.
+// P0 start's entry carries no `admission.p0Holders`, and the decode reads it, and the read records
+// it, as no number rather than 0. The rest of the block still decodes, so what is absent is the
+// number alone.
 func TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders(t *testing.T) {
 	t.Parallel()
 	body, err := os.ReadFile(narrowedStatePath())

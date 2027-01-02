@@ -93,14 +93,6 @@ const models: Record<string, Model> = {
       workers: object("/workers", "map[string]Worker"),
     },
   },
-  Wait: {
-    places: [...inState("/issues/*/waitingOn"), changedValue],
-    fields: {
-      kind: string("/kind", true),
-      since: timestamp("/since", true),
-      answeredAt: timestamp("/answeredAt", true),
-    },
-  },
   WaitDetail: {
     places: [...inState("/issues/*/waitingOn"), changedValue],
     fields: {

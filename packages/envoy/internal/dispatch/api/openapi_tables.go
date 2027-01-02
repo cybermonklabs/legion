@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 var schemaNames = map[reflect.Type]string{
@@ -140,11 +139,6 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
-
-	reflect.TypeOf(telemetry.IssueSegment{}): "IssueSegmentFigure",
-	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
-	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
-	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
 }
 
 type rawFieldKeyOf struct {

@@ -244,14 +244,6 @@ type IssueDesignGateForTest = IssueDesignGate
 
 type KeyedRouteForTest = KeyedRoute
 
-type LegionBoardCardForTest = legionBoardCard
-
-type LegionBoardResponseForTest = LegionBoardResponse
-
-const LegionBoardTelemetryDaysForTest = legionBoardTelemetryDays
-
-type LegionBoardTelemetryForTest = legionBoardTelemetry
-
 type LegionIssueReadForTest = legionIssueRead
 
 var LegionDaemonSessionOfForTest = LegionDaemonSessionOf
@@ -601,8 +593,6 @@ type SuggestionSourceFieldsForTest struct {
 	IssueKey   string
 	Kind       string
 }
-
-const TelemetryConfiguredForTest = telemetryConfigured
 
 var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 

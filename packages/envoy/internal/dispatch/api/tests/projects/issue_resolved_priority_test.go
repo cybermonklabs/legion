@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -159,8 +158,8 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // M0c, whose own priority is none and whose middle M0 is P0 under the P1 root B, as P0 from M0: the
 // Inbox orders its ask with the P0 asks, before an ask on B and one on Nc; the mark-all and the
 // dismissal with priority P0 reach its thread and not Nc's; the restore with priority P0 restores
-// its thread; the replies route's row of its thread, the open asks of a session, the Legion board's
-// card and the architecture tree's issue each carry resolved_priority 0 and priority_from M0. Each
+// its thread; the replies route's row of its thread, the open asks of a session and the
+// architecture tree's issue each carry resolved_priority 0 and priority_from M0. Each
 // reader is its own subtest, so a reader left on the own priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
@@ -308,16 +307,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		if at := slices.Index(order, seed.M0c); at < 0 || at > slices.Index(order, seed.B) {
 			t.Errorf("GET /api/v1/asks/open orders %v, want the ask on %s, at P0 from M0, before the ask on %s, at P1", order, seed.Name(seed.M0c), seed.Name(seed.B))
 		}
-	})
-
-	t.Run("the Legion board's card of M0c", func(t *testing.T) {
-		handler, database, seed := seeded(t)
-		apitest.NameLegionDaemon(t, handler, "ACME", "http://legion-acme.invalid:13370")
-		now := time.Now().UTC()
-		apitest.SeedLegionObservation(t, database, "ACME", seed.M0c, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))
-		apitest.SeedLegionRead(t, database, "ACME", now, "")
-		card := testserver.LegionCard(t, testserver.LegionBoardOf(t, handler, "ACME"), seed.M0c)
-		seed.RequireResolvedAs(t, "GET /api/v1/projects/ACME/legion/board's card", m0c(seed), card.Priority, card.ResolvedPriority, card.PriorityFrom)
 	})
 
 	t.Run("the architecture tree's issue M0c", func(t *testing.T) {

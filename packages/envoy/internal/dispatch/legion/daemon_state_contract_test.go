@@ -289,30 +289,13 @@ func daemonContractWait(t testing.TB, fixture, path string, raw []byte) []string
 	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	wait, read := ParseWait(raw)
-	if !read {
-		return []string{fixture + path + ": the board does not read the wait"}
-	}
 	var detail WaitDetail
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		return []string{fixture + path + ": the issue read does not read the wait: " + err.Error()}
 	}
 	var differences []string
-	for _, reader := range []struct {
-		name   string
-		read   any
-		leaves []string
-	}{
-		{"the board", wait, []string{"answeredBy", "artifactId", "ask", "gateVersion"}},
-		{"the issue read", detail, nil},
-	} {
-		selected := daemonContractObject(t, raw)
-		for _, field := range reader.leaves {
-			delete(selected, field)
-		}
-		for _, difference := range daemonContractDifferences(path, daemonContractJSON(t, daemonContractEncode(t, selected)), daemonContractJSON(t, daemonContractEncode(t, reader.read))) {
-			differences = append(differences, reader.name+": "+fixture+difference)
-		}
+	for _, difference := range daemonContractDifferences(path, daemonContractJSON(t, raw), daemonContractJSON(t, daemonContractEncode(t, detail))) {
+		differences = append(differences, "the issue read: "+fixture+difference)
 	}
 	return differences
 }
@@ -770,7 +753,7 @@ func daemonContractLive(t *testing.T) {
 			t.Fatalf("observations = %+v, want only A-1's phase held", values)
 		}
 	})
-	t.Run("a new form of a wait's field that the board does not read", func(t *testing.T) {
+	t.Run("a new form of a wait's field", func(t *testing.T) {
 		payload := `{"project":"A","stateId":"store","run":"run","firstSeq":1,"seq":1,"at":"2026-12-26T00:00:00Z","events":[` +
 			`{"seq":1,"kind":"change","issue":"A-1","changes":[{"field":"waitingOn","new":{"kind":"gate","since":"2026-12-26T00:00:00Z",` +
 			`"answeredAt":"2026-12-26T01:00:00Z","answeredBy":{"user":1},"ask":[1],"artifactId":2,"gateVersion":"three"}}]}]}`
@@ -781,10 +764,6 @@ func daemonContractLive(t *testing.T) {
 		values := lastValues(message.Events)
 		if len(values) != 1 || values[0].Field != FieldWaitingOn {
 			t.Fatalf("observations = %+v, want A-1's wait", values)
-		}
-		wait, read := ParseWait(values[0].Value)
-		if !read || wait.Kind != "gate" || wait.Since == nil || wait.AnsweredAt == nil || wait.AnsweredAt.Sub(*wait.Since) != time.Hour {
-			t.Fatalf("the stored wait %s reads as %+v, %t, want a gate answered after an hour", values[0].Value, wait, read)
 		}
 	})
 }
@@ -884,15 +863,13 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 			})
 		}
 	}
-	t.Run("the readers of a renamed answer", func(t *testing.T) {
+	t.Run("a renamed answer", func(t *testing.T) {
 		raw := []byte(`{"kind":"ask","since":"2026-12-26T00:00:00Z","answeredAt_renamed":"2026-12-26T01:00:00Z"}`)
 		differences := daemonContractWait(t, "state.json", "/waitingOn", raw)
-		for _, reader := range []string{"the board", "the issue read"} {
-			if !slices.ContainsFunc(differences, func(difference string) bool {
-				return strings.HasPrefix(difference, reader+": state.json/waitingOn/answeredAt_renamed")
-			}) {
-				t.Errorf("got %v, want %s to lose the renamed field", differences, reader)
-			}
+		if !slices.ContainsFunc(differences, func(difference string) bool {
+			return strings.HasPrefix(difference, "the issue read: state.json/waitingOn/answeredAt_renamed")
+		}) {
+			t.Errorf("got %v, want the issue read to lose the renamed field", differences)
 		}
 	})
 	t.Run("schema valid frozen value", func(t *testing.T) {

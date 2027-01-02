@@ -3,73 +3,44 @@
 package legion_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type legionReading struct {
-	waits         bool
-	readAt        time.Time
-	failure, note string
-	body          string
+	waits   bool
+	readAt  time.Time
+	failure string
+	body    string
 }
 
-func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (boards, issues map[string]legionReading) {
+func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) map[string]legionReading {
 	t.Helper()
-	get := func(path string) []byte {
-		response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-		apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-		return response.Body.Bytes()
-	}
-	text := func(value *string) string {
-		if value == nil {
-			return ""
-		}
-		return *value
-	}
-	boards, issues = map[string]legionReading{}, map[string]legionReading{}
-	for what, body := range world.boardsOf(t, login) {
-		var board core.LegionBoardResponseForTest
-		if err := json.Unmarshal(body, &board); err != nil {
-			t.Fatalf("%s of %s: %v: %s", what, login, err, body)
-		}
-		if board.Header.ReadAt == nil {
-			t.Fatalf("%s of %s names no read of the daemon: %s", what, login, body)
-		}
-		boards[what] = legionReading{
-			waits: testserver.LegionCard(t, board, issue).WaitingOn != nil, readAt: *board.Header.ReadAt,
-			failure: text(board.Header.ReadError), note: text(board.Telemetry.Note), body: string(body),
-		}
-	}
-	legionPart := apitest.LegionOfIssue(t, login+"'s read of "+issue, get("/api/v2/issues/"+issue+"?include=legion"))
-	for what, body := range map[string][]byte{
-		"the Legion part": legionPart, "the live Legion part": world.live(t, login, issue),
-	} {
+	readings := map[string]legionReading{}
+	for what, body := range world.parts(t, login, issue) {
 		part := apitest.DecodeLegionIssue(t, body)
 		if part.State == nil || part.Read == nil {
 			t.Fatalf("%s of %s gives no state or no read: %s", what, login, body)
 		}
-		issues[what] = legionReading{waits: string(part.State.WaitingOn) != "null", readAt: part.Read.At, failure: text(part.Read.Error), body: string(body)}
+		reading := legionReading{waits: string(part.State.WaitingOn) != "null", readAt: part.Read.At, body: string(body)}
+		if part.Read.Error != nil {
+			reading.failure = *part.Read.Error
+		}
+		readings[what] = reading
 	}
-	return boards, issues
+	return readings
 }
 
 // TestALegionWaitForADocumentIsShownOnlyToWhoSeesTheDocument has three visible issues wait for the approval of a document,
-// two of them for a document in a project that turns private. A reader outside that project sees no wait and no id there, on
-// each board and in each form of the issue's Legion part, and sees the third issue's wait. A reader of both projects sees all.
+// two of them for a document in a project that turns private. A reader outside that project sees no wait and no id there, in
+// each form of the issue's Legion part, and sees the third issue's wait. A reader of both projects sees both waits. The wait of
+// one of the two has a form that the part does not read, so nobody sees it.
 func TestALegionWaitForADocumentIsShownOnlyToWhoSeesTheDocument(t *testing.T) {
 	t.Parallel()
 	world := newBlockedAcrossProjects(t)
@@ -92,63 +63,44 @@ func TestALegionWaitForADocumentIsShownOnlyToWhoSeesTheDocument(t *testing.T) {
 	apitest.SeedLegionObservation(t, database, "SEEN", unread, legion.FieldWaitingOn,
 		fmt.Sprintf(`{"kind":"gate","artifactId":%q,"gateVersion":"2"}`, hidden), at)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
-	for _, login := range []string{"alice", "full@example.com", limitedReader} {
-		boards, _ := world.readings(t, login, unread)
-		for what, got := range boards {
-			if want := login == "alice"; got.waits != want {
-				t.Errorf("%s of %s shows a wait whose document cannot be told as %t, want %t: %s", what, login, got.waits, want, got.body)
+	for _, login := range []string{"alice", "full@example.com", "limited@example.com"} {
+		for what, got := range world.readings(t, login, unread) {
+			if got.waits || strings.Contains(got.body, hidden) {
+				t.Errorf("%s of %s shows a wait that the part does not read: %s", what, login, got.body)
 			}
 		}
 		for issue, document := range waits {
 			want := document == seen || login == "alice"
-			boards, issues := world.readings(t, login, issue)
-			for _, readings := range []map[string]legionReading{boards, issues} {
-				for what, got := range readings {
-					if got.waits != want {
-						t.Errorf("%s of %s shows the wait of %s as %t, want %t: %s", what, login, issue, got.waits, want, got.body)
-					}
-					if !want && strings.Contains(got.body, document) {
-						t.Errorf("%s of %s names the hidden document: %s", what, login, got.body)
-					}
+			for what, got := range world.readings(t, login, issue) {
+				if got.waits != want {
+					t.Errorf("%s of %s shows the wait of %s as %t, want %t: %s", what, login, issue, got.waits, want, got.body)
+				}
+				if !want && strings.Contains(got.body, document) {
+					t.Errorf("%s of %s names the hidden document: %s", what, login, got.body)
 				}
 			}
 		}
 	}
 }
 
-// TestTheWordsOfAFailedReadReachOnlyAReaderOfEveryProject lets the read of the daemon and the read of the event store fail with
-// words that name an issue of another project. While every project is public each full member gets the words. Once that project is
-// private, only who still sees every project does, and anyone else learns that the reads failed.
+// TestTheWordsOfAFailedReadReachOnlyAReaderOfEveryProject lets the read of the daemon fail with words that name an issue of
+// another project. While every project is public each full member gets the words. Once that project is private, only who still sees
+// every project does, and anyone else learns that the read failed.
 func TestTheWordsOfAFailedReadReachOnlyAReaderOfEveryProject(t *testing.T) {
 	t.Parallel()
-	eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "the row of HIDE-1 is broken", http.StatusInternalServerError)
-	}))
-	testcleanup.Add(t, eventStore.Close)
-	world := newBlockedAcrossProjectsWith(t, testserver.TestServerOptions{
-		Telemetry: telemetry.NewReader(telemetry.Config{URL: eventStore.URL, Read: telemetrytest.DispatchReader}),
-	})
+	world := newBlockedAcrossProjects(t)
 	database := world.rig.Database
 	const words = "the state of HIDE-1 does not decode"
 	apitest.SeedLegionRead(t, database, "SEEN", time.Date(2026, 12, 20, 9, 1, 0, 0, time.UTC), words)
 	require := func(when, login string, told bool) {
 		t.Helper()
-		boards, issues := world.readings(t, login, world.held)
 		failure := "The state of the daemon could not be read."
 		if told {
 			failure = words
 		}
-		for _, readings := range []map[string]legionReading{boards, issues} {
-			for what, got := range readings {
-				if got.failure != failure {
-					t.Errorf("%s, %s of %s gives the daemon's failure as %q, want %q", when, what, login, got.failure, failure)
-				}
-			}
-		}
-		for what, got := range boards {
-			if strings.HasPrefix(got.note, "telemetry read failed: ") != told || strings.Contains(got.note, "HIDE-1") != told ||
-				!told && got.note != "telemetry read failed" {
-				t.Errorf("%s, %s of %s gives the event store's failure as %q, want its words: %t", when, what, login, got.note, told)
+		for what, got := range world.readings(t, login, world.held) {
+			if got.failure != failure {
+				t.Errorf("%s, %s of %s gives the daemon's failure as %q, want %q", when, what, login, got.failure, failure)
 			}
 		}
 	}
@@ -180,12 +132,9 @@ func TestTheTimeOfADaemonsReadFollowsWhatItsReaderSees(t *testing.T) {
 	}
 	require := func(when, login string, want time.Time) {
 		t.Helper()
-		boards, issues := world.readings(t, login, world.held)
-		for _, readings := range []map[string]legionReading{boards, issues} {
-			for what, got := range readings {
-				if !got.readAt.Equal(want) {
-					t.Errorf("%s, %s of %s gives the read of %s, want %s", when, what, login, got.readAt, want)
-				}
+		for what, got := range world.readings(t, login, world.held) {
+			if !got.readAt.Equal(want) {
+				t.Errorf("%s, %s of %s gives the read of %s, want %s", when, what, login, got.readAt, want)
 			}
 		}
 	}

@@ -316,17 +316,14 @@ type Deps struct {
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
 	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). The Legion board (getLegionBoard) answers the
-	// computed_at of Clock's now and its facts as of it, as the delivery hub computing the same body
-	// does. Nil, which every deployment leaves it, is
-	// clock.Real(), for a server Register builds and for one built directly alike
+	// queue are judged from (delivery.ReadWindowTail). Nil, which every
+	// deployment leaves it, is clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	CheckInClockHook
-	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
-	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
-	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
-	// not configured" where the numbers would be (telemetryStatusOf).
+	// Telemetry reads the event store's views (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
+	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader), nil in a deployment with no ClickHouse or no read
+	// user. No route reads it.
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
@@ -364,7 +361,7 @@ const DefaultStreamHeartbeat = 15 * time.Second
 type Server struct {
 	Deps Deps `json:"-" dispatch:"private"`
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
-	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
+	// configures none; each read takes a Scope of one project for one caller.
 	Telemetry *telemetry.Reader `json:"-" dispatch:"private"`
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket

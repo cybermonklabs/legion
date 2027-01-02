@@ -447,8 +447,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 		switch strings.TrimPrefix(sightVersionless(name), "GET /api/v1") {
 		case "/agents/{session_id}/stream/history":
 			w.histories(route)
-		case "/projects/{key}/legion/board":
-			w.telemetry(route)
 		}
 		if reportPath, signed := reportPaths[name]; signed {
 			delete(reportPaths, name)

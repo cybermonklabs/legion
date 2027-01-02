@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,8 +17,6 @@ import (
 var ArtifactVersionsStatementForTest = artifactVersionsStatement
 
 var BuildRouteRosterForTest = buildRouteRoster
-
-var CardWaitingForTest = cardWaiting
 
 var CarriesLegionForTest = CarriesLegion
 
@@ -101,15 +98,6 @@ const KeptRefusalTextForTest = keptRefusalText
 
 func KeyedRouteReplayForTest(v *KeyedRoute) KeyedReplay { return v.Replay }
 
-type LegionBoardIssueFieldsForTest struct {
-	Key   string
-	State legion.IssueState
-}
-
-var LegionBoardPopulationCardForTest = (*legionBoardPopulation).card
-
-type LegionBoardPopulationForTest = legionBoardPopulation
-
 var LegionIssueStateOfForTest = legionIssueStateOf
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
@@ -124,10 +112,6 @@ func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
 
 func NewIssueWriterForTest(f IssueWriterFieldsForTest) *IssueWriter {
 	return &IssueWriter{Actor: f.Actor}
-}
-
-func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIssue {
-	return &legionBoardIssue{key: f.Key, state: f.State}
 }
 
 func NewRecoverableWriteForTest(f RecoverableWriteFieldsForTest) *RecoverableWrite[StatusChangeRecovery] {

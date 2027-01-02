@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -185,7 +184,6 @@ type TestServerOptions struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	Store               *store.Store
-	Telemetry           *telemetry.Reader
 	Settle              time.Duration
 	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
 	RecipientsAtCommit     bool
@@ -381,7 +379,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		IdentityCache:          options.IdentityCache,
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
-		Telemetry:              options.Telemetry,
 		IssuesDepsInput:        issuesTestInput(options.IssuesTestOptions),
 		DocumentsDepsInput:     documentsTestInput(t, options.DocumentsTestOptions, origins, documentService),
 		ServerURL:              apitest.TestServerURL,
@@ -520,7 +517,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
 	deps.Requests = cmp.Or(deps.Requests, deps.Store)
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background()})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
 	api.ServerGithubSnippetsForTest(served).Exit = context.Background()

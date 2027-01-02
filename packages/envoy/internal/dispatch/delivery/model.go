@@ -180,8 +180,3 @@ type DeliveryRunJob struct {
 	ApplyStep           *string                `json:"apply_step"`
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
 }
-
-type DeliveryWindowView struct {
-	From time.Time `json:"from"`
-	To   time.Time `json:"to"`
-}

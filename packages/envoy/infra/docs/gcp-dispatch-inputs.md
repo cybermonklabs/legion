@@ -1242,10 +1242,10 @@ With `roles`, an entry that runs `worker` gets the URL and the schema login, and
 An entry that runs `api` without `worker` gets the URL and the read login when that login is configured, and nothing otherwise.
 Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
-app starts and serves while the store is down or not yet made. With the read login, the Legion
-board shows the store's numbers. Without it, as with
-the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
-nothing: the board says `telemetry not configured` where the numbers would be. Before anything is
+app starts and serves while the store is down or not yet made.
+The read login lets Dispatch read the store's views, which no page or route reads now.
+Without it, as with the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads nothing.
+Before anything is
 registered, the component refuses, naming the missing field, an `eventStore` missing one of its
 three required fields, and one half of the read login without the other, such as
 `eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the

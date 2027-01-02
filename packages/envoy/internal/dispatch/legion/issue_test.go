@@ -43,13 +43,12 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
 // them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
-// value is no string are no claim. Working is the roles whose claim is `working`, by name, which
-// is the board card's order.
+// value is no string are no claim.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
 	t.Parallel()
 	var empty IssueState
-	if roles, working := empty.Roles(), empty.Working(); roles == nil || len(roles) != 0 || working == nil || len(working) != 0 {
-		t.Errorf("an issue with no claim has roles %#v and roles in a turn %#v, want two empty lists, never nil", roles, working)
+	if roles := empty.Roles(); roles == nil || len(roles) != 0 {
+		t.Errorf("an issue with no claim has roles %#v, want an empty list, never nil", roles)
 	}
 
 	var state IssueState
@@ -75,9 +74,6 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 	if got := state.Roles(); !slices.Equal(got, wantRoles) {
 		t.Errorf("the roles are %v, want %v", got, wantRoles)
 	}
-	if got, want := state.Working(), []string{"auditor", "implementer", "planner"}; !slices.Equal(got, want) {
-		t.Errorf("the roles in a turn are %v, want %v", got, want)
-	}
 }
 
 func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
@@ -93,9 +89,6 @@ func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
 		{ClaimFieldPrefix + "merger", `"failed to start"`}, {InTurnFieldPrefix + "merger", `false`},
 	} {
 		state.Observe(observed.field, []byte(observed.value), at)
-	}
-	if got, want := state.Working(), []string{"implementer", "planner"}; !slices.Equal(got, want) {
-		t.Errorf("the roles in a turn are %v, want %v: the implementer's in_turn is true and the planner's older claim is working", got, want)
 	}
 	wantRoles := []RoleClaim{
 		{"architect", "starting", false}, {"planner", "working", true}, {"implementer", "running", true},

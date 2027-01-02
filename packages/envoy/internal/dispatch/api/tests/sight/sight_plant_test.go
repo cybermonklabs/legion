@@ -101,7 +101,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 			p.plantReasoning(seeds.hub)
 			p.plantDaemon(seeds.hub.Issue)
 			p.plantDelivery(seeds.hub)
-			p.plantBoard()
+			p.plantLegionState()
 			p.plantAnsweredByBoth(seeds.hub.Issue)
 			p.plantRefusedSends(seeds.hub.Issue)
 		},

@@ -55,12 +55,6 @@ var HubInboxRetryEventsForTest = (*hubInbox).retryEvents
 
 var HubInboxTakeForTest = (*hubInbox).take
 
-type LegionBoardColumnForTest = legionBoardColumn
-
-type LegionBoardHeaderForTest = legionBoardHeader
-
-type LegionBoardWaitingForTest = legionBoardWaiting
-
 var LiveHeartbeatForTest = liveHeartbeat
 
 func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }

@@ -5,17 +5,13 @@ package routes_test
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -139,10 +135,8 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
-// name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other GET row marked Undecoded names NoETag
-// (TestTheLegionBoardReadCarriesNoETag).
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded as the
+// route tour's conditional-reads reads every route it walks: the tour leaves those rows out.
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
@@ -166,80 +160,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 			})
 			if !held {
 				t.Fatalf("UNKNOWN: GET %s answered no JSON, so its reads prove nothing of the layer", read.target)
-			}
-		})
-	}
-}
-
-// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked Undecoded that names
-// NoETag, which the route tour leaves out with the rest of those rows: the Legion board. Its answer
-// holds computed_at, the moment its handler computed it, so it moves with the clock: no two reads
-// send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and its
-// hash on every read. The test holds that two reads a while apart both answer 200 with no ETag, and
-// that their computed_at differs, each the server clock's moment at its read.
-func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
-	t.Parallel()
-	const readsApart = time.Second
-	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Register: apptest.RegisterModules})
-	apitest.SeedMeasuresSettings(t, database)
-	apitest.SeedLegionProjects(t, handler, "NOETAG")
-	apitest.NameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.invalid:13370")
-	routes := testserver.ServedRoutes(served)
-	for _, read := range []struct {
-		pattern, target string
-		computedAt      []string
-	}{
-		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
-	} {
-		t.Run(read.pattern, func(t *testing.T) {
-			index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-				return route.Method == http.MethodGet && route.Pattern == read.pattern
-			})
-			if index < 0 {
-				t.Fatalf("the server mounts no GET %s", read.pattern)
-			}
-			route := routes[index]
-			name := route.Method + " " + route.Pattern
-			member := strings.Join(read.computedAt, ".")
-			var at [2]time.Time
-			at[0] = fake.Now()
-			first := testserver.ListRead(t, handler, read.target, apitest.ListReadOptions{})
-			fake.Advance(readsApart)
-			at[1] = fake.Now()
-			again := testserver.ListRead(t, handler, read.target, apitest.ListReadOptions{})
-			var computedAt [2]string
-			for index, answer := range []*httptest.ResponseRecorder{first, again} {
-				if answer.Code != http.StatusOK {
-					t.Fatalf("%s: read %d answered %d %s, want 200", name, index+1, answer.Code, answer.Body.String())
-				}
-				if tag := answer.Header().Get("ETag"); tag != "" {
-					t.Errorf("%s: read %d carries ETag %s, want none: its %s moves with the clock, so no read answers 304 to it",
-						name, index+1, tag, member)
-				}
-				var value any
-				mediaType, _, _ := mime.ParseMediaType(answer.Header().Get("Content-Type"))
-				if mediaType != "application/json" || json.Unmarshal(answer.Body.Bytes(), &value) != nil {
-					t.Fatalf("UNKNOWN: %s: read %d answered no JSON (Content-Type %q), so it shows no %s: %s",
-						name, index+1, answer.Header().Get("Content-Type"), member, answer.Body.String())
-				}
-				for _, key := range read.computedAt {
-					object, _ := value.(map[string]any)
-					value = object[key]
-				}
-				computedAt[index], _ = value.(string)
-				if computedAt[index] == "" {
-					t.Errorf("%s: read %d answers %s %v, want the time it was computed", name, index+1, member, value)
-				} else if when, err := time.Parse(time.RFC3339Nano, computedAt[index]); err != nil || !when.Equal(at[index]) {
-					t.Errorf("%s: read %d answers %s %s (%v), want %s, the server clock's moment at the read",
-						name, index+1, member, computedAt[index], err, at[index].Format(time.RFC3339Nano))
-				}
-			}
-			t.Logf("%s NoETag=%t reads %d %d %s apart, ETag %q %q, %s %s then %s", name, route.Shape.NoETag != "",
-				first.Code, again.Code, readsApart, first.Header().Get("ETag"), again.Header().Get("ETag"), member, computedAt[0], computedAt[1])
-			if computedAt[0] == computedAt[1] {
-				t.Errorf("%s: two reads %s apart both answer %s %s, want two times: its NoETag reason is that it moves with the clock",
-					name, readsApart, member, computedAt[0])
 			}
 		})
 	}

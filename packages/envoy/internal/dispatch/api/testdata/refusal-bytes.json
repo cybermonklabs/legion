@@ -2039,12 +2039,6 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#json_content_type\",\"title\":\"Unsupported Media Type\",\"status\":415,\"detail\":\"JSON mutations require Content-Type application/json\",\"code\":\"JSON_CONTENT_TYPE\",\"error\":\"JSON mutations require Content-Type application/json\"}\n"
   },
-  "v2/infra979/legion-board": {
-    "status": 404,
-    "content_type": "application/problem+json",
-    "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#legion_not_configured\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\",\"code\":\"LEGION_NOT_CONFIGURED\",\"error\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\"}\n"
-  },
   "v2/infra979/legion-daemon-delete": {
     "status": 404,
     "content_type": "application/problem+json",

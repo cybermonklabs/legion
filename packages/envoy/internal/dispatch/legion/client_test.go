@@ -380,7 +380,7 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("the read records no admission block, so the board has no number to copy")
+	t.Fatal("the read records no admission block")
 }
 
 func TestAMalformedOrRefusedAnswerIsAFailedRead(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-
 	"slices"
 	"time"
 
@@ -71,17 +70,22 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, carried := ViewerFrom(ctx); carried {
-		if ctx, _, err = SnapshotViewerOf(ctx, tx); err != nil {
+	_, carried := ViewerFrom(ctx)
+	var viewer model.Viewer
+	if carried {
+		if ctx, viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 			return LegionIssueResponse{}, err
 		}
 	}
 	answer := LegionIssueResponse{Issue: key}
 	if answer.Project, err = issues.ProjectOf(ctx, tx, key); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return LegionIssueResponse{}, Errorf(apicode.NotFound, "not found")
+			return LegionIssueResponse{}, missingLegionIssue(key, detail)
 		}
 		return LegionIssueResponse{}, err
+	}
+	if carried && !viewer.Reads(answer.Project) {
+		return LegionIssueResponse{}, missingLegionIssue(key, detail)
 	}
 	var current legion.IssueCurrent
 	_, err = legion.GetSettings(ctx, tx, answer.Project)
@@ -95,7 +99,6 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
-		viewer, _ := ViewerFrom(ctx)
 		read, err := readDaemonRead(ctx, tx, answer.Project, viewer, misses)
 		if err != nil {
 			return LegionIssueResponse{}, err
@@ -138,6 +141,55 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	return answer, nil
+}
+
+func missingLegionIssue(key string, detail *model.Issue) error {
+	if detail != nil {
+		return IssueNotFoundV2(key)
+	}
+	return Errorf(apicode.NotFound, "not found")
+}
+
+type legionDaemonRead struct {
+	at      time.Time
+	ok      bool
+	failure *string
+}
+
+const withheldReadError = "The state of the daemon could not be read."
+
+func readDaemonRead(ctx context.Context, tx pgx.Tx, project string, reader model.Viewer, misses bool) (*legionDaemonRead, error) {
+	var read legionDaemonRead
+	err := tx.QueryRow(ctx, `
+		with newest as (
+			select read_at, ok, error
+			from legion_reads
+			where project = $1 and (not $2::boolean or kind = 'read' or projects <@ $3::text[])
+			order by recorded_at desc, id desc
+			limit 1
+		), owed as (
+			select whole.ok, whole.error
+			from legion_reads whole
+			where whole.project = $1 and whole.kind = 'read'
+			  and exists (select 1 from legion_event_cursors where project = $1 and read_owed)
+			order by whole.recorded_at desc, whole.id desc
+			limit 1
+		)
+		select newest.read_at, coalesce(owed.ok, newest.ok),
+			case when owed.ok is null then newest.error else owed.error end
+		from newest
+		left join owed on true
+	`, project, misses, reader.Sees).Scan(&read.at, &read.ok, &read.failure)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if misses && read.failure != nil {
+		read.failure = new(withheldReadError)
+	}
+	return &read, nil
 }
 
 func childStartWait(answer *LegionIssueResponse, admission *legion.Admission) (wait, holdReason string) {

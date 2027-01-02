@@ -184,7 +184,7 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 		defer cancel()
 		notification, err := listener.Conn().WaitForNotification(ctx)
 		if err != nil {
-			t.Fatalf("%s: no announcement on %s within 10s (%v): an open board would never hear it", what, StateChannel, err)
+			t.Fatalf("%s: no announcement on %s within 10s (%v): an open view would never hear it", what, StateChannel, err)
 		}
 		number, err := strconv.ParseInt(notification.Payload, 10, 64)
 		if err != nil || number <= last {
@@ -812,7 +812,7 @@ func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
 	}
 }
 
-func TestEachWholeReadIsAnnouncedToTheOpenBoards(t *testing.T) {
+func TestEachWholeReadIsAnnouncedToTheOpenLegionViews(t *testing.T) {
 	t.Parallel()
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
 	database, setting := configured(t, daemon.URL)

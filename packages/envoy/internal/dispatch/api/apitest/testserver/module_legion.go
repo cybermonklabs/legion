@@ -19,12 +19,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		ProvenDaemon: true,
 	},
 	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
-	"GET /api/v1/projects/{key}/legion/board": {Target: "/api/v1/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
-		Volatile: []apitest.VolatileMember{
-			{Path: "computed_at", Reason: apitest.ReadTime},
-			{Path: "telemetry.window.from", Reason: "seven days before the moment of the read, which each read takes from its own clock"},
-			{Path: "telemetry.window.to", Reason: apitest.ReadTime},
-		}},
 	"GET /api/v2/issues/{key}/workflow": {
 		Target:         "/api/v2/issues/$workflowIssue/workflow",
 		Statement:      apitest.TaskSlotReadStatement,
@@ -71,7 +65,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/handoffs/{id}":                {From: "GET /api/v1/handoffs/{id}"},
 	"GET /api/v2/issues/{key}/steps":           {From: "GET /api/v1/issues/{key}/steps"},
-	"GET /api/v2/projects/{key}/legion/board":  {From: "GET /api/v1/projects/{key}/legion/board"},
 	"GET /api/v2/projects/{key}/legion/daemon": {From: "GET /api/v1/projects/{key}/legion/daemon"},
 	"GET /api/v2/projects/{key}/plans":         {From: "GET /api/v1/projects/{key}/plans"},
 	"GET /api/v2/issues/{key}/step-tasks":      {From: "GET /api/v1/issues/{key}/steps", Target: "/api/v2/issues/$issue/step-tasks"},

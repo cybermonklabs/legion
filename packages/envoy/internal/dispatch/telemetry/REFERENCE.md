@@ -4273,11 +4273,13 @@ On one Wide part of 1,000,000 generated deliveries of about 1,050 bytes, 1.95 Gi
 
 ## Dispatch's reads
 
-Migration `20261222150030_dispatch_reads` makes the views whose numbers Dispatch shows.
-Dispatch computes no flow number of its own: each number its Legion board shows is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
+Migration `20261222150030_dispatch_reads` makes the views that Dispatch's reader of the store reads.
+No page or route of Dispatch shows their numbers now.
+Dispatch computes no flow number of its own: each number it reads is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
 Each of Dispatch's reads names one project, keeps the rows of the projects the viewer sees (`project = '<project>' AND has(<the viewer's projects>, project)`), and reads its view by the sort key of the table under it.
 
-- The board of a public project reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. While a project is private, its board reads none of these views and shows none of their numbers, and a public project's board reads none of them for a private project's issue. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
+- Two views hold each issue's own figures: its segments (`events.issue_segment_figures`) and its stage visits (`events.issue_stage_figures`).
+  The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
 - The project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`, are parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included). No Dispatch page reads them since the project Delivery and Pipeline pages were removed; they stay for other readers.
 - The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
 - The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
@@ -4288,7 +4290,7 @@ The CI twins also keep a repository only when no project not marked public names
 
 ### events.issue_segment_figures
 
-Each issue's segments of one kind and name, from its stored timeline (`events.issue_timeline`), one row for each project, issue, kind and segment: the board's time of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's segments of one kind and name, from its stored timeline (`events.issue_timeline`), one row for each project, issue, kind and segment. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4304,7 +4306,7 @@ Each issue's segments of one kind and name, from its stored timeline (`events.is
 
 ### events.issue_stage_figures
 
-Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: its visits, send-backs and repeats. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4850,7 +4852,7 @@ WHERE project = 'ACME' AND source != 'blocked_by'
 ORDER BY from_at
 ```
 
-The board's numbers of two issues, as Dispatch reads them: each issue's time by stage and wait, and its visits, send-backs and repeats of each stage:
+The figures of two issues, as Dispatch's reader reads them: each issue's time by stage and wait, and its visits, send-backs and repeats of each stage:
 
 ```sql
 SELECT issue_key, kind, segment, segments, round(minutes, 1) AS minutes, open

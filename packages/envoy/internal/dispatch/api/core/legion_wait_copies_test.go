@@ -11,18 +11,15 @@ import (
 
 func TestEachCopyOfAWaitKeepsEveryFieldOfTheWaitItIsMadeFrom(t *testing.T) {
 	t.Parallel()
-	wait, detail := filledWait[legion.Wait](t), filledWait[legion.WaitDetail](t)
+	detail := filledWait[legion.WaitDetail](t)
 	stored, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatalf("encode the daemon's wait: %v", err)
 	}
-	board := boardWaitOf(&wait)
 	for _, copied := range []struct {
 		name       string
 		from, into any
 	}{
-		{"the board's card", wait, *board},
-		{"the card's wait, read back for its waiting reason", *board, *board.wait()},
 		{"the issue read", detail, *legionIssueWaitOf("WAIT-1", stored)},
 	} {
 		from, into := reflect.ValueOf(copied.from), reflect.ValueOf(copied.into)

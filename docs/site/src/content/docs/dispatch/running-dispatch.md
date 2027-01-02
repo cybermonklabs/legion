@@ -2011,7 +2011,7 @@ This version does none of the work that they finish, and reads what that work wr
 
    The migration that drops the tables does not check the fills.
    If it has already run on unfinished fills, no release can finish them there: go back to the backup from before that upgrade, with the restore steps below.
-   Without the fills, searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
+   Without the fills, searches, issue lists, priorities and session names leave out or misreport the rows a fill had not reached.
    `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
    With `priority=` it leaves that issue out.
 
@@ -2671,8 +2671,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
-and `GET`, `PUT` and
+`GET` and `PUT /api/v2/settings/delivery`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
 not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`
 take no `Idempotency-Key`.

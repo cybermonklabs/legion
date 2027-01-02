@@ -942,7 +942,6 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 		status                   int
 		body                     any
 	}{
-		{"legion-board", http.MethodGet, "/projects/GOLD/legion/board", "LEGION_NOT_CONFIGURED", 404, nil},
 		{"legion-daemon-get", http.MethodGet, "/projects/NOPE/legion/daemon", "PROJECT_NOT_FOUND", 404, nil},
 		{"legion-daemon-put", http.MethodPut, "/projects/GOLD/legion/daemon", "LEGION_SETTING_INPUT", 400, map[string]any{"state_url": "not-a-url"}},
 		{"legion-daemon-delete", http.MethodDelete, "/projects/GOLD/legion/daemon", "NOT_FOUND", 404, nil},

@@ -38,10 +38,9 @@ const (
 )
 
 var computedTimes = map[string]string{
-	"/telemetry/window/from": "the start of the Legion board's telemetry window, a fixed span before the request",
-	"/since":                 answersFrom,
-	"/from":                  answersFrom,
-	"/validated_at_ms":       agedByHook,
+	"/since":           answersFrom,
+	"/from":            answersFrom,
+	"/validated_at_ms": agedByHook,
 }
 
 var computedColumns = map[string]string{

@@ -31,16 +31,16 @@ type Settings struct {
 const settingsColumns = `project, state_url, created_by, updated_at`
 
 // ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
-// drops its state events, the board has nothing to show, and an issue's own Legion read answers
-// `configured` false rather than refusing (api/core/legion_issue.go).
+// drops its state events, and an issue's own Legion read answers `configured` false rather than
+// refusing (api/core/legion_issue.go).
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
 // itself on, with the number of its new legion_reads row as its payload: a batch of state events the
 // intake applied, and a whole read (Intake.readWhole). Nothing in Dispatch's own event log announces
-// a remote daemon's state, so the intake's own write is what an open Legion board hears
+// a remote daemon's state, so the intake's own write is what an open Legion view hears
 // (api/core/delivery_live_hub_intake.go). A whole read announces itself whether or not it changed an
-// observation, since the board's header carries the read itself — when it was made, and why it
+// observation, since the view carries the read itself — when it was made, and why it
 // failed. A write of a Legion setting makes no such row, so it announces itself with an empty
 // payload (NotifySettings), which stands for every project.
 //
@@ -59,7 +59,7 @@ type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// NotifySettings announces a write of a Legion setting on StateChannel, so an open board shows it.
+// NotifySettings announces a write of a Legion setting on StateChannel, so an open Legion view shows it.
 func NotifySettings(ctx context.Context, db Execer) error {
 	if _, err := db.Exec(ctx, `select pg_notify($1, '')`, StateChannel); err != nil {
 		return fmt.Errorf("announce the write of a Legion setting: %w", err)
@@ -327,8 +327,8 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 // kind `read` at the read's time, naming reason, its failure and its size (readBytes), and that
 // row's announcement on StateChannel (insertRead). It answers how many observations it wrote.
 //
-// The board's header shows the newest legion_reads row that its reader may know, and its columns read
-// the newest observations, so the two commit together or not at all: a read whose observations
+// An issue's Legion read shows the newest whole read of its project beside the newest observations,
+// so the two commit together or not at all: a read whose observations
 // Postgres refuses leaves no row saying it succeeded over data it did not store.
 func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wholeRead) (written int64, err error) {
 	if read.observed {
@@ -349,7 +349,7 @@ func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wh
 
 // insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind, reason and
 // projects (batchProjects). recorded_at is the transaction's own time, its default. It announces the
-// row's number on $9, StateChannel, which Postgres sends at the commit, so an open board hears each
+// row's number on $9, StateChannel, which Postgres sends at the commit, so an open Legion view hears each
 // record that committed and no record that did not.
 const insertRead = `
 	with recorded as (
@@ -375,24 +375,22 @@ const (
 	readKindEvents = "events"
 )
 
-// ReadRetention is how long legion_reads keeps a read of a daemon. The Legion board shows each reader
-// the newest row that is a whole read or names only projects that they see, which can be an older row
-// than another reader's and is kept whatever its age (PruneReads). The rest are a week of history for
+// ReadRetention is how long legion_reads keeps a read of a daemon. The newest whole read, and the newest
+// row of each set of projects, stay whatever their age (PruneReads). The rest are a week of history for
 // whoever asks why a daemon stopped answering, or how late its events reached Dispatch
 // (recorded_at beside read_at). The table gains a row for each transaction of state events the
 // intake applies, which its last message writes (applyBatch), and one for each whole read.
 const ReadRetention = 7 * 24 * time.Hour
 
-// PruneReads deletes every read older than ReadRetention that no reader's board shows as the newest,
-// and answers how many it deleted: the table is append-only, a row per batch of state events and
+// PruneReads deletes every read older than ReadRetention that is not the newest that some reader may
+// see, and answers how many it deleted: the table is append-only, a row per batch of state events and
 // per whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly).
 //
 // Each reader keeps the newest read that they see whatever its age, because that row is the
-// freshness the board's header shows: a daemon nobody has read for a week reads as a stale read,
+// freshness of what they are shown: a daemon nobody has read for a week reads as a stale read,
 // never as a daemon that was never read. A whole read is seen by everyone, and a batch by whoever
 // sees each of its projects, so a read goes once a newer one is seen by all who see it. The newest
-// is the newest Dispatch wrote, by recorded_at and then id, as the header reads it
-// (api/core/legion_board.go): a batch's read_at is the daemon's clock and a whole read's is
+// is the newest Dispatch wrote, by recorded_at and then id: a batch's read_at is the daemon's clock and a whole read's is
 // Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own now(), so
 // one clock decides whichever replica prunes.
 func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
@@ -418,9 +416,8 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 // daemon stopped naming. It answers how many rows it wrote. An unchanged value writes nothing, and
 // a first observation whose value is null writes nothing either: nothing moved from nothing.
 //
-// The `null` row is what makes the newest row of every field the newest good read's own: the
-// board's cards (ReadCurrent) read a field the read no longer carries as absent, and the record
-// keeps when it left.
+// The `null` row is what makes the newest row of every field the newest good read's own: ReadCurrent
+// reads a field the read no longer carries as absent, and the record keeps when it left.
 //
 // Every row is observed at one moment: the read's time, or 1 µs after the project's newest row
 // where that is later, the `null` rows included. So a read's rows are always their fields' newest,
@@ -493,8 +490,7 @@ type Newest struct {
 }
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
-// open on it so its other reads of what the intake writes answer the same moment — the Legion
-// board's header (api/core/legion_board.go's readRecorded).
+// open on it so its other reads of what the intake writes answer the same moment.
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -544,8 +540,7 @@ func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, err
 // snapshot; ReadCurrent is the one statement of which issues the daemon reports.
 type Current struct {
 	// Newest is every field that holds a value: every field of every issue the newest good read
-	// carried or a later state event gave a value, and the project's own under AdmissionKey. The
-	// Legion board's cards are these.
+	// carried or a later state event gave a value, and the project's own under AdmissionKey.
 	Newest []Newest
 	// Reported is every issue the daemon reports, against the `tree` its newest observation names
 	// for it, "" where it names none (ReadCurrent says which issues those are).
@@ -558,16 +553,13 @@ type Current struct {
 // row (recordObservations), and so has a field a state event set to none (recordEvents), so it is
 // in no Newest.
 //
-// Reported is the daemon's half of what makes an issue a Legion issue (TreeNode). The daemon reports
-// an issue that is in its state, or that Dispatch observed a phase of: an issue with a field whose
-// newest row holds a value, which is the newest good read carrying it or a state event giving it
-// one, or with a `phase` row at all. Neither a whole read nor a state event writes a first `null`,
-// so a field that has a row was once given a value, and an issue that left the daemon's state keeps
-// its `phase` row, written `null` when it left: it stays a Legion issue, so a child of it climbs
-// through it to the tree above, while it carries no card and no tree, since its `tree` was written
-// `null` with the rest. The
-// rows under AdmissionKey belong to no issue — the admission block and the daemon's settings —
-// so they report nothing.
+// The daemon reports an issue that is in its state, or that Dispatch observed a phase of: an issue with a
+// field whose newest row holds a value, which is the newest good read carrying it or a state event giving
+// it one, or with a `phase` row at all. Neither a whole read nor a state event writes a first `null`, so a
+// field that has a row was once given a value, and an issue that left the daemon's state keeps its `phase`
+// row, written `null` when it left, and has no tree, since its `tree` was written `null` with the rest. The
+// rows under AdmissionKey belong to no issue (the admission block and the daemon's settings), so they
+// report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
 	rows, err := db.Query(ctx, `
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)

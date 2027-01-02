@@ -80,18 +80,12 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 	}
 }
 
-// The Legion board's window starts seven days before the request: each side computes it from its own
-// clock, so it lies before the run and differs, and matches where it is as far before the request.
+// A span a read starts a fixed time before its request starts at another time on each side: it
+// matches where it is as far before the request.
 func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
 	t.Parallel()
-	board := func(at time.Time) string {
-		return `{"telemetry":{"window":{"from":"` + at.Format(time.RFC3339Nano) + `"}}}`
-	}
 	week := 7 * 24 * time.Hour
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
-	namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week)))))
-	namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week-time.Hour)))),
-		"body /telemetry/window/from")
 	starts := func(member string, at time.Time) Answer {
 		return jsonAnswer(200, `{"`+member+`":"`+at.Format(time.RFC3339Nano)+`"}`)
 	}

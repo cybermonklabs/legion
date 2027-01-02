@@ -1637,10 +1637,10 @@ func TestEachAppliedBatchRecordsTheProjectsThatItNames(t *testing.T) {
 	}
 }
 
-// TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
-// StateChannel with the number of its new row, which is what wakes an open Legion board
+// TestEachAppliedBatchWakesTheProjectsLegionViews: each batch the intake applies is announced on
+// StateChannel with the number of its new row, which is what wakes an open view of its issues
 // (api/core/delivery_live_hub_intake.go), as a whole read is.
-func TestEachAppliedBatchWakesTheProjectsBoard(t *testing.T) {
+func TestEachAppliedBatchWakesTheProjectsLegionViews(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))

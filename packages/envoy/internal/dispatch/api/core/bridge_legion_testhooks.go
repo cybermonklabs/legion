@@ -28,8 +28,6 @@ type GoingMutationKeyForTest = GoingMutationKey
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
-const TelemetryNotConfiguredForTest = telemetryNotConfigured
-
 const ViewMaxWaitForTest = viewMaxWait
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution

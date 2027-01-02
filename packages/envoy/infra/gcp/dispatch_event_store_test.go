@@ -423,7 +423,7 @@ func TestConstructTakesTheEventStoreReadLogin(t *testing.T) {
 
 	env := appEnv(t, m)
 	require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"],
-		"without the read user, Dispatch's Legion board says telemetry not configured")
+		"without the read user, Dispatch reads none of the store's views")
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"],
 		"the read password reaches the container from the Secret alone")
 	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")

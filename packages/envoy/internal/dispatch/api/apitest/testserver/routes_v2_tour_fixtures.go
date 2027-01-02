@@ -68,7 +68,6 @@ type RouteTour struct {
 	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
 	DocumentsDown               *atomic.Bool
-	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
 	beside                      []core.ApiRouteForTest
 }
@@ -225,7 +224,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
 	documentsDown := &atomic.Bool{}
-	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		Store: database,
 		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
@@ -252,7 +250,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
 		Metrics:                  metrics.New(),
-		Telemetry:                eventStore.Reader(),
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
@@ -271,7 +268,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Statements:     statements,
 		RouteRequests:  requests,
 		DocumentsDown:  documentsDown,
-		EventStore:     eventStore,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)

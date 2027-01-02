@@ -2,8 +2,11 @@ package legion
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -64,19 +67,107 @@ func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.View
 	admissions := make([]*legion.Admission, len(projects))
 	for index, block := range projects {
 		admissions[index] = block.Admission
-		keys = append(keys, core.LegionAdmissionIssueKeys(block.Admission)...)
+		keys = append(keys, admissionIssueKeys(block.Admission)...)
 	}
 	seen, err := core.SeenIssues(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	p0, err := core.P0SlotHolders(ctx, q, admissions...)
+	p0, err := p0SlotHolders(ctx, q, admissions...)
 	if err != nil {
 		return nil, err
 	}
 	for index, admission := range admissions {
-		core.FilterLegionAdmission(admission, seen, p0)
+		filterAdmission(admission, seen, p0)
 		projects[index].ObservedAt = nil
 	}
 	return projects, nil
+}
+
+func admissionIssueKeys(admission *legion.Admission) []string {
+	if admission == nil {
+		return nil
+	}
+	keys := slices.Concat(admission.Active, admission.Waiting, admission.Trees)
+	for _, blocked := range admission.Blocked {
+		keys = append(keys, blocked.Issue)
+		keys = append(keys, blocked.BlockedBy...)
+	}
+	for _, held := range admission.Held {
+		keys = append(keys, held.Issue)
+	}
+	if admission.Rank != nil {
+		keys = append(keys, admission.Rank.Order...)
+	}
+	return keys
+}
+
+func p0SlotHolders(ctx context.Context, q store.Queryer, admissions ...*legion.Admission) (map[string]bool, error) {
+	p0 := map[string]bool{}
+	var holders []string
+	for _, admission := range admissions {
+		if admission != nil && admission.P0Holders != nil {
+			holders = append(holders, admission.Active...)
+		}
+	}
+	if len(holders) == 0 {
+		return p0, nil
+	}
+	rows, err := q.Query(ctx, `select issue_key from issue_resolved where issue_key = any($1) and priority = 0`, holders)
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	for _, key := range found {
+		p0[key] = true
+	}
+	return p0, nil
+}
+
+const withheldRankReason = "The daemon has no current delivery rank."
+
+func filterAdmission(admission *legion.Admission, seen, p0 map[string]bool) {
+	if admission == nil {
+		return
+	}
+	hidden := func(key string) bool { return !seen[key] }
+	admission.Active = without(admission.Active, hidden)
+	if admission.P0Holders != nil {
+		held := 0
+		for _, key := range admission.Active {
+			if p0[key] {
+				held++
+			}
+		}
+		admission.P0Holders = &held
+	}
+	admission.Waiting = without(admission.Waiting, hidden)
+	admission.Trees = without(admission.Trees, hidden)
+	admission.Blocked = without(admission.Blocked, func(blocked legion.BlockedIssue) bool {
+		return hidden(blocked.Issue)
+	})
+	for index := range admission.Blocked {
+		blocked := &admission.Blocked[index]
+		blocked.BlockedBy = without(blocked.BlockedBy, hidden)
+	}
+	admission.Held = without(admission.Held, func(held legion.HeldIssue) bool {
+		return hidden(held.Issue)
+	})
+	if admission.Rank != nil {
+		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
+		if admission.Rank.Unread != nil {
+			admission.Rank.Unread.Reason = withheldRankReason
+		}
+	}
+}
+
+func without[T any](items []T, hidden func(T) bool) []T {
+	kept := slices.DeleteFunc(items, hidden)
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }

@@ -258,22 +258,6 @@ _PARTS = {
         check = _SKIPS_CHECK,
         data = ["//:dispatch_architecture"],
     ),
-    "board_telemetry_containers_test": _part(
-        ["board_telemetry"],
-        limit = _limit("medium", "moderate", 150),
-        check = _SKIPS_CHECK,
-        services = [
-            "clickhouse",
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
-        tags = ["resources:memory:5500"],
-    ),
-    "board_visibility_test": _part(
-        ["board_visibility"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-    ),
     "ci_failures_test": _part(
         ["ci_failures"],
         check = _SKIPS_CHECK,
@@ -432,6 +416,11 @@ _PARTS = {
             "cpu:4",
             "resources:memory:5000",
         ],
+    ),
+    "legion_view_access_test": _part(
+        ["legion_view_access"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
     ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(

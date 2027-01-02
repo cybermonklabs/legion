@@ -140,9 +140,8 @@ func (p sightPlanter) plantAdmission(hub apitest.ProjectFixture) {
 	apitest.NameLegionDaemon(p.t, p.tour.Handler, apitest.SightSeen, sightHiddenDaemon(p.t))
 	now := time.Now().UTC()
 	apitest.SeedLegionObservation(p.t, p.tour.Database, apitest.SightHidden, legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(
-		`{"cap":2,"active":[%q],"waiting":[%q],"trees":[%q],"blocked":[{"issue":%q,"blockedBy":[%q]}],"held":[{"issue":%q,"reason":%q}]}`,
-		planted[0], planted[1], planted[0], planted[1], planted[0], planted[2],
-		"Not yet."+p.f.Plant("planted56held", "why HIDDEN's Legion daemon holds an issue", "HIDDEN's admission block")), now)
+		`{"cap":2,"active":[%q],"waiting":[%q],"trees":[%q],"blocked":[{"issue":%q,"blockedBy":[%q]}]}`,
+		planted[0], planted[1], planted[0], planted[1], planted[0]), now)
 	apitest.SeedLegionObservation(p.t, p.tour.Database, apitest.SightSeen, legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(
 		`{"cap":2,"active":[%q],"waiting":[],"trees":[%q],"blocked":[{"issue":%q,"blockedBy":[%q]}]}`,
 		p.f.Seen.Issue, planted[0], hub.Issue, planted[0]), now)
@@ -235,23 +234,22 @@ func (p sightPlanter) plantSuperseded() {
 	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 
-func (p sightPlanter) plantBoard() {
+func (p sightPlanter) plantLegionState() {
 	p.t.Helper()
 	planted := p.f.PlantedIDs["issue"]
 	if len(planted) == 0 {
-		p.t.Errorf("seed the boards: HIDDEN holds no planted issue")
+		p.t.Errorf("seed the Legion state: HIDDEN holds no planted issue")
 		return
 	}
-	p.t.Run("the boards' cards", func(t *testing.T) {
+	p.t.Run("the issues' Legion state", func(t *testing.T) {
 		now := time.Now().UTC()
-		for _, card := range [][2]string{{apitest.SightHidden, planted[0]}, {apitest.SightSeen, planted[0]}, {apitest.SightSeen, p.f.Seen.Issue}} {
-			apitest.SeedLegionObservation(t, p.tour.Database, card[0], card[1], legion.FieldPhase, `"implementing"`, now)
+		for _, observed := range [][2]string{{apitest.SightHidden, planted[0]}, {apitest.SightSeen, planted[0]}, {apitest.SightSeen, p.f.Seen.Issue}} {
+			apitest.SeedLegionObservation(t, p.tour.Database, observed[0], observed[1], legion.FieldPhase, `"implementing"`, now)
 		}
 		for _, project := range []string{apitest.SightHidden, apitest.SightSeen} {
 			apitest.SeedLegionRead(t, p.tour.Database, project, now, "")
 		}
 	})
-	p.f.Plant(testserver.SightHiddenStage, "the stage that the event store holds for HIDDEN's issues", "the event store")
 }
 
 func (p sightPlanter) plantPlan() {

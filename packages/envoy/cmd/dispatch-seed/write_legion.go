@@ -60,7 +60,7 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-var legionWaitingReasons = []string{"", legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
+var legionWaitingReasons = []string{"", "ready", "slot", "blocked", "person"}
 
 type legionPlan struct {
 	first   int

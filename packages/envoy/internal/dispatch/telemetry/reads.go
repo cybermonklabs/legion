@@ -12,14 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Reader reads the views whose numbers Dispatch shows, as the read login (Config.Read), a user of
-// the role legion_dispatch_reader: Dispatch computes no flow number of its own, so each number its
-// Legion board shows is a column of one of these reads. Each read is
-// one project's, for one viewer (Scope), and reads its view by the sort key of the table under it.
+// Reader reads the event store's views as the read login (Config.Read), a user of the role
+// legion_dispatch_reader. Each read is one project's, for one viewer (Scope), and reads its view by
+// the sort key of the table under it.
 type Reader struct{ client *Client }
 
 // NewReader is a reader of the deployment's store as its read login, or nil where the deployment
-// configures no ClickHouse or no read login (Config.Reads): Dispatch then shows no flow number.
+// configures no ClickHouse or no read login (Config.Reads).
 func NewReader(cfg Config) *Reader {
 	if !cfg.Reads() {
 		return nil

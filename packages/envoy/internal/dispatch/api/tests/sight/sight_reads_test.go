@@ -502,22 +502,6 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 	}
 }
 
-func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
-	w.t.Helper()
-	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
-	for _, reader := range w.some(w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared) {
-		w.tour.EventStore.Take()
-		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})
-		named := slices.DeleteFunc(w.tour.EventStore.Take(), func(statement string) bool { return !strings.Contains(statement, apitest.SightHidden) })
-		switch {
-		case reader.who == sightMember && len(named) == 0:
-			w.t.Errorf("%s asks the event store about no hidden card for the member, so it proves nothing of the others", path)
-		case reader.who != sightMember && len(named) > 0:
-			w.judge.leak(route, "(asks the event store about HIDDEN)", reader.who, fmt.Sprintf("%.120q\t%s", named[0], path))
-		}
-	}
-}
-
 func sightKindsOf(body string, holds func(string) bool) map[string]bool {
 	kinds := map[string]bool{}
 	var decoded any

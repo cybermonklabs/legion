@@ -196,35 +196,6 @@ func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) 
 	}
 }
 
-func legionCardDisagreements(card core.LegionBoardCardForTest, answer apitest.WireLegionIssue) []string {
-	state := answer.State
-	if state == nil {
-		return []string{fmt.Sprintf("%s carries a card in %q, and its answer's state is null", card.Key, card.Phase)}
-	}
-	var disagreements []string
-	if card.Phase != state.Phase {
-		disagreements = append(disagreements, fmt.Sprintf("%s's card is in %q, its answer in %q", card.Key, card.Phase, state.Phase))
-	}
-	working := []string{}
-	for _, role := range state.Roles {
-		if role.State == "working" {
-			working = append(working, role.Role)
-		}
-	}
-	slices.Sort(working)
-	if !slices.Equal(card.Roles, working) {
-		disagreements = append(disagreements, fmt.Sprintf("%s's card has %v in a turn, its answer %v", card.Key, card.Roles, working))
-	}
-	if !apitest.SameLegionValue(card.Slot, state.Slot) {
-		disagreements = append(disagreements, fmt.Sprintf("%s's card holds slot %s, its answer slot %s",
-			card.Key, apitest.ShowLegionValue(card.Slot), apitest.ShowLegionValue(state.Slot)))
-	}
-	if !slices.Equal(card.BlockedBy, state.BlockedBy) {
-		disagreements = append(disagreements, fmt.Sprintf("%s's card is blocked by %v, its answer by %v", card.Key, card.BlockedBy, state.BlockedBy))
-	}
-	return disagreements
-}
-
 func TestAnIssuesLegionRead(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -561,23 +532,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	})
 	t.Run("P-5 a key Dispatch does not hold of a project that names no daemon is refused as an issue that does not exist", func(t *testing.T) {
 		requireLegionIssueNotFound(t, handler, "NODAEMON-999")
-	})
-	t.Run("B-1 each card of FULL, FAILED and NOLINE agrees with its issue's answer", func(t *testing.T) {
-		for _, project := range []string{"FULL", "FAILED", "NOLINE"} {
-			board := testserver.LegionBoardOf(t, handler, project)
-			compared := 0
-			for _, column := range board.Columns {
-				for _, card := range column.Cards {
-					compared++
-					for _, disagreement := range legionCardDisagreements(card, legionIssueOf(t, handler, card.Key)) {
-						t.Errorf("%s's board: %s", project, disagreement)
-					}
-				}
-			}
-			if compared == 0 {
-				t.Errorf("%s's board carries no card, so nothing was compared", project)
-			}
-		}
 	})
 }
 

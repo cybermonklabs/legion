@@ -139,7 +139,7 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
 	}
 	for _, address := range append(urls, token) {
 		if strings.Contains(stored, address) {
-			t.Errorf("a setting naming another host: the stored failure %q names %s, which every reader of the board reads", stored, address)
+			t.Errorf("a setting naming another host: the stored failure %q names %s, which a reader of an issue's Legion state reads", stored, address)
 		}
 	}
 	line := map[string]any{}

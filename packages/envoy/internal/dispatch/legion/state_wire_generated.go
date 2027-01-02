@@ -207,17 +207,6 @@ type StateMessageWire struct {
 	StateID string `json:"stateId"`
 }
 
-type Wait struct {
-	// AnsweredAt corresponds to the JSON schema field "answeredAt".
-	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
-
-	// Kind corresponds to the JSON schema field "kind".
-	Kind string `json:"kind"`
-
-	// Since corresponds to the JSON schema field "since".
-	Since *time.Time `json:"since,omitzero"`
-}
-
 type WaitDetail struct {
 	// AnsweredAt corresponds to the JSON schema field "answeredAt".
 	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
