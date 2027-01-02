@@ -665,6 +665,72 @@ func TestAHeadWithNoRunWaitsAtMostTheBoundForFactsInARow(t *testing.T) {
 	r.requireRun(t, "the bound after the subject first waits", subject, "action_required", "Not judged: #1 waits for whether #3 holds it; the GitHub facts of #3")
 }
 
+// A queued pull request whose queue place the window cannot read again keeps the run published at
+// its head (TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread). Where none is
+// published there, its head waits as any head with no run: the first pass posts the merge group's
+// run and nothing at P's head, and asks to run again by the bound; 14 minutes later P's head still
+// has no run; at the bound it gets a Not judged run. A pass or a hold judged without P's queue place
+// says that P waits for that place, since the place decides it; a verdict already Not judged, as
+// where P's review is required, names its own fact.
+//
+// Fails where a queue stay with no published run gets none for as long as the queue is unread: P's
+// head has no run at the bound. The pass 14 minutes in is the control that fails where the stay
+// posts before the bound.
+func TestAQueuedHeadWithNoRunGetsANotJudgedRunAtTheBound(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name, pFile string
+		approveQ    bool
+		dismissP    bool
+		title       string
+	}{
+		{name: "free outside the queue", pFile: "p.txt", approveQ: true, title: "Not judged: #1 waits for its place in the merge queue"},
+		{name: "held outside the queue", pFile: "s.txt", approveQ: true, title: "Not judged: #1 waits for its place in the merge queue"},
+		{name: "its review required", pFile: "p.txt", dismissP: true, title: "Not judged: #1 waits for its queue"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPairWith(t, row.pFile, true)
+			h := x.h
+			h.Clock = clocktest.New(h.Clock.Now().UTC().Truncate(time.Microsecond))
+			h.Evaluator.Clock = h.Clock
+			group := h.Enqueue(1)
+			if row.dismissP {
+				h.Dismiss(1)
+			}
+			if row.approveQ {
+				h.Approve(2, x.q)
+			}
+			(&stay{pair: x}).failQueueRead(t)
+			start := h.Clock.Now()
+			later := func(step string, d time.Duration) (time.Time, mergewindowtest.PostedCheckRun, bool) {
+				t.Helper()
+				h.Clock.Advance(d)
+				h.Exec(`update merge_window_repositories set read_at = $1`, h.Clock.Now())
+				due := h.Pass()
+				run, ok := h.GitHub.LatestCheckRun(x.p)
+				if ok && h.Clock.Now().Before(start.Add(mergewindow.GitHubReadBound)) {
+					t.Fatalf("%s: P's head has the run %+v, want none before the bound", step, run)
+				}
+				return due, run, ok
+			}
+			due, _, _ := later("the first pass", 0)
+			if run, ok := h.GitHub.LatestCheckRun(group); !ok || run.Conclusion != "success" || run.Title != mergeGroupTitle {
+				t.Fatalf("the first pass gave the merge group %+v (posted %t), want its success", run, ok)
+			}
+			if bound := start.Add(mergewindow.GitHubReadBound); due.IsZero() || due.After(bound) {
+				t.Errorf("the first pass asks to run again at %s, want no later than %s, when P's head has waited the bound", due, bound)
+			}
+			later("14 minutes in", 14*time.Minute)
+			_, run, ok := later("at the bound", time.Minute)
+			if !ok || run.Conclusion != "action_required" || run.Title != row.title {
+				t.Fatalf("at the bound P's head has the run %+v (posted %t), want action_required titled %q", run, ok, row.title)
+			}
+		})
+	}
+}
+
 func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 	t.Helper()
 	r := factWaitRig(t)

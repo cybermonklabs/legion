@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,7 +128,10 @@ func TestTheWindowWakesWhenAnOwedReadPassesTheBound(t *testing.T) {
 }
 
 // A head waits from the first pass of an unbroken run of passes that found it lacking facts,
-// whichever facts; a pass that lacks the repository's or the merge bot's facts keeps every time.
+// whichever facts; a pass that lacks the repository's or the merge bot's facts keeps every time. A
+// queue stay's head waits so too, whatever its verdict, since its queue place is unread, also where
+// it is first found while the repository gives way. A head the queue cap keeps (HeadVerdict.Kept)
+// does not: the cap keeps only a head whose run is published (keptAsRecorded).
 func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0).UTC()
@@ -136,6 +140,10 @@ func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
 		return HeadVerdict{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}
 	}
 	prior := map[string]time.Time{"h": at(0), "gone": at(2)}
+	staying := Snapshot{PullRequests: []PullRequest{{Number: 1, Head: "h", QueueStay: true}}}
+	free := HeadVerdict{Head: "h", Conclusion: "success", PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}}}
+	kept := free
+	kept.Kept = true
 	for _, row := range []struct {
 		name string
 		s    Snapshot
@@ -147,6 +155,9 @@ func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
 		{"a hold known", Snapshot{}, HeadVerdict{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: Held}}}, map[string]time.Time{}},
 		{"the bot's facts unread", Snapshot{Bot: &BotFacts{Unread: "the merge bot's groups"}}, lacking(), prior},
 		{"the repository given way", Snapshot{Unread: "GitHub", GiveWay: true}, lacking("GitHub"), prior},
+		{"a queue stay that lacks no fact", staying, free, map[string]time.Time{"h": at(0)}},
+		{"a head the queue cap keeps, lacking no fact", Snapshot{}, kept, map[string]time.Time{}},
+		{"a head with no queue stay, lacking no fact", Snapshot{PullRequests: []PullRequest{{Number: 1, Head: "other", QueueStay: true}}}, free, map[string]time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -159,6 +170,12 @@ func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
 	fresh := waitingSince(Snapshot{}, Evaluation{Heads: []HeadVerdict{lacking("the GitHub facts of #2")}}, nil, at(10))
 	if want := map[string]time.Time{"h": at(10)}; !maps.EqualFunc(fresh, want, time.Time.Equal) {
 		t.Errorf("a head first found waiting waits since %v, want %v", fresh, want)
+	}
+	givingWay := staying
+	givingWay.Unread, givingWay.GiveWay = "GitHub", true
+	gives := HeadVerdict{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Number: 1, Kind: GivesWay, Unread: []string{"GitHub"}}}}
+	if got, want := waitingSince(givingWay, Evaluation{Heads: []HeadVerdict{gives}}, nil, at(10)), map[string]time.Time{"h": at(10)}; !maps.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("a queue stay first found while the repository gives way waits since %v, want %v", got, want)
 	}
 }
 
@@ -233,6 +250,82 @@ func TestAHeadWithNoRunPostsOnceItHasWaitedTheBound(t *testing.T) {
 			}
 			if len(creates)+len(patches) != 0 || waiting != 1 {
 				t.Fatalf("the plan creates %+v, patches %+v, waits for %d heads; want the head to wait", creates, patches, waiting)
+			}
+		})
+	}
+}
+
+// A queue stay's head posts nothing while it has a run, while a run GitHub may hold there is
+// unread, or while it has waited less than the bound. With no run and the bound waited, it gets a
+// Not judged run: a pass or a hold judged without its queue place becomes "Not judged: #N waits for
+// its place in the merge queue", since that place decides it; a verdict that names a missing fact
+// already posts as it is, and so does the success of a head where a pull request is confirmed in
+// the queue, which no unread place changes. A head the queue cap keeps (HeadVerdict.Kept) with no
+// run stays withheld, as before: the cap keeps only a head whose run is published, so the next
+// pass, which reads that no run is, does not keep it.
+//
+// Fails where the plan withholds a run from a queue stay's head for as long as its queue place is
+// unread.
+func TestAQueueStayWithNoRunPostsNotJudgedOnceItHasWaitedTheBound(t *testing.T) {
+	t.Parallel()
+	const place = notJudgedPrefix + "#1 waits for its place in the merge queue"
+	free := HeadVerdict{Head: "head", Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #1", Summary: "#1: free.",
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}}}
+	held := HeadVerdict{Head: "head", Conclusion: "failure", Title: heldPrefix + "#2", Summary: "#1: held by #2.",
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: Held, Holders: []Holder{{Number: 2}}}}}
+	lacking := HeadVerdict{Head: "head", Conclusion: unreadConclusion, Title: notJudgedPrefix + "#1 waits for its queue", Summary: "#1: not judged.",
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{"the queue of #1"}}}, waitsFor: []string{"the queue of #1"}}
+	queued := HeadVerdict{Head: "head", Conclusion: "success", Title: "In the merge queue: #3 lands", Summary: "#3: queued.",
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}, {Number: 3, Kind: Queued}}}
+	keptFree := free
+	keptFree.Kept = true
+	staying := map[string][]int{"head": {1}}
+	for _, tc := range []struct {
+		name           string
+		v              HeadVerdict
+		stays          map[string][]int
+		posted, unread bool
+		bound          bool
+		conclusion     string
+		title          string
+	}{
+		{name: "a queue stay, no run, a young wait", v: free, stays: staying},
+		{name: "a queue stay, no run, the bound waited, a pass", v: free, stays: staying, bound: true, conclusion: unreadConclusion, title: place},
+		{name: "a queue stay, no run, the bound waited, a hold", v: held, stays: staying, bound: true, conclusion: unreadConclusion, title: place},
+		{name: "a queue stay, no run, the bound waited, a missing fact", v: lacking, stays: staying, bound: true, conclusion: unreadConclusion, title: lacking.Title},
+		{name: "a queue stay, no run, the bound waited, a confirmed queue entry", v: queued, stays: staying, bound: true, conclusion: "success", title: queued.Title},
+		{name: "a queue stay, a posted run, the bound waited", v: free, stays: staying, posted: true, bound: true},
+		{name: "a queue stay, a run GitHub may hold unread, the bound waited", v: free, stays: staying, unread: true, bound: true},
+		{name: "kept by the queue cap, no run, the bound waited", v: keptFree, bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := tc.v
+			v.waitedBound = tc.bound
+			rows := map[string]verdictRow{}
+			if tc.posted {
+				rows[v.Head] = verdictRow{id: 17, conclusion: "success", title: "In the merge queue: #1 lands", confirmed: true}
+			}
+			creates, _, _, withheld, _ := planPosts([]HeadVerdict{v}, rows, map[string]bool{v.Head: tc.unread}, tc.stays)
+			if tc.title == "" {
+				wantWithheld := 1
+				if tc.posted {
+					wantWithheld = 0
+				}
+				if len(creates) != 0 || withheld != wantWithheld {
+					t.Fatalf("the plan creates %+v and withholds %d heads' runs; want no run created, and %d withheld", creates, withheld, wantWithheld)
+				}
+				return
+			}
+			if len(creates) != 1 || withheld != 0 {
+				t.Fatalf("the plan creates %+v and withholds %d heads' runs; want one %s run titled %q", creates, withheld, tc.conclusion, tc.title)
+			}
+			got := creates[0].verdict
+			if got.Conclusion != tc.conclusion || got.Title != tc.title {
+				t.Fatalf("the plan creates %s %q, want %s %q", got.Conclusion, got.Title, tc.conclusion, tc.title)
+			}
+			if tc.title == place && (!strings.HasPrefix(got.Summary, settlementNotice) || !strings.Contains(got.Summary, "No check was posted at this commit")) {
+				t.Fatalf("the Not judged run's summary is %q, want one that says no check was posted at this commit", got.Summary)
 			}
 		})
 	}
