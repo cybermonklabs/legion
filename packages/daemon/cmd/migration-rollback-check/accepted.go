@@ -165,7 +165,7 @@ func staleRecords(previousLabel, previousCommit, candidate string) (refusals, st
 		switch {
 		case !held:
 			refusals = append(refusals, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record from %s", record.version, record.path, candidate, recordsFile))
-		case !released:
+		default:
 			sql, err := git("cat-file", "blob", candidate+":"+record.path)
 			if err != nil {
 				return nil, nil, err
