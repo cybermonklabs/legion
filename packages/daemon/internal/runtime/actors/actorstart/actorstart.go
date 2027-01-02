@@ -293,7 +293,6 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 			overlays += ":" + configured
 		}
 		s.env = append(shimwire.WithoutEnv(s.env, settingsOverlays), settingsOverlays+"="+overlays)
-		s.env = append(shimwire.WithoutEnv(s.env, ompPlacing...), ompPlacement()...)
 		if in.OMPRules {
 			maps.Copy(s.files, omprules.Files())
 		}
