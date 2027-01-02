@@ -340,11 +340,6 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
 		lifecycle := snapshot.Lifecycle
-		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil && snapshot.People != nil {
-			if _, _, err := q.readTaskChildTodoSource(ctx, snapshot, readEvent); err != nil {
-				return withReconcileErrors(err)
-			}
-		}
 		before := snapshot.Revision
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || lifecycle == nil) {
 			before = hint.Revision - 1
@@ -358,6 +353,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				q.oweWaitingNotices(hint, scan.waiting)
 			}
 		}()
+		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil && snapshot.People != nil {
+			if _, _, err := q.readTaskChildTodoSource(ctx, snapshot, readEvent); err != nil {
+				return withReconcileErrors(errors.Join(err, q.recoverStopWithMissingTodo(ctx, snapshot, &scan)))
+			}
+		}
 		if snapshot.Open || snapshot.Parent != nil || verifiedClose {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
 				return withReconcileErrors(err)
@@ -1952,7 +1952,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			!snapshotSupersedesChildTodo(snapshot, scan.parentNotice) {
 			matched, _, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, false)
 			if err != nil {
-				return err
+				return errors.Join(err, q.recoverStopWithMissingTodo(ctx, snapshot, scan))
 			}
 			if matched {
 				local, err = q.readTaskIssue(ctx, "read the child after recovering its close or Todo", snapshot.Issue)

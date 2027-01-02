@@ -21,25 +21,30 @@ type issueWorkflowReader interface {
 }
 
 func readIssueLifecycle(ctx context.Context, client any, issue, project string, revision int64) (*report.TaskLifecycle, error) {
+	snapshot, err := readLifecycleWorkflow(ctx, client, issue, project, revision)
+	return snapshot.Lifecycle, err
+}
+
+func readLifecycleWorkflow(ctx context.Context, client any, issue, project string, revision int64) (dispatch.WorkflowSnapshot, error) {
 	reader, ok := client.(issueWorkflowReader)
 	if !ok {
-		return nil, nil
+		return dispatch.WorkflowSnapshot{}, nil
 	}
 	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
 	if dispatch.NoRouteAtV2(err) {
-		return nil, nil
+		return dispatch.WorkflowSnapshot{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the workflow lifecycle of %s: %w", issue, err)
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("read the workflow lifecycle of %s: %w", issue, err)
 	}
 	if snapshot.Lifecycle == nil {
-		return nil, nil
+		return dispatch.WorkflowSnapshot{}, nil
 	}
 	if snapshot.Issue != issue || snapshot.Project != project || revision != 0 && snapshot.Revision != revision {
-		return nil, fmt.Errorf("the workflow of %s in %s at %d does not match %s in %s at %d", snapshot.Issue,
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("the workflow of %s in %s at %d does not match %s in %s at %d", snapshot.Issue,
 			snapshot.Project, snapshot.Revision, issue, project, revision)
 	}
-	return snapshot.Lifecycle, nil
+	return snapshot, nil
 }
 
 func workflowReadmissionForIssue(snapshot dispatch.WorkflowSnapshot, local *record.Issue) dispatch.WorkflowSnapshot {
@@ -180,6 +185,23 @@ func snapshotPersonTodo(snapshot dispatch.WorkflowSnapshot) *report.TaskLifecycl
 		return nil
 	}
 	return todo
+}
+
+func (q *taskIssueQueue) recoverStopWithMissingTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
+	if snapshot.Lifecycle == nil || snapshot.Lifecycle.Holding == nil {
+		return nil
+	}
+	local, err := q.readTaskIssue(ctx, "read the issue before taking its confirmed hold", snapshot.Issue)
+	if err != nil || local == nil {
+		return err
+	}
+	lifecycle := *snapshot.Lifecycle
+	lifecycle.Last, lifecycle.Resumed, lifecycle.UnattributedTodo = lifecycle.Holding, nil, nil
+	snapshot.Lifecycle = &lifecycle
+	if err := q.recoverSnapshotLifecycle(ctx, snapshot, snapshot.Revision, 0, local, scan); err != nil {
+		return err
+	}
+	return q.apply(ctx, snapshot)
 }
 
 func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, local *record.Issue, scan *missedStopScan) error {
@@ -382,6 +404,10 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 		shown.Parent = &dispatch.WorkflowTaskReference{Issue: event.Parent}
 	}
 	stop := change.Parked || change.RemovedLabel
+	if !stop && shown.Parent != nil && local.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) &&
+		(local.TaskRootNeedsHistory(event.Seq) || local.VerifiedClosedRoot()) {
+		return false, nil
+	}
 	hint := intake.IssueHint{Issue: snapshot.Issue, Event: event.ID, Revision: event.Seq, Kind: fact.Type, Lifecycle: true}
 	if stop && claim.IsTreeRoot(local.Key, local.Tree) && snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}

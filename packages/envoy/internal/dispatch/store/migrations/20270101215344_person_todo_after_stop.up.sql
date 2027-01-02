@@ -6,26 +6,28 @@ set local lock_timeout = '3s';
 -- A grant, not a launch binding, is the earliest task authority a stop must fence.
 create function public.workflow_task_status_stop(team_issue text, event_seq integer, event_payload jsonb)
 returns boolean language sql stable parallel safe security invoker as $$
+    with placement as (
+        select previous.seq, previous.payload->>'status' as status from public.events previous
+        where previous.issue_key = team_issue and previous.seq < event_seq and previous.payload ? 'status'
+            and (previous.type in ('issue.created', 'issue.closed', 'issue.reopened')
+                or previous.type = 'issue.updated' and previous.payload->'changed' @> '"status"'::jsonb)
+        order by previous.seq desc limit 1
+    )
     select case when event_payload->'changed' @> '"status"'::jsonb
-        and event_payload->>'status' in ('backlog', 'icebox', 'triage') then
-        coalesce((select previous.payload->>'status' from public.events previous
-            where previous.issue_key = team_issue and previous.seq < event_seq
-                and (previous.type in ('issue.closed', 'issue.reopened')
-                    or previous.type = 'issue.updated' and previous.payload->'changed' @> '"status"'::jsonb)
-                and previous.payload ? 'status'
-            order by previous.seq desc limit 1),
-            (select filed.payload->>'status' from public.events filed
-             where filed.issue_key = team_issue and filed.seq < event_seq and filed.type = 'issue.created'
-                and not exists (select from public.workflow_task_attempts a
-                    where a.issue_key = team_issue
-                        and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = team_issue
-                        and (a.task->>'team_seq')::bigint < event_seq)
-             order by filed.seq limit 1), '') not in ('backlog', 'icebox', 'triage')
-        and coalesce(event_payload->>'legion_label_change', (select label.payload->>'legion_label_change' from public.events label
-            where label.issue_key = team_issue and label.seq <= event_seq
-                and label.payload->>'legion_label_change' in ('added', 'removed')
-            order by label.seq desc limit 1)) is distinct from 'removed'
+        and event_payload->>'status' in ('backlog', 'icebox', 'triage')
+        and coalesce(placement.status, '') not in ('backlog', 'icebox')
+        and event_payload->>'legion_label_change' is distinct from 'removed' then
+        (placement.status is distinct from 'triage' and
+            (coalesce(event_payload->>'legion_label_change' = 'added', false) or exists (
+                select from jsonb_array_elements_text(coalesce(nullif(event_payload->'labels', 'null'::jsonb), '[]'::jsonb)) label
+                where lower(label) = 'legion')))
+        or exists (select from public.workflow_task_attempts a
+            where a.issue_key = team_issue
+                and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = team_issue
+                and (a.task->>'team_seq')::bigint < event_seq
+                and (placement.status is distinct from 'triage' or (a.task->>'team_seq')::bigint >= placement.seq))
         else false end
+    from (values (1)) anchor(n) left join placement on true
 $$;
 
 -- A later parent edit cannot change who may end a recorded stop.

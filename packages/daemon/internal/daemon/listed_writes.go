@@ -72,6 +72,18 @@ type todoProof struct {
 	replay  []intake.IssueHint
 }
 
+func (w *workflowRuntime) readListedStop(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (modern, waits bool, err error) {
+	if w.taskIssues == nil || w.taskIssues.client == nil || listed.Status != "todo" {
+		return false, false, nil
+	}
+	lifecycle, err := readIssueLifecycle(ctx, w.taskIssues.client, recorded.Key, recorded.Project, listed.Seq)
+	if err != nil || lifecycle == nil {
+		return false, false, err
+	}
+	return true, lifecycle.Holding != nil ||
+		lifecycle.Last != nil && lifecycle.Last.Seq > recorded.LastDispatchSeq, nil
+}
+
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
@@ -79,6 +91,10 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	}
 	if !recorded.Behind(listed.Seq) {
 		return nil, todoProof{}, nil
+	}
+	modern, waits, err := w.readListedStop(ctx, *recorded, listed)
+	if err != nil || waits {
+		return nil, todoProof{refused: waits}, err
 	}
 	if change := w.listedRootTodoReceipt(ctx, *recorded, listed); change != nil {
 		return change, todoProof{move: change.Seq}, nil
@@ -118,7 +134,7 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 	}
-	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq, modern)
 	return change, todo, err
 }
 
@@ -144,10 +160,13 @@ func (w *workflowRuntime) listedRootTodoReceipt(ctx context.Context, recorded re
 	return &intake.StatusChange{Seq: todo.Issue.Seq, Changed: true, Actor: dispatch.Actor{Kind: "user", ID: todo.Issue.DispatchUser()}}
 }
 
-func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
+func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64, modern bool) (todoProof, error) {
 	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
 		return todoProof{}, err
+	}
+	if modern {
+		return todoProof{move: moved.Seq}, nil
 	}
 	if moved.TodoAfterStop > 0 && (!claim.IsTreeRoot(recorded.Key, recorded.Tree) || moved.TodoAfterStop < recorded.StopSeq) {
 		return todoProof{refused: true}, nil
@@ -312,24 +331,31 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 			return todoProof{}, err
 		}
 	}
+	modern, waits, err := w.readListedStop(ctx, recorded, listed)
+	if err != nil || waits {
+		return todoProof{refused: waits}, err
+	}
 	if recorded.TodoMoveSeq > 0 {
-		return w.storedTodoMove(ctx, recorded, listed)
+		return w.storedTodoMove(ctx, recorded, listed, modern)
 	}
 	events, err := w.listedEvents(ctx, recorded, 0)
 	if err != nil {
 		return todoProof{}, err
 	}
 	if !handedOver {
-		return w.authorizedTodoMove(recorded, events, listed.Seq)
+		return w.authorizedTodoMove(recorded, events, listed.Seq, modern)
 	}
 	move, err := intake.TodoPeriodOpenedUpTo(events, listed.Seq)
 	if err != nil || move == 0 {
 		return todoProof{}, err
 	}
+	if modern {
+		return todoProof{move: move}, nil
+	}
 	return w.todoMoveProof(recorded, events, move, listed.Seq)
 }
 
-func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, modern bool) (todoProof, error) {
 	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
 	if err != nil {
 		return todoProof{}, err
@@ -339,10 +365,13 @@ func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Is
 		return todoProof{}, err
 	}
 	if changed == nil || changed.Seq <= recorded.LastDispatchSeq {
+		if modern {
+			return todoProof{move: recorded.TodoMoveSeq}, nil
+		}
 		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
 		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
 	}
-	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq, modern)
 	todo.refused = todo.refused || todo.move == 0
 	return todo, err
 }

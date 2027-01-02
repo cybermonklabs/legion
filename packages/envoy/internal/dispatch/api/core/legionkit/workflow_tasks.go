@@ -153,10 +153,13 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 			select $4::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
 		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)
 		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
-			and (l.launch is null or (l.team_lifecycle_event_id is not null
+			and (case when l.launch is null then i.cancelled_after = 0
+				or not exists (select 1 from lifecycle where stops_work and seq > i.cancelled_after)
+			else l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)
-				and not public.workflow_task_launch_crossed_verified_reopen(team.key, l.team_lifecycle_event_id)))
-		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
+				and not public.workflow_task_launch_crossed_verified_reopen(team.key, l.team_lifecycle_event_id) end)
+		from issues team cross join lifecycle_input i
+		left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
 		where team.key = $4`,
 		target.Issue, target.Run, number, teamIssue).Scan(&eligible)
 	if err != nil {

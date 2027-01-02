@@ -132,12 +132,13 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	}
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
 		if w.taskIssues != nil && w.taskIssues.client != nil {
-			lifecycle, err := readIssueLifecycle(ctx, w.taskIssues.client, issue.Key, issue.Project, 0)
+			current, err := readLifecycleWorkflow(ctx, w.taskIssues.client, issue.Key, issue.Project, 0)
 			if err != nil {
 				return fmt.Errorf("resume the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 			}
-			if lifecycle != nil && lifecycle.Holding != nil {
-				return fmt.Errorf("Dispatch holds the architect of %s at sequence %d: %w", c.Issue, lifecycle.HoldSeq, supervise.ErrLaunchWaits)
+			if lifecycle := current.Lifecycle; lifecycle != nil &&
+				(lifecycle.Holding != nil || dispatch.Parked(current.Status) || current.Status == "triage") {
+				return fmt.Errorf("Dispatch does not allow the architect of %s to start at revision %d: %w", c.Issue, current.Revision, supervise.ErrLaunchWaits)
 			}
 		}
 		return nil
@@ -169,6 +170,10 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
 				!snapshot.Open || !snapshot.Labeled || snapshot.Status != root.Status || lifecycle.Holding != nil {
 				return fmt.Errorf("Dispatch does not confirm readmission of %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+			}
+			if resumed := lifecycle.Resumed; resumed != nil && resumed.Seq == readmission.Seq && resumed.Actor.Kind == "user" &&
+				resumed.Actor.ID != "" && lifecycle.CloseSeq < resumed.Seq {
+				return nil
 			}
 			proven := workflowReadmissionForIssue(snapshot, issue)
 			if fact := intake.TaskReadmissionFact(proven); fact != nil && fact.Todo != nil && fact.Todo.Seq == readmission.Seq {

@@ -83,6 +83,21 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 			}
 		})
 	}
+	t.Run("a later person Todo releases an ordinary stop after a verified close", func(t *testing.T) {
+		board := &outboxDispatch{issue: open}
+		snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Revision: readmittedAt,
+			Open: true, Labeled: true, Status: "todo", Lifecycle: &report.TaskLifecycle{
+				CloseSeq: 11, Last: &report.TaskLifecycleEvent{Seq: 18, Cause: "backlog"},
+				Resumed: &report.TaskLifecycleEvent{Seq: readmittedAt, Status: "todo", ClearsSeq: 18,
+					Actor: report.TaskLifecycleActor{Kind: "user", ID: "person"}},
+			}}
+		w := &workflowRuntime{pool: pool, records: readmittedRootRecords{issue: recorded}, dispatch: board, dispatchProject: "LEGION",
+			taskIssues: &taskIssueQueue{client: nativeRecoverySnapshots{snapshot: &snapshot}}}
+		start := supervise.Claim{Issue: root, Tree: root, Role: claim.RoleArchitect, ServingGeneration: 3, Generation: 4}
+		if err := w.checkArchitectProcessStart(t.Context(), start); err != nil {
+			t.Fatalf("the matching person Todo did not authorize the new generation: %v", err)
+		}
+	})
 }
 
 func TestAnExistingArchitectWaitsForTheDispatchHold(t *testing.T) {
@@ -92,18 +107,24 @@ func TestAnExistingArchitectWaitsForTheDispatchHold(t *testing.T) {
 	local := record.Issue{Key: issue, Tree: parent, Project: "LEGION", Parent: new(parent), Generation: 3}
 	start := supervise.Claim{Role: claim.RoleArchitect, Issue: issue, Tree: parent, ServingGeneration: 3}
 	for _, tc := range []struct {
-		name string
-		life *report.TaskLifecycle
-		wait bool
+		name   string
+		status string
+		life   *report.TaskLifecycle
+		wait   bool
 	}{
 		{name: "the parent's stop is still held", life: &report.TaskLifecycle{
 			Holding: &report.TaskLifecycleEvent{Seq: 8, By: parent, Cause: "backlog"}, HoldSeq: 8,
 		}, wait: true},
 		{name: "Dispatch shows no hold", life: &report.TaskLifecycle{}},
 		{name: "the older server does not expose the lifecycle"},
+		{name: "the managing parent parked the child without putting it on hold", status: "backlog", life: &report.TaskLifecycle{}, wait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Status: "in_progress",
+			status := tc.status
+			if status == "" {
+				status = "in_progress"
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Status: status,
 				Open: true, Labeled: true, Parent: &dispatch.WorkflowTaskReference{Issue: parent}, Revision: 8, Lifecycle: tc.life}
 			w := &workflowRuntime{pool: pool, records: readmittedRootRecords{issue: local},
 				taskIssues: &taskIssueQueue{client: nativeRecoverySnapshots{snapshot: &snapshot}}}

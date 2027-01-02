@@ -22,37 +22,71 @@ import (
 
 func TestFirstBacklogDistinguishesAnUnstartedProposalFromGrantedWork(t *testing.T) {
 	t.Parallel()
-	for _, granted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "first placement", true: "a grant with no bound launch"}[granted], func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		granted  bool
+		retriage bool
+		labelled bool
+	}{
+		{name: "first labelled placement", labelled: true},
+		{name: "later label does not turn a placement into a stop"},
+		{name: "a grant with no bound launch", granted: true, labelled: true},
+		{name: "a grant after a return to Triage", granted: true, retriage: true, labelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			ctx, issue, pool := t.Context(), rig.Issue.Key, rig.Database.Pool
 			person := testserver.TourPerson("alice")
-			apitest.WantStatus(t, "label the filed proposal without moving it",
-				rig.Call(t, http.MethodPatch, "", person, map[string]any{"labels_add": []string{"legion"}}), http.StatusOK)
-			if granted {
+			patch := func(what string, body map[string]any) {
+				t.Helper()
+				apitest.WantStatus(t, what, rig.Call(t, http.MethodPatch, "", person, body), http.StatusOK)
+			}
+			if tc.labelled {
+				patch("label the filed proposal", map[string]any{"labels_add": []string{"legion"}})
+			} else {
+				patch("put the unlabelled proposal in Todo", map[string]any{"status": "todo"})
+			}
+			if tc.retriage {
+				patch("park the proposal before the grant", map[string]any{"status": "backlog"})
+				patch("return the proposal to Triage", map[string]any{"status": "triage"})
+			}
+			var team, attempt string
+			if tc.granted {
+				team = uuid.NewString()
 				rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-				rig.Take(t, "work", uuid.NewString())
+				attempt = rig.Take(t, "work", team)
 			}
 			apitest.WantStatus(t, "move from filing to Backlog",
 				rig.Call(t, http.MethodPatch, "", person, map[string]any{"status": "backlog"}), http.StatusOK)
 			backlog := int64(apitest.LastIssueSeq(t, rig.Database, issue))
 			apitest.WantStatus(t, "move from Backlog to Icebox",
 				rig.Call(t, http.MethodPatch, "", person, map[string]any{"status": "icebox"}), http.StatusOK)
+			if !tc.labelled {
+				patch("label the parked proposal after its placement", map[string]any{"labels_add": []string{"legion"}})
+			}
 			state, err := workflowstore.ReadTaskLifecycle(ctx, pool, issue, false, func(key string) bool { return key == issue })
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := int64(0)
-			if granted {
+			if tc.granted {
 				want = backlog
 			}
-			if state.HoldSeq != want || (state.Holding != nil) != granted {
+			if state.HoldSeq != want || (state.Holding != nil) != tc.granted {
 				t.Fatalf("the stop held at %d (%+v), want %d", state.HoldSeq, state.Holding, want)
 			}
 			var launchStop int64
 			if err := pool.QueryRow(ctx, `select coalesce(max(seq), 0) from workflow_task_issue_lifecycle
 				where issue_key = $1 and stops_work`, issue).Scan(&launchStop); err != nil || launchStop != want {
 				t.Fatalf("the latest stop that fences a launch is %d (%v), want %d", launchStop, err, want)
+			}
+			if tc.granted {
+				patch("the person authorizes Todo after the stop", map[string]any{"status": "todo"})
+				worker := rig.Worker(t, "session-0123456789abcdef")
+				apitest.WantStatus(t, "the pre-stop grant cannot bind its first launch after Todo",
+					rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, map[string]any{
+						"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, attempt),
+					}), http.StatusConflict)
 			}
 		})
 	}

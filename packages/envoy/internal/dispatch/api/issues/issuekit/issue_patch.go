@@ -1349,7 +1349,9 @@ func (s *Server) PrepareIssueWrite(
 		// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 		cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 		cause, stops := stopCauseOf(before, after, cancelled)
-		if !stops && before.Status == "triage" && statusChanged && isBacklogStatus(after.Status) {
+		if statusChanged && isBacklogStatus(after.Status) && core.CarriesLegion(before.Labels) && !core.CarriesLegion(after.Labels) {
+			cause, stops = contracts.DispatchStopCauseLabelRemoved, true
+		} else if statusChanged && ParkPlansStop(before.Status, after.Status) {
 			// The event is queued but not yet stored. Use the same rule as the launch guard.
 			if err := tx.QueryRow(ctx, `select public.workflow_task_status_stop($1, $2::integer, $3::jsonb)`,
 				key, before.LastSeq+1, payload).Scan(&stops); err != nil {
