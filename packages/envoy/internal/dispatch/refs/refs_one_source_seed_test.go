@@ -15,8 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // unbatchedOneSourceSeed is the one-statement seed #10408 carried before the batched one, the
@@ -106,11 +108,9 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
 		`[^a\"b]: ~~~ CORE-1`)
 	escapedAnswer := id("escaped footnote free-text answer", `
-		insert into asks (issue_key, author, question, answer, state)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
-		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
-		        'answered') returning id::text`,
-		`[^a""b]: ~~~ CORE-1`)
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?') returning id::text`)
+	facts.Settle(t, tx, escapedAnswer, "answered", model.AskAnswer{User: "alice", Selected: []string{}, Text: new(`[^a""b]: ~~~ CORE-1`),
+		At: time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)}, nil)
 	footnoteProse := id("footnote prose option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,

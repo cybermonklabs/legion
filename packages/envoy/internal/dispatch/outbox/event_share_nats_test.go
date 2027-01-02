@@ -138,7 +138,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 		seedFollower(t, database, askID, invalid)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into ask_followers (ask_id, session_id) values ($1, 'has' || chr(1) || 'control')
+		select by_hand.follow($1, 'has' || chr(1) || 'control')
 	`, askID); err != nil {
 		t.Fatal(err)
 	}

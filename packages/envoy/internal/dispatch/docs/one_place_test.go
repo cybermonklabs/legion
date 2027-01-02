@@ -476,7 +476,7 @@ func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testin
 		{onePlaceResolvedComment, ""},
 		{onePlaceAnsweredAsk, ""},
 		{onePlaceResolvedComment, `update comments set resolved = false, resolved_by = null, resolved_at = null where id = $1`},
-		{onePlaceAnsweredAsk, `update asks set state = 'open', answer = null where id = $1`},
+		{onePlaceAnsweredAsk, `update asks set state = 'open' where id = $1`},
 	} {
 		t.Run(fmt.Sprintf("%s, reopened %t", row.kind.name, row.reopen != ""), func(t *testing.T) {
 			t.Parallel()
