@@ -200,7 +200,7 @@ func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
 			return changedRead{}, false
 		}
 		written[index].next = next
-		if span, whole := old[place.next]; whole {
+		if span, whole := old[place.next]; whole && len(p.marks.labels) > 0 {
 			written[index].old = p.from.part(span)
 		}
 	}

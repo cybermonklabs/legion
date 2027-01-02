@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -304,6 +305,106 @@ func renderingThatReadsBack(t *testing.T, valid pmdoc.ValidDocument) *pmdoc.Rend
 	}
 	return &pmdoc.RenderedDocument{
 		Tree: valid.Node(), Markdown: markdown, Offsets: offsets, Layout: layout.WithReading(verdict.Reading), Schema: pmdoc.ServedSchema(),
+	}
+}
+
+func TestAnEditAfterAReplacementWithoutAnIDIsPlacedByTheNewSizes(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("alpha beta gamma delta epsilon\n\nlast words\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children[0].SetID("p1")
+	tree.Children[1].SetID("p2")
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []model.EditOp{
+		{Op: "retype", Block: "p1", Type: "callout", Attributes: model.EditAttributes{"kind": json.RawMessage(`"note"`)}},
+		{Op: "replace", Find: "beta", With: "one\n\ntwo"},
+		{Op: "replace", Find: "delta", With: "three\n\nfour"},
+		{Op: "replace", Find: "last", With: "final"},
+	}
+	want := describedBatch(runBatch(newBatchTree(tree.Clone()), ops, onADocumentOfItsOwn, newBlockReadBacks(), notInTransaction))
+	batch, err := runBatch(validatedBatchTree(valid), ops, nil, newBlockReadBacks(), notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := describedBatch(batch, err); got != want {
+		t.Errorf("the batch answers\n%s\nwant what it answers where each change reads the whole document\n%s", got, want)
+	}
+	if last := pmdoc.TextContent(batch.tree.Children[len(batch.tree.Children)-1]); last != "final words" {
+		t.Errorf("the last paragraph reads %q", last)
+	}
+}
+
+func TestAReplacementLeavesARepeatedIDToTheBlockThatStillHasIt(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("Zero.\n\nalpha\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children[0].SetID("p")
+	tree.Children[1].SetID("p")
+	batch, err := runBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "alpha", With: "one\n\ntwo"}}, nil, nil, notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, block := range batch.tree.Children {
+		ids = append(ids, block.ID())
+	}
+	if len(ids) != 3 || ids[0] != "p" || slices.Contains(ids[1:], "p") {
+		t.Errorf("the paragraphs have the ids %q, want the id %q on the first alone", ids, "p")
+	}
+}
+
+func TestTheIDsOfManyWrittenBlocksAreReadOnce(t *testing.T) {
+	t.Parallel()
+	const many = 400
+	written := &pmdoc.Node{Type: "doc"}
+	for index := range many {
+		block := &pmdoc.Node{Type: "paragraph"}
+		block.SetID(fmt.Sprintf("p%d", index))
+		written.Children = append(written.Children, block)
+	}
+	read := 0
+	held := func(blocks []*pmdoc.Node) iter.Seq[*pmdoc.Node] {
+		return func(yield func(*pmdoc.Node) bool) {
+			for _, block := range blocks {
+				if read++; !yield(block) {
+					return
+				}
+			}
+		}
+	}
+	if !nameEach(held(written.Children), written) {
+		t.Error("the blocks that were written are not found")
+	}
+	if read > many {
+		t.Errorf("%d blocks were read to find %d ids", read, many)
+	}
+	if nameEach(held(written.Children[:many-1]), written) {
+		t.Error("a written block that is missing is not noticed")
+	}
+}
+
+func TestTheSpaceBeforeAReplacementGoesWhereAnImageHasTheIDOfItsParagraph(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("alpha ![x](https://example.com/x.png) beta gamma\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children[0].SetID("p1")
+	tree.Children[0].Children[1].SetID("p1")
+	batch, err := runBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "beta", With: "- one"}}, nil, nil, notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := batch.tree.Children[0]
+	if last := first.Children[len(first.Children)-1]; last.Type != "image" {
+		t.Errorf("the paragraph before the list ends with %s %q, want it to end with its image", last.Type, last.Text)
 	}
 }
 
