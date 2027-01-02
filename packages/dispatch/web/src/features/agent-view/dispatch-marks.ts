@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
-import type { Actor } from "../../api/types";
+import type { Actor } from "@legion/contracts";
 import type { PostDeletion } from "../refs/post-marks";
 
 export interface DispatchAuthor {
