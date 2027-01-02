@@ -104,8 +104,10 @@ test("a count that goes leaves its place held and empty, on the issue it was sho
     expect(room("Artifacts 2")).toBeNull();
     view.rerender(row("CORE-1", 0));
     expect(room()).toHaveAttribute("aria-hidden", "true");
+    expect(room()).toHaveAttribute("data-kept", "2");
     view.rerender(row("CORE-2", 0));
     expect(room()).toHaveAttribute("aria-hidden", "true");
+    expect(room()).toHaveAttribute("data-kept", "");
   } finally {
     view.unmount();
   }

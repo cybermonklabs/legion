@@ -8,7 +8,6 @@ import {
 import { type ReactNode, type RefObject, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
-import { Pill } from "./Pill";
 import { TabCount } from "./TabCount";
 
 export interface TabDefinition<Id extends string> {
@@ -96,26 +95,12 @@ export function TabWords({
   kept?: string | undefined;
   tab: TabDefinition<string>;
 }): ReactNode {
+  if (tab.counted !== true && tab.count === undefined && kept === undefined) return tab.label;
   return (
-    <>
+    <span>
       {tab.label}
-      {tab.counted === true ? (
-        <TabCount count={tab.count} />
-      ) : tab.count !== undefined ? (
-        <>
-          {" "}
-          <Pill>{tab.count}</Pill>
-        </>
-      ) : kept === undefined ? null : (
-        <Pill
-          aria-hidden="true"
-          className="invisible before:content-[attr(data-kept)]"
-          data-kept={kept}
-        >
-          {null}
-        </Pill>
-      )}
-    </>
+      <TabCount count={tab.count} kept={kept} />
+    </span>
   );
 }
 
