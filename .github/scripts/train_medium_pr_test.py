@@ -12,7 +12,6 @@ import unittest
 SCRIPT = Path(__file__).with_name('train-medium-pr.py').resolve()
 LABEL = '//pkg:go_test_shard_2'
 CASE = 'TestChanged/first'
-# A target of //pkg that the range renamed, and a test in a package that it added: main has neither label.
 NEW_LABELS = ['//pkg:go_test_shard_3', '//added:go_test']
 RUNNER = '''#!/usr/bin/env python3
 import hashlib
@@ -76,7 +75,6 @@ fake_bazel.write_text(chr(10).join([
     f'shutil.rmtree({str(output_base)!r})',
 ]) + chr(10))
 fake_bazel.chmod(0o644 if variant == 'expunge-cannot-start' else 0o755)
-# The range renames a target of //pkg to go_test_shard_3 and adds the package //added; main has neither label.
 new_labels = ['//pkg:go_test_shard_3', '//added:go_test']
 new_variant = variant in ('new-label-fails', 'new-label-passes', 'new-labels-only', 'empty-replay-fails')
 only_new = variant in ('new-labels-only', 'empty-replay-fails')
@@ -105,7 +103,6 @@ if variant == 'empty':
 if variant == 'missing' and not replay:
     sys.exit(0)
 if replay and only_new:
-    # The runner replays on main only the selected labels that main has, and here it has none.
     (output / 'labels').write_text('')
     sys.exit(3 if variant == 'empty-replay-fails' else 0)
 
@@ -144,7 +141,6 @@ failed = (not replay and variant not in ('unsupported', 'partial', 'stale', 'con
                          'empty-list', 'renumbered-row')
           # The case passes in its own Bazel action on main and fails only when the replay narrows that action.
           or replay and variant == 'isolation-failure' and args != ['//pkg:go_test_shard_2']
-          # Main fails a selected label that it has, and the squash fixed it.
           or replay and variant == 'new-label-fails'
           or variant == 'dirty-squash' and Path('input.txt').read_text() == 'red')
 if failed:
@@ -583,8 +579,6 @@ class TrainMediumPRTest(unittest.TestCase):
         self.assertEqual(len(row['passing_on_main']), 1)
 
     def test_a_failing_label_that_main_does_not_have_blocks(self):
-        # Main has no result for a label that the range added or renamed, so a failure in it is the range's own, even
-        # where main failed a selected label that it has.
         for variant, selected in (('new-label-fails', [LABEL, *NEW_LABELS]), ('new-labels-only', NEW_LABELS)):
             with self.subTest(variant=variant):
                 record = self.run_pr(variant, 'BLOCK', 1)
@@ -669,7 +663,8 @@ command = next(argument for argument in sys.argv[1:] if not argument.startswith(
 if command == 'info':
     print(os.environ['BAZEL_LOG'] + '.testlogs')
 if command == 'query' and '--output=label_kind' in sys.argv:
-    print(os.environ['FAKE_TARGETS'])
+    targets = os.environ.get('FAKE_TARGETS_FILE')
+    sys.stdout.write(open(targets).read() if targets else os.environ['FAKE_TARGETS'] + '\\n')
     sys.exit(int(os.environ.get('FAKE_QUERY_EXIT', '0')))
 '''
 FAKE_SELECTOR = '''import os
@@ -729,7 +724,6 @@ class TrainMediumShellTest(unittest.TestCase):
                                 'LEGION_TESTED_BUILD_SERVICE': 'true',
                                 'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
                                 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture',
-                                # Main has a filegroup named like the renamed test, which is no test.
                                 'FAKE_TARGETS': '\n'.join(('source file //pkg:BUILD.bazel',
                                                            'go_test rule //pkg:go_test_shard_1',
                                                            f'go_test rule {LABEL}',
@@ -780,12 +774,11 @@ class TrainMediumShellTest(unittest.TestCase):
                                      command)
 
     def test_the_replay_runs_only_the_selected_labels_that_main_has(self):
-        # Main has //pkg, but not go_test_shard_3, a target that the range renamed, and it has no package //added.
-        # Bazel refuses a test run that names a label main does not have, and a query of a package it does not have.
         result, work, calls = self.shell_run('--replay', 'WORK', LABEL, *NEW_LABELS)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         queries = [arguments for _, command, arguments in calls if command == 'query']
-        self.assertEqual(queries, [['--lockfile_mode=error', '--output=label_kind', 'set("//pkg:*")']])
+        self.assertEqual(queries, [['--lockfile_mode=error', '--noline_terminator_null', '--output=label_kind',
+                                    'set("//pkg:*")']])
         test, = [arguments for _, command, arguments in calls if command == 'test']
         self.assertEqual([argument for argument in test if argument.startswith('//')], [LABEL])
         self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
@@ -807,14 +800,12 @@ class TrainMediumShellTest(unittest.TestCase):
         self.assertFalse((work / 'labels').exists())
 
     def test_a_replay_stops_when_a_target_named_star_hides_the_other_targets_of_its_package(self):
-        # Bazel reads //pkg:* as the one target named *, where a package has one, so the query misses its tests.
         result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': 'filegroup rule //pkg:*'})
         self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
         self.assertIn('UNKNOWN: //pkg:* is a target named *', result.stderr)
         self.assertEqual([command for _, command, _ in calls], ['query'])
 
     def test_a_replay_stops_when_a_build_file_is_there_but_cannot_be_read(self):
-        # A BUILD path that is a link to itself, a dangling link or a directory is not a missing BUILD file.
         for package, make in (('loop', lambda path: path.symlink_to(path.name)),
                               ('dangling', lambda path: path.symlink_to('missing')),
                               ('folder', lambda path: path.mkdir())):
@@ -828,6 +819,48 @@ class TrainMediumShellTest(unittest.TestCase):
                 self.assertEqual(calls, [])
                 self.assertFalse((work / 'labels').exists())
 
+    def targets_file(self, text):
+        targets = Path(tempfile.mkdtemp(dir=self.root)) / 'targets'
+        targets.write_text(text)
+        return {'FAKE_TARGETS_FILE': str(targets)}
+
+    def test_a_replay_reads_a_query_output_larger_than_one_argument_can_hold(self):
+        text = ''.join(f'source file //pkg:generated_{index:06}.go\n' for index in range(8000))
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL,
+                                             env=self.targets_file(text + self.env['FAKE_TARGETS'] + '\n'))
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual([command for _, command, _ in calls], ['query', 'info', 'test'])
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
+
+    def test_a_replay_stops_when_the_query_output_is_not_one_target_of_a_queried_package_per_line(self):
+        lines = self.env['FAKE_TARGETS'].split('\n')
+        for name, text in (('nul', '\0'.join(lines) + '\0'),
+                           ('blank', '\n'.join([lines[0], '', *lines[1:]]) + '\n'),
+                           ('no-kind', '\n'.join([*lines, LABEL]) + '\n'),
+                           ('other-package', '\n'.join([*lines, 'go_test rule //other:go_test']) + '\n')):
+            with self.subTest(output=name):
+                result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env=self.targets_file(text))
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertRegex(result.stderr, r'(?m)^UNKNOWN: the Bazel query printed ')
+                self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_stops_when_bazel_does_not_list_the_build_file_of_a_queried_package(self):
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': f'go_test rule {LABEL}'})
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertIn('UNKNOWN: Bazel did not list //pkg:BUILD.bazel', result.stderr)
+        self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_reads_build_bazel_and_not_build_where_both_are_there(self):
+        (self.repo / 'both').mkdir()
+        self.addCleanup(shutil.rmtree, self.repo / 'both')
+        (self.repo / 'both/BUILD.bazel').write_text('')
+        (self.repo / 'both/BUILD').mkdir()
+        targets = '\n'.join((self.env['FAKE_TARGETS'], 'source file //both:BUILD.bazel', 'go_test rule //both:go_test'))
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL, '//both:go_test', env={'FAKE_TARGETS': targets})
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        query, = [arguments for _, command, arguments in calls if command == 'query']
+        self.assertEqual(query[-1], 'set("//pkg:*" "//both:*")')
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n//both:go_test\n')
 
 
 if __name__ == '__main__':

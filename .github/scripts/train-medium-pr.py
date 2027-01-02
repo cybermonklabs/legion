@@ -10,9 +10,10 @@ it has and one of its failing tests passed there, and UNKNOWN otherwise. Bazel r
 a test run that names a target main does not have, so the main replay runs only the
 selected labels that Bazel lists as test rules at MAIN_BASE, and compares nothing if
 it cannot list them. A label that main does not have (the range added or renamed it)
-has no result on main: it is BLOCK when it fails on the squash and PASS when it
-passes. Use a record only for its exact head and main base. A missing record (for
-example if the build job stops) is UNKNOWN.
+has no result on main: it is PASS when it passes on the squash, BLOCK when it fails
+there with a test report that this script can read, and UNKNOWN when it fails with
+no such report. Use a record only for its exact head and main base. A missing record
+(for example if the build job stops) is UNKNOWN.
 """
 
 import argparse
