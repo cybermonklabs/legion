@@ -15,7 +15,7 @@ import (
 )
 
 func ProvesControllerSession(caller model.Actor) bool {
-	return caller.Proven && core.CredentialProvesSession(caller)
+	return core.ProvesControllerSession(caller)
 }
 
 func lockControllerRole(ctx context.Context, tx pgx.Tx, project, session string) (string, error) {

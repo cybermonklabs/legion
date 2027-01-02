@@ -478,10 +478,11 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import {
-  assembleControllerFeed,
+  CONTROLLER_FEED_READ_TIMEOUT_MS,
   CONTROLLER_FEED_WRITTEN_ENTRY,
   type ControllerFeed,
   readControllerFeed,
+  readFullControllerFeed,
   readWrittenControllerFeeds,
 } from "../src/controller-feed";
 import { controllerInbound } from "../src/controller-inbound";
@@ -5425,13 +5426,16 @@ function installDelivery(
     try {
       if (feed?.manifest !== undefined && claim !== undefined) {
         try {
-          raw = await assembleControllerFeed(
+          raw = await readFullControllerFeed(
             feed.manifest,
-            async (id, offset, project) => {
-              const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+            async (id) => {
+              const client = await timedDispatchClient(
+                CONTROLLER_FEED_READ_TIMEOUT_MS,
+                () => session
+              );
               if (client === undefined)
                 throw new Error("the controller cannot read the Dispatch feed");
-              return client.getControllerFeedPart(id, offset, project);
+              return client.eventsByID([id]);
             },
             () => relayOpen(owner)
           );

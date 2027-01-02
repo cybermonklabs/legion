@@ -299,6 +299,29 @@ describe("DispatchClient", () => {
     ).resolves.toEqual(served);
   });
 
+  test("reads the events its ids name from the v2 event log in one request and returns the page as served", async () => {
+    const served = {
+      items: [{ id: 17, type: "controller.feed", project: "ACME", payload: { text: "x" } }],
+      total: null,
+      limit: 1000,
+      offset: 0,
+    };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(served)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await expect(client.eventsByID([17, 18])).resolves.toEqual(served as never);
+
+    expect(requests).toHaveLength(1);
+    const url = new URL(requests[0]?.url ?? "");
+    expect(url.pathname).toBe("/api/v2/events");
+    expect([...url.searchParams]).toEqual([["ids", "17,18"]]);
+    expect(requests[0]?.init.method ?? "GET").toBe("GET");
+  });
+
   // If this test fails because it is brittle, delete it.
   test("refuses a bare array answered to a paged request", async () => {
     const { fetchImpl } = fakeFetch([

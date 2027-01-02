@@ -118,7 +118,3 @@ var (
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
-
-var (
-	ControllerFeedPartUnavailable = Condition{"controller feed part absent or requested by a different session"}
-)

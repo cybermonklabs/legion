@@ -142,12 +142,12 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
-  type ControllerFeedPart,
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueTreeRead,
+  type LogPageOfEvent,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
@@ -2680,19 +2680,8 @@ export class DispatchClient {
     );
   }
 
-  async getControllerFeedPart(
-    id: string,
-    offset: number,
-    project: string
-  ): Promise<ControllerFeedPart> {
-    return this.#json(
-      "GET",
-      ["api", "v2", "controller-feeds", id, "parts", String(offset)],
-      undefined,
-      {
-        project,
-      }
-    );
+  async eventsByID(ids: readonly number[]): Promise<LogPageOfEvent> {
+    return this.#json("GET", ["api", "v2", "events"], undefined, { ids: ids.join(",") });
   }
 
   async editMessage(

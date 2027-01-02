@@ -11086,7 +11086,7 @@ describe("envoy OMP extension", () => {
     expect(answered("done")).toBe(false);
   });
 
-  test("a replacement controller gets one turn with all 280 changes from a split feed", async () => {
+  test("a replacement controller gets one turn with all 280 changes of a feed it reads by its id", async () => {
     const id = 9487;
     const role = "legion-acme-controller";
     const changes = Array.from({ length: 280 }, (_, i) => ({
@@ -11106,9 +11106,7 @@ describe("envoy OMP extension", () => {
       changes,
       text,
     };
-    const bytes = Buffer.from(JSON.stringify(payload));
-    const partSize = 16384;
-    expect(bytes.length).toBeGreaterThan(65536);
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(65536);
     const event = {
       issue_key: null,
       artifact_id: null,
@@ -11144,9 +11142,9 @@ describe("envoy OMP extension", () => {
         },
       }),
     });
-    const readingSecondPart = Promise.withResolvers<void>();
-    const releaseSecondPart = Promise.withResolvers<void>();
-    const reads: { host: string; offset: number }[] = [];
+    const readingFeed = Promise.withResolvers<void>();
+    const releaseFeed = Promise.withResolvers<void>();
+    const reads: string[] = [];
     let host = "ses_delivery";
     const { agent, context, fixture, sends } = await bootDirectSession("controller-split-feed", {
       hostSessionID: () => host,
@@ -11161,24 +11159,16 @@ describe("envoy OMP extension", () => {
         }
         if (url.pathname === `/v1/roles/${role}`)
           return response({ role, holder: host, last_seen: 1 });
-        const part = new RegExp(`^/api/v2/controller-feeds/${id}/parts/(\\d+)$`).exec(url.pathname);
-        if (part === null) return undefined;
-        expect(url.searchParams.get("project")).toBe("ACME");
-        const offset = Number(part[1]);
-        reads.push({ host, offset });
-        if (host === "ses_delivery" && offset === partSize) {
-          readingSecondPart.resolve();
-          await releaseSecondPart.promise;
-          return Response.json(
-            { code: "NOT_FOUND", error: "No controller feed part." },
-            { status: 404 }
-          );
+        if (url.pathname !== "/api/v2/events") return undefined;
+        expect([...url.searchParams]).toEqual([["ids", String(id)]]);
+        const reader = host;
+        reads.push(reader);
+        if (reader === "ses_delivery") {
+          readingFeed.resolve();
+          await releaseFeed.promise;
+          return response({ items: [], total: null, limit: 1000, offset: 0 });
         }
-        return response({
-          offset,
-          total_bytes: bytes.length,
-          data: bytes.subarray(offset, offset + partSize).toString("base64"),
-        });
+        return response({ items: [event], total: null, limit: 1000, offset: 0 });
       },
     });
     const feedSends = () =>
@@ -11198,10 +11188,7 @@ describe("envoy OMP extension", () => {
     expect(reads).toEqual([]);
     try {
       agent.push(manifest, firstInbox, receiptHeader);
-      await settled(
-        "the old controller read the first part and requested the second",
-        readingSecondPart.promise
-      );
+      await settled("the old controller requested its feed by its id", readingFeed.promise);
       expect(feedSends()).toEqual([]);
       expect(answers(firstInbox)).not.toContain("done");
       expect(answers(firstInbox)).not.toContain(accepted);
@@ -11209,13 +11196,10 @@ describe("envoy OMP extension", () => {
       host = "ses_replacement_feed";
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
       await claimEnvoyRole(host, role, context);
-      releaseSecondPart.resolve();
+      releaseFeed.resolve();
       const next = natsState.controls.get(`notifications.agent.${host}`);
       if (next === undefined) throw new Error("the replacement controller has no relay");
-      expect(reads).toEqual([
-        { host: "ses_delivery", offset: 0 },
-        { host: "ses_delivery", offset: partSize },
-      ]);
+      expect(reads).toEqual(["ses_delivery"]);
       next.push(manifest, nextInbox, receiptHeader);
       await until(
         "the replacement controller to receive or refuse the full feed",
@@ -11252,21 +11236,17 @@ describe("envoy OMP extension", () => {
       expect(decode(String(feedSends()[0]?.content))).toMatchObject({
         envoy: { id: `dispatch-${id}`, dispatch: { payload: { changes, text } } },
       });
-      const newReads = Array.from({ length: Math.ceil(bytes.length / partSize) }, (_, i) => ({
-        host,
-        offset: i * partSize,
-      }));
-      expect(reads.slice(2)).toEqual(newReads);
+      expect(reads).toEqual(["ses_delivery", host]);
       next.push(manifest, `${nextInbox}.repeat`, receiptHeader);
       await until("the duplicate manifest is acknowledged", () =>
         answers(`${nextInbox}.repeat`).includes("done")
       );
       expect(answers(`${nextInbox}.repeat`)).toContain(accepted);
-      expect(reads.slice(2)).toEqual(newReads);
+      expect(reads).toEqual(["ses_delivery", host]);
       expect(feedSends()).toHaveLength(1);
       expect(writtenFeed()).toEqual(expectedWritten);
     } finally {
-      releaseSecondPart.resolve();
+      releaseFeed.resolve();
     }
   });
 
@@ -11304,7 +11284,16 @@ describe("envoy OMP extension", () => {
             : body,
         }),
       });
-      return { raw, bytes: Buffer.from(JSON.stringify(body)) };
+      const item = {
+        issue_key: null,
+        id,
+        project: "ACME",
+        type: "controller.feed",
+        actor: { kind: "system", id: "controller-feed" },
+        created_at: "2026-11-30T04:00:00Z",
+        payload: body,
+      };
+      return { raw, item };
     };
     const earlier = feed(first, true);
     const later = feed(second, false);
@@ -11329,18 +11318,14 @@ describe("envoy OMP extension", () => {
           if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
             return Response.json({ code: "FORBIDDEN", error: "Private thread." }, { status: 403 });
           }
-          if (url.pathname !== `/api/v2/controller-feeds/${first}/parts/0`) return undefined;
-          expect(url.searchParams.get("project")).toBe("ACME");
+          if (url.pathname !== "/api/v2/events") return undefined;
+          expect([...url.searchParams]).toEqual([["ids", String(first)]]);
           if (++requests === 1) {
             failed.resolve();
             return Response.json({ code: "INTERNAL", error: "Unavailable." }, { status: 500 });
           }
           await resumed.promise;
-          return response({
-            offset: 0,
-            total_bytes: earlier.bytes.length,
-            data: earlier.bytes.toString("base64"),
-          });
+          return response({ items: [earlier.item], total: null, limit: 1000, offset: 0 });
         },
       }
     );
@@ -11370,13 +11355,127 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each(["no item", "another size", "other changes", "another event"] as const)(
+    "the controller gives back and logs a feed whose one read answers %s",
+    async (answer) => {
+      const role = "legion-acme-controller";
+      const id = 804;
+      const text = 'ACME-804 "Work" was created.';
+      const item = {
+        issue_key: null,
+        id,
+        project: "ACME",
+        type: "controller.feed",
+        actor: { kind: "system", id: "controller-feed" },
+        created_at: "2026-11-30T04:00:00Z",
+        payload: {
+          project: "ACME",
+          write: {
+            event_type: "issue.created",
+            event_id: 48,
+            actor: { kind: "user", id: "alice" },
+          },
+          changes: [{ kind: "created", issue: "ACME-804", title: "Work" }],
+          text,
+        },
+      };
+      const items = {
+        "no item": [],
+        "another size": [{ ...item, payload: { ...item.payload, text: `${text} Again.` } }],
+        "other changes": [
+          {
+            ...item,
+            payload: {
+              ...item.payload,
+              changes: [...item.payload.changes, ...item.payload.changes],
+            },
+          },
+        ],
+        "another event": [item, { ...item, id: id + 1 }],
+      }[answer];
+      const error = {
+        "no item": "Dispatch gave no controller feed for this session",
+        "another size": "the controller feed does not match its manifest",
+        "other changes": "the controller feed does not match its manifest",
+        "another event": "the Dispatch answer holds other events than the controller feed",
+      }[answer];
+      let reads = 0;
+      const { agent, context, sends } = await bootDirectSession(
+        `controller-feed-refused-${answer.replaceAll(" ", "-")}`,
+        {
+          dispatch: (url) => {
+            if (url.pathname === "/v1/roles/set") {
+              return response({
+                session_id: "ses_delivery",
+                machine_id: "test",
+                dir: "/tmp/envoy-omp-test",
+                topics: [`notifications.role.${role}`],
+              });
+            }
+            if (url.pathname === `/v1/roles/${role}`) {
+              return response({ role, holder: "ses_delivery", last_seen: 1 });
+            }
+            if (url.pathname !== "/api/v2/events") return undefined;
+            expect([...url.searchParams]).toEqual([["ids", String(id)]]);
+            reads++;
+            return response({ items, total: null, limit: 1000, offset: 0 });
+          },
+        }
+      );
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+      await claimEnvoyRole("ses_delivery", role, context);
+      const manifest = JSON.stringify({
+        event_id: `dispatch-${id}`,
+        source: "dispatch",
+        source_event_id: String(id),
+        topic: `notifications.role.${role}`,
+        dedupe_key: `dispatch-${id}`,
+        issued_at: 1,
+        payload_summary: "ACME controller feed",
+        payload: JSON.stringify({
+          ...item,
+          notify: true,
+          quiet: true,
+          payload: { project: "ACME", parts: { changes: 1, text_bytes: Buffer.byteLength(text) } },
+        }),
+      });
+      const inbox = "_INBOX.controller-feed-refused";
+      const answered = (signal: string) =>
+        natsState.published.some(
+          ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === signal
+        );
+      const warn = spyOn(logger, "warn");
+      try {
+        agent.push(manifest, inbox);
+        await until("the controller gives the feed back", () => answered("nak"));
+        expect(reads).toBe(1);
+        expect(answered("done")).toBe(false);
+        expect(sends.filter(({ content }) => String(content).includes(`dispatch-${id}`))).toEqual(
+          []
+        );
+        expect(warn).toHaveBeenCalledWith("envoy: controller feed is incomplete", {
+          eventID: `dispatch-${id}`,
+          error: expect.stringContaining(error),
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
   describe("controller feed takeover", () => {
     async function observeTakeover(afterVerdict: boolean) {
       const role = "legion-acme-controller";
       const id = 803;
       const text = 'ACME-803 "Work" was created.';
-      const bytes = Buffer.from(
-        JSON.stringify({
+      const item = {
+        issue_key: null,
+        id,
+        project: "ACME",
+        type: "controller.feed",
+        actor: { kind: "system", id: "controller-feed" },
+        created_at: "2026-11-30T04:00:00Z",
+        payload: {
           project: "ACME",
           write: {
             event_type: "issue.created",
@@ -11385,8 +11484,8 @@ describe("envoy OMP extension", () => {
           },
           changes: [{ kind: "created", issue: "ACME-803", title: "Work" }],
           text,
-        })
-      );
+        },
+      };
       const inbox = "_INBOX.feed-claim-takeover-while-open";
       let holder = "ses_delivery";
       let host = "ses_delivery";
@@ -11419,20 +11518,16 @@ describe("envoy OMP extension", () => {
               holder = "ses_new_controller";
             return response({ role, holder: leaderAnswer, last_seen: 1 });
           }
-          const feedRead = /^\/api\/v2\/controller-feeds\/(\d+)\/parts\//.exec(url.pathname);
-          if (feedRead !== null) feedReads.push(Number(feedRead[1]));
-          if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
-          expect(url.searchParams.get("project")).toBe("ACME");
+          const feedRead = url.pathname === "/api/v2/events" ? url.searchParams.get("ids") : null;
+          if (feedRead !== null) feedReads.push(Number(feedRead));
+          if (url.pathname !== "/api/v2/events" || feedRead !== String(id)) return undefined;
+          expect([...url.searchParams]).toEqual([["ids", String(id)]]);
           if (host === "ses_delivery") {
             expect(holder).toBe("ses_delivery");
             finalRead++;
             if (!afterVerdict) holder = "ses_new_controller";
           }
-          return response({
-            offset: 0,
-            total_bytes: bytes.length,
-            data: bytes.toString("base64"),
-          });
+          return response({ items: [item], total: null, limit: 1000, offset: 0 });
         },
       });
       envoyPluginInterface().roleClaim.controllerProcess = true;

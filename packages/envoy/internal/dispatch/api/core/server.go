@@ -933,6 +933,12 @@ func CredentialProvesSession(authenticated model.Actor) bool {
 	return authenticated.Kind == "session" && authenticated.ID != ""
 }
 
+// ProvesControllerSession says that the caller's credential proved its own session, as the
+// controller rule and the read of a controller feed require.
+func ProvesControllerSession(caller model.Actor) bool {
+	return caller.Proven && CredentialProvesSession(caller)
+}
+
 // actorNamesWriter is whether a request body names a writer at all: an actor carrying a kind or
 // an id, either of which is the caller saying who writes. A body that names neither leaves the
 // writer to the credential.
