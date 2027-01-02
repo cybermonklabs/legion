@@ -83,6 +83,7 @@ end_run() {
   if [ -n "$paused" ] && ! staging "do" "$issue" daemon resume; then printf 'the pause of the project did not end\n' >&2; fi
   if [ -n "$faulty" ] && ! staging off "$issue"; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
   if [ -e "$dir/manifest.json" ]; then
+    [ "$status" = 0 ] || talk >"$dir/conversation.json" || printf 'nobody can read what the agent did\n' >&2
     rmdir "$dir/.lock" 2>/dev/null || true
     timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
       rmdir "$dir/.lock" 2>/dev/null || true
