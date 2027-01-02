@@ -475,7 +475,9 @@ func queued(t *testing.T, receiver *os.File) bool {
 	return n == 1 && poll[0].Revents&unix.POLLIN != 0
 }
 
-// testReportBoundedDrain drains a mixed queue in order and then stops at its bound on an empty, open stream.
+// testReportBoundedDrain drains a mixed queue in order and then stops at its bound on an empty, open
+// stream. The stream stays open until the test ends, so a Receive that passes its bound holds the
+// test until its binary's deadline.
 func testReportBoundedDrain(t *testing.T) {
 	read, write := reportSocketFixture(t)
 	r := startReporter(t, write, reporterOptions{children: 2})
@@ -522,37 +524,23 @@ func testReportBoundedDrain(t *testing.T) {
 	}
 	const wait = 100 * time.Millisecond
 	started := time.Now()
-	result := make(chan error, 1)
-	go func() {
-		message, err := Receive(read, started.Add(wait))
-		if message.Process != nil {
-			_ = message.Process.Close()
-		}
-		result <- err
-	}()
-	select {
-	case err := <-result:
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("receive on an empty, open stream = %v; want its deadline", err)
-		}
-		t.Logf("empty open stream ended at its %v bound after %v", wait, time.Since(started))
-	case <-time.After(wait + 5*time.Second):
-		_ = write.Close()
-		r.stop()
-		select {
-		case err := <-result:
-			t.Fatalf("receive on an empty, open stream blocked past its %v bound; it returned only after the stream ended: %v", wait, err)
-		case <-time.After(replyTimeout):
-			t.Fatalf("receive stayed blocked after the stream ended")
-		}
+	message, err := Receive(read, started.Add(wait))
+	if message.Process != nil {
+		_ = message.Process.Close()
 	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("receive on an empty, open stream = %v; want its deadline", err)
+	}
+	t.Logf("empty open stream ended at its %v bound after %v", wait, time.Since(started))
 	r.must(fmt.Sprintf("send %d 0 none", Commit))
 	if message := receiveOne(t, read); message.Kind != Commit || message.Sender.PID != reporter {
 		t.Fatalf("record after the bounded wait = %+v", message)
 	}
 }
 
-// testReportFullBlockingEnd gives Send a blocking descriptor on a full queue. Send must not wait.
+// testReportFullBlockingEnd gives Send a blocking descriptor on a full queue. Send must not wait:
+// nothing drains the queue before Send returns, so a Send that waits holds the test until its
+// binary's deadline.
 func testReportFullBlockingEnd(t *testing.T) {
 	read, write := reportSocketFixture(t)
 	if err := withFD(write, func(fd int) error { return unix.SetNonblock(fd, false) }); err != nil {
@@ -585,36 +573,13 @@ func testReportFullBlockingEnd(t *testing.T) {
 	if queued == 0 {
 		t.Fatal("the kernel refused the first filler record")
 	}
-	const observe = 500 * time.Millisecond
-	result := make(chan error, 1)
-	go func() { result <- Send(write, Commit, 0, nil) }()
-	var sendErr error
-	blocked := false
-	select {
-	case sendErr = <-result:
-	case <-time.After(observe):
-		blocked = true
-	}
+	sendErr := Send(write, Commit, 0, nil)
 	drained := drainRaw(t, read)
-	if blocked {
-		select {
-		case sendErr = <-result:
-		case <-time.After(replyTimeout):
-			_ = read.Close()
-			<-result
-			t.Fatal("the report send stayed blocked after the queue drained")
-		}
-		drained += drainRaw(t, read)
-	}
 	if err := Send(write, Commit, 0, nil); err != nil {
 		t.Fatalf("send after the drain: %v", err)
 	}
 	if message := receiveOne(t, read); message.Kind != Commit || message.Sender.PID != os.Getpid() {
 		t.Fatalf("record after the drain = %+v", message)
-	}
-	if blocked {
-		t.Fatalf("report send blocked on a full queue behind a blocking descriptor for %v; it finished only after the drain (%v; %d of %d filler records drained)",
-			observe, sendErr, drained, queued)
 	}
 	if !errors.Is(sendErr, unix.EAGAIN) {
 		t.Fatalf("send on a full queue = %v; want EAGAIN", sendErr)

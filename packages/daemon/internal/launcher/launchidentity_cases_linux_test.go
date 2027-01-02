@@ -373,10 +373,9 @@ func TestLaunchIdentityLiveRefusals(t *testing.T) {
 		if conns := r.upstream.connections(); len(conns) != 2 || conns[1].bytes.Load() != 8 {
 			t.Fatalf("the upstream saw %d connections, want the proof's and the agent's with its two requests", len(conns))
 		}
-		began := time.Now()
 		_ = active.proxy.Close()
-		if elapsed := time.Since(began); elapsed > sessionDrain+5*time.Second {
-			t.Errorf("the proxy took %s to close a drained connection, want about %s", elapsed, sessionDrain)
+		if logged := r.log.String(); !strings.Contains(logged, "still open after "+sessionDrain.String()) {
+			t.Errorf("the proxy logged %q, want the committed connection closed at the end of its %s drain", logged, sessionDrain)
 		}
 		identityHolds(t, "the committed connection closed", func() bool { return r.upstream.connections()[1].closed.Load() })
 		if steps := r.stepsOf(agent.PID); !slices.Equal(steps, []sessionproxy.Step{sessionproxy.StepAdmitted, sessionproxy.StepDialed, sessionproxy.StepForwarding}) {
