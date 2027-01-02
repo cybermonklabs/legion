@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -169,7 +169,23 @@
+ 		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
+ 			s.WriteHandlerError(w, r, err)
+ 			return
+ 		}
++		for _, task := range tasks {
++			if task.ChildIssue == "" {
++				continue
++			}
++			var exists bool
++			if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1 and parent_key = $2)`, task.ChildIssue, key).Scan(&exists); err != nil {
++				s.WriteHandlerError(w, r, err)
++				return
++			}
++			if exists {
++				if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, project, false, false, false); err != nil {
++					s.WriteHandlerError(w, r, err)
++					return
++				}
++			}
++		}
+ 		holder, err = core.ReadTaskPlanHolder(ctx, s.Deps.Store.Pool, key)
+ 		if err != nil {
+ 			s.WriteHandlerError(w, r, err)

@@ -50,7 +50,7 @@ pg="issue-create-production-pg-$$"
 cleanup() {
   local status=$? kept=0
   trap '' INT TERM
-  if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
+  if [ "$scope" = false ] && [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     for ns in $kind_broker_pod_namespaces; do
       kind_k_within 300 -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \
         >"$evidence/pod-logs-$ns.txt" 2>&1 || echo "could not read all pod logs of $ns" >&2
@@ -78,21 +78,30 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldfl
   fail 'the broker did not build'
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
   fail "this checkout's Dispatch did not build"
-scope_control='' scope_bundle=''
+scope_bundle='' plan_creates_child='' bind_needs_create=''
 test=TestIssueCreateProductionKind
 if [ "$scope" = true ]; then
   test=TestIssueCreateScopeKind
   scope_bundle=$work/bin/scope.js
   bun build "$root/scripts/e2e/lib/issue-create-scope-pod.ts" --target=bun --minify --outfile="$scope_bundle"
-  fixture="$root/scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch"
-  if [ -f "$fixture" ]; then
-    mkdir "$work/control"
-    (set -o pipefail; git -C "$root" archive HEAD | tar -x -C "$work/control")
-    patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$fixture" || fail 'view control patch did not apply'
-    scope_control=$work/bin/dispatch-inline-control
-    CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$scope_control" ./cmd/dispatch ||
-      fail 'view control did not build; no behavioral result'
-  fi
+  control_commit=$(sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p' "$root/packages/envoy/scripts/dispatch-build-pins.txt")
+  [[ $control_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the supported previous Dispatch build has no exact commit pin'
+  fetch_base_commit "$root" "$control_commit" || fail "cannot fetch previous Dispatch $control_commit"
+  mkdir "$work/earlier" "$work/mutant"
+  git -C "$root" archive "$control_commit" | tar -x -C "$work/earlier"
+  git -C "$root" archive HEAD | tar -x -C "$work/mutant"
+  CGO_ENABLED=0 go -C "$work/earlier/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
+    fail 'supported previous Dispatch did not build'
+  plan_creates_child="$work/bin/dispatch-plan-creates-child"
+  bind_needs_create="$work/bin/dispatch-bind-needs-create"
+  for mutant in plan-creates-child bind-needs-create; do
+    fixture="$root/scripts/e2e/testdata/issue-create-scope-$mutant.patch"
+    git -C "$work/mutant" apply "$fixture" || fail "$mutant control did not apply"
+    CGO_ENABLED=0 go -C "$work/mutant/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-$mutant" ./cmd/dispatch ||
+      fail "$mutant control did not build"
+    git -C "$work/mutant" apply --reverse "$fixture" || fail "$mutant source did not restore"
+  done
+  printf 'previous-dispatch=%s\nworker-image=%s\n' "$control_commit" "$image" >"$evidence/builds.txt"
 else
   fetch_base_commit "$root" "$control_commit" || fail "cannot fetch the control's commit $control_commit"
   mkdir "$work/control"
@@ -189,7 +198,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_ISSUE_CREATE_CONTROLLER_POD="$controller_pod" -e LEGION_E2E_ISSUE_CREATE_CONTROL_NAMESPACE="$control_namespace" \
   -e LEGION_E2E_ISSUE_CREATE_CONTROL_DISPATCH="$work/bin/dispatch-control" -e LEGION_E2E_ISSUE_CREATE_CANDIDATE_DISPATCH="$work/bin/dispatch-candidate" \
   -e LEGION_E2E_SCOPE_OTHER_DAEMON_TOKEN_FILE="$other_daemon_token" -e LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE="$scope_bundle" \
-  -e LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL="$scope_control" \
+  -e LEGION_E2E_SCOPE_PLAN_CREATES_CHILD="$plan_creates_child" -e LEGION_E2E_SCOPE_BIND_NEEDS_CREATE="$bind_needs_create" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
   'set -euo pipefail; root=$1; test=$2; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue-create production" issue-create-production "^$test\$" "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR" pass standin' \
