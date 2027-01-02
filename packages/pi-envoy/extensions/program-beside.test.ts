@@ -81,8 +81,6 @@ function programAt(name: string, answers: readonly Response[] = []) {
 
 const UNHEARD = "Envoy does not answer: status 404";
 
-// As the program answers: before its first registration it names the role Legion gave it though it
-// holds none, with `registration_error`; registered, it names the role only once it holds it.
 function programGivenTheRoleAfter(name: string, looks: number, unregisteredLooks = 1) {
   const socket = path.join(directory, `${name}.sock`);
   process.env.ENVOY_INBOUND = "off";

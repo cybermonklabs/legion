@@ -160,8 +160,6 @@ export async function roleHeldBeside(
 ): Promise<void> {
   const until = Date.now() + ROLE_HELD_WAIT_MS;
   for (;;) {
-    // While the program cannot ask Envoy, as before its first registration, it names the role that
-    // Legion gave it whether or not it holds it, and says so in `registration_error`.
     const { role: held, registration_error: trouble } = await program.session();
     if (held === role && trouble === undefined) return;
     if (Date.now() >= until) {
