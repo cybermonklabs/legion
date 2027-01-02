@@ -327,6 +327,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err != nil {
 		t.Fatal(err)
 	}
+	if scratchRowsOnly {
+		return
+	}
 	storetest.MakeVersionWords(t, database)
 	drained := make(chan error, 1)
 	go func() {
@@ -528,11 +531,17 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // Each kind has a test of its own, since the kinds would wait for each other's locks in one database.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues(t *testing.T) {
 	t.Parallel()
+	if compareOracleBases(t) {
+		return
+	}
 	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "issue", true)
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments(t *testing.T) {
 	t.Parallel()
+	if repeatOracleWriters(t) {
+		return
+	}
 	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "document", true)
 }
 
