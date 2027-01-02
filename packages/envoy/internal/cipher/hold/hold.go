@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -104,6 +105,8 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		switch {
 		case err == nil:
 			return g.answered(person, answer)
+		case errors.Is(err, accesscount.ErrUnread):
+			return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 		case errors.Is(err, projectaccess.ErrNoHeldField):
 			g.logNoHeld(person, err)
 			return g.unasked(ctx, person, err)
@@ -116,6 +119,8 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	switch {
 	case err == nil:
 		return g.answered(person, answer)
+	case errors.Is(err, accesscount.ErrUnread):
+		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		g.logRefusal(person, err)
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
