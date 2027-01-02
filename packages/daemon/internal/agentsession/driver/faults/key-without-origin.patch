@@ -1,11 +1,11 @@
---- a/packages/daemon/internal/agentsession/driver/reply.go
-+++ b/packages/daemon/internal/agentsession/driver/reply.go
-@@ -102,7 +102,7 @@ func replyRequest(r Reply) (string, dispatchReplyBody, error) {
- 	if r.Attempt < 1 {
- 		return "", dispatchReplyBody{}, fmt.Errorf("the reply grant has no delivery attempt (%d)", r.Attempt)
+--- a/packages/envoy/answerreply/answerreply.go
++++ b/packages/envoy/answerreply/answerreply.go
+@@ -62,7 +62,7 @@
+ 		return "", Body{}, fmt.Errorf("answerreply: the reply grant has no delivery attempt (%d)", r.Attempt)
  	}
--	body := dispatchReplyBody{Attempt: r.Attempt, Body: r.Body, AnswerKey: o.Key(), AnswerRecipient: o.Recipient, AnswerDelivery: o.Delivery}
-+	body := dispatchReplyBody{Attempt: r.Attempt, Body: r.Body, AnswerKey: listenerwire.AnswerKey(o.Recipient, o.Delivery, o.Route, ""), AnswerRecipient: o.Recipient, AnswerDelivery: o.Delivery}
+ 	body := Body{Attempt: r.Attempt, Body: r.Body, AnswerRecipient: o.Recipient, AnswerDelivery: o.Delivery}
+-	body.AnswerKey = o.Key()
++	body.AnswerKey = listenerwire.AnswerKey(o.Recipient, o.Delivery, o.Route, "")
  	switch o.Route {
  	case listenerwire.AnswerMessageReply:
  		return "/api/v1/messages/" + url.PathEscape(o.Origin) + "/reply", body, nil

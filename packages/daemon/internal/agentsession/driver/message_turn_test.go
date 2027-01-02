@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
 
+	"github.com/sjawhar/envoy/answerreply"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -161,7 +162,7 @@ func (r *rig) turnsStarted(sid uuid.UUID) []event.TurnStarted {
 // replyPost is one reply the driver sent to Dispatch, with Dispatch's answer.
 type replyPost struct {
 	path     string
-	body     dispatchReplyBody
+	body     answerreply.Body
 	raw      string
 	status   int
 	replayed bool
@@ -185,7 +186,7 @@ func (t *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	post := replyPost{path: req.URL.Path, raw: string(raw), err: err}
 	_ = json.Unmarshal(raw, &post.body)
 	if err == nil {
-		post.status, post.replayed = resp.StatusCode, resp.Header.Get(AnswerReplayedHeader) != ""
+		post.status, post.replayed = resp.StatusCode, resp.Header.Get(answerreply.ReplayedHeader) != ""
 	}
 	t.mu.Lock()
 	t.posts = append(t.posts, post)
@@ -214,7 +215,7 @@ func fakeDispatch(t *testing.T, token string) *httptest.Server {
 		kind, rest, _ := strings.Cut(rest, "/")
 		origin, tail, _ := strings.Cut(rest, "/")
 		route := map[string]string{"messages": listenerwire.AnswerMessageReply, "comments": listenerwire.AnswerCommentReply}[kind]
-		var body dispatchReplyBody
+		var body answerreply.Body
 		if !ok || tail != "reply" || route == "" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Attempt < 1 {
 			http.Error(w, `{"code":"INVALID"}`, http.StatusBadRequest)
 			return
@@ -232,7 +233,7 @@ func fakeDispatch(t *testing.T, token string) *httptest.Server {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if replay {
-			w.Header().Set(AnswerReplayedHeader, "?1")
+			w.Header().Set(answerreply.ReplayedHeader, "?1")
 			w.WriteHeader(http.StatusOK)
 		} else {
 			w.WriteHeader(http.StatusCreated)
@@ -243,9 +244,32 @@ func fakeDispatch(t *testing.T, token string) *httptest.Server {
 	return srv
 }
 
+// bearerCredential presents a bearer token. It is the recording fake's credential until the
+// fake checks a DPoP presentation.
+type bearerCredential string
+
+func (b bearerCredential) Transport(base http.RoundTripper) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+string(b))
+		return base.RoundTrip(req)
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// sessionCredential gives every session the same credential.
+type sessionCredential struct{ cred answerreply.Credential }
+
+func (s sessionCredential) DispatchCredential(context.Context, uuid.UUID) (answerreply.Credential, error) {
+	return s.cred, nil
+}
+
 // replyTarget is the Dispatch that the entry-point test replies to: a real one when the
 // LEGION_MESSAGE_TURN_* variables name it, else a recording fake.
-func replyTarget(t *testing.T) (base string, cred CredentialSource, origin listenerwire.AnswerOrigin, attempt int, real bool) {
+func replyTarget(t *testing.T) (base string, cred answerreply.Credential, origin listenerwire.AnswerOrigin, attempt int, real bool) {
 	t.Helper()
 	attempt = 1
 	if url := os.Getenv(envDispatchURL); url != "" {
@@ -263,15 +287,15 @@ func replyTarget(t *testing.T) (base string, cred CredentialSource, origin liste
 		if file == "" {
 			t.Fatalf("%s needs %s", envDispatchURL, envDispatchToken)
 		}
-		return url, FileCredential(file), origin, attempt, true
+		token, err := os.ReadFile(file)
+		if err != nil || strings.TrimSpace(string(token)) == "" {
+			t.Fatalf("read the Dispatch token file %s: %v", file, err)
+		}
+		return url, bearerCredential(strings.TrimSpace(string(token))), origin, attempt, true
 	}
-	token := "recipient-token"
-	file := filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	const token = "recipient-token"
 	origin = listenerwire.AnswerOrigin{Recipient: "role:reviewer", Delivery: "delivery-1", Route: listenerwire.AnswerMessageReply, Origin: "msg-1"}
-	return fakeDispatch(t, token).URL, FileCredential(file), origin, attempt, false
+	return fakeDispatch(t, token).URL, bearerCredential(token), origin, attempt, false
 }
 
 // TestMessageTurnRepliesAtTheOrigin is the successor's entry point: the relay submits a Dispatch
@@ -294,7 +318,8 @@ func TestMessageTurnRepliesAtTheOrigin(t *testing.T) {
 		return say("answered"), nil
 	}
 	transport := &recordingTransport{next: http.DefaultTransport}
-	replies := DispatchReplies{BaseURL: base, Credential: cred, Client: &http.Client{Transport: transport, Timeout: 30 * time.Second}}
+	replies := DispatchReplies{Client: answerreply.Client{BaseURL: base, HTTP: &http.Client{Transport: transport, Timeout: 30 * time.Second}},
+		Credentials: sessionCredential{cred}}
 	d, _ := r.start("message-turns", nil, WithMessageTurns(MessageTurns{Relay: testRelay, RoleOwner: testRoleOwner, Replies: replies}))
 	sid := r.roleSession("role")
 	relay := r.caller(testRelay)
@@ -335,7 +360,7 @@ func TestMessageTurnRepliesAtTheOrigin(t *testing.T) {
 		t.Fatalf("Dispatch answered the first reply %d replayed=%t; want 201", posts[0].status, posts[0].replayed)
 	}
 	if posts[1].status != http.StatusOK || !posts[1].replayed {
-		t.Fatalf("Dispatch answered the retry %d replayed=%t; want 200 with %s", posts[1].status, posts[1].replayed, AnswerReplayedHeader)
+		t.Fatalf("Dispatch answered the retry %d replayed=%t; want 200 with %s", posts[1].status, posts[1].replayed, answerreply.ReplayedHeader)
 	}
 
 	again, err := relay.submit(message(sid, origin, attempt+1, "Please look at this and answer."))
@@ -580,7 +605,7 @@ func TestTheDriverDerivesTheAnswerKey(t *testing.T) {
 	}
 	dispatch := 0
 	for _, v := range vectors {
-		route, body, err := replyRequest(Reply{Origin: v.AnswerOrigin, Attempt: 1, Body: "answer"})
+		route, body, err := answerreply.Request(answerreply.Reply{Origin: v.AnswerOrigin, Attempt: 1, Body: "answer"})
 		if event.AnswerSource(v.Route) != event.SourceDispatch {
 			if err == nil {
 				t.Fatalf("the reply writer posts %+v, whose route is no Dispatch reply, to %s", v.AnswerOrigin, route)

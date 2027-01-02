@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/answerreply"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -179,7 +180,7 @@ func (s *session) Reply(ctx context.Context, body string, start func() error) (t
 	if err := start(); err != nil {
 		return tools.DriverResult{}, err
 	}
-	posted, err := s.d.messages.Replies.Reply(ctx, Reply{Session: s.id, Origin: origin, Attempt: turn.AnswerAttempt, Body: body})
+	posted, err := s.d.messages.Replies.Reply(ctx, s.id, answerreply.Reply{Origin: origin, Attempt: turn.AnswerAttempt, Body: body})
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.DriverResult{}, ctx.Err()
@@ -187,5 +188,5 @@ func (s *session) Reply(ctx context.Context, body string, start func() error) (t
 		return tools.DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("The reply may not have been posted: %v. "+
 			"Calling reply again is safe: it carries the same answer key, so Dispatch keeps one answer.", err), true)}, nil
 	}
-	return tools.DriverResult{CallToolResult: event.TextResult(posted.String(), false)}, nil
+	return tools.DriverResult{CallToolResult: event.TextResult(postedText(posted), false)}, nil
 }
