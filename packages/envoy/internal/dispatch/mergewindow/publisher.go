@@ -30,8 +30,7 @@ func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, h
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 		on conflict (repo,head_sha,check_name) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed,
-			decision_revision=excluded.decision_revision, app_id=case when excluded.app_id=0
-				and check_run_verdicts.check_run_id=excluded.check_run_id then check_run_verdicts.app_id else excluded.app_id end`,
+			decision_revision=excluded.decision_revision, app_id=excluded.app_id`,
 		repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID)
 	return err
 }
