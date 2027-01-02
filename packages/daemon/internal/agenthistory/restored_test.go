@@ -261,6 +261,44 @@ func TestARegistrationReplacesTheStartTheRestoreEstimated(t *testing.T) {
 	}
 }
 
+func TestTheSessionOfAMissingClaimWhoseTokenNamesNoRoleHasATitleWithoutThatName(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-30"
+	recorder := Recorder{Store: st, Harness: roleHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
+	sessions := []struct {
+		agent          claim.Agent
+		session, title string
+	}{
+		{claim.PodPlace(2), "ses-in-a-place", "Legion agent · LEGION-30"},
+		{"task-0123456789abcdef01234567", "ses-of-a-task", "Legion agent · LEGION-30"},
+		{"implementer-2", "ses-numbered", "Legion implementer · LEGION-30"},
+		{"checker", "ses-of-a-plans-role", "Legion checker · LEGION-30"},
+	}
+	for _, held := range sessions {
+		token, err := claim.AgentToken(legionProject, issue, held.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.HoldSessions(ctx, legionProject, token, supervise.RecordedHolds(held.session, "/sessions/"+held.session+".jsonl")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	recorder.Restore(ctx, legionProject, nil)
+
+	for _, held := range sessions {
+		row, found, err := st.AgentConversation(ctx, held.session)
+		if err != nil || !found {
+			t.Errorf("the conversation of %s: found %t, error %v; want it recorded, since an answer to a late message starts from it", held.session, found, err)
+			continue
+		}
+		if entry, why := entryOf(row); why != "" || entry.Title != held.title {
+			t.Errorf("the entry of %s has the title %q, left out because %q; want the title %q", held.session, entry.Title, why, held.title)
+		}
+	}
+}
+
 func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *testing.T) {
 	st, _ := migratedStore(t)
 	ctx := context.Background()
