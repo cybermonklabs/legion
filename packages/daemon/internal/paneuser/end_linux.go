@@ -98,7 +98,7 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 		if err != nil || pid <= 1 {
 			continue
 		}
-		if sid, err := unix.Getsid(pid); err == nil && sid != session {
+		if sid, err := unix.Getpgid(pid); err == nil && sid != session {
 			continue
 		}
 		if !inSessionOf(pid, session, uid) {
