@@ -9,14 +9,10 @@
 ["TestADeletedPostHasNoKeywordTextFromItsDelete"]	300
 ["TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns"]	300
 ["TestADocumentPastTheSearchVectorLimitVersionsAndIsFound"]	300
-["TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep"]	300
 ["TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors"]	300
-["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]	300
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
-["TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning"]	300
 ["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]	300
-["TestALongBlocksTailIsFoundByMeaning"]	300
 ["TestALongEditedIssueMessageKeepsItsWholeEarlierBody"]	300
 ["TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee"]	300
 ["TestAMeaningSearchHoldsItsHitsToTheQuerysConditions"]	300
@@ -144,8 +140,6 @@
 ["TestMeaningScanAppliesTheServersBoundToItsTransaction"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
-["TestMeaningSearchFindsAMessageByItsBestBlock"]	300
-["TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows"]	300
 ["TestMeaningVectorFillStopsWhenAnotherPassFinishes"]	300
 ["TestMeaningVectorFillStopsWhenProgressIsMissing"]	300
 ["TestMeaningVectorFillWorkerPausesAndResumes"]	300
@@ -172,7 +166,6 @@
 ["TestPastTimeSearchAppliesTheConversationFilesOwnerRule"]	300
 ["TestPastTimeSearchUsesCurrentProjectAccess"]	300
 ["TestPresentHybridKeepsCommentAndDocumentKeywordHits"]	300
-["TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes"]	300
 ["TestQueueInsertsDoNotNotifyTheEventLog"]	300
 ["TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled"]	300
 ["TestRelatedCheckBoundsBlankTextIsNotMade"]	300
@@ -266,7 +259,6 @@
 ["TestSearchLinksAnchoredIssueItemsToTheirDocument"]	300
 ["TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce"]	300
 ["TestSearchMeaningFloorExcludesWeakMatches"]	300
-["TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark"]	300
 ["TestSearchNamesWhoWroteACommentAMessageAndAnAsk"]	300
 ["TestSearchNarrowsEveryLegByStatusAuthorAndDate"]	300
 ["TestSearchNeverRanksAVectorOfAnotherIdentity"]	300
