@@ -212,4 +212,9 @@ func TestVerificationHeadRecoveryKeepsAnUnapprovedBaseOutOfTheWindow(t *testing.
 	if got := selected(); !slices.Equal(got, []int{7}) {
 		t.Fatalf("after verification recovered the unapproved base, the window selects %v; want the approved upper pull request alone", got)
 	}
+	recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "9",
+		"head_sha": "head-9", "head_ref": "branch-9", "head_repo": repo, "base_ref": "main", "draft": "false"})
+	if got := selected(); !slices.Equal(got, []int{7, 9}) {
+		t.Fatalf("after the base's window event, the window selects %v; want both stack layers", got)
+	}
 }

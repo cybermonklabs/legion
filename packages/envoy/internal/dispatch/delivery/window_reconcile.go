@@ -1844,14 +1844,15 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 }
 
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
-	var differs, linkOwed bool
+	var differs, moved, linkOwed bool
+	recoverHead := slices.Contains(r.recoverHeads, repo.full)
 	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
 	err := r.pool.QueryRow(ctx, `
-		select `+windowHeadDisagrees+`,
+		select `+windowHeadDisagrees+`, `+windowHeadMoved+`,
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &moved, &linkOwed)
 	stored := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -1860,7 +1861,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		}
 	case err != nil:
 		return err
-	case !wrote || linkOwed:
+	case !wrote || linkOwed && !(open && moved && recoverHead):
 		return nil
 	case open && (!differs || p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
 		return nil
@@ -1905,7 +1906,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 				cost.leftUnread(repo.full, p.Number, cause, mergewindow.UnreadState)
 			}
 		}
-		if _, limited := githubapp.AsRateLimit(err); limited || slices.Contains(r.recoverHeads, repo.full) {
+		if _, limited := githubapp.AsRateLimit(err); limited || recoverHead {
 			return failure
 		}
 		if marked {
@@ -1940,8 +1941,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	return err
 }
 
-const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
-			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
+const windowHeadMoved = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5`
+
+const windowHeadDisagrees = windowHeadMoved + ` or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
 
 const windowClaimRetryOwed = `
 	with owed as (

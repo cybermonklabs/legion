@@ -632,9 +632,10 @@ func windowReviewer(login string) string {
 // and that has an approval a writers-only read returned (pull_request_reviews.write_access), is
 // queued, has its reviews unread, an approval no writers-only read has returned among the reasons,
 // or has a queue place no read has answered (windowSubject);
-// and every open row a chain from one of those reaches by head_ref, up to the default branch. A
-// chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
-// answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
+// and every open row with window facts or reviews a chain from one of those reaches by head_ref,
+// up to the default branch. A chain steps onto one pull request for each head branch, the one
+// windowLayers chooses, which each answer marks SelectedLayer. A fork's branch of the same name
+// is no layer.
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
@@ -686,7 +687,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err != nil {
 		return read, err
 	}
-	byHeadRef := windowLayers(all)
+	byHeadRef := windowLayers(all, every)
 	selected := make([]bool, len(all))
 	for i, p := range all {
 		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
@@ -735,10 +736,13 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	return read, nil
 }
 
-func windowLayers(all []WindowPullRequest) map[string]int {
+func windowLayers(all []WindowPullRequest, every bool) map[string]int {
 	byHeadRef := make(map[string]int, len(all))
 	for i, p := range all {
 		if p.closedRead || p.cross != nil && *p.cross {
+			continue
+		}
+		if !every && p.Facts == nil && len(p.Reviews) == 0 {
 			continue
 		}
 		if taken, ok := byHeadRef[p.Head.HeadRef]; ok && (all[taken].cross != nil || p.cross == nil) {
