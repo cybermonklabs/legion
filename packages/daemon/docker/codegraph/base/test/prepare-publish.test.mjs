@@ -1,8 +1,9 @@
 // How prepare publishes the index: it copies, aligns and syncs in a staging directory beside the index directory and
 // renames the database into place, so a reader sees no index or a ready one (review H5), and the index directory keeps
 // its other files and prepare's write holder (review 13). A receipt that cannot take its path leaves the index directory
-// as it was, never with a new database and no receipt of it (review 3-8). indexReady is the launcher's test of "an index
-// is here".
+// as it was, never with a new database and no receipt of it (review 3-8). The receipt names its database, and
+// receiptFor reads it only beside that database, also after a kill between the two renames (review 4). indexReady is
+// the launcher's test of "an index is here".
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,7 +11,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { dbExists, indexReady } from "../lib/check.mjs";
-import { HISTORY, publish } from "./flow-helpers.mjs";
+import { receiptFor } from "../lib/prepare.mjs";
+import { HISTORY, index, publish } from "./flow-helpers.mjs";
 import { checkoutAt, env, FAKE_CLI, repo, TOOL, tmpdir } from "./helpers.mjs";
 import { pauseAt, reached, release } from "./pause.mjs";
 
@@ -109,6 +111,7 @@ test("a query while sync runs sees no index; the index appears ready, with its r
     fs.readFileSync(path.join(checkout, ".codegraph", "base-receipt.json"), "utf8")
   );
   assert.equal(receipt.generation, result.json.generation);
+  assert.deepEqual(receiptFor(path.join(checkout, ".codegraph")), receipt, "receiptFor reads it");
   assert.equal(fs.statSync(db).mode & 0o777, 0o644);
   assert.ok(
     fs
@@ -310,17 +313,17 @@ for (const [earlier, make] of [
     },
   ],
 ])
-  test(`a receipt whose rename fails after the database's puts back ${earlier} (review 3-8)`, async () => {
+  test(`a database whose rename fails after the receipt's puts back ${earlier} (reviews 3-8 and 4)`, async () => {
     const { e, checkout, indexDir } = checkoutWith(make);
     const before = published(indexDir);
     const pause = pauseAt("publish");
     const run = start(["prepare", checkout], { ...e, ...pause.env });
     try {
       await reached(pause.dir, "publish");
-      // prepare has checked the receipt's path; the staged receipt goes, so its rename fails after the database's.
+      // prepare has checked the receipt's path; the staged database goes, so its rename fails after the receipt's.
       const staging = stagingDirs(checkout);
       assert.equal(staging.length, 1, JSON.stringify(staging));
-      fs.rmSync(path.join(checkout, staging[0], "base-receipt.json"));
+      fs.rmSync(path.join(checkout, staging[0], "codegraph.db"));
     } finally {
       release(pause.dir, "publish");
     }
@@ -328,12 +331,101 @@ for (const [earlier, make] of [
     assert.deepEqual(
       published(indexDir),
       before,
-      `prepare left a database that its receipt does not name: ${result.stdout}`
+      `prepare did not put back what the index directory held: ${result.stdout}`
     );
     assert.equal(result.code, 2, result.stdout);
     assert.equal(result.json.state, "error");
     assert.deepEqual(stagingDirs(checkout), []);
   });
+
+// A checkout at HISTORY's third commit that holds the index of a first base, G0 of its first commit, with G0's
+// receipt, and buckets whose newest base is now G1, of its second commit, which the next prepare installs.
+// { e, checkout, indexDir, earlier: G0, newer: G1, earlierIno: the inode of G0's database in the checkout }.
+async function reinstall() {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[0]).code, 0);
+  const checkout = checkoutAt(dir, commits[2]);
+  const first = await start(["prepare", checkout], e).done;
+  assert.equal(first.code, 0, `CONTROL: the first base is installed: ${first.stdout}`);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const newer = (await index(e)).entries.at(-1).generation;
+  assert.notEqual(newer, first.json.generation, "CONTROL: the buckets' newest base is another");
+  const indexDir = path.join(checkout, ".codegraph");
+  const earlierIno = fs.statSync(path.join(indexDir, "codegraph.db")).ino;
+  return { e, checkout, indexDir, earlier: first.json.generation, newer, earlierIno };
+}
+
+// The kill points of a publication: between its two renames, and just after the database's rename.
+for (const point of ["between-renames", "database-renamed"])
+  test(`a prepare killed at ${point} leaves no receipt of another base than the database's (review 4)`, async () => {
+    const { e, checkout, indexDir, earlier, newer, earlierIno } = await reinstall();
+    const pause = pauseAt(point);
+    const run = start(["prepare", checkout], { ...e, ...pause.env });
+    try {
+      const pid = await reached(pause.dir, point);
+      assert.equal(pid, run.child.pid, "the pod step itself stopped there");
+      run.child.kill("SIGKILL");
+      await run.done;
+    } finally {
+      release(pause.dir, point);
+    }
+    const db = path.join(indexDir, "codegraph.db");
+    const base = fs.statSync(db).ino === earlierIno ? earlier : newer;
+    const receipt = receiptFor(indexDir);
+    const file = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
+    assert.ok(
+      receipt === null || receipt.generation === base,
+      `the receipt names generation ${receipt?.generation} beside the database of ${base} (earlier ${earlier}, newer ${newer})`
+    );
+    // Where each kill stops: between the renames, the new receipt is in place beside the earlier database, and
+    // receiptFor has it to refuse; just after the database's rename, both are the newer base's.
+    if (point === "between-renames") {
+      assert.equal(base, earlier, "CONTROL: the earlier database is still in place");
+      assert.equal(file.generation, newer, "CONTROL: the newer receipt is in place");
+      assert.equal(receipt, null);
+    } else {
+      assert.equal(base, newer, "CONTROL: the newer database is in place");
+      assert.equal(receipt?.generation, newer, "the committed publication's receipt is not read");
+    }
+    assert.equal(indexReady(db), true);
+  });
+
+test("receiptFor gives the receipt only when it names the device and inode of the index directory's database (review 4)", () => {
+  const dir = tmpdir();
+  const db = path.join(dir, "codegraph.db");
+  const file = path.join(dir, "base-receipt.json");
+  const other = path.join(dir, "other.db");
+  fs.writeFileSync(db, "a database\n");
+  fs.writeFileSync(other, "another file\n");
+  const identity = (f) => {
+    const s = fs.statSync(f, { bigint: true });
+    return { dev: String(s.dev), ino: String(s.ino) };
+  };
+  const write = (database) =>
+    fs.writeFileSync(file, `${JSON.stringify({ state: "ready", generation: "g", database })}\n`);
+  write(identity(db));
+  assert.deepEqual(
+    receiptFor(dir),
+    { state: "ready", generation: "g", database: identity(db) },
+    "CONTROL: a receipt that names the database"
+  );
+  write(identity(other));
+  assert.equal(receiptFor(dir), null, "a receipt that names another inode");
+  write(undefined);
+  assert.equal(receiptFor(dir), null, "a receipt that names no database");
+  write(identity(db));
+  // A rebuild writes a new file and renames it over the database: a new inode.
+  fs.writeFileSync(`${db}.new`, "a rebuilt database\n");
+  fs.renameSync(`${db}.new`, db);
+  assert.equal(receiptFor(dir), null, "a receipt of the database that a new file replaced");
+  write(identity(db));
+  fs.rmSync(db);
+  assert.equal(receiptFor(dir), null, "a receipt with no database");
+  fs.writeFileSync(db, "a database\n");
+  fs.rmSync(file);
+  assert.equal(receiptFor(dir), null, "no receipt");
+});
 
 test("indexReady (and dbExists, the same function) is true only for a database with CodeGraph's schema", () => {
   assert.equal(dbExists, indexReady);

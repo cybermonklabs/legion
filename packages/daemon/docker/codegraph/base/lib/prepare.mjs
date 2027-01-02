@@ -519,14 +519,44 @@ function parseSync(stdout) {
 // index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
 const SIDECARS = ["-wal", "-shm", "-journal"];
 
-// Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
-// the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
-// checks that the receipt can take its path (no directory holds it), sets the old database's sidecars aside, renames
-// the database into place (one atomic rename over the old one), then the receipt. When a step after the check fails,
-// the index directory gets back what it held: the old database (which a hard link in the staging directory keeps
-// until then), its sidecars and its receipt, or no database when it had none. So it never holds a database that its
-// receipt does not name. The index directory and the write holder in it stay at their paths throughout.
-async function publishIndex(staging, indexDir, env) {
+// The receipt's name in the index directory.
+const RECEIPT = "base-receipt.json";
+
+// The identity of the database file at file that a receipt names: its device and inode numbers, as decimal strings
+// (exact past 2^53). A rename keeps both, so the staged database's identity is the published database's.
+function databaseId(file) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+
+// The receipt of the index in indexDir: its base-receipt.json, parsed, only when its database field names the device
+// and inode of indexDir's codegraph.db; else null. So no receipt of another database is read: not the receipt of a
+// publication that stopped between its two renames (it names the staged database), nor one of a database that a new
+// file replaced since, as a CodeGraph rebuild does (a new inode; a reused inode number aside). Read the receipt
+// through this, never from the file alone.
+export function receiptFor(indexDir) {
+  try {
+    const receipt = JSON.parse(fs.readFileSync(path.join(indexDir, RECEIPT), "utf8"));
+    const live = databaseId(path.join(indexDir, "codegraph.db"));
+    return receipt?.database?.dev === live.dev && receipt.database.ino === live.ino
+      ? receipt
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// Puts the staged index into the index directory with receipt and leaves the directory's other files as they are (the
+// .gitignore, the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database
+// into it, checks that the receipt can take its path (no directory holds it), writes the receipt with the staged
+// database's identity (databaseId), renames the receipt into place, sets the old database's sidecars aside, and renames
+// the database into place (one atomic rename over the old one). That last rename is the one commit point: before it,
+// the receipt in place is the old one or names the staged database, not the one in place; after it, it names the
+// database in place. So wherever a kill stops publication, receiptFor gives the receipt of the database in place or
+// null, never a receipt of another base. When a rename fails, the old receipt (which a hard link in the staging
+// directory keeps until then) and the old database's sidecars go back. The index directory and the write holder in it
+// stay at their paths throughout.
+async function publishIndex(staging, indexDir, receipt, env) {
   const db = path.join(staging, "codegraph.db");
   if (fs.existsSync(`${db}-wal`)) {
     const handle = new DatabaseSync(db);
@@ -539,24 +569,30 @@ async function publishIndex(staging, indexDir, env) {
       throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
   }
   const target = path.join(indexDir, "codegraph.db");
-  const receipt = path.join(indexDir, "base-receipt.json");
+  const placed = path.join(indexDir, RECEIPT);
   let occupied = false;
   try {
-    occupied = fs.lstatSync(receipt).isDirectory();
+    occupied = fs.lstatSync(placed).isDirectory();
   } catch {}
   if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  const staged = path.join(staging, RECEIPT);
+  fs.writeFileSync(staged, `${JSON.stringify({ ...receipt, database: databaseId(db) })}\n`);
   await pausePoint("publish", env);
+  const oldReceipt = path.join(staging, `${RECEIPT}.old`);
   const old = path.join(staging, "codegraph.db.old");
   let kept = false;
-  let replaced = false;
+  let renamed = false;
   const aside = [];
   try {
     try {
-      fs.linkSync(target, old);
+      fs.linkSync(placed, oldReceipt);
       kept = true;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
+    fs.renameSync(staged, placed);
+    renamed = true;
+    await pausePoint("between-renames", env);
     for (const suffix of SIDECARS) {
       try {
         fs.renameSync(`${target}${suffix}`, `${old}${suffix}`);
@@ -566,22 +602,21 @@ async function publishIndex(staging, indexDir, env) {
       }
     }
     fs.renameSync(db, target);
-    replaced = true;
-    fs.renameSync(path.join(staging, "base-receipt.json"), receipt);
   } catch (error) {
-    if (replaced && kept) fs.renameSync(old, target);
-    else if (replaced) fs.rmSync(target, { force: true });
     for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);
+    if (renamed && kept) fs.renameSync(oldReceipt, placed);
+    else if (renamed) fs.rmSync(placed, { force: true });
     throw error;
   }
+  await pausePoint("database-renamed", env);
   fsyncPath(indexDir);
 }
 
 // Installs the store's base where ({ dir, db }), of commit, into the checkout: copies where.db into a staging index
 // directory beside the index directory (a name of one component under .codegraph-, which CodeGraph's scan skips),
 // checking the copy's size and SHA-256 against raw, the entry's raw database (R14), aligns it, runs stock sync there
-// through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the database into the index
-// directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
+// through CODEGRAPH_DIR, and publishes it in the index directory with the receipt that finish(fields) returns
+// (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
 // finished. A copy that is not the entry's bytes is refused (raw-digest), and the store's base where is deleted, since
 // it no longer holds the bytes its download verified. Returns the receipt, or throws an Outcome.
 async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
@@ -625,8 +660,7 @@ async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
       parsed: counts.added + counts.modified,
       removed: counts.removed,
     });
-    fs.writeFileSync(path.join(staging, "base-receipt.json"), `${JSON.stringify(receipt)}\n`);
-    await publishIndex(staging, indexDir, env);
+    await publishIndex(staging, indexDir, receipt, env);
     await pausePoint("published", env);
     return receipt;
   } finally {
