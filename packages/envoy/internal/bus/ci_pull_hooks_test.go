@@ -108,3 +108,91 @@ func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerE
 		t.Fatalf("a notification pull whose caller ended after a heartbeat and then its delivery were queued answered metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
 	}
 }
+
+var notificationRepliesEmptyHeld sync.Map
+
+var holdingEmptyNotificationReads = sync.OnceFunc(func() {
+	empty := func(ctx context.Context, replies *notificationReplies) {
+		if hold, ok := notificationRepliesEmptyHeld.Load(replies); ok {
+			hold.(func(context.Context, *notificationReplies))(ctx, replies)
+		}
+	}
+	notificationRepliesEmpty.Store(&empty)
+})
+
+type heldEmptyNotificationRead struct {
+	ctx     context.Context
+	replies *notificationReplies
+}
+
+func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	const reader = "ci-wait-queued-after-empty-read"
+	const subject = "notifications.github.octo-org.octo-repo.pr.44.checks"
+	ctx := rowWait(t)
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	holdingNotificationReplyReads()
+	holdingEmptyNotificationReads()
+	reached, goOn := make(chan heldEmptyNotificationRead, 1), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(proceed)
+	var once sync.Once
+	held := func(readCtx context.Context, replies *notificationReplies) {
+		once.Do(func() {
+			reached <- heldEmptyNotificationRead{ctx: readCtx, replies: replies}
+			<-goOn
+		})
+	}
+	var registered sync.Map
+	notificationReplyReadsHeld.Store(reader, func(_ string, replies *notificationReplies) {
+		registered.Store(replies, struct{}{})
+		notificationRepliesEmptyHeld.Store(replies, held)
+	})
+	t.Cleanup(func() {
+		notificationReplyReadsHeld.Delete(reader)
+		registered.Range(func(replies, _ any) bool {
+			notificationRepliesEmptyHeld.Delete(replies)
+			return true
+		})
+	})
+	caller, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	answers := make(chan answer, 1)
+	expires := testwait.UntilGiveUp(t)
+	go func() {
+		msg, err := pull.Next(caller, expires)
+		answers <- answer{msg, err}
+	}()
+	empty := testwait.Receive(t, "the pull to find its replies empty", reached)
+	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: "evt-settlement-after-empty-read", Source: "github", SourceEventID: "settlement-after-empty-read",
+		Topic: subject, DedupeKey: "github.settlement-after-empty-read", IssuedAt: 1,
+		PayloadSummary: "checks settled", Payload: `{"kind":"checks"}`, TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatalf("publish the settlement: %v", err)
+	}
+	testwait.Eventually(t, "the settlement to be queued for the pull after its empty read", func() bool { return queuedWithStatus(empty.replies, "") })
+	cancel()
+	testwait.Receive(t, "the context of the pull's read to end", empty.ctx.Done())
+	proceed()
+	got := testwait.Receive(t, "the notification pull to answer once its read goes on", answers)
+	if got.err != nil || got.msg == nil {
+		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered %v, %v, want the delivery", got.msg, got.err)
+	}
+	meta, err := got.msg.Metadata()
+	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
+	}
+}

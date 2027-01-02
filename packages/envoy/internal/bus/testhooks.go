@@ -103,6 +103,14 @@ func beforeNotificationReplyReadForTest(consumer, inbox string, replies *notific
 	}
 }
 
+var notificationRepliesEmpty atomic.Pointer[func(ctx context.Context, replies *notificationReplies)]
+
+func afterNotificationRepliesEmptyForTest(ctx context.Context, replies *notificationReplies) {
+	if empty := notificationRepliesEmpty.Load(); empty != nil {
+		(*empty)(ctx, replies)
+	}
+}
+
 type namingHoldKey struct{}
 
 func beforeNamingForTest(ctx context.Context, err error) {

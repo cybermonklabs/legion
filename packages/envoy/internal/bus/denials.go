@@ -796,6 +796,12 @@ func afterItsRead[T any](answered <-chan T, reading *definiteInbox) (T, bool) {
 	}
 }
 
+func drainedAsOfItsEnd[T any](ctx context.Context, drain func() (T, bool)) (value T, drained, ended bool) {
+	ended = ctx.Err() != nil
+	value, drained = drain()
+	return value, drained, ended
+}
+
 type answerInHandKey struct{}
 
 func answerInHand(ctx context.Context) {

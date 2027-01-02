@@ -26,6 +26,8 @@ func beforeOwnReplyReadForTest(string) {}
 
 func beforeNotificationReplyReadForTest(string, string, *notificationReplies) {}
 
+func afterNotificationRepliesEmptyForTest(context.Context, *notificationReplies) {}
+
 func beforeNamingForTest(context.Context, error) {}
 
 func answerInHandForTest(context.Context) {}

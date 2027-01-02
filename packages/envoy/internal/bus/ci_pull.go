@@ -376,10 +376,12 @@ func (r *notificationReplies) take() (*nats.Msg, bool) {
 
 func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
 	for {
-		if msg, ok := r.take(); ok {
+		msg, taken, ended := drainedAsOfItsEnd(ctx, r.take)
+		if taken {
 			return msg, true
 		}
-		if ctx.Err() != nil {
+		afterNotificationRepliesEmptyForTest(ctx, r)
+		if ended {
 			return nil, false
 		}
 		select {
