@@ -8,8 +8,8 @@ const TOLD_WITHIN_MS = 90_000;
 const STAYS_SILENT_MS = 20_000;
 
 /**
- * The session's records can't be read, and then a person sends a message. Dispatch says that one message waits, and says so no more once the message has
- * come. A message of another agent, which the same silence holds up, is not counted. Each shows once.
+ * The session's records can't be read, and then another agent sends a message, and later a person. Dispatch counts the person's message alone, for as long
+ * as it waits, and no longer once it has come. Each of the two shows once.
  */
 export async function tellsHowManyWait(session: NativeSession, silencesTheRecords: () => () => void): Promise<void> {
   const { relay, rig, log } = session;
@@ -33,19 +33,24 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
     const since = Date.now();
     return until(`Dispatch to say that ${count} messages wait`, async () => ((await held().catch(() => undefined)) === count ? Date.now() - since : undefined), ms, log).catch(() => null);
   };
-  const before = await until("Dispatch to list the session", () => held().catch(() => undefined), 120_000, log);
+  const now = (): Promise<number> => until("Dispatch to answer for the session", () => held().catch(() => undefined), 120_000, log);
+  const before = await now();
   const ofAPerson = marker("of-a-person-in-the-silence");
   const ofAnAgent = marker("of-an-agent-in-the-silence");
   const both = [ofAPerson, ofAnAgent];
   const speaksAgain = silencesTheRecords();
   let waitsAfterMs: number | null;
+  let countsTheAgents: number;
+  let countAtTheEnd: number;
   let cameInTheSilence: readonly number[];
   try {
-    await relay.person(id, ofAPerson);
     await relay.agent(id, ofAnAgent);
+    await Bun.sleep(STAYS_SILENT_MS);
+    countsTheAgents = await now();
+    await relay.person(id, ofAPerson);
     waitsAfterMs = await reaches(1, TOLD_WITHIN_MS);
     await Bun.sleep(STAYS_SILENT_MS);
-    await held();
+    countAtTheEnd = await now();
     cameInTheSilence = await Promise.all(both.map(async (words) => session.requests(words) + (await rowsWith(session, id, words))));
   } finally {
     speaksAgain();
@@ -55,13 +60,15 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
   const goneAfterMs = await reaches(0, 120_000);
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);
-  const last = await held();
+  const last = await now();
   const cards = await Promise.all(both.map((words) => rowsWith(session, id, words)));
   await session.capture("final-native");
-  judged(session, "how-many-wait.jsonl", "native-how-many-wait", { before, waitsAfterMs, cameInTheSilence, readAfterMs, goneAfterMs, last, seen, cards });
+  judged(session, "how-many-wait.jsonl", "native-how-many-wait", { before, countsTheAgents, waitsAfterMs, countAtTheEnd, cameInTheSilence, readAfterMs, goneAfterMs, last, seen, cards });
   if (cameInTheSilence.some((count) => count > 0)) throw new Refusal("A message came although the records could not be read, so nothing waited");
   assert.equal(before, 0, "Dispatch says that a message waits before the silence");
+  assert.equal(countsTheAgents, 0, "Dispatch counts another agent's message");
   assert(waitsAfterMs !== null, "Dispatch never says that one message waits");
+  assert.equal(countAtTheEnd, 1, "Dispatch no longer says that the message waits, and it still does");
   assert(seen.every((each) => Number(each.held?.count ?? 0) <= 1), "Dispatch counts the other agent's message too");
   assert(readAfterMs !== null, "The agent does not read both messages once the records can be read again");
   assert(goneAfterMs !== null && last === 0, "Dispatch still says that a message waits after it has come");

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reportsItsSessions, serversOf, sessionEndsOf, sessionNamedAtTheClear, sessionStartsOf } from "./host-records-claude-early-end";
 import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
@@ -8,7 +8,7 @@ import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
 import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
-import { commandsAroundAClear, commandsUnderAnotherId } from "./host-records-native-commands";
+import { commandsAroundAClear, commandsOnTheRelay, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { tellsHowManyWait } from "./host-records-native-held";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
@@ -240,13 +240,25 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
   };
 }
 
+const canRead = (file: string): boolean => {
+  try {
+    accessSync(file, constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
 export const claudeTellsHowManyWait = (scenarios: Scenarios, dir: string): Promise<void> => {
   const session = claudeNative(scenarios, dir);
   return tellsHowManyWait(session, () => {
     const file = session.recordsFile?.();
     if (file === undefined) throw new Refusal("The session's records are in no file here");
     const mode = statSync(file).mode & 0o777;
-    chmodSync(file, 0);
+    chmodSync(file, 0o200);
+    if (canRead(file)) {
+      chmodSync(file, mode);
+      throw new Refusal("This user reads the record file without the right to");
+    }
     return () => chmodSync(file, mode);
   });
 };
@@ -384,7 +396,11 @@ export async function claudeKeepsNotes(scenarios: Scenarios, dir: string): Promi
   }
 }
 
-const asksOf = ({ model }: Scenarios) => ({ asked: (mark: string): number => model.asked(mark) });
+const asksOf = ({ model }: Scenarios) => ({
+  asked: (mark: string): number => model.asked(mark),
+  requestWith: (words: string): Json | undefined => model.requests.findLast(({ input }) => JSON.stringify(input.messages).includes(words))?.input as Json | undefined,
+});
+export const claudeCommandsOnTheRelay = (scenarios: Scenarios, dir: string): Promise<void> => commandsOnTheRelay(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string): Promise<void> => {
   const other = randomUUID();

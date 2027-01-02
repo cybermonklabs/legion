@@ -197,7 +197,7 @@ const inARoleMailbox = (stores: Awaited<ReturnType<typeof storesOf>>, words: str
   );
 
 /** The relay alone brings the message. */
-async function comesByTheRelay(session: NativeSession, words: string): Promise<void> {
+export async function comesByTheRelay(session: NativeSession, words: string): Promise<void> {
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
   const frames = relayFrames(session, [session.id()], [words]);
   const isSettled = await session.relay.settled(session.id(), words).then(() => true, () => false);
