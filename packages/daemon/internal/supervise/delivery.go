@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -650,6 +651,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	return m.sendPendingBy(ctx, m.startSend, false)
 }
 
+var sendingMachines sync.Map
+
 func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
@@ -665,6 +668,15 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+		return nil
+	}
+	busy := false
+	sendingMachines.Store(m, m.claim.Issue)
+	sendingMachines.Range(func(other, issue any) bool {
+		busy = other != m && issue == m.claim.Issue && other.(*Machine).View().State == StateWorking
+		return !busy
+	})
+	if busy {
 		return nil
 	}
 	if !asking && m.asked.delivery == p.ID {
