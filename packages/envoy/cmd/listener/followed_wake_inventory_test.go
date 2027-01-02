@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -126,7 +127,7 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 		t.Helper()
 		heard := heardFollowedWakes(t, conn, reports)
 		requireFollowedWakes(t, heard, followedTeamTopic, sessionID)
-		want := fmt.Sprintf("legion.wake.followed.%s.%s.%d", sessionID, followedTeamTopic, bucket.Unix())
+		want := id.Keyed(fmt.Sprintf("legion.wake.followed.%s.%s.%d", sessionID, followedTeamTopic, bucket.Unix()))
 		if heard[0].Key != want {
 			t.Errorf("wake key = %q, want %q", heard[0].Key, want)
 		}
