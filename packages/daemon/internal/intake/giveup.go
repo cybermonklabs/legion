@@ -727,8 +727,8 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMes
 	if !agentEvent(message, project) {
 		return failedEventOwner{}, false, nil
 	}
-	owner, found, err := failedEventClaim(ctx, tx, message, decoded, project)
-	return owner, err == nil && !found, err
+	owner, _, err = failedEventClaim(ctx, tx, message, decoded, project)
+	return owner, false, err
 }
 
 // gitHubEvent says the failed message is a GitHub notification. No Legion issue owns one: no intake
