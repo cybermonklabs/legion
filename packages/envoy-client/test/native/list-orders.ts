@@ -122,14 +122,14 @@ export class ListOrder {
     this.#library = new this.#Library(disk);
     this.#wire.leaves(true);
     this.#call = undefined;
-    this.#clock.answered();
+    this.#clock.again();
     this.#judge.starts();
     return true;
   }
   connects(why: "breaks" | "rights"): boolean {
     this.#wire.leaves();
     this.#call = undefined;
-    this.#clock.reconnects();
+    this.#clock.again();
     if (why === "breaks") this.#library.reconnect();
     else {
       this.#judge.changesRights();
@@ -200,7 +200,7 @@ export class ListOrder {
     if (one.isLate || one.isReplaced || !(this.#judge.isSure(one.sent) || isTaken)) return true;
     for (const other of this.#wire.tries) other.isLate = true;
     this.#call = undefined;
-    this.#clock.answered();
+    this.#clock.again();
     this.#judge.answered(one.sent, one.answer);
     return true;
   }
