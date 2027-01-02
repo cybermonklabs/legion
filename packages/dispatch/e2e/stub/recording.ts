@@ -94,7 +94,17 @@ const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }
   { method: "POST", path: /^\/api\/(v2|internal)\/rum\/forward$/ },
 ];
 
-export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/internal\/|api\/github\/|auth\/whoami)/;
+export const REPLAYED_ROOTS = [
+  "/api/v1/",
+  "/api/v2/",
+  "/api/internal/",
+  "/api/github/",
+  "/auth/whoami",
+] as const;
+
+export const REPLAYED_ROUTES = new RegExp(REPLAYED_ROOTS.join("|"));
+
+export const FETCHED_ROUTES = REPLAYED_ROOTS.map((root) => `*${root}*`);
 
 function decodedPath(url: string): string | undefined {
   try {

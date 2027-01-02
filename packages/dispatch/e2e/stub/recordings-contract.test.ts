@@ -188,10 +188,30 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "WorkflowIssueAskRead.question",
 ];
 
+const INTERNAL_TREE_PAIRS: readonly string[] = [
+  "ArtifactReviewRead.reason",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "AttemptPlanTaskWithTrees.role_prompt",
+  "AttemptPlanTaskWithTrees.text",
+  "CommentWriteResponse.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "PlanTaskWithTrees.role_prompt",
+  "PlanTaskWithTrees.text",
+  "ReplyBlockWithTrees.text",
+  "SuggestionWithTrees.replace_with",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+  "WriteSuggestion.snippet",
+];
+
 const TREE_PAIRS = {
   dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-internal": INTERNAL_TREE_PAIRS,
   "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
-  "dispatch-internal": undefined,
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -1510,10 +1530,8 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of treeChecks.demandsByContract) {
-    const pinned = TREE_PAIRS[contract.id];
-    if (pinned === undefined) continue;
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect([...pairs].sort()).toEqual(pinned);
+      expect([...pairs].sort()).toEqual([...TREE_PAIRS[contract.id]]);
     });
   }
 
