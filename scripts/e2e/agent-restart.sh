@@ -15,8 +15,9 @@
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write, first for
 #                 30 seconds and then for 3 minutes, while the agent works. FILE asks for work of 15 minutes or more
 #   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below
-#                 and of stops and bars in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, each with an issue
-#                 of its own in DIR/RUN. --run RUN does that run alone
+#                 and of stops and bars in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, and of kinds and
+#                 microvms in lib/agent-restart-kind.sh and lib/agent-restart-microvm.sh, each with an issue of its own
+#                 in DIR/RUN. --run RUN does that run alone
 #   hung-call     a call of an agent never ends, or only takes long. It has one run for each entry of CALLS below, each
 #                 with an issue of its own in DIR/RUN. The deployment has tool_call_limit_seconds 120,
 #                 model_call_limit_seconds 240 and wait_call_limit_seconds 480. --run RUN does that run alone
@@ -58,6 +59,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-restart-stop.sh
 . "$root/scripts/e2e/lib/agent-restart-stop.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-kind.sh
+. "$root/scripts/e2e/lib/agent-restart-kind.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-microvm.sh
+. "$root/scripts/e2e/lib/agent-restart-microvm.sh"
 # shellcheck source=scripts/e2e/lib/agent-restart-bar.sh
 . "$root/scripts/e2e/lib/agent-restart-bar.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
@@ -1188,6 +1193,18 @@ self_test() {
     printf 'FAIL self-test of frozen-pod: %s\n' "$frozen" >&2
     faults=1
   fi
+  local kind
+  kind=$(self_test_kind) || kind='the judge of the runs on a kind copy does not run'
+  if [ -n "$kind" ]; then
+    printf 'FAIL self-test of the runs on a kind copy: %s\n' "$kind" >&2
+    faults=1
+  fi
+  local microvm
+  microvm=$(self_test_microvm) || microvm='the judge of the runs in a microVM does not run'
+  if [ -n "$microvm" ]; then
+    printf 'FAIL self-test of the runs in a microVM: %s\n' "$microvm" >&2
+    faults=1
+  fi
   local stop
   stop=$(self_test_stop) || stop='the judge of a pod that cannot start does not run'
   if [ -n "$stop" ]; then
@@ -1239,7 +1256,7 @@ while [ $# -gt 0 ]; do
 done
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each="$runs $stops $bars" ;;
+  pods:frozen-pod) each="$runs $stops $bars $kinds $microvms" ;;
   pods:hung-call) each=$calls ;;
   pods:daemon-restart) each=$restarts ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
@@ -1253,7 +1270,7 @@ if [ -n "$each" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [[ " $stops $bars " != *" $only "* ]] || spec=${spec%/*}/paused.md
+    [[ " $stops $bars $kinds $microvms " != *" $only "* ]] || spec=${spec%/*}/paused.md
     [ "$program" != omp ] || spec=${spec%.md}-omp.md
   fi
 else
@@ -1286,6 +1303,15 @@ what=$case
 if [ -n "$each" ]; then
   what=$only
   [[ " $each " == *" $only "* ]] || unknown "run '$only'"
+fi
+
+if [[ " $kinds " == *" $what "* ]] && [ -z "${KIND_CASE_NODE:-}" ]; then
+  printf 'skipped %s %s: only a kind copy of the system has its fault\n' "$program" "$what" >&2
+  exit 3
+fi
+if [[ " $microvms " == *" $what "* ]] && { [ -z "${KIND_CASE_NODE:-}" ] || [ "${KIND_CASE_RUNTIME:-}" != microvm ]; }; then
+  printf 'skipped %s %s: only a kind copy of the system whose pods are microVMs has its fault\n' "$program" "$what" >&2
+  exit 3
 fi
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "${place:-$dir}" "${@:2}"; }
@@ -1551,6 +1577,7 @@ finish() {
   fi
   [ -z "$held" ] || staging "do" controller go-on || printf 'the controller of the project is still held\n' >&2
   [ -z "$silent" ] || staging "do" controller end-pod || printf 'the pod of the controller is still paused\n' >&2
+  kind_off
   if [ -n "$turn_dir" ]; then
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
@@ -1609,7 +1636,13 @@ until [[ $what == worker-fails || $what == architect-fails ]] || works; do
   [ "$SECONDS" -lt "$end" ] || unknown "no $role started"
   sleep 5
 done
-if [[ " $bars " == *" $what "* ]]; then
+if [[ " $kinds " == *" $what "* ]]; then
+  kind_run
+  wrong=$(judge_kind "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $microvms " == *" $what "* ]]; then
+  microvm_run
+  wrong=$(judge_microvm "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $bars " == *" $what "* ]]; then
   bars_agent
   wrong=$(judge_bar "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [[ " $stops " == *" $what "* ]]; then

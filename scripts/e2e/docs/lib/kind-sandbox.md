@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh` and `issue-create-production-kind.sh` source it.
+`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh`, `issue-create-production-kind.sh` and `kind-case.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -42,7 +42,7 @@ Each item below names a function, then what it does.
   downloads kind v0.33.0 into `WORK` and verifies its SHA-256.
   It sets `kind_bin` and the digest-pinned `kind_node_image` that `kind_sandbox_create` uses.
 
-- `kind_sandbox_create NAME WORK [VOLUMES]`
+- `kind_sandbox_create NAME WORK [VOLUMES] [AGENTS]`
 
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
   creates the `legion` namespace and checks kind's `standard` storage class.
@@ -54,7 +54,9 @@ Each item below names a function, then what it does.
   kind's node is privileged, so it gets the host's devices, and its kubelet does not start without `/dev/kmsg`, which kind v0.33.0 leaves to the host ([kind#662](https://github.com/kubernetes-sigs/kind/issues/662)).
   On every host where `/dev/kmsg` is absent, whatever the reason (the Docker daemon beside an engineering microVM pod has none), an `extraMounts` entry puts the host's `/dev/null` at the node's `/dev/kmsg`, and a note says so;
   the kubelet then starts, and kind's node reads no out-of-memory message from the kernel, so its kubelet reports no node OOM event; a container the kernel kills for memory still ends `OOMKilled`.
-  Where the host has it, the node reads the host's own, and without `VOLUMES` the cluster is made with no configuration file
+  Where the host has it, the node reads the host's own, and without `VOLUMES` and `AGENTS` the cluster is made with no configuration file.
+  `AGENTS`, when it is not empty, gives the cluster a second node, `kind_agents_node`, which takes only pods that run under gVisor;
+  a proof can then stop that node, and every other pod keeps running
 
 - `kind_k ARGS…`
 

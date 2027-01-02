@@ -14,7 +14,7 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
-The case `frozen-pod` has eight runs, each with an issue of its own, and `--run RUN` does one of them alone.
+The case `frozen-pod` has seventeen runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
 A message to a role or to a session counts as telling somebody, and an event of the daemon about an agent does not.
 
@@ -35,12 +35,16 @@ Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so
 In `cannot-start` and `no-controller` the new pod of the issue freezes again each time, as [`lib/agent-restart-stop.sh`](lib/agent-restart-stop.md) says.
 In `worker-fails`, `architect-fails` and `child-architect-fails` the program of one agent ends at each start, while the launcher of its pod answers, as [`lib/agent-restart-bar.sh`](lib/agent-restart-bar.md) says.
 
+Seven more runs have a fault from outside the pod: a frozen sandbox, a launcher that never releases its lock, a node that says nothing, a pod that Kubernetes refuses, and an old pod that does not go away.
+They exist only on a copy of the system in a kind cluster, as [`lib/agent-restart-kind.sh`](lib/agent-restart-kind.md) says, and exit 3 anywhere else.
+Two more, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and exist only on such a copy whose agents run in microVMs, as [`lib/agent-restart-microvm.sh`](lib/agent-restart-microvm.md) says.
+
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
 It says UNKNOWN when no message about the issue came through the door of Envoy.
 It also says so when it saw nothing for more than a minute, in `cannot-start` and `no-controller` until the order of the controller; the three runs of one agent do not need this, because a replaced pod still shows later.
 It also says so when a message that it judges has no answer of Envoy yet, and in `no-daemon` when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
-The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, and a suspended pod.
+The case does not show one group of the check `c-frozen-pod`: a suspended pod.
 [`agent-suspend-setting.ts`](agent-suspend-setting.md) prints whether the daemon of a project can suspend a pod; where none can, the check needs no run with a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
@@ -79,6 +83,7 @@ On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-ste
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those six.
+`kind` stands in front of the nine runs that exist only on a copy in a kind cluster, and those run alone too.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets a held controller go on, deletes the pod of a controller that it paused, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.

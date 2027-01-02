@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/envoy/cmd/cipher-fake` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` and `kind-case.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run

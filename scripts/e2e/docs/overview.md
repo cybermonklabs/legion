@@ -31,6 +31,10 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)
 
+- [`lib/kind-microvm.sh`](./lib/kind-microvm.md#libkind-microvmsh)
+
+- [`kind-case.sh`](./kind-case.md)
+
 - [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.

@@ -1,0 +1,65 @@
+project: ${PROJECT}
+port: 13370
+bind: 0.0.0.0
+worker_stream_port: 13371
+advertise_host: ${PASS_THROUGH}
+daemon_url: http://${PASS_THROUGH}:13370
+state_dir: /legion/state
+operator_token_file: /legion/operator-token
+controller: daemon
+dispatch_url: http://${PASS_THROUGH}:8766
+dispatch_token_broker: true
+envoy_url: http://${PASS_THROUGH}:9020
+envoy_token_file: /etc/legion/envoy-token
+nats_urls: ["nats://${PODS_REACH}:4222"]
+admission_cap: 10
+worker_boot_timeout_seconds: 600
+worker_wakes_per_minute: 0
+model_key_command: echo scripted
+acp_roles: [${ACP_ROLES}]
+projects:
+  ${PROJECT}: {}
+gates:
+  design: "off"
+github_apps:
+  implement:
+    app_id: "1001"
+    private_key_command: cat /etc/legion/implement-app.pem
+  review:
+    app_id: "1002"
+    private_key_command: cat /etc/legion/review-app.pem
+leak_check:
+  repository: ${LEAK_CHECK_REPOSITORY}
+  manifest_sha256: ${LEAK_CHECK_SHA256}
+runtime:
+  kubernetes:
+    namespace: legion
+    image: ${LEGION_E2E_IMAGE}
+    storage_class: standard
+    session_store: postgres
+    session_dsn_secret: SESSION_DSN
+    resources:
+      issue: {cpu: "2", cpu_request: 100m, memory: 3Gi, memory_request: 512Mi}
+      controller: {cpu: "2", cpu_request: 100m, memory: 3Gi, memory_request: 512Mi}
+    sandbox: ${SANDBOX}
+    agent_secrets:
+      url: ${BROKER_URL}
+      token_file: /var/run/secrets/legion/broker/token
+      exchange_audience: legion-broker-exchange
+    pod:
+      service_account: legion-worker
+      env:
+        PI_CONFIG_FILES: /etc/legion-kind-case/overlay.yml
+        ANTHROPIC_BASE_URL: http://${PASS_THROUGH}:8790
+        SSL_CERT_DIR: /etc/legion-broker-ca
+        NODE_EXTRA_CA_CERTS: /etc/legion-broker-ca/ca.pem
+      volumes:
+        - {name: legion-broker-ca, config_map: {name: legion-broker-ca, items: [{key: ca.pem, path: ca.pem}]}}
+        - name: model-route
+          config_map:
+            name: model-route
+            items: [{key: models.yml, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
+      volume_mounts:
+        - {volume: legion-broker-ca, mount_path: /etc/legion-broker-ca}
+        - {volume: model-route, mount_path: /home/legion/.omp/profiles/legion/agent/models.yml, sub_path: models.yml}
+        - {volume: model-route, mount_path: /etc/legion-kind-case/overlay.yml, sub_path: overlay.yml}
