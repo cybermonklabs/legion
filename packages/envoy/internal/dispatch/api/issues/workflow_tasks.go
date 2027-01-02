@@ -19,34 +19,39 @@ import (
 )
 
 func (s *Server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.RequestWriter(r, nil)
+	eligible, err := s.readTaskLaunch(r, core.V2Query[report.TaskLaunchQuery](r).Task)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusOK, eligible)
+}
+
+func (s *Server) readTaskLaunch(r *http.Request, task string) (report.TaskLaunchEligibility, error) {
+	var eligible report.TaskLaunchEligibility
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		return eligible, err
+	}
 	target, err := core.RunReportTargetOf(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return eligible, err
 	}
 	if access.HidesIssue(r.Context(), target.Issue) {
-		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return eligible, core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	number, err := runReportLaunchNumber(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return eligible, err
 	}
-	text, err := s.authorizeTaskLaunch(r.Context(), target, number, core.V2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
+	text, err := s.authorizeTaskLaunch(r.Context(), target, number, task, writer, r.Header)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return eligible, err
 	}
-	routing.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
+	return report.TaskLaunchEligibility{Eligible: true, TaskText: &text}, nil
 }
 
 func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportTarget, number int64, task string, writer core.IssueWriter, headers http.Header) (report.SavedTaskText, error) {
