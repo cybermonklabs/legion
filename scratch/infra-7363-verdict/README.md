@@ -17,3 +17,6 @@ They need Python 3 with numpy 2.3.5. `cover3.py` and the plans read measured noi
 Since 2 January, 05:22Z the five rows weigh by how many real searches look back that far (4,257, 1,135, 4,921, 7,889, 7,262), and no longer alike.
 `verdict.py` has these weights, `plan9.py` counts what they do on made-up copies, and `whole_runs2.py` makes two runs in which each weight shows.
 `plan10.py` compares ways to split the searches over the rows, and `row48.py` holds the 25 % limit against a row with half as many searches.
+`whole_runs3.py` makes two whole runs with the split by weight (48, 24, 48, 72 and 72 finished searches a batch): the first look, and the same with the reserve.
+
+`with_common.py` is the second calculation of the cold limits. The timed cold rounds take only the pages from disk that one form reads alone, so this adds each search's common pages in that form, times the measured time per page: a tenth, half and all of them. "Passed" needs `verdict.py` and this. If `verdict.py` says passed and this says open, the answer is open. `with_common_try.py` makes its controls.
