@@ -86,6 +86,7 @@ type listenerDeps struct {
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
 	presence                     *presenceWriter
+	signs                        *signsOfLife
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -1530,6 +1531,10 @@ func main() {
 	}, deliveryLease)
 	brokerTokenAuth.follow(movesCtx, client, logger)
 
+	var signs *signsOfLife
+	if edge == nil && !cfg.HostListener {
+		signs = &signsOfLife{client: client, clock: clock.Real(), logger: logger}
+	}
 	ready := &listenerDeps{
 		sides:             sides,
 		lists:             lists,
@@ -1562,6 +1567,7 @@ func main() {
 		repositories:         repositories,
 		privateProjects:      private,
 		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
+		signs:                signs,
 		repositoryWarnings:   &repositoryWarningCache{},
 		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),

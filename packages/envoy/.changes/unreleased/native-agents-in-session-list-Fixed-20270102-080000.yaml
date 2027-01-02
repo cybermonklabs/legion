@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `GET /v1/sessions` and `GET /v1/registry/<id>` also show an agent on the native path, which registers
+  at no listener: they read its presence record. The fields are those of a registered session. In the
+  list its `topics` are empty, and the lookup gives the topics that it follows.
+  A session with a registration too is listed once. A caller who may not see an agent's projects does
+  not see the agent.
+  While the presence records cannot be read, both routes answer 503. The lookup also answers 503 for an
+  agent on the native path that has no fresh record while the read service was away.
+  The listener needs the right `$JS.API.DIRECT.GET.KV_envoy_presence`. Without it, the list has the
+  registered sessions alone and the listener logs one ERROR. An edge listener and a host's listener
+  answer as before.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-8593

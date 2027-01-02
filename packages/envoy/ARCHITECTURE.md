@@ -5671,8 +5671,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The record of a move counts before that entry, because a move that runs or has just ended can be newer than the last list.
   Where the listener remembers that a session came back, it reads the record again first: the session can have moved once more through another listener, and a hand-off would then bring the message twice.
   The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader.
-  The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
-  So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
+  The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it: they find a session on the native path by its presence record (`signsOfLife`).
+  A registration counts before that record, unless it is marked as served on the other path, or is past the live window while the record is not.
+  Where the presence records cannot be read, both routes answer 503, since a short list would say that the agents are gone.
+  Where the listener's login may not list the records, the list has the registrations alone, and one ERROR line says so.
+  The NATS client learns of such a refusal only when the time of the read is up, so the listener asks again a minute later and not at each request.
+  A missing or old record says that the session stopped only if the read service was there to hear it (`presence.ServiceRecord.AbsenceKnown`).
+  So while that is not known, the lookup of a session that the log places on the native path answers 503, and the list leaves the session out once its record is past the live window.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
   The projects that decide who may reach the session come from the entry, and a session that the sender may not see is answered as one that does not exist.
   For that session the listener asks the same stores as for an id that nobody has, and answers "try again" wherever it would for that id.

@@ -1366,13 +1366,17 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 
 const sessionInterestReadTimeout = 1 * time.Second
 
-func sessionInfoFor(ctx context.Context, clk clock.Timeouts, lists *roleLists, entry session.ListEntry) (listenerwire.SessionInfo, error) {
+func sessionInfoFor(ctx context.Context, clk clock.Timeouts, lists *roleLists, entry session.ListEntry, listed []string) (listenerwire.SessionInfo, error) {
 	registry := lists.registry
 	held, err := lists.heldBy(ctx, entry.SessionID)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
 	}
 	info := sessionInfoWith(entry, held)
+	if listed != nil {
+		info.Topics = listed
+		return info, nil
+	}
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(sessionInterestReadTimeout))
 	defer cancel()
 	interest, err := registry.Get(readCtx, entry.SessionID)
@@ -1507,6 +1511,12 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeListRefilling(w)
 			return
 		}
+		entries, bySign, err := d.signs.join(r.Context(), sessions, hold, query, entries)
+		if err != nil {
+			writeBusUnavailable(w, err)
+			return
+		}
+		gone = slices.DeleteFunc(gone, func(row session.ListEntry) bool { return bySign[row.SessionID] })
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -1515,7 +1525,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				writePrivateHoldError(w, err)
 				return
 			}
-			if hidden || !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
+			if hidden || !sessionNamed(query, entry) {
 				continue
 			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
@@ -1532,6 +1542,9 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			info := listedSessionInfo(registry, entry, roles)
+			if bySign[entry.SessionID] {
+				info.Topics = []string{}
+			}
 			if info.Topics, err = hold.topics(entry.SessionID, scope.topics(entry.SessionID, info.Topics)); err != nil {
 				privateProjectsUnknownRefusal().write(w)
 				return
@@ -1835,6 +1848,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept)
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		found, foundState, topicsOfSign, err := d.signs.lookup(ctx, hold, sessionID, found, foundState, err, accept)
 		sought, err := d.sought(hold, sessionID, found, foundState, err)
 		entry, state := sought.entry, sought.state
 		switch {
@@ -1871,7 +1885,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			info, err := sessionInfoFor(ctx, d.clk(), d.heldRoles().at(r), session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
+			info, err := sessionInfoFor(ctx, d.clk(), d.heldRoles().at(r), session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state}, topicsOfSign)
 			roles, rolesErr := hold.roles(scope.roles(info.Roles))
 			topics, topicsErr := hold.topics(sessionID, scope.topics(sessionID, info.Topics))
 			if holdErr := errors.Join(rolesErr, topicsErr); holdErr != nil {
