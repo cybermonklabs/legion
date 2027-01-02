@@ -12,7 +12,9 @@ const MAIL = "ENVOY_MAILBOXES";
 const ROUNDS = 8;
 /** The sender writes its next message this long after the log has taken the one before: close together around the stop, and then less so. A set pace holds for the whole round. */
 const PACE_MS = Number(process.env.HOST_RECORDS_SENDS_EVERY_MS ?? 0);
-const DENSE_MS = PACE_MS || 10;
+/** A session that gets few messages rarely asks for its mail, and then a stop meets no open call. A burst up to a second after the stop makes it ask. */
+const BURSTS = process.env.HOST_RECORDS_BURST_AT_THE_STOP === "1";
+const DENSE_MS = BURSTS ? 10 : PACE_MS || 10;
 const SPARSE_MS = PACE_MS || 120;
 const BEFORE_THE_STOP_MS = 1_500;
 /** Longer than the bar of 15 seconds, so that no wait ends only because the server is back. */
@@ -203,10 +205,11 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
     let found: Json;
     try {
       await Bun.sleep(BEFORE_THE_STOP_MS);
-      await allCurrent(1);
+      if (!BURSTS) await allCurrent(1);
       const leads = (await steady("the leader at the stop", () => clusterOf(target))).leader;
       if (leads !== leader) throw new Refusal(`${leads} leads ${target} at the stop, and no longer ${leader}`);
       const [signalledAt, goneAt] = await asksTheRig("stop", `${leader} ${signal}`);
+      if (BURSTS) setTimeout(() => (isDense = false), 1_000);
       const nextLeader = await until("another server to lead the store", async () => {
         const now = await clusterOf(target).then((cluster) => cluster.leader, () => undefined);
         return typeof now === "string" && now !== "" && now !== leader ? now : undefined;
