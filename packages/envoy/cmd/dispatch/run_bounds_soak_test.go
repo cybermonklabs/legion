@@ -18,8 +18,7 @@ import (
 
 const (
 	soakRuns        = 1000
-	soakWarm        = 250
-	soakSettle      = 250
+	soakWarm        = 400
 	soakPerRun      = 1 << 10
 	soakAhead       = 8
 	soakProfileRate = 4096
@@ -69,15 +68,14 @@ func soakControls(t *testing.T) []string {
 // flight; a run that spends the model calls of its level and stops at that bound of R10; a run
 // that reads a spec of about 1 MiB, the most one read answers; a run that loses its lease, is
 // claimed again and waits; and a run at whose first decision the agent panics, which fails. Each
-// run ends as its case says. After 250 plans that fill the caches the runs fill (soakWarm), a
-// settling batch until 250 more plans wait (soakSettle), then the measured batch until 1,000 more
-// plans wait (soakRuns). Over the measured batch, the live heap of
-// the server outside its document rooms and its caches, at rest with the rooms closed as c26
-// reads it (rest), and the live heap of its agent, grow by less than 1 KiB for each of its plans,
-// so by less than 1 KiB for each run of it. The settling batch takes what fills once and holds: a
+// run ends as its case says. After 400 plans that fill the caches the runs fill (soakWarm), the
+// measured batch runs until 1,000 more plans wait (soakRuns). Over the measured batch, the live
+// heap of the server outside its document rooms and its caches, at rest with the rooms closed as
+// c26 reads it (rest), and the live heap of its agent, grow by less than 1 KiB for each of its
+// plans, so by less than 1 KiB for each run of it. The warming takes what fills once and holds: a
 // database connection keeps the context of its last statement, and a cache entry or a
-// connection's statements fill up to their bounds. A heap that grows with the runs grows over
-// both batches. goleak, run inside each process against the goroutines it ran after the warming,
+// connection's statements fill up to their bounds. A heap that grows with the runs grows over the
+// measured batch. goleak, run inside each process against the goroutines it ran after the warming,
 // finds none beyond them at the end; the server's goroutines that serve no agent call come back
 // to their count after the warming, and at most soakAgentCalls serve one. The rooms and the caches
 // are left out as c26 leaves them out or fills them: dispatch://INFRA-179 bounds the rooms, and a
@@ -100,43 +98,32 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		}
 	}
 	agent, _ := s.agentPID(t)
-	readings := []soakReading{warm}
-	var soaked time.Duration
-	for batch, plans := range []int{soakSettle, soakRuns} {
-		started := time.Now()
-		if err := driver.drive(ctx, soakAhead, plans); err != nil {
-			t.Fatalf("batch %d of the soak: %v\n%s", batch+1, err, s.outputTail())
-		}
-		soaked += time.Since(started)
-		readings = append(readings, s.soakReading(t, driver))
+	started := time.Now()
+	if err := driver.drive(ctx, soakAhead, soakRuns); err != nil {
+		t.Fatalf("the measured batch of the soak: %v\n%s", err, s.outputTail())
 	}
-	first, last := readings[1], readings[2]
+	soaked := time.Since(started)
+	last := s.soakReading(t, driver)
 	agentAfter, agents := s.agentPID(t)
 	states, err := s.states(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ran := last.runs - warm.runs
+	ran, planned := last.runs-warm.runs, last.plans-warm.plans
 	t.Logf("c21: %d runs ended in %v (%.1f a second), %d of them with a plan that waits; %d plans waiting at the end, %d agent processes started",
-		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), last.plans-warm.plans, states.total("waiting"), agents)
+		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), planned, states.total("waiting"), agents)
 	t.Logf("c21: the runs of the warming and the soak by case: %s", driver.words())
-	for batch, reading := range readings[1:] {
-		before := readings[batch]
-		plans := reading.plans - before.plans
-		t.Logf("c21: batch %d, %d runs with %d plans that wait: the server's live heap outside the rooms and the caches %d KiB before and %d KiB after, %+.0f bytes a plan (bound over batch 2: under %d); outside the rooms %d KiB before and %d KiB after; the rooms %d KiB before and %d KiB after; the caches %s before and %s after; the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a plan",
-			batch+1, reading.runs-before.runs, plans, before.outside>>10, reading.outside>>10, float64(reading.outside-before.outside)/float64(max(1, plans)), soakPerRun,
-			before.rest.outside>>10, reading.rest.outside>>10, before.rest.rooms>>10, reading.rest.rooms>>10, before.cached.words, reading.cached.words,
-			before.agent.live>>10, reading.agent.live>>10, float64(reading.agent.live-before.agent.live)/float64(max(1, plans)))
-		t.Logf("c21: batch %d: the server's heap grew most at %s", batch+1, heapGrowth(before.sites, reading.sites, 12))
-	}
+	t.Logf("c21: the measured batch, %d runs with %d plans that wait: the server's live heap outside the rooms and the caches %d KiB before and %d KiB after, %+.0f bytes a plan (bound: under %d); outside the rooms %d KiB before and %d KiB after; the rooms %d KiB before and %d KiB after; the caches %s before and %s after; the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a plan",
+		ran, planned, warm.outside>>10, last.outside>>10, float64(last.outside-warm.outside)/float64(max(1, planned)), soakPerRun,
+		warm.rest.outside>>10, last.rest.outside>>10, warm.rest.rooms>>10, last.rest.rooms>>10, warm.cached.words, last.cached.words,
+		warm.agent.live>>10, last.agent.live>>10, float64(last.agent.live-warm.agent.live)/float64(max(1, planned)))
+	t.Logf("c21: the measured batch: the server's heap grew most at %s", heapGrowth(warm.sites, last.sites, 12))
 	t.Logf("c21: the server's goroutines %d after the warming and %d at the end, and %d and %d serving an agent call; goleak: %.2000s",
 		warm.server.goroutines, last.server.goroutines, warm.server.agentCalls, last.server.agentCalls, last.server.verdict)
 	t.Logf("c21: the agent's goroutines %d after the warming and %d at the end; goleak: %.2000s", warm.agent.goroutines, last.agent.goroutines, last.agent.verdict)
 
-	for batch, want := range []int{soakSettle, soakRuns} {
-		if plans := readings[batch+1].plans - readings[batch].plans; plans < want {
-			t.Errorf("%d runs of batch %d ended with a plan that waits, want %d", plans, batch+1, want)
-		}
+	if planned < soakRuns {
+		t.Errorf("%d runs of the measured batch ended with a plan that waits, want %d", planned, soakRuns)
 	}
 	for _, kind := range soakSchedule {
 		if driver.ended[kind] == 0 {
@@ -152,19 +139,18 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	if agentAfter != agent || agents != 1 {
 		t.Errorf("the server started %d agent processes, the last %d where the soak began with %d, want the one agent for the whole test", agents, agentAfter, agent)
 	}
-	planned := last.plans - first.plans
 	for _, bound := range []struct {
 		process    string
 		heap       string
 		grew       int64
 		start, end leakLine
 	}{
-		{runBoundsServer, "live heap outside the rooms and the caches", last.outside - first.outside, warm.server, last.server},
-		{runBoundsAgent, "live heap", last.agent.live - first.agent.live, warm.agent, last.agent},
+		{runBoundsServer, "live heap outside the rooms and the caches", last.outside - warm.outside, warm.server, last.server},
+		{runBoundsAgent, "live heap", last.agent.live - warm.agent.live, warm.agent, last.agent},
 	} {
 		if perRun := float64(bound.grew) / float64(max(1, planned)); perRun >= soakPerRun {
-			t.Errorf("the %s's %s grew %d KiB over batch 2, %d runs with %d plans that wait, %.0f bytes a plan, want under %d bytes",
-				bound.process, bound.heap, bound.grew>>10, last.runs-first.runs, planned, perRun, soakPerRun)
+			t.Errorf("the %s's %s grew %d KiB over the measured batch, %d runs with %d plans that wait, %.0f bytes a plan, want under %d bytes",
+				bound.process, bound.heap, bound.grew>>10, ran, planned, perRun, soakPerRun)
 		}
 		if bound.end.verdict != "none" {
 			t.Errorf("goleak found goroutines the %s did not run after the warming (%d then, %d now): %.4000s",
