@@ -3,6 +3,7 @@
     "audit-drill": false,
     "audit-drill-control": false,
     "audit-read": false,
+    "broker-telemetry": false,
     "broker-wake": true,
     "capture-read": false,
     "catchup-answer": false,

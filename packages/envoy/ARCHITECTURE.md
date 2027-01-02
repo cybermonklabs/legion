@@ -5581,6 +5581,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stream's publish acknowledgement returns through that service response to `_INBOX_envoy._broker_wake`, the prefix `bus.BrokerWakeInbox` shares with the sender.
   It has no stream or consumer API right and subscribes to no notification.
 
+- The broker's reports on its own GitHub calls have a kind of their own, `broker-telemetry`, with a CONNECT user of the same name, so one account of a broker can hold its entry beside a `broker-wake` entry.
+  It publishes only `notifications.envoy.github_rate._broker.*._`, `notifications.envoy.github_rate._broker._app.*` and `notifications.envoy.github_rate._broker._none.broker`, and hears only the answers under `bus.BrokerTelemetryInbox`, which the brokers share.
+  It is admitted only on servers with the layout `native`: every other server, with a layout or without one, refuses it `no_account`.
+  That layout gives it no account yet, so for now it is refused there too.
+
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as the listeners' and Dispatch's two reads of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.

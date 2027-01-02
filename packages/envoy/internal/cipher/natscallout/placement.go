@@ -128,6 +128,13 @@ func placeOfReader(layout natslayout.Layout, user string) (account string, place
 	return placeOf(layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user})
 }
 
+func placeOnNewServers(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {
+	if layout.Step != natslayout.StepNative {
+		return "", false
+	}
+	return placeOf(layout, occupant)
+}
+
 func noAccount(occupant natslayout.Occupant) *Refusal {
 	return refuse(labelNoAccount, "no_account: the server's layout has no account for a "+occupant.Kind+" client as user "+occupant.User)
 }

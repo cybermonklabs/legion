@@ -14,6 +14,7 @@ const (
 	KindWebhookListener   = "webhook-listener"
 	KindIntakeReceiver    = "intake-receiver"
 	KindBrokerWake        = "broker-wake"
+	KindBrokerTelemetry   = natscred.BrokerTelemetryUser
 	KindDaemon            = "daemon"
 	KindMeasure           = "measure"
 	KindJSRead            = "jsread"

@@ -1198,14 +1198,19 @@ type Config struct {
 	// BROKER_NATS_SERVICES is refused while it is unset or empty.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread
-	// or stepdown; intake-receiver takes no machine
+	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, broker-telemetry, edge-listener, daemon,
+	// measure, jsread or stepdown; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
 	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
 	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
 	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
 	// is admitted;
+	// broker-telemetry publishes only a broker's own reports on GitHub calls and subscribes only
+	// _INBOX_envoy._broker_telemetry.> (natsgrant.BrokerTelemetry). Its entry takes no machine id and
+	// requires *, a broker asks for it with the CONNECT user broker-telemetry
+	// (natscred.BrokerTelemetryUser), so its account may also hold a broker-wake entry, and it is
+	// admitted only on a server with the tag envoy-layout-native;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under. On a server with the tag

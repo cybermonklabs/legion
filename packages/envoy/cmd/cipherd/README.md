@@ -50,6 +50,14 @@ Without an entry, the auth service admits no broker wake user.
 At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
 Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
 
+The `broker-telemetry/-/*=<account>` kind is for a broker account that reports the broker's own GitHub calls, with exactly `natsgrant.BrokerTelemetry()`.
+It may publish only `notifications.envoy.github_rate._broker.*._`, `notifications.envoy.github_rate._broker._app.*` and `notifications.envoy.github_rate._broker._none.broker`, and receives acknowledgements under `_INBOX_envoy._broker_telemetry`.
+It takes no machine ID and only the scope `*`, and multiple broker accounts can each have an entry.
+Its CONNECT user is `broker-telemetry`, so one account can hold this entry beside its `broker-wake` entry.
+It is admitted only on servers with the layout `native`, and that layout gives it no account yet.
+So for now the auth service refuses it on each server, with `no_account`.
+Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
+
 The `session-watch/-/*=<account>` kind admits theorem-session's watch with exactly `natsgrant.SessionWatch()`.
 The grant is: create and read one named durable, `theorem-session-watch-wake`, that filters `notifications.legion.wake`,
 plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.

@@ -67,6 +67,10 @@ type placementRig struct {
 	clickHouse string
 }
 
+func kindsOutsideNative() []config.NATSServiceKind {
+	return slices.DeleteFunc(config.NATSServiceKinds(), func(kind config.NATSServiceKind) bool { return kind == config.NATSBrokerTelemetry })
+}
+
 func placementAccountOf(kind config.NATSServiceKind) string {
 	if kind == config.NATSFanoutAnswer {
 		kind = config.NATSFanout
@@ -285,8 +289,8 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 }
 
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
-// ClickHouse's reader, a session, and the operator in each phase of the
+// account BROKER_NATS_ACCOUNT names: a client of each kind that stands outside the step native
+// (kindsOutsideNative), ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
@@ -295,7 +299,7 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // is refused while the row reads held.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := kindsOutsideNative()
 	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -821,7 +825,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := kindsOutsideNative()
 	require.Contains(t, kinds, config.NATSListener)
 	session := sessionAnswer(t, newSession(t, "s1", time.Hour))
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}

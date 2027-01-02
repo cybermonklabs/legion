@@ -455,7 +455,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		CalloutAccount: ClientsAccount,
 		Accounts:       b.accounts,
 		Placements:     placements(step, storeAccounts),
-		Absent:         []string{KindProgram},
+		Absent:         []string{KindProgram, natsgrant.KindBrokerTelemetry},
 		Moves:          moves,
 		FanoutReaders:  slices.Clone(in.FanoutReaders),
 	}, nil

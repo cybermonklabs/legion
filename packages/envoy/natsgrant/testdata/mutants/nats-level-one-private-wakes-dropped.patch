@@ -11,4 +11,4 @@
 -		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
  		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
  		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
- 		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
+ 		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", writerBrokerTelemetry, "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),

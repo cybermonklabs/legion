@@ -453,6 +453,15 @@ func (s *setsStand) scrape(t *testing.T, metric, labels string) float64 {
 	return value
 }
 
+func (s *setsStand) requireAnswerOfTodaysServers(t *testing.T, p program) {
+	t.Helper()
+	if p.kind == config.NATSBrokerTelemetry {
+		s.requireRefused(t, s.hub, "", p, "no_account", "on today's servers")
+		return
+	}
+	s.requireIn(t, s.hub, p)
+}
+
 const onNewServersLabel = `hub="native"`
 
 func (s *setsStand) requireRefusedOnNewServers(t *testing.T, p program, reason string) {

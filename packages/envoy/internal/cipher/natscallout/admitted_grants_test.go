@@ -147,11 +147,11 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects: an allow entry that meets them outside a deny covering that meeting is
 // refused. The clients are a session, ClickHouse's reader and the service user of every kind config
-// declares, each as this service answers it, but for connection-cut, which no step places in CLIENTS
-// and a hold refuses. A session on native has such a subject, so this service refuses it there. Each
-// grant that this service admits with no step, wherever a step would place its client, is held to the
-// same, but for that session's: it publishes the subjects that this test names, under its own id and
-// its own context, and no other.
+// declares, each as this service answers it, but for broker-telemetry, which neither step admits, and
+// connection-cut, which no step places in CLIENTS and a hold refuses. A session on native has such a
+// subject, so this service refuses it there. Each grant that this service admits with no step, wherever
+// a step would place its client, is held to the same, but for that session's: it publishes the subjects
+// that this test names, under its own id and its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
@@ -168,7 +168,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	for _, admitted := range everyAdmittedGrant(t) {
 		require.Equal(t, allowed[admitted.name], catchupSessionPublishes(admitted.grant), "the catch-up session subjects that %s publishes", admitted.name)
 	}
-	kinds := config.NATSServiceKinds()
+	kinds := kindsOutsideNative()
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
 	for _, kind := range kinds {
 		if kind != config.NATSConnectionCut {

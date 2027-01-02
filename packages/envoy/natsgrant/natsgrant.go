@@ -837,6 +837,16 @@ func BrokerWake() Permissions {
 	})
 }
 
+// BrokerTelemetry publishes only a broker's own reports on GitHub calls, those of an installation, of
+// an app and of neither, and subscribes only the inbox that the brokers share.
+func BrokerTelemetry() Permissions {
+	const source = contracts.GithubRateTopicPrefix + "_broker."
+	return built(Permissions{
+		Publish:   []string{source + "*._", source + "_app.*", source + "_none.broker"},
+		Subscribe: []string{bus.BrokerTelemetryInbox + ".>"},
+	})
+}
+
 func Measure() Permissions {
 	return built(Permissions{
 		Publish: []string{

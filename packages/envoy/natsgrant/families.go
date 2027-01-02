@@ -44,13 +44,14 @@ const (
 )
 
 const (
-	writerBrokerWake    = "kind:" + KindBrokerWake
-	writerCatchupStore  = "kind:" + KindCatchupStore
-	writerFanout        = "kind:" + KindFanout
-	writerRoleStorage   = "kind:" + KindRoleStorage
-	writerRoleMove      = "kind:role-move"
-	writerSessionMove   = "kind:" + KindSessionMove
-	writerStoreOperator = "OperatorHeldIn"
+	writerBrokerWake      = "kind:" + KindBrokerWake
+	writerBrokerTelemetry = "kind:" + KindBrokerTelemetry
+	writerCatchupStore    = "kind:" + KindCatchupStore
+	writerFanout          = "kind:" + KindFanout
+	writerRoleStorage     = "kind:" + KindRoleStorage
+	writerRoleMove        = "kind:role-move"
+	writerSessionMove     = "kind:" + KindSessionMove
+	writerStoreOperator   = "OperatorHeldIn"
 )
 
 const roleCutoffs = "cutoff.>"
@@ -140,7 +141,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
 		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
-		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
+		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", writerBrokerTelemetry, "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
 		refused,
 		family(native.MailboxFencePrefix+">", writerFanout),
 		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
@@ -300,9 +301,9 @@ func subscribes(p Permissions, subject string) bool {
 }
 
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
-// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, Fanout,
-// RoleStorage, CatchupStore and SessionMove, so that a family's writer keeps its name when its kind
-// gets a grant. It lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a
+// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, BrokerTelemetry,
+// Fanout, RoleStorage, CatchupStore and SessionMove, so that a family's writer keeps its name when its
+// kind gets a grant. It lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a
 // deployment's own lists. Each phase of Operator is an entry of its own, and so is each grant that a
 // builder makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
@@ -324,6 +325,8 @@ func Builders() []Builder {
 			name += "(" + arguments
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
+		} else if name == "BrokerTelemetry" {
+			name = writerBrokerTelemetry
 		} else if name == "Fanout" {
 			name = writerFanout
 		} else if name == "RoleStorage" {

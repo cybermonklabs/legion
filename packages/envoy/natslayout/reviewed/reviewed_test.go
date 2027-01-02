@@ -331,6 +331,7 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wanted := map[string]string{
 		"$KV.envoy_fanout.>":                 "the deny covers the notes of a loss too, which the operator ends outside a hold",
+		"notifications.envoy.github_rate.>":  "the denies name broker-telemetry too, which has no place at either step",
 		"notifications.envoy.kept.for.>":     "the deny covers the cursors too, which role-move writes",
 		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
 		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",

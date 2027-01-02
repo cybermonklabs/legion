@@ -71,6 +71,10 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		}
 		for _, step := range []Step{StepFirstHold, StepContainment} {
 			today := declared(t, step, Inputs{})
+			for _, kind := range []string{KindProgram, natsgrant.KindBrokerTelemetry} {
+				require.Contains(t, today.Absent, kind, "%s", step)
+				require.False(t, slices.ContainsFunc(today.Placements, func(old Placement) bool { return old.Kind == kind }), "%s has a place at %s", kind, step)
+			}
 			for _, p := range l.Placements {
 				placed := slices.ContainsFunc(today.Placements, func(old Placement) bool { return old.Kind == p.Kind })
 				require.True(t, placed || p.Kind == KindBackup || slices.Contains(today.Absent, p.Kind), "%s has a place at %s, or none", p.Kind, step)

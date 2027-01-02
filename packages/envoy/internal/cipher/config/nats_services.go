@@ -28,6 +28,7 @@ const (
 	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
 	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
 	NATSBrokerWake        NATSServiceKind = natsgrant.KindBrokerWake
+	NATSBrokerTelemetry   NATSServiceKind = natsgrant.KindBrokerTelemetry
 	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
 	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
 	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
@@ -62,7 +63,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
-	NATSBrokerWake: false, NATSSessionWatch: false,
+	NATSBrokerWake: false, NATSBrokerTelemetry: false, NATSSessionWatch: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -120,7 +121,7 @@ func (s NATSService) User() string {
 		return natscred.FanoutUser
 	case NATSFanoutAnswer:
 		return natscred.FanoutAnswerUser
-	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut:
+	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSBrokerTelemetry:
 		return string(s.Kind)
 	case NATSRoleService:
 		return natscred.RoleServiceUser
@@ -294,6 +295,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q scopes the role service to exchange projects; it passes on every project's role sends, so write *", NATSServicesVariable, text)
 		case NATSBrokerWake:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes broker wakes to exchange projects. A broker wake belongs to no project, so write *", NATSServicesVariable, text)
+		case NATSBrokerTelemetry:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes a broker's reports to exchange projects. A report on the broker's GitHub calls belongs to no project, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSCatchupStore, NATSCatchupAnswer:

@@ -69,7 +69,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.for.*.cursor.>":              {"notifications.envoy.kept.for.5.cursor.example"},
 		"notifications.envoy.kept.unseen":                      {"notifications.envoy.kept.unseen"},
 		"notifications.legion.*.input.v1.>":                    {"notifications.legion.example.input.v1.ses_a.instruction", "notifications.legion.example.input.v1.a.b.control"},
-		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope"},
+		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope", "notifications.envoy.github_rate._broker._none.broker"},
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
 		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
 		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.hold.barrier"},
@@ -222,7 +222,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
-		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
+		"kind:" + natsgrant.KindBrokerTelemetry: bus.BrokerTelemetryInbox,
+		"kind:" + natsgrant.KindBrokerWake:      bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
 		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 	}

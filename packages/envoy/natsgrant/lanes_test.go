@@ -4,9 +4,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -115,15 +118,16 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"SessionPattern()": natsgrant.SessionPattern(),
-		"Session(ses_a)":   session,
-		"Daemon()":         natsgrant.Daemon(),
-		"Measure()":        natsgrant.Measure(),
-		"IntakeReceiver()": natsgrant.IntakeReceiver(),
-		"BrokerWake()":     natsgrant.BrokerWake(),
-		"JSRead()":         natsgrant.JSRead(),
-		"StepDown()":       natsgrant.StepDown(),
-		"SessionWatch()":   natsgrant.SessionWatch(),
+		"SessionPattern()":  natsgrant.SessionPattern(),
+		"Session(ses_a)":    session,
+		"Daemon()":          natsgrant.Daemon(),
+		"Measure()":         natsgrant.Measure(),
+		"IntakeReceiver()":  natsgrant.IntakeReceiver(),
+		"BrokerWake()":      natsgrant.BrokerWake(),
+		"BrokerTelemetry()": natsgrant.BrokerTelemetry(),
+		"JSRead()":          natsgrant.JSRead(),
+		"StepDown()":        natsgrant.StepDown(),
+		"SessionWatch()":    natsgrant.SessionWatch(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)
@@ -162,6 +166,53 @@ func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
 	for _, subject := range []string{"notifications.github.octo-org.octo-repo.pull_request", "notifications.ci.octo-org.octo-repo.workflow_job",
 		"notifications.envoy.exceptions.notifications.agent.x", "notifications.team.x"} {
 		require.False(t, publishes(daemon, subject), "Daemon() may publish %s", subject)
+	}
+}
+
+func TestBrokerTelemetryPublishesOnlyTheBrokersReports(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(natsgrant.BrokerTelemetry())})
+	js, err := testnats.Connect(t, server.AdminURL).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	conn, errs := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(bus.BrokerTelemetryInbox))
+
+	own := []string{
+		"notifications.envoy.github_rate._broker.octo-org._",
+		"notifications.envoy.github_rate._broker._app.5341305",
+		"notifications.envoy.github_rate._broker._none.broker",
+	}
+	for _, subject := range own {
+		require.NotNil(t, publishAnswer(t, conn, errs, subject, "a report"), "it may not publish %s", subject)
+	}
+	for _, subject := range []string{
+		"notifications.envoy.github_rate.octo-org._",
+		"notifications.envoy.github_rate._app.5341305",
+		"notifications.envoy.github_rate._none.legion-daemon",
+		"notifications.envoy.github_rate._broker._none.legion-daemon",
+		"notifications.envoy.github_rate._broker._",
+		"notifications.envoy.github_rate._broker.octo-org",
+		"notifications.envoy.github_rate._broker.octo-org._.more",
+		"notifications.envoy.github_rate._broker._app.5341305.more",
+		"notifications.envoy.github_rate._broker._none.broker.more",
+		"notifications.envoy.brokerwake.ses_a",
+		"notifications.agent.ses_a",
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+	} {
+		require.Nil(t, publishAnswer(t, conn, errs, subject, "a report"), "it may publish %s", subject)
+	}
+	stream, err := js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.EqualValues(t, len(own), stream.State.Msgs)
+
+	for _, subject := range []string{"notifications.envoy.github_rate._broker.>", "_INBOX.>", bus.BrokerWakeInbox + ".>"} {
+		_, err := conn.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.ErrorContains(t, testwait.Receive(t, "the refusal of "+subject, errs), `Permissions Violation for Subscription to "`+subject+`"`)
 	}
 }
 

@@ -37,6 +37,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
 		"BrokerWake()":        BrokerWake(),
+		"BrokerTelemetry()":   BrokerTelemetry(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"SessionWatch()":      SessionWatch(),

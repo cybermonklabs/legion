@@ -233,6 +233,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
+	case config.NATSBrokerTelemetry:
+		return natsgrant.BrokerTelemetry()
 	case config.NATSBrokerWake:
 		return natsgrant.BrokerWake()
 	case config.NATSDaemon:
@@ -854,6 +856,8 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	switch entry.Kind {
 	case config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
+	case config.NATSBrokerTelemetry:
+		account, placed = placeOnNewServers(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	case config.NATSJSRead:
 		account, placed = placeOfReader(layout, user)
 	default:

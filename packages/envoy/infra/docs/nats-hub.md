@@ -2987,6 +2987,7 @@ Its request that ends a session's list on the native path crosses to the read se
 Servers that started with an earlier release get this account by a restart, and until then the auth service can let the tool in nowhere on them.
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
+`broker-telemetry` has no row yet, and it is admitted only on servers with this layout, so for now the auth service refuses it on each server.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
 The operator's `service` only reads and asks the read service, which answers it in the same account; the operator's user of the account that holds a store of the role service deletes it by its name.
 Who moves a reader's leader with the login in `STEPDOWN` right after the reader was made can get `consumer not found` from a server that has not heard of the reader yet, and the move can happen all the same, so look at the reader's leader before you try again.
@@ -3487,7 +3488,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-10`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3588,6 +3589,7 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 10 to 9 it passes, since both deny the same subjects.
 From level 9 to 8 it passes, since both deny the same subjects and level 8 only exempts more grants.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
