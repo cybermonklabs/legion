@@ -44,6 +44,7 @@ An older committed row supplies the modern `runner`'s membership metadata.
 Its span uses the newest row clipped to the cut and is approximate because a later committed touch names a different batch.
 One millisecond after the replacement commits, the reader returns its new experiment and title and no longer reports the old closed span.
 The source excludes a session that starts at `to`, rows with no time evidence at or after `from`, and a candidate in an uncommitted batch.
+The span view's inline rows name the modern experiment run, which the transcript read already names, so the span read adds no member; a tag that breaks the launcher's rule, a span before the window and a span that reaches the view after every observation name none either.
 
 The fixture rejects a loose `linux-experiments/trials` path, an uppercase modern identifier, and a `notes` path.
 It also rejects a valid modern path on the legacy host and a valid legacy working directory on the modern host.

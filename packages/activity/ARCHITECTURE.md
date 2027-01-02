@@ -282,6 +282,7 @@ A link without such a row holds the previously published member's values at thei
 The writer publishes the session labels with the same generation as its rows.
 Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
 The Experiment chooser reports candidates the Experiment membership read could not verify, including candidates whose session also has an issue link.
+It marks its session counts partial when the span membership line is partial, as it is whenever a refresh read the span view, and gives that line's reason.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sessionRowsAtCut } from "./queries";
+import { defaultSpanView, spanExperimentQuery } from "./spans";
 import { type Params, partsWithinFieldLimit, type StoreReader } from "./store";
 import type { ReadCut, SessionKey, SessionRowNote } from "./types";
 
@@ -10,7 +11,7 @@ export interface ExperimentMembership extends SessionKey {
   role: string | null;
   startedAt: number;
   endedAt: number | null;
-  evidence: "experiment_path" | "experiment_repository" | "trial_folder";
+  evidence: "experiment_path" | "experiment_repository" | "trial_folder" | "experiment_tag";
   approximate?: true;
 }
 
@@ -35,7 +36,9 @@ export function parseLegacyExperimentConfig(
 
 const lower = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const upper = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
-const modernHost = "host = 'linux-experiments'";
+/** The transcript host of the experiment pods. The pod rule admits its sessions only. */
+export const experimentPodHost = "linux-experiments";
+const modernHost = `host = '${experimentPodHost}'`;
 const legacyHost = "host = {legacyHost:String}";
 const legacyPrefix = "concat({legacyRoot:String}, '/')";
 const modernPath =
@@ -66,14 +69,23 @@ const named = (hosts: string) =>
 export const experimentKeyedSessions = 10_240;
 
 /**
- * What decides the experiment read's answer besides the store's rows: the legacy trial source and
- * the read's SQL. A writer keeps experiment rows only from a read of the same definition.
+ * What decides the experiment read's answer besides the store's rows: the legacy trial source, the
+ * span view and the reads' SQL. A writer keeps experiment rows only from a read of the same
+ * definition.
  */
-export function experimentSourceDefinition(legacy: LegacyExperimentConfig | undefined): string {
+export function experimentSourceDefinition(
+  legacy: LegacyExperimentConfig | undefined,
+  spanView: string = defaultSpanView
+): string {
   const { sql } = experimentMembershipQuery({ from: 0, to: 1, previous: null }, legacy);
+  const spans = spanExperimentQuery(spanView, { from: 0, to: 1, previous: null }).sql;
+  const sweep = spanExperimentQuery(spanView, { from: 0, to: 1, previous: null }, 0).sql;
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
   return JSON.stringify({
     legacy: legacy === undefined ? null : { host: legacy.host, root: legacy.root },
-    sql: createHash("sha256").update(sql).digest("hex"),
+    sql: hash(sql),
+    spans: hash(spans),
+    sweep: hash(sweep),
   });
 }
 

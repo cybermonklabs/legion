@@ -1,5 +1,9 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
+import {
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+  spanMembershipSource,
+} from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchAncestorCap, dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -10,6 +14,7 @@ import {
   unavailableReplicaStatus,
   withReplicaScope,
 } from "../sources/replica";
+import { type SpanCoverage, spanReadDetail } from "../sources/spans";
 import {
   HostCoverageError,
   type HostCoverageStatus,
@@ -619,6 +624,8 @@ export function unknownAfterCutDetail(host: string, sessions: number) {
 export const newMemberRefreshLimit = 3_000;
 
 const waitingTables = ["memberships", "membership_claims", "experiment_memberships"] as const;
+/** The stored evidence of an experiment member that only the span view names. */
+const spanMemberEvidence = JSON.stringify(["experiment_tag"]);
 
 function experimentDefinitionOf(sources: Sources) {
   return sources.experiments ? (sources.experimentDefinition ?? null) : null;
@@ -747,6 +754,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const experimentCoverage = db.query(
     "SELECT 1 FROM coverage WHERE source = 'experiment membership' LIMIT 1"
   );
+  // The last generation's span read succeeded: its span line has the success detail.
+  const spanReadSucceeded = db.query<{ found: number }, [string, string]>(
+    "SELECT 1 AS found FROM coverage WHERE source = ?1 AND detail = ?2 LIMIT 1"
+  );
   const issueEventsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_events_generation_id = id AS ready FROM generation"
   );
@@ -817,13 +828,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ORDER BY c.host, c.session_id`
   );
   // The last generation's members in the new window that a membership row of this refresh lacks.
+  // A member that only the span view names is never missing: it has no transcript rows to wait
+  // for, so it leaves when no span read names it.
   const missingMembers = db.query<SessionKey, [number]>(`
     WITH missing AS (
       SELECT host, session_id FROM memberships m WHERE NOT EXISTS (
         SELECT 1 FROM stage_memberships s
         WHERE (s.issue_key, s.host, s.session_id) = (m.issue_key, m.host, m.session_id))
       UNION
-      SELECT host, session_id FROM experiment_memberships e WHERE NOT EXISTS (
+      SELECT host, session_id FROM experiment_memberships e
+      WHERE e.evidence <> '${spanMemberEvidence}' AND NOT EXISTS (
         SELECT 1 FROM stage_experiment_memberships s
         WHERE (s.experiment_id, s.host, s.session_id) = (e.experiment_id, e.host, e.session_id))
     )
@@ -1243,6 +1257,25 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const putExperiment = db.query(
     "INSERT INTO stage_experiment_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
+  // A member that only the span view names never joins a session that another rule names. A read
+  // of what changed reads its newest spans only, so it widens the member's kept row.
+  const putSpanExperiment = db.query(`INSERT INTO stage_experiment_memberships
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (
+      SELECT 1 FROM stage_experiment_memberships
+      WHERE host = ?2 AND session_id = ?3 AND evidence <> ?8)
+    ON CONFLICT (experiment_id, host, session_id) DO UPDATE SET
+      started_at = min(started_at, excluded.started_at),
+      ended_at = max(ended_at, excluded.ended_at)`);
+  // A member that only the span view names has no transcript span, activity or intervals, so the
+  // first to the last instant of its calls is its observed span; without one no count holds it.
+  // A session that also has another span keeps the widest of them.
+  const observeSpanMembers = db.query(`INSERT INTO stage_session_spans
+    SELECT host, session_id, min(started_at),
+      max(max(started_at, coalesce(ended_at, started_at))) + 1
+    FROM stage_experiment_memberships WHERE evidence = '${spanMemberEvidence}'
+    GROUP BY host, session_id
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at)`);
   const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
   const intervalRevision = db.query("INSERT INTO stage_interval_sessions VALUES (?, ?, ?)");
   const revision = db.query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
@@ -1954,26 +1987,44 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             experimentKeysReady.get(definition)?.ready === 1;
           const rereads = keyedSource ? rereadExperiments.all() : [];
           const keyed = keyedSource && rereads.length <= experimentKeyedSessions;
-          const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
+          // The span read takes its frontier from the previous observation only when the last
+          // generation's span read succeeded. After a missing view, no read saw the arrivals
+          // since the last read that did, so the span read reads the whole window once.
+          const wholeSpanRead =
+            spanReadSucceeded.get(spanMembershipSource, spanReadDetail) === null;
+          const experimentCut = keyed
+            ? {
+                ...cut,
+                sessions: rereads,
+                ...(wholeSpanRead ? { wholeSpanRead: true as const } : {}),
+              }
+            : cut;
           if (keyed) keepExperiments.run(from, to);
-          const rows =
-            experimentCut.sessions?.length === 0
-              ? []
-              : sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
-                  staged.add(() => {
-                    const reason = state === "approximate" ? "unknown_membership" : state;
-                    noteExperimentCandidate.run(host, sessionId, reason);
-                    noteSessionRow.run(host, sessionId, reason);
-                  })
-                );
+          // Each read reads the span members too: a session that only the spans name is in no
+          // list of changed sessions.
+          let spanCoverage: SpanCoverage | undefined;
+          const rows = sources.experiments(
+            experimentCut,
+            signal,
+            ({ host, sessionId, state }) =>
+              staged.add(() => {
+                const reason = state === "approximate" ? "unknown_membership" : state;
+                noteExperimentCandidate.run(host, sessionId, reason);
+                noteSessionRow.run(host, sessionId, reason);
+              }),
+            (reported) => {
+              spanCoverage = reported;
+            }
+          );
           for await (const row of staged.read(rows)) {
             signal.throwIfAborted();
             if (row.approximate)
               staged.add(() =>
                 noteSessionRow.run(row.host, row.sessionId, "approximate_membership")
               );
+            const put = row.evidence === "experiment_tag" ? putSpanExperiment : putExperiment;
             staged.add(() =>
-              putExperiment.run(
+              put.run(
                 row.experimentId,
                 row.host,
                 row.sessionId,
@@ -1985,6 +2036,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               )
             );
           }
+          if (spanCoverage)
+            coverage.run(
+              spanMembershipSource,
+              hosts?.modern ?? null,
+              null,
+              spanCoverage.state,
+              spanCoverage.detail,
+              null
+            );
           const detail =
             "Membership uses transcripts committed before this generation's observation.";
           coverage.run(
@@ -2099,6 +2159,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               );
           }
         }
+        // After the capped refresh moved its waiting members out: a waiting member gets its span
+        // when a later refresh adds it.
+        if (sources.experiments) observeSpanMembers.run();
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");

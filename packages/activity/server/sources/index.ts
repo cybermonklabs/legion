@@ -13,11 +13,13 @@ import {
   refuseCut,
 } from "./cut-guard";
 import {
+  experimentPodHost,
   experimentSourceDefinition,
   parseLegacyExperimentConfig,
   readExperimentMemberships,
 } from "./experiments";
 import { queries, revisionFloorRuns } from "./queries";
+import { parseSpanView, readSpanExperimentMembers } from "./spans";
 import {
   createReader,
   defaultExecutionSeconds,
@@ -434,6 +436,7 @@ export function createSources(
   }: { revisionRetryDelays?: readonly number[]; openLoadWait?: OpenLoadWait | null } = {}
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
+  const spanView = parseSpanView(env);
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
@@ -608,8 +611,8 @@ export function createSources(
 
   return {
     ...(read.proveReplica === undefined ? {} : { proveReplica: read.proveReplica }),
-    experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
-    experimentDefinition: experimentSourceDefinition(legacy),
+    experimentHosts: { modern: experimentPodHost, legacy: legacy?.host ?? null },
+    experimentDefinition: experimentSourceDefinition(legacy, spanView),
     async visibleProjects(kept, signal) {
       const decode = decoder("visible project", visibleProject);
       const visible = await Array.fromAsync(
@@ -740,8 +743,27 @@ export function createSources(
         );
       if (!named) lastLinks = { ...links, hosts: [...links.hosts] };
     },
-    experiments(cut, signal, onSessionRow) {
-      return readExperimentMemberships(read, cut, legacy, signal, onSessionRow);
+    // The transcript rules first; then the pod members that only the span view names. A session
+    // the transcript read names, as a member or as a note, keeps the transcript's answer.
+    async *experiments(cut, signal, onSessionRow, onSpanCoverage) {
+      const held = new Set<string>();
+      const note = (row: Parameters<NonNullable<typeof onSessionRow>>[0]) => {
+        held.add(row.sessionId);
+        onSessionRow?.(row);
+      };
+      for await (const row of readExperimentMemberships(read, cut, legacy, signal, note)) {
+        held.add(row.sessionId);
+        yield row;
+      }
+      yield* readSpanExperimentMembers(
+        read,
+        spanView,
+        experimentPodHost,
+        cut,
+        held,
+        signal,
+        onSpanCoverage
+      );
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
