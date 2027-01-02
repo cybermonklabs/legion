@@ -23,6 +23,8 @@ var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockCommentMentionForTest = lockCommentMention
 
+var LockWithdrawnAttemptsForTest = lockWithdrawnAttempts
+
 var LockWithdrawnPostsForTest = lockWithdrawnPosts
 
 var MessageThreadPageQueryForTest = messageThreadPageQuery
