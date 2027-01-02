@@ -4961,7 +4961,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
   It holds none of the role service's calls on the mail of a session's role (`natsgrant.RoleDispatchListener`), since no session registers at it and the service believes the session that a listener names.
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
-  It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs, and it writes none.
+  It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs and which agents run, and it writes none.
+  It may read the session lists with a consumer on `notifications.envoy.list.>` alone, which says who follows a topic.
+  That consumer has a new name each time and NATS compares a name as one token, so the rights to make it, to read its state and to pull from it name none, and the auth service denies the create and the pull for each protected consumer.
+  These rights reach each consumer outside that inventory, such as a session's own, a listener's `ci-wait-…` and a program's own (`natsgrant.ProgramConsumerName`).
+  With them this listener could turn such a consumer onto the session lists, and onto no other subject, since the create's subject carries the filter and the server refuses any other.
+  It could also let the consumer run out.
+  Then the consumer's reader would miss messages.
+  A message that this listener pulled from a session's consumer comes again, since it may acknowledge none there, but one that it pulled from a `ci-wait-…` consumer, which has no acknowledgements, is gone for its reader.
+  So the code of this listener is to make consumers only under new names, on the lists.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
   A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.

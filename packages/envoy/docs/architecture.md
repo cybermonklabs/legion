@@ -2042,7 +2042,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
   Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
-  A listener that runs with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` never walks, and its place age stays 0: it may not read where a session's consumer stands, so mail that the session has read would count as unread (`sessionRelays.walkExpiry`).
+  A listener that runs with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` never walks, and its place age stays 0: it does not read where a session's consumer stands, so mail that the session has read would count as unread (`sessionRelays.walkExpiry`).
   Every other listener's cycle ends with the sessions it runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
   The walk itself is stricter where the server refuses this listener the read of a position for want of a right (`errExpiryPlaceRefused`): such an answer says nothing of what the session has read, so the place stays, the listener warns, and after the lease another listener walks on.

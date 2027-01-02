@@ -745,8 +745,22 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
-// message runs on the new path, and writes none: no session registers at this listener, and no program
-// ends one through it.
+// message runs on the new path and which sessions run, and writes none: no session registers at this
+// listener, and no program ends one through it.
+//
+// It makes a consumer on the session lists (native.SessionListPrefix) alone, reads its info and pulls
+// from it, to know which session follows what. That consumer has a new name each time, and NATS compares
+// a name as one token, so none of the three calls names one. The auth service refuses the create and the
+// pull on each protected consumer (ProtectedConsumers.Deny).
+//
+// The three calls reach each consumer outside that inventory, such as a session's own, a listener's
+// ci-wait-... and a program's own (ProgramConsumerName). With them this listener could turn such a consumer
+// onto the session lists, and onto no other subject, since the create's subject carries the filter and the
+// server refuses any other. It could also let the consumer run out. Then the consumer's reader would miss
+// messages. A message that this listener pulled from a session's consumer comes again, since this grant
+// acknowledges nothing there. One that it pulled from a ci-wait-... consumer, which has no
+// acknowledgements, is gone for its reader. So the code of this listener is to make consumers only under
+// new names, on the lists.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
@@ -759,7 +773,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket), successorsRead(machineID))
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket), successorsRead(machineID), dispatchListenerReads())
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
@@ -767,6 +781,15 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
 	grant.PublishDeny = slices.Concat(grant.PublishDeny, []string{resumeLane}, dispatchLaneButSessionCopies())
 	return built(grant)
+}
+
+func dispatchListenerReads() []string {
+	return []string{
+		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket,
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*." + native.SessionListPrefix + ">",
+		jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".*",
+	}
 }
 
 func dispatchEndpointSubjects(machineID string) []string {
