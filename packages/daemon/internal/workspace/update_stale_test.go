@@ -215,15 +215,17 @@ func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first provision: %v", err)
 			}
-			tries, fetched, refetched := 0, false, false
+			var tries, fetches, refetches int
 			reopened, err := Provision(t.Context(), answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
 				switch {
 				case slices.Contains(command.Argv, "debug") && slices.Contains(command.Argv, "working-copy") && tries < len(tc.answers):
 					tries++
 					return Result{ExitCode: 1, Stderr: tc.answers[tries-1]}, true
 				case commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch"):
-					fetched = true
-					refetched = slices.Contains(command.Argv, "--refetch")
+					fetches++
+					if slices.Contains(command.Argv, "--refetch") {
+						refetches++
+					}
 					return Result{ExitCode: 128, Stderr: tc.fetch}, tc.fetch != ""
 				}
 				return Result{}, false
@@ -256,8 +258,12 @@ func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 			if tries != len(tc.answers) {
 				t.Errorf("the provision read freshness %d times, want %d", tries, len(tc.answers))
 			}
-			if fetched != tc.refetched || refetched != tc.refetched {
-				t.Errorf("the provision attempted a fetch=%t, whole history=%t, want both %t", fetched, refetched, tc.refetched)
+			wantRefetches := 0
+			if tc.refetched {
+				wantRefetches = 1
+			}
+			if fetches != 1 || refetches != wantRefetches {
+				t.Errorf("the provision attempted %d fetches, %d of them whole history, want one fetch and %d whole history", fetches, refetches, wantRefetches)
 			}
 			if outside := errors.Is(err, ErrOutsideVolume); outside != tc.outside {
 				t.Errorf("the failure is outside the volume: %t, want %t", outside, tc.outside)

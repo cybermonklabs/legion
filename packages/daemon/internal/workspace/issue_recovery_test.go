@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,6 +84,84 @@ func TestIssueProvisionDistinguishesRepairFromCheckoutFailure(t *testing.T) {
 			if matches != 1 {
 				t.Errorf("found %d repair log lines, want one: %q", matches, logged)
 			}
+		})
+	}
+}
+
+func TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration(t *testing.T) {
+	for _, failure := range []string{"working-copy edit", "migration decision"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			run, req := newLocalRunner(t), provisionRequest(t)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), req.StateDir, "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+			copy, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := parentWriter(t, copy)
+			rewriteWorkspaceParent(t, writer)
+			if failure == "migration decision" {
+				runSetup(t, writer, "jj", "op", "abandon", "..@-")
+			}
+			const warn = "core.warnAmbiguousRefs"
+			for _, key := range []string{agentMaintenanceMigration, warn} {
+				runSetup(t, copy.Clone, "git", "config", "--local", "--unset", key)
+				checkLocalMaintenance(t, copy.Clone, key, "")
+			}
+			runSetup(t, copy.Clone, "git", "config", "--local", "gc.auto", "0")
+			runSetup(t, copy.Clone, "git", "config", "--local", "maintenance.auto", "false")
+			before := commitOf(t, copy.Clone, "main@origin")
+			latest := pushRemoteBranch(t, run.remote, "main", "upstream.txt")
+			if before == latest {
+				t.Fatal("the fixture did not advance the remote branch")
+			}
+			writeFiles(t, copy.Dir, map[string]string{"local.txt": "local edit\n"})
+			files := readRecoveredFiles(t, copy.Dir)
+
+			attempts := 0
+			const refusal = "injected failure before recording the maintenance decision"
+			blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+				if failure == "working-copy edit" {
+					if command.Argv[0] != "jj" || command.Dir != copy.Dir || !slices.Contains(command.Argv, "edit") {
+						return Result{}, false
+					}
+				} else if command.Argv[0] != "git" || command.Dir != copy.Clone || !slices.Contains(command.Argv, "--file") ||
+					!slices.Contains(command.Argv, agentMaintenanceMigration) || command.Argv[len(command.Argv)-1] != "preserved" {
+					return Result{}, false
+				}
+				attempts++
+				return Result{ExitCode: 1, Stderr: refusal}, attempts == 1
+			}}
+			opened, err := Provision(t.Context(), blocked, req)
+			assertRecoveredFiles(t, copy.Dir, files)
+			if attempts != 1 {
+				t.Errorf("injected point was reached %d times, want once", attempts)
+			}
+			if failure == "migration decision" {
+				if opened.Dir != "" || !errors.Is(err, ErrAgentMaintenanceMigration) || !strings.Contains(err.Error(), refusal) {
+					t.Errorf("provision after the migration refusal = %q (%v), want ErrAgentMaintenanceMigration", opened.Dir, err)
+				}
+				checkLocalMaintenance(t, copy.Clone, agentMaintenanceMigration, "")
+				checkLocalMaintenance(t, copy.Clone, warn, "")
+				if got := commitOf(t, copy.Clone, "main@origin"); got != before {
+					t.Errorf("clone updated after a failed maintenance decision: main@origin = %s, want %s", got, before)
+				}
+			} else {
+				if opened.Dir != copy.Dir || err != nil {
+					t.Fatalf("provision after the refused edit = %q (%v), want %s", opened.Dir, err, copy.Dir)
+				}
+				checkLocalMaintenance(t, copy.Clone, agentMaintenanceMigration, "preserved\n")
+				checkLocalMaintenance(t, copy.Clone, warn, "false\n")
+				if got := commitOf(t, copy.Clone, "main@origin"); got != latest {
+					t.Errorf("main@origin after the refused edit = %s, want %s", got, latest)
+				}
+				if _, err := Provision(t.Context(), run, req); err != nil {
+					t.Fatalf("provision again after preserving role settings: %v", err)
+				}
+				checkLocalMaintenance(t, copy.Clone, agentMaintenanceMigration, "preserved\n")
+			}
+			checkLocalMaintenance(t, copy.Clone, "gc.auto", "0\n")
+			checkLocalMaintenance(t, copy.Clone, "maintenance.auto", "false\n")
 		})
 	}
 }

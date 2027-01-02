@@ -138,15 +138,17 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 	if !repairFailed {
 		problem = updateClone(ctx, run, request, workspace, steps, false)
 	}
-	if problem == nil {
-		return nil
+	if problem == nil || errors.Is(problem, ErrAgentMaintenanceMigration) {
+		return problem
 	}
+	refetched := false
 	if lacksObject(problem.Error()) {
 		if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err == nil && cloned {
 			request.Log("the shared clone lacks an object; fetching its history and trying once more: " + flatLine(problem))
 			if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
 				return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
 			}
+			refetched = true
 			err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin)
 			if err == nil {
 				return nil
@@ -155,10 +157,13 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 			repairFailed = true
 		}
 	}
-	if !repairFailed || ctx.Err() != nil {
+	if !repairFailed || ctx.Err() != nil || errors.Is(problem, ErrAgentMaintenanceMigration) {
 		return problem
 	}
-	return reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem)
+	if err := reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem); err != nil || refetched {
+		return err
+	}
+	return updateClone(ctx, run, request, workspace, steps, false)
 }
 
 func reopenIssueCopyAfterRepair(ctx context.Context, run Runner, request Request, workspace Workspace, problem error) error {
