@@ -217,20 +217,30 @@ var lensChainQuery = `
 	)
 	select id from lens_chain`
 
-var lensFindingsQuery = `
+var (
+	lensFindingsQuery = findingsStatement(`t.to_id`)
+	findingsByIDQuery = findingsStatement(`t.from_id`)
+	lensRisksQuery    = risksStatement(`t.to_id`)
+	risksByIDQuery    = risksStatement(`t.from_id`)
+)
+
+func findingsStatement(narrow string) string {
+	return `
 	select placed.to_id, held.id, placed.seq, ` + refs.StandingTextSQL("held", "$3") + `,
 	       ` + refs.StoredRowOf("held") + `
 	from (
 		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.seq, t.asserted`,
-	`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = '`+graphstore.KindLens+`' and `+narrow+` = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes held on held.kind = '` + refs.BlockNodeKind + `' and held.id = placed.from_id
 	where placed.asserted and ` + graphstore.FindingIDSQL("held.id") + ` and held.state <> $2
 		and ` + refs.VisibleKindRow(graphstore.KindLensBlock, "held", "$3") + `
 	order by placed.to_id, placed.seq`
+}
 
-var lensRisksQuery = `
+func risksStatement(narrow string) string {
+	return `
 	select placed.to_id, held.id,
 	       coalesce(held.attributes->>'` + graphstore.AttributeHeading + `', ''),
 	       coalesce(held.attributes->>'` + graphstore.AttributeEarlyWarning + `', ''),
@@ -239,7 +249,7 @@ var lensRisksQuery = `
 	       coalesce(checks.ids, '{}')
 	from (
 		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.seq, t.asserted`,
-	`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = '`+graphstore.KindLens+`' and `+narrow+` = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindRisk+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes held on held.kind = '` + graphstore.KindRisk + `' and held.id = placed.from_id
@@ -247,13 +257,14 @@ var lensRisksQuery = `
 		select array_agg(prevented.to_id order by prevented.seq) as ids
 		from (
 			` + graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.seq, t.asserted`,
-	`t.from_kind = '`+graphstore.KindRisk+`' and t.from_id = held.id and t.kind = '`+graphstore.TuplePreventedBy+`'
+		`t.from_kind = '`+graphstore.KindRisk+`' and t.from_id = held.id and t.kind = '`+graphstore.TuplePreventedBy+`'
 				and t.to_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) prevented
 		where prevented.asserted
 	) checks on true
 	where placed.asserted and held.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindRisk, "held", "$3") + `
 	order by placed.to_id, placed.seq`
+}
 
 type lensRow struct {
 	id          string
@@ -454,62 +465,103 @@ func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string
 func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []string,
 	findings map[string][]lensFindingRead, risks map[string][]riskRead, checks map[string][]string) error {
 	rows, err := q.Query(ctx, lensFindingsQuery, ids, graphstore.StateGone, viewer)
+	if err := scanFindings(rows, err, func(lens, _ string, finding lensFindingRead) {
+		findings[lens] = append(findings[lens], finding)
+	}); err != nil {
+		return err
+	}
+	rows, err = q.Query(ctx, lensRisksQuery, ids, graphstore.StateGone, viewer)
+	return scanRisks(rows, err, func(lens, _ string, risk riskRead, prevented []string) {
+		checks[risk.Address] = prevented
+		risks[lens] = append(risks[lens], risk)
+	})
+}
+
+func scanFindings(rows pgx.Rows, err error, each func(lens, id string, finding lensFindingRead)) error {
 	if err != nil {
 		return fmt.Errorf("read the findings of lenses: %w", err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var lens, id string
 		var finding lensFindingRead
 		if err := rows.Scan(&lens, &id, &finding.Rank, &finding.Text, &finding.State, &finding.Visibility); err != nil {
-			rows.Close()
 			return fmt.Errorf("scan a finding of a lens: %w", err)
 		}
 		_, blockID, _ := graphstore.ParseFindingID(id)
 		finding.Address = refs.BlockRef(graphkit.LensAddress(lens), blockID)
-		findings[lens] = append(findings[lens], finding)
+		each(lens, id, finding)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the findings of lenses: %w", err)
 	}
-	rows, err = q.Query(ctx, lensRisksQuery, ids, graphstore.StateGone, viewer)
+	return nil
+}
+
+func scanRisks(rows pgx.Rows, err error, each func(lens, id string, risk riskRead, prevented []string)) error {
 	if err != nil {
 		return fmt.Errorf("read the risks of lenses: %w", err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var lens, id string
 		var risk riskRead
 		var prevented []string
 		if err := rows.Scan(&lens, &id, &risk.Heading, &risk.EarlyWarning, &risk.Prevention, &risk.State, &risk.Visibility, &prevented); err != nil {
-			rows.Close()
 			return fmt.Errorf("scan a risk of a lens: %w", err)
 		}
 		risk.Address = "dispatch://" + graphstore.KindRisk + "/" + id
-		checks[risk.Address] = prevented
-		risks[lens] = append(risks[lens], risk)
+		each(lens, id, risk, prevented)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the risks of lenses: %w", err)
 	}
 	return nil
 }
 
+// LensesOn is the id of each lens that stands on the node at address, of those that who sees.
+func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address string) ([]string, error) {
+	_, on, err := nodeLensesStandOn(ctx, q, who, address)
+	if err != nil {
+		return nil, err
+	}
+	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.Kind, on.Id, graphstore.StateGone, refs.VisibilityArg(who)))
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(placed))
+	for index, lens := range placed {
+		ids[index] = lens.id
+	}
+	return ids, nil
+}
+
+func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (model.GraphNode, graphkit.StoredEnd, error) {
+	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
+	kind, id, ok := graphkit.DecodeNodeAddress(address)
+	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
+		return model.GraphNode{}, graphkit.StoredEnd{}, notFound
+	}
+	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
+	if err == nil && !found {
+		err = notFound
+	}
+	if err != nil {
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
+	}
+	return node, graphkit.FarEndOf(node, address), nil
+}
+
 func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
-	kind, id, ok := graphkit.DecodeNodeAddress(address)
-	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
+	if kind, _, _ := graphkit.DecodeNodeAddress(address); wholeChain && kind != graphstore.KindLens {
 		return nodeLenses{}, notFound
 	}
-	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
+	node, on, err := nodeLensesStandOn(ctx, q, who, address)
 	if err != nil {
 		return nodeLenses{}, err
 	}
-	if !found {
-		return nodeLenses{}, notFound
-	}
-	on := graphkit.FarEndOf(node, address)
 	named := node.Ref
 	if slices.Contains(pinnedKinds, on.Kind) {
 		pinned, err := refs.PinnedParent(ctx, q, on.Kind, on.Id)

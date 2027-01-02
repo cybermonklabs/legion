@@ -115,7 +115,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 		answer.Pin = nil
 	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
+	if err := s.BlockTrees(ctx, who, standingBlocks(answers, named), trees); err != nil {
 		return nil, err
 	}
 	for index, document := range documents {
@@ -163,10 +163,13 @@ var nameTreeKinds = []string{
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
+// NamedInMarkdown says whether the name of a node of kind is Markdown, which a reader is shown as a tree.
+func NamedInMarkdown(kind string) bool { return slices.Contains(nameTreeKinds, kind) }
+
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range answers {
-			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
+			if answer := &answers[index]; !answer.Gone && NamedInMarkdown(answer.Kind) {
 				reader.FirstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
 			}
 		}
@@ -216,19 +219,33 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	return ambiguous, nil
 }
 
-func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *texttrees.Reader) error {
+func standingBlocks(answers []displaymodel.ReferenceTarget, named []refs.Target) []BlockTree {
+	var blocks []BlockTree
+	for index, target := range named {
+		if answer := &answers[index]; answer.Kind == "block" && !answer.Gone && answer.DeletedAt == nil {
+			blocks = append(blocks, BlockTree{Target: target, Tree: &answer.TextTree})
+		}
+	}
+	return blocks
+}
+
+// BlockTree is the place for the tree of a block's whole text.
+type BlockTree struct {
+	Target refs.Target
+	Tree   *displaymodel.DisplayTree
+}
+
+// BlockTrees reads the text of each of fields into trees, which puts its tree in its place.
+func (s *Server) BlockTrees(ctx context.Context, who model.Actor, fields []BlockTree, trees *texttrees.Reader) error {
 	if trees == nil {
 		return nil
 	}
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
-	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
-			continue
-		}
-		if _, duplicate := seen[target]; !duplicate {
-			seen[target] = struct{}{}
-			blocks = append(blocks, target)
+	for _, field := range fields {
+		if _, duplicate := seen[field.Target]; !duplicate {
+			seen[field.Target] = struct{}{}
+			blocks = append(blocks, field.Target)
 		}
 	}
 	if len(blocks) == 0 {
@@ -269,7 +286,7 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	budget.WarnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
+	budget.WarnUnread("GET /api/v1/reference-targets, /api/v2/reference-targets or /api/v2/nodes")
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
@@ -279,12 +296,10 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		}
 		contents[target] = core.BlockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
-	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
-			source := called[target]
-			source.Piece = blockTextIsAPiece(target)
-			core.RegisterBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
-		}
+	for _, field := range fields {
+		source := called[field.Target]
+		source.Piece = blockTextIsAPiece(field.Target)
+		core.RegisterBlockTree(trees, blockTextMode(field.Target), field.Tree, contents[field.Target], source)
 	}
 	return nil
 }

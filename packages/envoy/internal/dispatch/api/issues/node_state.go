@@ -410,6 +410,35 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
 }
 
+// ProposedNodes is each node that stands under the issue key in the state proposed, of those that who sees.
+func (s *Server) ProposedNodes(ctx context.Context, who model.Actor, key string) ([]refs.Target, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	viewer, err := refs.ViewerArg(who)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(who), viewer)
+	if err != nil {
+		return nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
+	}
+	defer rows.Close()
+	var targets []refs.Target
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return nil, fmt.Errorf("scan a proposed node of %s: %w", key, err)
+		}
+		targets = append(targets, refs.Target{Kind: graphstore.AddressKind(kind, id), ID: id})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
+	}
+	return targets, nil
+}
+
 func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -418,26 +447,9 @@ func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key 
 	if reader, err = s.GraphReader(ctx, reader); err != nil {
 		return nil, nil, err
 	}
-	viewer, err := refs.ViewerArg(reader)
+	targets, err := s.ProposedNodes(ctx, reader, key)
 	if err != nil {
 		return nil, nil, err
-	}
-	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader), viewer)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
-	}
-	var targets []refs.Target
-	for rows.Next() {
-		var kind, id string
-		if err := rows.Scan(&kind, &id); err != nil {
-			rows.Close()
-			return nil, nil, fmt.Errorf("scan a proposed node of %s: %w", key, err)
-		}
-		targets = append(targets, refs.Target{Kind: graphstore.AddressKind(kind, id), ID: id})
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
 	}
 	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.Deps.Origins)
 	if err != nil {
