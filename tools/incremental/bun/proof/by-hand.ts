@@ -3,11 +3,9 @@
 // makes the project, and shows that plain `bun test` turns exactly the named files red after each change.
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -52,8 +50,7 @@ const FILES: Record<string, string> = {
   "packages/app/package.json": json({ name: "@made/app", version: "1.0.0" }),
   "packages/app/tsconfig.json": json({
     compilerOptions: {
-      jsx: "react",
-      jsxFactory: "first",
+      jsx: "react-jsx",
       paths: { "#named": ["./src/named-a.ts"] },
     },
   }),
@@ -78,6 +75,16 @@ const FILES: Record<string, string> = {
   "node_modules/dep/package.json": json({ name: "dep", version: "1.0.0", main: "index.js" }),
   "node_modules/dep/index.js": 'module.exports = { version: "1" };\n',
   "node_modules/dep/other.js": 'module.exports = { version: "2" };\n',
+  "node_modules/named/package.json": json({
+    name: "named",
+    version: "1.0.0",
+    exports: { "./style.css": "./a.css" },
+  }),
+  "node_modules/named/a.css": "a {}\n",
+  "node_modules/named/b.css": "b {}\n",
+  "node_modules/react/package.json": json({ name: "react", version: "1.0.0" }),
+  "node_modules/react/jsx-runtime.js": 'exports.jsx = () => "react";\n',
+  "node_modules/react/jsx-dev-runtime.js": 'exports.jsxDEV = () => "react";\n',
   "packages/app/test/style.test.ts": file(
     'import { readFileSync } from "node:fs";',
     'expect(readFileSync(new URL("../src/style.css", import.meta.url), "utf8")).toContain("red");'
@@ -114,7 +121,7 @@ const FILES: Record<string, string> = {
   ),
   "packages/app/test/missing.test.ts": file(
     "",
-    'const found = await import(`../src/${"optional"}`).then(() => true, () => false);\n  expect(found).toBe(false);'
+    'const found = await import("../src/optional" as string).then(() => true, () => false);\n  expect(found).toBe(false);'
   ),
   "packages/app/test/gone.test.ts": file(
     'import { far } from "../src/far";',
@@ -136,8 +143,10 @@ const FILES: Record<string, string> = {
     "",
     'expect(Reflect.get(globalThis, "before")).toBe("set");'
   ),
-  "packages/app/test/jsx.test.tsx":
-    'import { expect, test } from "bun:test";\nconst first = () => "first";\nconst second = () => "second";\ntest("one", () => {\n  expect([first, second].length).toBe(2);\n  expect(String(<p />)).toBe("first");\n});\n',
+  "packages/app/test/jsx.test.tsx": file(
+    'const own = () => "own";',
+    'expect(own()).toBe("own");\n  expect(String(<p />)).toBe("react");'
+  ),
   "packages/app/test/link.test.ts": file(
     'import { readFileSync } from "node:fs";',
     'expect(readFileSync(new URL("../src/link.txt", import.meta.url), "utf8")).toBe("a\\n");'
@@ -145,6 +154,15 @@ const FILES: Record<string, string> = {
   "packages/app/test/gives.test.ts": file(
     'import { asked, given } from "../src/gives";',
     'expect(given).toBe("given");\n  if (Math.PI < 3) console.log(asked);'
+  ),
+  "packages/app/src/fresh.ts": 'export const which: string = "one";\n',
+  "packages/app/test/resolve.test.ts": file(
+    "",
+    'expect(import.meta.resolve("named/style.css")).toEndWith("a.css");'
+  ),
+  "packages/app/test/fresh.test.ts": file(
+    "",
+    'const { which } = await import(`../src/fresh.ts?${process.pid}`);\n  expect(which).toBe("one");'
   ),
   "packages/app/test/alone.test.ts": file("", "expect(1 + 1).toBe(2);"),
 };
@@ -274,9 +292,28 @@ export const CHANGES: Change[] = [
     apply: (root) => replace(root, app("tsconfig.json"), "named-a", "named-b"),
   },
   {
-    name: "`jsxFactory` in tsconfig.json",
+    name: "`jsx` in tsconfig.json",
     red: ["jsx"],
-    apply: (root) => replace(root, app("tsconfig.json"), '"first"', '"second"'),
+    apply: (root) =>
+      replace(root, app("tsconfig.json"), '"react-jsx"', '"react", "jsxFactory": "own"'),
+  },
+  {
+    name: "the module that makes the elements",
+    red: ["jsx"],
+    apply: (root) => {
+      for (const name of ["jsx-runtime", "jsx-dev-runtime"])
+        replace(root, `node_modules/react/${name}.js`, '=> "react"', '=> "other"');
+    },
+  },
+  {
+    name: "where a name leads that a test asks for and does not load",
+    red: ["resolve"],
+    apply: (root) => replace(root, "node_modules/named/package.json", "a.css", "b.css"),
+  },
+  {
+    name: "a module that is loaded with a made query",
+    red: ["fresh"],
+    apply: (root) => replace(root, app("src/fresh.ts"), '"one"', '"two"'),
   },
   {
     name: "`preload` in bunfig.toml",

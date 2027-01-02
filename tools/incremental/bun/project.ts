@@ -364,9 +364,9 @@ export class Project {
       texts.push(text);
       at += text.length;
     }
-    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-    const without = [...plain].map((path) => escape(path)).join("|");
-    const filter = `^${escape(this.#root)}/(?!.*node_modules/)${without && `(?!(?:${without})(?:\\?|$))`}.*\\.[jt]sx?(?:\\?.*)?$`;
+    const quoted = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    const without = [...plain].map((path) => quoted(path)).join("|");
+    const filter = `^${quoted(this.#root)}/(?!.*node_modules/)${without && `(?!(?:${without})(?:\\?|$))`}.*\\.[jt]sx?(?:\\?.*)?$`;
     writeFileSync(`${out}.texts`, Buffer.concat(texts));
     writeFileSync(`${out}.json`, JSON.stringify({ filter, modules }));
     return list;

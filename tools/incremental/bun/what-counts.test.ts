@@ -484,6 +484,14 @@ const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
     spoken('boom()["stack"]', ""),
     LINE,
   ],
+  "a line above an error whose stack is read through Reflect": [
+    spoken('Reflect.get(boom(), "stack")', ""),
+    LINE,
+  ],
+  "a line above an error whose stack is read by a name that a function gives": [
+    spoken("Object(boom())[where()]", 'function where() {\n  return "stack";\n}\n'),
+    LINE,
+  ],
   "a line above an error in a module with brackets and spaces in its name": [
     {
       "main.ts": 'import { boom } from "./a (b) c";\nconsole.log(boom().stack);\n',
@@ -899,6 +907,18 @@ test.each([
   ["eval", "eval('import(`./${name}`)')", true],
   ["a name that the text shows", 'await import("./one")', false],
   ["a name that the text shows, for require", 'require("./one")', false],
+  ["a name that the text shows, for import.meta.resolve", 'import.meta.resolve("./one")', false],
+  ["a place for import.meta.resolve", 'import.meta.resolve("./one", `/${name}/`)', true],
+  ["a member by a made name", 'import.meta[`${"resolve"}`]("./one")', true],
+  ["a made query", "await import(`./one?${name}`)", false],
+  ["a made query, for require", "require(`./one?${name}`)", false],
+  ["a made name with a query", "await import(`./${name}?1`)", true],
+  ["a made ending with a query", 'await import(`./one${""}?${name}`)', true],
+  [
+    "a made name and nothing before the question mark",
+    "typeof `?${name}` && require(`${`./${name}`}?`)",
+    true,
+  ],
 ])("nobody can tell what counts where code makes the name of a module: %s", (_, how, isMade) => {
   const files = {
     "main.ts":
@@ -912,7 +932,7 @@ test.each([
   expect(
     new WhatCounts(
       factsOf(files),
-      (_, name) => (name === "./one" ? "one.ts" : null),
+      (_, name) => (name.replace(/\?.*$/s, "") === "./one" ? "one.ts" : null),
       () => "elsewhere"
     ).key(["main.ts"], ran, places).unknown !== null
   ).toBe(isMade);

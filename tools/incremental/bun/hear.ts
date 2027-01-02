@@ -87,7 +87,7 @@ export function hearTexts(heard: (places: Places) => void): void {
   });
   const own = Function.prototype.toString;
   // A method, as the engine's own one: it has no `prototype` and cannot be called with `new`.
-  const { toString } = {
+  const ours = {
     toString(this: unknown): string {
       const text: string = Reflect.apply(own, this, []);
       if (![MARKS_GLOBAL, PLACES_GLOBAL].some((name) => text.includes(name))) return text;
@@ -96,7 +96,7 @@ export function hearTexts(heard: (places: Places) => void): void {
     },
   };
   Object.defineProperty(Function.prototype, "toString", {
-    value: toString,
+    value: ours.toString,
     writable: true,
     configurable: true,
   });

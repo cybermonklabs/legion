@@ -13,12 +13,12 @@ export const CONTROLS: Record<string, Edit[]> = {
       'return { answer: "same", unknown: strange ?? unknown };',
     ],
   ],
-  /** What a definition mentions doesn't count: only what ran, and what acts when a module loads. */
+  /** What a definition mentions doesn't count: only what ran, what acts when a module loads, and what is loaded late. */
   mentions: [
     [
       "project.ts",
-      "[path, facts])), this.leadsTo, this.#leadsOut)",
-      "[path, { ...facts, functions: facts.functions.map((one) => ({ ...one, mentions: [] })), statements: facts.statements.map((one) => ({ ...one, mentions: [] })) }])), this.leadsTo, this.#leadsOut)",
+      "=> [path, facts])),",
+      "=> [path, { ...facts, functions: facts.functions.map((one) => ({ ...one, mentions: one.mentions.filter((name) => name.startsWith('import(')) })), statements: facts.statements.map((one) => ({ ...one, mentions: one.mentions.filter((name) => name.startsWith('import(')) })) }])),",
     ],
   ],
   /** What was read and is no module doesn't count. */

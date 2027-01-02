@@ -137,7 +137,12 @@ function take(name: string): string | null {
 }
 const IN = resolve(ROOT, take("--in") ?? ".");
 const MEMORY = take("--memory");
-if (args[0] === "--") args.shift();
+if (args.length && args.shift() !== "--") {
+  console.error(
+    "usage: bun bun-test-plugin.ts [--in <directory>] [--memory <directory>] -- [<argument of bun test>...]"
+  );
+  process.exit(2);
+}
 /** The arguments of `bun test`, each flag with its value, and the places where the tests are looked for. */
 const flags: string[][] = [];
 const places: string[] = [];
@@ -480,7 +485,6 @@ async function run(id: number, units: string[]) {
   const contents = new Contents(Date.now() - 20);
   project.look(testFiles());
   const marked = project.writeMarked(units, join(scratch, "marked"));
-  const numbers = new Map(marked.map(({ path }, module) => [path, module]));
   const umask = process.umask();
   const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
   const { flags: given, variables } = start(scratch);

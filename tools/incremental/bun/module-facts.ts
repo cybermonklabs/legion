@@ -12,7 +12,7 @@ import { parseSync } from "oxc-parser";
 import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `11 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `13 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -149,10 +149,13 @@ function nameOf(value: unknown): string | null {
     return value.type === "PrivateIdentifier" ? `#${value.name}` : value.name;
   return value.type === "Literal" && typeof value.value === "string" ? value.value : null;
 }
-/** `a.b` and `a["b"]` give `b`. */
-function memberOf(value: unknown): string | null {
-  const tree = unwrap(value);
-  return tree?.type === "MemberExpression" ? nameOf(tree.property) : null;
+/** The name of a module that the text shows. What stands behind a question mark is no part of it to Bun, so that can be made in the run. */
+function writtenName(tree: unknown): string | null {
+  const from = unwrap(tree);
+  if (from?.type === "Literal") return typeof from.value === "string" ? from.value : null;
+  const start = from?.type === "TemplateLiteral" ? trees(from.quasis)[0]?.value : null;
+  const isText = typeof start === "object" && start !== null && "cooked" in start;
+  return /^[^?]+\?/.exec(isText ? String(start.cooked) : "")?.[0] ?? null;
 }
 function isImportMeta(tree: Tree | null): boolean {
   return tree?.type === "MetaProperty" && nameOf(tree.meta) === "import";
@@ -316,10 +319,10 @@ export function readModule(path: string, source: string): ModuleFacts {
       );
     const tree = value;
     if (TYPES_ONLY.has(tree.type) || tree.declare === true) return;
-    if (WRAPPERS.has(tree.type)) return visit(tree.expression, into, named, parent);
+    if (WRAPPERS.has(tree.type)) return void visit(tree.expression, into, named, parent);
     if (FUNCTIONS.has(tree.type)) {
       into.text.push(tree.type);
-      return visitFunction(tree, into, named, parent);
+      return void visitFunction(tree, into, named, parent);
     }
     into.text.push(tree.type);
     if (!FORMS.has(tree.type)) whole(`the form ${tree.type}`);
@@ -343,6 +346,8 @@ export function readModule(path: string, source: string): ModuleFacts {
       case "Literal": {
         // `raw` tells 1 from 1n and keeps a regular expression; a string counts by its value, whatever its quotes.
         const { value: literal, raw } = tree;
+        // With it as a text, code can take the stack of any error, and no mark tells of that.
+        if (literal === "stack") into.mentions.add(PLACES);
         return void into.text.push(
           typeof literal === "string" ? JSON.stringify(literal) : String(raw)
         );
@@ -358,7 +363,7 @@ export function readModule(path: string, source: string): ModuleFacts {
           tree.computed === true && unwrap(tree.property)?.type !== "Literal" ? null : tree.property
         );
         if (member && isImportMeta(of)) {
-          if (!OF_ITSELF.has(member)) into.mentions.add("import()");
+          if (!OF_ITSELF.has(member) && !required.has(tree)) into.mentions.add("import()");
           return void into.text.push("import.meta", member);
         }
         if (member === "custom" && of) symbols.add(of);
@@ -392,7 +397,7 @@ export function readModule(path: string, source: string): ModuleFacts {
         if (member && (ASKERS.has(member) || (member === "resolve" && of?.name === "Bun")))
           into.mentions.add("import()");
         if (member) return void into.text.push(".", member);
-        return visit(tree.property, into, "", parent);
+        return void visit(tree.property, into, "", parent);
       }
       case "Property":
       case "MethodDefinition":
@@ -406,12 +411,12 @@ export function readModule(path: string, source: string): ModuleFacts {
         const key = tree.computed === true ? null : nameOf(tree.key);
         if (key === null) visit(tree.key, into, "", parent);
         else into.text.push(JSON.stringify(key));
-        return visitPart("value", tree.value, into, parent, key ?? "");
+        return void visitPart("value", tree.value, into, parent, key ?? "");
       }
       case "VariableDeclarator":
         for (const name of bound(tree.id)) own.add(name);
         visit(tree.id, into, "", parent);
-        return visitPart("init", tree.init, into, parent, nameOf(tree.id) ?? "");
+        return void visitPart("init", tree.init, into, parent, nameOf(tree.id) ?? "");
       case "JSXElement":
       case "JSXFragment":
         // Bun makes elements with one of these two, and no text shows that.
@@ -426,28 +431,27 @@ export function readModule(path: string, source: string): ModuleFacts {
               : source.slice(...placeOf(tree.name))
           )
         );
-        return visitPart("value", tree.value, into, parent, nameOf(tree.name) ?? "");
+        return void visitPart("value", tree.value, into, parent, nameOf(tree.name) ?? "");
       case "JSXText":
         return void into.text.push(JSON.stringify(tree.value));
       case "ImportExpression": {
-        const from = unwrap(tree.source);
-        const specifier =
-          from?.type === "Literal" && typeof from.value === "string" ? from.value : null;
-        into.mentions.add(specifier === null ? "import()" : `import(${specifier})`);
+        into.mentions.add(`import(${writtenName(tree.source) ?? ""})`);
         if (isTree(tree.options)) whole("an import() with options");
         break;
       }
       case "CallExpression": {
         const callee = unwrap(tree.callee);
-        const [asked] = trees(tree.arguments);
-        if (
-          callee?.name !== "require" ||
-          asked?.type !== "Literal" ||
-          typeof asked.value !== "string"
-        )
-          break;
+        const given = trees(tree.arguments);
+        const asked = writtenName(given[0]);
+        // A second argument of `import.meta.resolve` is the place from which the name leads.
+        const isAsker =
+          callee?.name === "require" ||
+          (isImportMeta(unwrap(callee?.object)) &&
+            nameOf(callee?.property) === "resolve" &&
+            given.length === 1);
+        if (!callee || !isAsker || asked === null) break;
         required.add(callee);
-        into.mentions.add(`import(${asked.value})`);
+        into.mentions.add(`import(${asked})`);
         break;
       }
       case "AssignmentExpression":

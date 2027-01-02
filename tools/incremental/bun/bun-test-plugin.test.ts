@@ -386,48 +386,59 @@ const TESTS: Record<string, string> = {
   list: `${imports}import { readdirSync } from "node:fs";\ntest("is", () => expect(readdirSync(\`\${import.meta.dir}/../src/far\`)).toEqual(["there.ts"]));\n`,
   glob: `${imports}test("is", async () => expect(await Array.fromAsync(new Bun.Glob("*").scan(\`\${import.meta.dir}/../src/far\`))).toEqual(["there.ts"]));\n`,
 };
-test("nothing is kept with a flag, a setting or a variable for Bun that the plug-in does not know", () => {
-  const project = new Project({
-    "package.json": "{}",
-    "app/test/one.test.ts": `${imports}test("is", () => expect(typeof LIMIT).toBe("undefined"));\n`,
-    "app/src/limit.ts": "export const limit = 1;\n",
-  });
-  const isKept = (variables: Record<string, string> = {}) => {
-    project.run(variables);
-    const { said, kept, ran } = project.run(variables);
-    expect([...kept, ...ran], said).toEqual(["one"]);
-    return kept.length === 1;
+describe("nothing is kept with what the plug-in does not know of Bun", () => {
+  const withProject = (
+    check: (project: Project, isKept: (variables?: Record<string, string>) => boolean) => void
+  ) => {
+    const project = new Project({
+      "package.json": "{}",
+      "app/test/one.test.ts": `${imports}test("is", () => expect(typeof LIMIT).toBe("undefined"));\n`,
+      "app/src/limit.ts": "export const limit = 1;\n",
+    });
+    try {
+      check(project, (variables = {}) => {
+        project.run(variables);
+        const { said, kept, ran } = project.run(variables);
+        expect([...kept, ...ran], said).toEqual(["one"]);
+        return kept.length === 1;
+      });
+    } finally {
+      project.remove();
+    }
   };
-  try {
-    expect(isKept()).toBe(true);
-    project.flags = ["--timeout=60000", "--randomize", "--seed", "3"];
-    expect(isKept()).toBe(true);
-    for (const flags of [
-      ["--define=LIMIT:undefined"],
-      ["--define", "LIMIT:undefined"],
-      ["--coverage"],
-      ["--jsx-factory=h"],
-      ["--conditions=own"],
-    ]) {
-      project.flags = flags;
-      expect(isKept(), flags.join(" ")).toBe(false);
-    }
-    project.flags = [];
-    for (const settings of [
-      'jsx = "react"\n',
-      '[define]\nLIMIT = "undefined"\n',
-      "[test]\ncoverage = true\n",
-    ]) {
-      project.write("app/bunfig.toml", settings);
-      expect(isKept(), settings).toBe(false);
-    }
-    project.write("app/bunfig.toml", "[test]\nrandomize = true\n");
-    expect(isKept()).toBe(true);
-    expect(isKept({ BUN_OPTIONS: "--define=LIMIT:undefined" })).toBe(false);
-  } finally {
-    project.remove();
-  }
-}, 120_000);
+  test("a flag", () => {
+    withProject((project, isKept) => {
+      expect(isKept()).toBe(true);
+      project.flags = ["--timeout=60000", "--randomize", "--seed", "3"];
+      expect(isKept()).toBe(true);
+      for (const flags of [
+        ["--define=LIMIT:undefined"],
+        ["--define", "LIMIT:undefined"],
+        ["--coverage"],
+        ["--jsx-factory=h"],
+        ["--conditions=own"],
+      ]) {
+        project.flags = flags;
+        expect(isKept(), flags.join(" ")).toBe(false);
+      }
+    });
+  }, 120_000);
+  test("a setting or a variable", () => {
+    withProject((project, isKept) => {
+      for (const settings of [
+        'jsx = "react"\n',
+        '[define]\nLIMIT = "undefined"\n',
+        "[test]\ncoverage = true\n",
+      ]) {
+        project.write("app/bunfig.toml", settings);
+        expect(isKept(), settings).toBe(false);
+      }
+      project.write("app/bunfig.toml", "[test]\nrandomize = true\n");
+      expect(isKept()).toBe(true);
+      expect(isKept({ BUN_OPTIONS: "--define=LIMIT:undefined" })).toBe(false);
+    });
+  }, 120_000);
+});
 test("a test file runs each time where nobody can tell which modules it asks for", () => {
   const project = new Project({
     "package.json": "{}",

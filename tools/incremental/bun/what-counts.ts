@@ -55,7 +55,7 @@ export class WhatCounts {
     this.#facts = this.#paths.map((path) => modules.get(path)!);
     this.#leadsTo = leadsTo;
     this.#leadsOut = leadsOut;
-    this.#paths.forEach((path, module) => this.#numbers.set(path, module));
+    for (const [module, path] of this.#paths.entries()) this.#numbers.set(path, module);
     this.#facts.forEach((facts, module) => {
       const byName = new Map<string, number>();
       for (const { name, digest, mentions } of facts.functions)
@@ -279,10 +279,12 @@ export class WhatCounts {
     const own = loads.map(
       (specifier) => this.#numbers.get(this.#leadsTo(this.#paths[module]!, specifier) ?? "") ?? -1
     );
-    return (this.#loads[module] = {
+    const found = {
       own,
       all: loads.map((specifier, i) => (own[i]! < 0 ? this.#outOf(module, specifier) : specifier)),
-    });
+    };
+    this.#loads[module] = found;
+    return found;
   }
 
   /** What loading this module does by itself. */
@@ -307,7 +309,8 @@ export class WhatCounts {
           )
         );
     }
-    return (this.#acting[module] = found);
+    this.#acting[module] = found;
+    return found;
   }
 
   /** A name that leads to no module here, and where it leads: a new package can come before the one that it found. */
@@ -429,7 +432,9 @@ export class WhatCounts {
       leads.length > 1
         ? new Bun.CryptoHasher("sha256").update(leads.join("\n")).digest("base64url")
         : digest;
-    return (this.#edges[part] = [...found]);
+    const edges = [...found];
+    this.#edges[part] = edges;
+    return edges;
   }
 
   /** The parts that a mention in a module leads to. */

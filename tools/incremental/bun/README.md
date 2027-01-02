@@ -19,10 +19,10 @@ incremental-engine run --watch --accept plug-in --store "$STORE" --root "$PROJEC
 
 - `STORE` holds the results and `MEMORY` what makes the next run faster. Both are outside the project. An empty one costs time and changes no result.
 - `--in` is the directory in which `bun test` runs, below `PROJECT`. Behind the last `--` stand the arguments of `bun test`: flags, files and directories.
-- A test file sees only the environment variables that `--give NAME` names.
+- A test file sees only the environment variables that `--give NAME` names, `PATH`, and those of this tool, which begin with `INCREMENTAL_`.
 - It prints one line for each test file: `ran` with the reason, `kept`, or `failed`. A failed file runs again next time.
 - It ends with 0 if every test file passed.
-- With a flag of `bun test` that is not on the list `FLAGS` in `bun-test-plugin.ts`, nothing is kept. `--coverage`, `--define` and `--update-snapshots` are such flags. The same holds for a setting in `bunfig.toml` that is not on the list `SETTINGS_OF_TESTS`, and where `BUN_OPTIONS` is set.
+- With a flag of `bun test` that is not on the list `FLAGS` in `bun-test-plugin.ts`, nothing is kept. `--coverage`, `--define` and `--update-snapshots` are such flags. The same holds for a setting below `[test]` in `bunfig.toml` that is not on the list `SETTINGS_OF_TESTS`, for every other section but `[install]`, and where `BUN_OPTIONS` is set.
 - Do not give `--bail`, `--shard` or `--path-ignore-patterns`. They leave out test files, and the output then says `ran` or `failed` for a file that did not run. Name the files instead.
 
 ## What decides
@@ -71,12 +71,12 @@ That is so for:
 ### Where code reads its own text
 
 - If code reads the `stack` of an error, every byte of the modules on that stack counts for the test file.
-- If code shows an error with `inspect` or takes the text of a function, every byte of each loaded module counts.
+- If code shows an error with `inspect`, takes the text of a function, or holds the text `"stack"`, every byte of each loaded module counts.
 
 ## Test files that run each time
 
-- **One that asks for a module by a name that is made in the run**, as in ``import(`./pages/${name}`)``. Nothing can say what such a name would find today. Write each name out instead: `import("./pages/start")`. For a fresh copy of a module, write out a name for each copy: `import("./clock.ts?first")`.
-  These count as such a name, whatever they are used for: `createRequire`, `Bun.resolve`, `Bun.resolveSync`, `eval`, `Function`, `require` other than as `require("./name")`, and `import.meta` other than for the place of the module itself (`import.meta.dir`, `import.meta.url` and the like).
+- **One that asks for a module by a name that is made in the run**, as in ``import(`./pages/${name}`)``. Nothing can say what such a name would find today. Write each name out instead: `import("./pages/start")`. What stands behind a question mark is no part of the name, so a fresh copy of a module can have a made one: ``import(`./clock.ts?${count}`)``.
+  These count as such a name, whatever they are used for: `createRequire`, `Bun.resolve`, `Bun.resolveSync`, `eval`, `Function`, `require` other than as `require("./name")`, and `import.meta` other than for the place of the module itself (`import.meta.dir`, `import.meta.url` and the like) or as `import.meta.resolve("./name")`.
 - One that loaded a module of the project which no import shows, for example because a package loaded it.
 - One that loaded a module below a `tsconfig.json` or `jsconfig.json` with an option that is not on the list `OPTIONS` in `project.ts`. Of `jsx`, only `react-jsx` is known. `jsxImportSource`, `emitDecoratorMetadata` and `extends` with the name of a package are not known.
 
@@ -88,5 +88,6 @@ In these cases a result can be kept though a run today would end otherwise:
 
 - A test that depends on the clock, on random numbers, on what a server answers, or on another process that runs at the same time.
 - A test that replaces the global `Map`, `Set`, `WeakMap` or `WeakSet` and puts it back before the file ends. One that is not put back is noticed.
-- A test that depends on `error.line`, on `error.column`, on the column in a stack, or on a stack that it reads by a computed name such as `error[key]`.
+- A test that depends on when a file was written, or on its inode or its number of links. What counts is what a file holds, its kind and its permission.
+- A test that depends on `error.line`, on `error.column`, on the column in a stack, or on a stack that it reads by a name that is put together in the run, such as `error["st" + "ack"]`.
 - A test that depends on the piece of source text that Bun quotes in some of its error messages. In a run with this plug-in, that piece also holds the marks by which it sees which functions ran.
