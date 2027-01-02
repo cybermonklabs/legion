@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The program that runs beside an agent loads each picture of a person's message by the picture's id. It finds the id with `GET /api/v2/{issues|projects|agents}/<owner>/artifacts?slug=<slug>`, and reads the bytes with `GET /api/v2/artifacts/{id}/versions/{number}`.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464
