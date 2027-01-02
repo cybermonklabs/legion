@@ -174,12 +174,16 @@ func (e *DispatchEventNotStoredError) Error() string {
 }
 
 // DispatchEventUnconfirmedError reports a workflow read that has yet to reach the notification's
-// revision. When this is the worker's only failure and the notification is old enough, intake
-// checks the event by ID and drops the notification if Dispatch does not store it.
+// revision. Read reports that the worker read the event by ID, and Found what that read showed. When
+// this is the worker's only failure and the notification is old enough, intake checks the event by
+// ID where the worker did not, and keeps a notice whose event Dispatch does not store in the
+// daemon's store for a read-back (ConsumerSpec.OweIssueNotice) before it acknowledges it.
 type DispatchEventUnconfirmedError struct {
 	Issue    string
 	Event    int64
 	Revision int64
+	Read     bool
+	Found    bool
 	Err      error
 }
 
@@ -1613,12 +1617,22 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
+		unstored, owed, readErr := c.unstoredNotification(ctx, hint, metadata, err)
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "project", "", "seq", hint.Revision, "dispatch_answer", "[]")
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
+		}
+		if owed {
+			oweErr := c.spec.OweIssueNotice(ctx, hint, message.Subject())
+			if oweErr == nil {
+				logMessage(c.spec.Logger, slog.LevelWarn, DispatchNoticeOwedLine, message, "event_id", DispatchEventID(hint.Event),
+					"issue", hint.Issue, "project", "", "seq", hint.Revision, "dispatch_answer", "[]")
+				run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
+				return
+			}
+			readErr = errors.Join(readErr, oweErr)
 		}
 		if readErr != nil {
 			err = errors.Join(err, readErr)
@@ -1638,7 +1652,9 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
-func soleIssueNotificationError(err error) error {
+// SoleIssueNotificationError is the missing or unconfirmed event that err holds as its only cause,
+// and nil where err holds none or holds another failure beside it.
+func SoleIssueNotificationError(err error) error {
 	for err != nil {
 		switch cause := err.(type) {
 		case *DispatchEventNotStoredError, *DispatchEventUnconfirmedError:
@@ -1656,25 +1672,37 @@ func soleIssueNotificationError(err error) error {
 	return nil
 }
 
-func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
+func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored, owed bool, readErr error) {
 	if hint.Event <= 0 || hint.Revision <= 0 || !projectIssueKey(hint.Issue, c.spec.Project) {
-		return false, nil
+		return false, false, nil
 	}
 	names := func(issue string, event, revision int64) bool {
 		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
 	}
-	switch cause := soleIssueNotificationError(err).(type) {
+	switch cause := SoleIssueNotificationError(err).(type) {
 	case *DispatchEventNotStoredError:
-		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
+		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), false, nil
 	case *DispatchEventUnconfirmedError:
 		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
 			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
-			return false, nil
+			return false, false, nil
 		}
-		_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-		return readErr == nil && !found, readErr
+		found := cause.Found
+		if !cause.Read {
+			_, found, readErr = c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
+			if readErr != nil {
+				return false, false, readErr
+			}
+		}
+		if found {
+			return false, false, nil
+		}
+		if c.spec.OweIssueNotice != nil {
+			return false, true, nil
+		}
+		return true, false, nil
 	default:
-		return false, nil
+		return false, false, nil
 	}
 }
 

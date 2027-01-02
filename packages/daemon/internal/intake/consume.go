@@ -78,10 +78,11 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
-	DispatchGap  func()
-	HandoffIssue func(context.Context, IssueHint, func(error)) bool
-	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
-	OutsideIssue func(string) bool
+	DispatchGap    func()
+	HandoffIssue   func(context.Context, IssueHint, func(error)) bool
+	OweIssueNotice func(context.Context, IssueHint, string) error
+	ReplayIssue    func(context.Context, IssueHint, func() error, func(error)) bool
+	OutsideIssue   func(string) bool
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -1192,6 +1193,10 @@ func (n *issueNames) legacyRead(now time.Time) (uint64, bool) {
 const DroppedSettlementsKept = 4096
 
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
+
+// DispatchNoticeOwedLine is the warning for a notice whose issue's workflow stays behind its revision
+// and whose event Dispatch does not store yet: the daemon keeps it for a read-back and acknowledges it.
+const DispatchNoticeOwedLine = "intake: a Dispatch notice ahead of its issue's workflow was kept for a read-back once the workflow reaches its revision"
 
 const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
 
