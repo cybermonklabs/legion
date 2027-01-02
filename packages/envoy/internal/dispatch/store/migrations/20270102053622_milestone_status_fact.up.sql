@@ -1,4 +1,4 @@
--- 20270102041349_milestone_status_fact.up.sql checks explicit milestone status facts.
+-- 20270102053622_milestone_status_fact.up.sql checks explicit milestone status facts.
 set local lock_timeout = '500ms';
 alter table public.workflow_tuples add constraint workflow_milestone_status_fact_shape check (
   case when from_kind = 'milestone' and kind = 'status' then
