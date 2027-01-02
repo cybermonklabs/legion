@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd "$SCRIPT_DIR/../../.." && pwd)"
 IMAGE="ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de"
 POD_FILES=(packages/envoy/scripts scripts/e2e/lib packages/dispatch/e2e/acceptance/dispatch-lines.jq
   packages/dispatch/e2e/preview/postgres.sh packages/dispatch/web/dist)
@@ -156,16 +156,15 @@ build_and_copy() {
   local web failed=""
   build_web &
   web=$!
-  if [ -n "$BINARIES" ]; then
-    ln -s "$BINARIES" "$BUILD_DIR/bin" || failed=1
-  else
+  if [ -z "$BINARIES" ]; then
     GOFLAGS=-ldflags=-w bash "$SCRIPT_DIR/dev-stack.sh" --build-only "$BUILD_DIR/bin" || failed=1
   fi
   wait "$web" || failed=1
   [ -z "$failed" ] || refuse "the build failed"
   kube wait --for=condition=Ready "$POD" --timeout=10m >&2
   tar -c -C "$REPO_ROOT" "${POD_FILES[@]}" | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
-  tar -ch -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
+  tar -ch -C "${BINARIES:-$BUILD_DIR/bin}" . | gzip -1 |
+    kube exec -i "$POD" -- sh -c 'mkdir -p /work/bin && exec tar -xz -C /work/bin'
   kube exec "$POD" -- touch /work/copied
 }
 
@@ -182,7 +181,6 @@ up() {
       case "$BINARIES" in /*) ;; *) BINARIES="./$BINARIES" ;; esac
       [ -f "$BINARIES/dispatch" ] && [ -x "$BINARIES/dispatch" ] ||
         refuse "--binaries needs an executable dispatch in '$BINARIES'"
-      BINARIES="$(CDPATH='' cd -P -- "$BINARIES" && pwd -P)"
     fi
     JOB_UID="$(create)"
     trap remove EXIT
@@ -225,7 +223,7 @@ up() {
     }
   fi
   trap - EXIT
-  [ -z "${BUILD_DIR:-}" ] || rm -rf "$BUILD_DIR"
+  [ -z "${BUILD_DIR:-}" ] || rm -rf "$BUILD_DIR" || :
   printf '%s\n' "$exports"
   echo "  sign in: $DISPATCH/auth/_dev/signin?login=ada@example.com"
 }

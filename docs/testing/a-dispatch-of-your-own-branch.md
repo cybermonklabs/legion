@@ -12,6 +12,7 @@ packages/envoy/scripts/dev-stack-pod.sh down <name>
 
 `up` builds Dispatch with its web app, the Envoy listener, the secrets broker, the sign-in issuer and NATS, and runs them with an empty Postgres in one pod.
 So the same command tests a branch of the listener or of the broker.
+With `--binaries`, it builds only the web app and takes the other programs from a directory (below).
 It prints the addresses, the tokens and a sign-in address for a browser.
 The addresses are on `127.0.0.1` of your machine, and no other machine can open them.
 `up` needs `kubectl`, `bun` and `curl`, and `go` unless you give it `--binaries`.
@@ -26,7 +27,7 @@ Run `down` when you finish earlier.
 - A call of the API sends `DISPATCH_TOKEN` as its bearer token.
 
 - After a change to the code, run `down` and then `up`: the second build takes only the time of what changed.
-  With `--binaries`, build and unpack new programs first, as the section below says.
+  With `--binaries`, after a change to Go code, build and unpack new programs first, as the section below says.
 
 - When your pod was replaced, or an address stops answering, `up <name>` connects to the running stack again.
   Only its owner can use `up` and `down` on a stack: the owner is the name of your machine, so in a pod with a new name set `DEV_STACK_OWNER` to the owner that `list` prints.
