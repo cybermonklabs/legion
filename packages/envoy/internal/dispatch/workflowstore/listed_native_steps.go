@@ -74,7 +74,7 @@ func countUnlisted(runs []StepRead, unlisted []listedNativeUnlisted) []StepRead 
 }
 
 // Imported answers, by issue, the run of each attempt that has the id of a listed historical record
-// and can fill a field of it (OverNode).
+// and can end it (OverNode).
 func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, listed map[string]IssueFirstRuns) (map[string][]StepRead, error) {
 	type node struct {
 		Issue string `json:"issue"`
@@ -83,7 +83,7 @@ func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, 
 	var nodes []node
 	for issue, first := range listed {
 		for _, step := range first.Steps {
-			if step.whole() || uuid.Validate(step.ID) != nil {
+			if step.Ended() || uuid.Validate(step.ID) != nil {
 				continue
 			}
 			nodes = append(nodes, node{issue, step.ID})

@@ -282,13 +282,13 @@ func (history planHistory) heldAt(kind string, at time.Time) string {
 }
 
 func (history planHistory) documentOf(version planTuple) (*PlanDocument, error) {
-	artifact := history.heldAt(AttributeArtifactID, version.at)
-	if artifact == "" {
-		return nil, nil
-	}
 	number, err := strconv.Atoi(version.value)
 	if err != nil {
 		return nil, fmt.Errorf("decode the version %q of a plan: %w", version.value, err)
+	}
+	artifact := history.heldAt(AttributeArtifactID, version.at)
+	if artifact == "" || number < 1 {
+		return nil, nil
 	}
 	return &PlanDocument{ArtifactID: artifact, Version: number}, nil
 }
@@ -299,13 +299,11 @@ func (history planHistory) documentOf(version planTuple) (*PlanDocument, error) 
 // tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
 // its `tasks` tuple, the document version of its `version` tuple, and the source and the document that
 // the tuples gave the node by its moment: the row's own are its newest write's, and would give an
-// older version the newest's. A plan with no document holds no document version.
+// older version the newest's. A version names a document only with a document version of its own, from
+// 1, as PlanDocument holds: a version of the default plan names none.
 func (node *planNode) pairedVersions() ([]MadePlan, error) {
 	base := node.plan
-	base.Tasks = nil
-	if base.Document != nil {
-		base.Document = &PlanDocument{ArtifactID: base.Document.ArtifactID}
-	}
+	base.Tasks, base.Document = nil, nil
 	if len(node.history[AttributeTasks]) == 0 {
 		return []MadePlan{{Plan: base, Made: node.made.UTC()}}, nil
 	}
@@ -317,10 +315,7 @@ func (node *planNode) pairedVersions() ([]MadePlan, error) {
 			return nil, fmt.Errorf("decode the tasks of plan %s: %w", plan.ID, err)
 		}
 		plan.Tasks = restorePlanTasks(stored)
-		plan.Source, plan.Document = node.history.heldAt(AttributeSource, tasks.at), nil
-		if artifact := node.history.heldAt(AttributeArtifactID, tasks.at); artifact != "" {
-			plan.Document = &PlanDocument{ArtifactID: artifact}
-		}
+		plan.Source = node.history.heldAt(AttributeSource, tasks.at)
 		paired := false
 		for _, version := range node.history[AttributeVersion] {
 			if !version.at.Equal(tasks.at) {

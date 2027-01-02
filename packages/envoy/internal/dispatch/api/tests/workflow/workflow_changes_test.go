@@ -95,7 +95,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	retimeWrites(t, database, "plan", privatePlan, day.Add(24*time.Hour-time.Microsecond))
 
 	session := []apitest.TaskRunStart{{Session: "worker"}}
-	stopped := day.Add(16*time.Hour + 20*time.Minute)
 	reportAt := func(accepted time.Time) *apitest.TaskRunReport {
 		return &apitest.TaskRunReport{Launch: 1, Decision: report.TaskPass, Accepted: accepted}
 	}
@@ -108,7 +107,8 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	seed(apitest.TaskRun{ID: open, Role: "tester", Started: day.Add(13 * time.Hour), Starts: session, Report: reportAt(day.Add(13*time.Hour + 20*time.Minute))})
 	reported := seed(apitest.TaskRun{Started: day.Add(14 * time.Hour), Starts: session, Report: reportAt(day.Add(24 * time.Hour))})
 	lent := seed(apitest.TaskRun{Team: "PRIV", Started: day.Add(15 * time.Hour), Starts: session, Report: reportAt(day.Add(15*time.Hour + 20*time.Minute))})
-	silent := seed(apitest.TaskRun{Started: day.Add(16 * time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 10*time.Minute))}, {Ended: &stopped, Retired: true}}})
+	silent := seed(apitest.TaskRun{Started: day.Add(16 * time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 10*time.Minute))}, {Ended: new(day.Add(25 * time.Hour)), Retired: true}}})
+	waiting := seed(apitest.TaskRun{Started: day.Add(16*time.Hour + 30*time.Minute), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 40*time.Minute))}, {}}})
 	seed(apitest.TaskRun{Started: day.Add(17 * time.Hour), Starts: []apitest.TaskRunStart{{Ended: new(day.Add(17*time.Hour + 10*time.Minute))}}})
 	seed(apitest.TaskRun{Role: "tester", Started: day.Add(18 * time.Hour), Starts: session, Report: reportAt(day.Add(18*time.Hour + 10*time.Minute))})
 
@@ -147,15 +147,16 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	openStart, openEnd := acceptanceAt(open, 13*time.Hour), acceptanceAt(open, 13*time.Hour+20*time.Minute)
 	reportedStart, reportedEnd := acceptanceAt(reported, 14*time.Hour), acceptanceAt(reported, 24*time.Hour)
 	lentStart, lentEnd := acceptanceAt(lent, 15*time.Hour), acceptanceAt(lent, 15*time.Hour+20*time.Minute)
-	silentStart, silentEnd := acceptanceAt(silent, 16*time.Hour), acceptanceAt(silent, 16*time.Hour+20*time.Minute)
+	silentStart, silentEnd := acceptanceAt(silent, 16*time.Hour), acceptanceAt(silent, 16*time.Hour+10*time.Minute)
+	waitingStart, waitingEnd := acceptanceAt(waiting, 16*time.Hour+30*time.Minute), acceptanceAt(waiting, 16*time.Hour+40*time.Minute)
 	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
 
 	wantAlice := []workflowChangeRead{planWrite, acceptanceStart, privateRun, importedStart, importedEnd, openStart, openEnd,
-		reportedStart, lentStart, lentEnd, silentStart, silentEnd, privateWrite}
+		reportedStart, lentStart, lentEnd, silentStart, silentEnd, waitingStart, waitingEnd, privateWrite}
 	if got, _ := read("alice", "day=2026-12-07"); !same(got, wantAlice) {
 		t.Fatalf("alice's changes of 2026-12-07 = %+v, want each plan, and each acceptance with its start and its end once, in time order: %+v", got, wantAlice)
 	}
-	wantBob := []workflowChangeRead{planWrite, acceptanceStart, importedStart, importedEnd, openStart, openEnd, reportedStart, silentStart, silentEnd}
+	wantBob := []workflowChangeRead{planWrite, acceptanceStart, importedStart, importedEnd, openStart, openEnd, reportedStart, silentStart, silentEnd, waitingStart, waitingEnd}
 	if got, _ := read("bob", "day=2026-12-07"); !same(got, wantBob) {
 		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, since he does not see that project", got)
 	}
@@ -165,7 +166,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		!slices.ContainsFunc(got, func(one workflowChangeRead) bool {
 			return same([]workflowChangeRead{one}, []workflowChangeRead{reportedEnd})
 		}) {
-		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the two ends at its first moment: %+v and %+v", got, acceptanceEnd, reportedEnd)
+		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the two ends at its first moment and no end of a start without a session: %+v and %+v", got, acceptanceEnd, reportedEnd)
 	}
 	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)

@@ -140,7 +140,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 			}
 		}
 		read.viewing = ctx
-		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
+		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, at); err != nil {
 			return err
 		}
 		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
@@ -160,7 +160,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 	return read, err
 }
 
-func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
+func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key string, at *time.Time) (IssueRuns, error) {
 	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
@@ -173,13 +173,17 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err := RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
 		return IssueRuns{}, err
 	}
-	native, undated, err := workflowstore.IssueNativeRuns(ctx, tx, key, project, at, versions, core.ReferenceSeen(ctx))
+	native, undated, err := workflowstore.IssueNativeRuns(ctx, tx, key, at, versions, core.ReferenceSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	if at == nil {
-		steps, _ = workflowstore.OverNodes(steps, native)
+	for _, step := range steps {
+		if step.Ended() {
+			delete(undated, step.ID)
+		}
 	}
+	begun := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 })
+	steps, _ = workflowstore.OverNodes(steps, begun)
 	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
@@ -221,7 +225,7 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	}
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
-		runs = append(runs, madeRun{record: record, made: made[record.ID]})
+		runs = append(runs, madeRun{record: record, made: made[record.ID], undated: undated[record.ID]})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded {

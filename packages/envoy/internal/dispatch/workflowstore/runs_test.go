@@ -174,8 +174,8 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want: "step planner #1 of 2, 1 to 5, result passed, pull 7"},
 		{name: "running", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 7}}},
 			want: "step tester #1 of 2, 1 to -, session one, agent agent of one, sessions one, team LEG, pulls 7, pull 7, commits a to -, plan 4f1c 3"},
-		{name: "running with a next start without a session", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {pull: 8}}},
-			want: "step tester #1 of 2, 1 to -, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
+		{name: "stopped with a next start without a session", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {pull: 8}}},
+			want: "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "ended by a report of the first start", attempt: &seededAttempt{report: passed(1, 0),
 			launches: []seededLaunch{{session: "one", pull: 7, ended: new(minute(4))}, {session: "two", pull: 8}}},
 			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one,two, team LEG, pulls 7,8, report of its handoff, pull 7, commits a to b, rated 4, plan 4f1c 3"},
@@ -185,7 +185,7 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		{name: "retired without a report", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}}},
 			want: "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "let go with a next start without a session", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {retired: true}}},
-			want: "step tester #1 of 2, 1 to -, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
+			want: "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "never a session", attempt: &seededAttempt{launches: []seededLaunch{{pull: 7}}}},
 		{name: "a report that names another pull request", attempt: &seededAttempt{report: passed(1, 9), launches: []seededLaunch{{session: "one", pull: 7}}},
 			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, pulls 7,9, report of its handoff, pull 9, commits a to b, rated 4, plan 4f1c 3"},
@@ -195,10 +195,13 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want: "step planner #1 of 0, 1 to -, session one, agent agent of one, sessions one, team LEG"},
 		{name: "imported with an end", imported: true, node: node("tester", 1, new(minute(5)), ResultPassed, 7),
 			attempt: &seededAttempt{report: passed(1, 9), launches: []seededLaunch{{session: "one"}}},
-			want:    "step tester #1 of 2, 1 to 5, result passed, session one, agent agent of one, sessions one, team LEG, pulls 9, pull 7, rated 4, plan 4f1c 3"},
+			want:    "step tester #1 of 2, 1 to 5, result passed, sessions one, team LEG, pulls 9, pull 7, plan 4f1c 3"},
 		{name: "imported with an end and no pull request", imported: true, node: node("tester", 1, new(minute(5)), ResultPassed, 0),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 7}}},
-			want:    "step tester #1 of 2, 1 to 5, result passed, session one, agent agent of one, sessions one, team LEG, pulls 7, pull 7, plan 4f1c 3"},
+			want:    "step tester #1 of 2, 1 to 5, result passed, sessions one, team LEG, pulls 7, plan 4f1c 3"},
+		{name: "imported and still running", imported: true, node: node("tester", 1, nil, "", 7),
+			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 8}}},
+			want:    "step tester #1 of 2, 1 to -, sessions one, team LEG, pulls 8, pull 7, plan 4f1c 3"},
 		{name: "imported without an end", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{report: passed(1, 0), launches: []seededLaunch{{session: "one"}}},
 			want:    "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, report of its handoff, pull 7, commits - to b, rated 4, plan 4f1c 3"},
@@ -207,7 +210,7 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want:    "step tester #1 of 2, 1 to 9, result failed, session one, agent agent of one, sessions one, team LEG, report of its handoff, pull 7, commits - to b, rated 4, plan 4f1c 3, returned"},
 		{name: "imported and let go with a next start without a session", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {retired: true}}},
-			want:    "step tester #1 of 2, 1 to -, result stopped, session one, agent agent of one, sessions one, team LEG, pull 7, plan 4f1c 3"},
+			want:    "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, pull 7, plan 4f1c 3"},
 		{name: "imported and never a session", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{}}},
 			want:    "step tester #1 of 2, 1 to -, pull 7"},
@@ -324,7 +327,7 @@ func TestARunNamesTheDocumentOfThePlanVersionItBeganWith(t *testing.T) {
 	}
 	reads := map[string][]StepRead{"the runs of many issues": append(runs[issue], runs[other]...)}
 	for _, key := range []string{issue, other} {
-		native, _, err := IssueNativeRuns(t.Context(), pool, key, "LEG", nil, plans[key].Versions, func(string) bool { return true })
+		native, _, err := IssueNativeRuns(t.Context(), pool, key, nil, plans[key].Versions, func(string) bool { return true })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +363,7 @@ func TestIssuesRunsShowsARunWhosePlanIsGone(t *testing.T) {
 	}
 }
 
-func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
+func TestAnImportedRunWithAHiddenNodeIsLeftOut(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
@@ -380,12 +383,13 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 	both(hiddenAttempt, "PRIV", daemon)
 	team := seedAttempt(t, pool, "LEG-1", seededAttempt{role: "tester", team: "PRIV", started: minute(1), launches: launches})
 	for _, test := range []struct {
-		name string
-		sees func(string) bool
-		want map[string]string
+		name    string
+		sees    func(string) bool
+		visible []string
+		want    map[string]string
 	}{
-		{"everybody", func(string) bool { return true }, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
-		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, map[string]string{hiddenAttempt: ""}},
+		{"everybody", func(string) bool { return true }, nil, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
+		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, []string{"LEG"}, map[string]string{hiddenAttempt: ""}},
 	} {
 		runs, err := IssuesRuns(t.Context(), pool, []string{"LEG-1"}, test.sees)
 		if err != nil {
@@ -397,6 +401,13 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 		}
 		if fmt.Sprint(got) != fmt.Sprint(test.want) || len(runs["LEG-1"]) != len(test.want) {
 			t.Errorf("%s reads %v, want %v", test.name, got, test.want)
+		}
+		plans, err := PlansOfIssues(t.Context(), pool, []string{"LEG-1"}, test.visible)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plans) != 1 || plans[0].Attempts != len(test.want) {
+			t.Errorf("the plans that %s reads are %+v, want %d runs", test.name, plans, len(test.want))
 		}
 	}
 }

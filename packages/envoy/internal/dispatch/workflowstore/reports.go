@@ -71,14 +71,15 @@ type RunLaunch struct {
 	EndResult               string
 	ReadinessRevision       int64
 	DefaultHead             string
+	WorkerKey               *string `json:"-" dispatch:"private"`
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports, worker_key_thumbprint`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
 	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired,
-		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.Placement)
+		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.WorkerKey, &launch.Placement)
 	return launch, err
 }
 
@@ -123,11 +124,22 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 func AttemptStarted(issue, id string) string {
 	return `exists (
 		select from workflow_run_launches started
-		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + launchStarted("started") + `
+		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + LaunchStarted("started") + `
 	)`
 }
 
-func launchStarted(launch string) string { return launch + `.session <> ''` }
+// LaunchStarted is the SQL condition that a session took up launch, a row of workflow_run_launches.
+func LaunchStarted(launch string) string { return launch + `.session <> ''` }
+
+// ShownLaunch is the SQL query of columns of the start that the run id of issue shows, as shown, a row
+// of workflow_run_launches: the one that the run's report names, else the newest that a session took up.
+// reported is the number that the report names, or null. It answers no row for an attempt that no session
+// started.
+func ShownLaunch(columns, issue, id, reported string) string {
+	return `select ` + columns + ` from workflow_run_launches shown
+		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + ` and ` + LaunchStarted("shown") + `
+		order by shown.launch = ` + reported + ` desc nulls last, shown.launch desc limit 1`
+}
 
 // LaunchEndedAt is the SQL of the time at which a start of an agent ended: the end that the daemon proved of
 // its worker, else the time at which Dispatch let the start go.

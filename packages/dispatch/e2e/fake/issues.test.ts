@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-
+import type { IssueAskRow, IssueSummary } from "@legion/contracts";
 import type { Result } from "../../web/src/api/paths";
-import type { IssueAskRow, IssueSummary } from "../../web/src/api/types";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
@@ -96,6 +95,54 @@ function documentPanelFake(): Fake {
     ],
   });
 }
+
+const CHECK_IN_QUERY = "?include=check_in&exclude=artifacts";
+
+test.each([
+  ["CORE-12", "Lease handover", "019a2c01-0000-7000-8000-00000000d012"],
+  ["CORE-40", "Readable sync log", "019a2c02-0000-7000-8000-0000000000aa"],
+])("the issue check-in read for %s returns null", async (key, title, spec) => {
+  const running = documentPanelFake();
+  const read = await call(running, "GET", `/api/v2/issues/${key}${CHECK_IN_QUERY}`);
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ check_in: null, key, primary_artifact_id: spec, title });
+  expect(read.body).not.toHaveProperty("artifacts");
+  expect(read.body).not.toHaveProperty("check_in_reminders");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
+test("the issue check-in read leaves unsupported forms in the fake report", async () => {
+  const { running } = shell();
+  const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
+  const unsupported = await call(running, "GET", path);
+  expect(unsupported.status).toBe(501);
+  expect(unsupported.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  const diagnostic = `GET ${path}: unmodelled query: unsupported_check_in_probe`;
+  expect(unsupported.body).toHaveProperty("error", diagnostic);
+
+  const unsupportedPaths = [
+    "/api/v2/issues/CORE-12?include=check_in",
+    "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
+    `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
+    `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
+  ];
+  for (const unsupportedPath of unsupportedPaths) {
+    const read = await call(running, "GET", unsupportedPath);
+    expect(read.status).toBe(501);
+    expect(read.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const measured = await report(running);
+  expect(measured.checked).toBe(0);
+  expect(measured.offContract).toEqual([]);
+  expect(measured.unanswered).toHaveLength(5);
+  expect(measured.unanswered).toContain(diagnostic);
+  for (const unsupportedPath of unsupportedPaths) {
+    expect(measured.unanswered.some((entry) => entry.startsWith(`GET ${unsupportedPath}: `))).toBe(
+      true
+    );
+  }
+});
 
 test("the issue document panel lists the visible Spec of each known issue", async () => {
   const running = documentPanelFake();

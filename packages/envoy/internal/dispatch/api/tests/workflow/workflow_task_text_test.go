@@ -249,3 +249,151 @@ func TestAConfirmationKeepsTheAnswerThatTodaysDaemonReads(t *testing.T) {
 	apitest.WantStatus(t, "the report of a launch with no saved text", rig.Submit(t, rig.Attempt, rig.Binding, rig.Bound,
 		report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 }
+
+func confirmTaskTextWorkerKey(t *testing.T, rig testserver.TaskTextRig, session string, key *string, text *report.TaskText) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.Call(t, http.MethodPut, "/runs/"+rig.Attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
+		report.Binding{Session: session, TeamRun: rig.Team, BindingID: rig.Binding,
+			ReadinessRevision: rig.LaunchRevision(t, rig.Attempt), WorkerKey: key, TaskText: text})
+}
+
+func confirmationWithoutRecipients(t *testing.T, answer *httptest.ResponseRecorder) string {
+	t.Helper()
+	members := apitest.DecodeBody[map[string]json.RawMessage](t, answer)
+	delete(members, "write_recipients")
+	text, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+func replacementTaskTextCaller(t *testing.T, rig testserver.TaskTextRig) testserver.TourCaller {
+	t.Helper()
+	key := testserver.NewBrokerCaller(t)
+	token := "later-key-" + uuid.NewString()
+	claims := apitest.LiveNamedToken(key.Jkt)
+	claims.Session, claims.Projects = rig.Bound.Token, []string{core.LegionProjectOfForTest(rig.Issue.Key)}
+	rig.BrokerSays(token, claims)
+	return testserver.TourCaller{Token: token, Broker: key}
+}
+
+func TestAReplacementKeyCannotReadTheOriginalTaskTextFirst(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"new launch", "sessionless reservation"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskTextRig(t)
+			taskText := &report.TaskText{Text: taskTextWork, PlanID: rig.PlanID(t)}
+			if name == "sessionless reservation" {
+				apitest.WantStatus(t, "reserve the launch without a session or key",
+					confirmTaskTextWorkerKey(t, rig, "", nil, taskText), http.StatusOK)
+				requireTextRefusal(t, "a launch without a session cannot release text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), apicode.NoTaskReady)
+				taskText = nil
+			}
+
+			key := rig.Bound.Broker.Jkt
+			bound := apitest.WantStatus(t, "bind the session and its worker key",
+				confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &key, taskText), http.StatusOK)
+			workflow := apitest.WantStatus(t, "read the workflow",
+				rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+			if strings.Contains(bound.Body.String(), key) || strings.Contains(workflow.Body.String(), key) {
+				t.Fatal("the confirmation or workflow revealed the worker key thumbprint")
+			}
+			again := apitest.WantStatus(t, "repeat the exact confirmation",
+				confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &key, taskText), http.StatusOK)
+			if first, repeated := confirmationWithoutRecipients(t, bound), confirmationWithoutRecipients(t, again); repeated != first {
+				t.Fatalf("the repeat changed the confirmation answer from %s to %s", first, repeated)
+			}
+			replacement := replacementTaskTextCaller(t, rig)
+			requireTextRefusal(t, "a confirmation cannot replace the fixed key",
+				confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &replacement.Broker.Jkt, nil), apicode.RunReportConflict)
+			apitest.WantStatus(t, "a delayed reservation leaves the fixed key in place",
+				confirmTaskTextWorkerKey(t, rig, "", nil, nil), http.StatusOK)
+
+			requireTextRefusal(t, "a replacement key for the same session cannot read the text first",
+				rig.AgentTask(t, rig.Bound.Token, replacement), apicode.RunReportForbidden)
+			if seen := rig.Eligibility(t); seen.TaskText == nil || seen.TaskText.BoundAt == nil || seen.TaskText.ReadAt != nil {
+				t.Fatalf("a refusal changed the saved text or its first read: %+v", seen.TaskText)
+			}
+			first := apitest.WantStatus(t, "the original worker reads the text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK)
+			repeated := apitest.WantStatus(t, "the original worker repeats a lost read", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK)
+			got := apitest.DecodeBody[report.AgentTask](t, first)
+			if got.Text != taskTextWork || got.ReadAt.IsZero() || first.Body.String() != repeated.Body.String() {
+				t.Fatal("the original worker did not get the saved text and first read time on both calls")
+			}
+			requireTextRefusal(t, "a replacement key cannot replay the read", rig.AgentTask(t, rig.Bound.Token, replacement), apicode.RunReportForbidden)
+		})
+	}
+}
+
+func TestAReplacementKeyCannotReadRetiredTaskText(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	const savedText = "The original worker’s saved task text."
+	key := rig.Bound.Broker.Jkt
+	apitest.WantStatus(t, "bind the worker and save its text",
+		confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &key, &report.TaskText{Text: savedText, PlanID: rig.PlanID(t)}), http.StatusOK)
+	apitest.WantStatus(t, "retire the bound launch", rig.Call(t, http.MethodDelete,
+		"/runs/"+rig.Attempt+"/launches/1?cancel=true", rig.Daemon, nil), http.StatusOK)
+
+	var retired bool
+	var boundKey *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select retired, worker_key_thumbprint from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, rig.Attempt).Scan(&retired, &boundKey); err != nil {
+		t.Fatal(err)
+	}
+	if !retired || boundKey == nil || *boundKey != key {
+		t.Fatal("premise: launch 1 must be retired and retain its original worker key")
+	}
+
+	replacement := rig.AgentTask(t, rig.Bound.Token, replacementTaskTextCaller(t, rig))
+	original := rig.AgentTask(t, rig.Bound.Token, rig.Bound)
+	requireTextRefusal(t, "the original key still sees the launch was taken", original, apicode.TaskLaunchTaken)
+	var read *time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select read_at from workflow_launch_task_texts
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, rig.Attempt).Scan(&read); err != nil || read != nil {
+		t.Fatalf("a refused read was recorded at %v (%v)", read, err)
+	}
+	if strings.Contains(replacement.Body.String(), savedText) || strings.Contains(original.Body.String(), savedText) {
+		t.Fatal("a refused read returned the saved text")
+	}
+	requireTextRefusal(t, "a replacement key for the same session cannot read a retired launch", replacement, apicode.RunReportForbidden)
+}
+
+func TestALegacyTaskLaunchKeepsItsSessionOnlyAuthorization(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	rig.Saved(t, "bind the session without a worker key", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
+	apitest.WantStatus(t, "a later handshake succeeds without replacing the legacy association",
+		confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &rig.Bound.Broker.Jkt, nil), http.StatusOK)
+	replacement := replacementTaskTextCaller(t, rig)
+	read := apitest.WantStatus(t, "the legacy launch still authorizes by proven session",
+		rig.AgentTask(t, rig.Bound.Token, replacement), http.StatusOK)
+	if got := apitest.DecodeBody[report.AgentTask](t, read); got.Text != taskTextWork || got.ReadAt.IsZero() {
+		t.Fatal("the legacy launch did not return its saved text and first read time")
+	}
+}
+
+func TestATaskWorkerKeyRequiresASessionAndCanonicalThumbprint(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	rig.Saved(t, "reserve the launch without a worker key", "", nil)
+	requireTextRefusal(t, "a worker key cannot be confirmed before its session",
+		confirmTaskTextWorkerKey(t, rig, "", &rig.Bound.Broker.Jkt, nil), apicode.RunReportInput)
+	noncanonical := strings.Repeat("A", 42) + "B"
+	requireTextRefusal(t, "a thumbprint with nonzero trailing bits is refused",
+		confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &noncanonical, nil), apicode.RunReportInput)
+	empty := ""
+	requireTextRefusal(t, "a supplied thumbprint must be nonempty",
+		confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &empty, nil), apicode.RunReportInput)
+	var session string
+	var key *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select session, worker_key_thumbprint from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, rig.Attempt).Scan(&session, &key); err != nil {
+		t.Fatal(err)
+	}
+	if session != "" || key != nil {
+		t.Fatal("a refused confirmation bound a session or a worker key")
+	}
+}

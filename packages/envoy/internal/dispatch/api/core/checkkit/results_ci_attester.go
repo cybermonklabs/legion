@@ -77,7 +77,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 				basis.runs = runs[result.IssueKey]
 				for i := range basis.runs {
 					run := &basis.runs[i]
-					if run.Kind == workflowstore.StepKindStep && run.Session == "" && run.EndedAt == nil && run.Agent != "" {
+					if run.Kind == workflowstore.StepKindStep && run.Session == "" && len(run.Starts) == 0 && run.EndedAt == nil && run.Agent != "" {
 						set, _, err := legionkit.ReadIssueRoleHolderSet(ctx, q, result.IssueKey)
 						if err != nil {
 							return err
@@ -228,7 +228,7 @@ func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *wo
 		if len(recorded) > 0 {
 			return run, recorded
 		}
-		if step == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil && ofResult(run.PullRequest) {
+		if step == nil && claim != "" && run.Agent == claim && run.Session == "" && len(run.Starts) == 0 && run.EndedAt == nil && ofResult(run.PullRequest) {
 			step, types = run, []string{run.Type}
 		}
 	}

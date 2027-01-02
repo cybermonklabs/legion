@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
 import {
@@ -25,12 +25,11 @@ import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refres
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -932,6 +931,13 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   held.resolve();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+});
+
+test("a list of done issues that Dispatch refuses says so and offers no Retry", async () => {
+  answerDoneReads({ failing: "refused", issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load/);
+  expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
 });
 
 test("the focus stays in the page when a failed refresh over standing rows is made good by the next one", async () => {
