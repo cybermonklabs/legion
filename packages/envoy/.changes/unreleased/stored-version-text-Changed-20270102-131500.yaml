@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  A read of a document version with its blocks (`include=blocks`, and `blocks` in the v1 read) answers the text that was stored, and its block ranges point into that text.
+  A read of a document version with its blocks (`include=blocks`, and `blocks` in the v1 read) answers the text that was stored, with each line break as a line feed, and its block ranges point into that text.
   It answered a new rendering by the running server, which could differ from the stored text for a version that an older server wrote.
   Text that only spells the same content in another way makes no new version, moves no date of a block and ends no approval, whichever server wrote it.
+  A close of an issue counts the pass of such a check too, also where the check stands in a quote or cites a footnote.
 time: 2027-01-02T13:15:00Z
 custom:
   Issue: INFRA-8402

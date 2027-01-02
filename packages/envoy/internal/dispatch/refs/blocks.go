@@ -82,12 +82,12 @@ func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source
 // event it stands at and whether it names its block's node; and the version the document's
-// blocks stand at (blockStand), which the revision fence is decided on. placed is, for the Held of an indexing the transaction
-// has queued and not written, the far end that indexing gave each block's part_of, by block id,
-// which the store holds only once the write phase has run; it is nil for an index read from the
-// tables, whose placements the plan reads from the store. partial says that the index holds only
-// what the typed-node pass needs (ReadTypedIndex): the links of typedKinds, and in blocks the node
-// of each block that a plan over it placed. Only Whole and PlanDecisionNodes take such an index.
+// blocks stand at (blockStand), which the revision fence is decided on. placed is, for the Held of an
+// indexing the transaction has queued and not written, the far end that indexing gave each block's part_of,
+// by block id, which the store holds only once the write phase has run; it is nil for an index read from the
+// tables, whose placements the plan reads from the store. partial says that the index holds only what the
+// typed-node pass needs (ReadTypedIndex): the links of typedKinds, and in blocks the node of each block that
+// a plan over it placed. Only Whole and PlanDecisionNodes take such an index.
 type BlockIndex struct {
 	blocks  map[string]storedBlock
 	links   []indexedLink

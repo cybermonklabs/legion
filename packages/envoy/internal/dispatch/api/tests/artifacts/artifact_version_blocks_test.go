@@ -22,7 +22,7 @@ import (
 
 // A version read with include=blocks carries the blocks of that version's own text, not the live
 // document's: each typed block under the id its opening line writes, with its attributes and the
-// byte range of its rendering in the markdown the same answer carries. Two versions of a plan
+// byte range it has in the markdown the same answer carries. Two versions of a plan
 // task therefore compare by the id of its block, the comparison a plan's later version rests on.
 func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	t.Parallel()
@@ -74,10 +74,9 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	assertPlanTask(t, live, "a", "planner implementer", "Do it again.")
 }
 
-// The blocks of a version index the markdown its answer carries. A version an earlier renderer
-// stored can render otherwise today; its answer then carries the rendering the blocks were read
-// from, and the digest and size of that text, so a reader slicing the markdown at a block's range
-// reads that block.
+// The blocks of a version index the stored text, which its answer carries, also where the server
+// would write that text otherwise today. The digest and size are those of that text, so a reader
+// slicing the markdown at a block's range reads that block.
 func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -92,8 +91,8 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 		t.Fatalf("version 1 without blocks = %q, want the stored %q", plain.Markdown, stored)
 	}
 	answer := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
-	if answer.Markdown == stored {
-		t.Fatalf("version 1 with blocks answers the stored %q, which no block indexes", stored)
+	if answer.Markdown != stored {
+		t.Fatalf("version 1 with blocks = %q, want the stored %q", answer.Markdown, stored)
 	}
 	assertPlanTask(t, answer, "a", "implementer", "Body.")
 	digest := sha256.Sum256([]byte(answer.Markdown))

@@ -105,8 +105,8 @@ type Piece struct {
 // A refused Stored piece keeps its Counts, and in Blocks what can be read without the refused blocks: a
 // list, a quote and a footnote stay around what they hold, and a typed block gives its content alone.
 // Source lists the blocks of a refused piece where the Codec can place them all, and is nil otherwise.
-// A text that is nested too deep to read has no Blocks and no Source. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
-// its lists alone, without text.
+// A text that is nested too deep to read has no Blocks and no Source. Where its links would add more than
+// pmdoc.MaxDocumentBytes of addresses, Blocks holds its lists alone, without text.
 type Reading struct {
 	Blocks  []*pmdoc.Node
 	Starts  []int
