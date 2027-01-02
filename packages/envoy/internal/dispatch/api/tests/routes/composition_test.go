@@ -220,6 +220,20 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 			}}
 		}), testserver.Paints, routing.Hooks{})))
 	}
+	type tries struct {
+		Key    string `path:"key"`
+		DryRun bool   `query:"dry_run"`
+		Shade  string `query:"shade"`
+		Body   testserver.Paint
+	}
+	tried := func(key string, state func(*routing.Policy)) []app.Module {
+		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[tries, testserver.PaintOutput]) {
+			operation.Policy.DryRunKey = key
+			if state != nil {
+				state(&operation.Policy)
+			}
+		}), testserver.Paints, routing.Hooks{})))
+	}
 	for _, refused := range []struct {
 		why     string
 		modules []app.Module
@@ -237,6 +251,15 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		}), paintsAtV2 + " names the state resolved for a delegated write, which it does not declare"},
 		{"a delegation read on a write that stores", stating(func(policy *routing.Policy) { policy.DelegationRead = true }),
 			paintsAtV2 + " states a computation read but is no POST computation that stores nothing"},
+		{"a dry run by a key that its query does not take", stating(func(policy *routing.Policy) { policy.DryRunKey = "dry_run" }),
+			paintsAtV2 + " states a dry run by dry_run, which is no boolean of its query"},
+		{"a dry run by a key that is no boolean", tried("shade", nil), paintsAtV2 + " states a dry run by shade, which is no boolean of its query"},
+		{"a dry run beside a computation read", tried("dry_run", func(policy *routing.Policy) { policy.DelegationRead = true }),
+			paintsAtV2 + " states a dry run beside another delegation grant"},
+		{"a dry run beside a delegated write", tried("dry_run", func(policy *routing.Policy) { policy.Delegation = routing.DelegationIssueComment }),
+			paintsAtV2 + " states a dry run beside another delegation grant"},
+		{"a dry run of a computation", tried("dry_run", func(policy *routing.Policy) { policy.Kind = routing.KindComputation }),
+			paintsAtV2 + " states a dry run and stores nothing without one"},
 	} {
 		t.Run(refused.why, func(t *testing.T) {
 			if refusal := apptest.StartRefusal(t, refused.modules, core.Deps{}); !strings.Contains(refusal, refused.want) {
@@ -317,9 +340,9 @@ func TestTheServerRefusesAModuleDefaultThatOnlyAnOperationStates(t *testing.T) {
 	refusal := apptest.StartRefusal(t, with(routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Scope: routing.ScopeProject, CallerIntrospection: true,
 		ResultsScope: true, ApproveOnly: true, Judge: &routing.JudgeAdmission{}, DeploysScope: true, Delegation: routing.DelegationResolve,
-		DelegationRead: true, VariesOnAsks: true,
+		DelegationRead: true, DryRunKey: "dry_run", VariesOnAsks: true,
 	}), core.Deps{})
-	for _, field := range []string{"Caller", "Sight", "Scope", "CallerIntrospection", "ResultsScope", "ApproveOnly", "Judge", "DeploysScope", "Delegation", "DelegationRead"} {
+	for _, field := range []string{"Caller", "Sight", "Scope", "CallerIntrospection", "ResultsScope", "ApproveOnly", "Judge", "DeploysScope", "Delegation", "DelegationRead", "DryRunKey"} {
 		if want := "module scratch: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("the server's start refused %q, want it to hold %q", refusal, want)
 		}

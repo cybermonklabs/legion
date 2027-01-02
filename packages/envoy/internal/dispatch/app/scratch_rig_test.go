@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -72,31 +73,36 @@ func newScratchForms(t *testing.T) scratchForms {
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	broker.Says(ofACME, writer)
 	broker.Says(readOnly, reader)
-	account := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	serve := func(options ...apptest.Option) http.Handler {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
 			('ACME', 'Acme', 'bob', 'public', null), ('BRONZE', 'Bronze', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`); err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := ciphertoken.New(ciphertoken.Options{
-			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
-			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
+		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(brokerTokens(t, broker, database)))...).Mux
 	}
 	return scratchForms{
 		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
 		rows:       serve(apptest.WithModule(scratchRows())),
 		caller:     caller,
 	}
+}
+
+func brokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, database *store.Store) *ciphertoken.Verifier {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
+		Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+		WaitArm: testwait.BoundArm(t), ServesReadOnly: true, ServesDelegation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens
 }
 
 type scratchRequest struct {
