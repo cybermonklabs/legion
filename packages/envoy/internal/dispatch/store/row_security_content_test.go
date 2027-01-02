@@ -654,7 +654,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool) {
 	t.Helper()
 	groups := []string{
-		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
+		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_version_sections artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
 		"question_document_removals",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
 		"agreements asks ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
@@ -791,7 +791,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "artifact_version_folds": "numbers of versions alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {

@@ -13,10 +13,10 @@ func SetBeforeWriteForTest(t testing.TB, hook func(artifactID string)) {
 	t.Cleanup(func() { beforeWriteForTest = before })
 }
 
-// SetDuringFoldForTest sets the hook Fold runs after it dealt with a section and before its transaction commits, and puts
+// SetBeforeFoldForTest sets the hook Fold runs after it cut a section and before the transaction that writes it, and puts
 // back the hook before it when t ends. A test that sets it does not call t.Parallel.
-func SetDuringFoldForTest(t testing.TB, hook func(artifactID string, section int)) {
-	before := duringFoldForTest
-	duringFoldForTest = hook
-	t.Cleanup(func() { duringFoldForTest = before })
+func SetBeforeFoldForTest(t testing.TB, hook func(artifactID string, section int)) {
+	before := beforeFoldForTest
+	beforeFoldForTest = hook
+	t.Cleanup(func() { beforeFoldForTest = before })
 }

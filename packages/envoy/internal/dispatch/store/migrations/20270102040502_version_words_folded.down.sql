@@ -1,9 +1,10 @@
 -- Puts the functions of the release before back. A folded version's words stand only in its section, which those do not read,
--- so this refuses while one is folded.
+-- so this refuses while one is folded. artifact_version_unfold gives the lists back, a section at a time.
 do $$
 begin
   if exists (select from public.artifact_versions v where pg_column_size(v.search) < 100 and v.search @@ '''folded '':*'::tsquery) then
-    raise 'a version keeps its search words in a section: no release that reads only artifact_versions.search may follow';
+    raise 'a version keeps its search words in a section, which the release before does not read'
+      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from (select distinct artifact_id, section from artifact_version_sections limit 10) held';
   end if;
 end
 $$;
@@ -11,6 +12,7 @@ create or replace function public.artifact_version_search(p_search tsvector) ret
 language sql immutable parallel safe as $$
   select $1
 $$;
+drop function public.artifact_version_unfold(uuid, integer);
 drop function public.artifact_version_folded_words(tsvector);
 create or replace function public.artifact_versions_document_search() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$

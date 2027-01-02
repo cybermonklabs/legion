@@ -31,33 +31,47 @@ func sectionRowsOf(alias string) string {
 type Query struct{ From, Words, Needed string }
 
 // SearchForQuery is SearchOf for a version that is only matched against one query, or ranked by it. Of a folded version it
-// gives the query's words alone, and null where the version cannot match, and so it reads few rows of a section.
-// alias needs the columns id, artifact_id, number and search. The query may name no beginning of a word (:*), which
-// websearch_to_tsquery never makes.
+// gives the query's words alone, and null where the version cannot match, and so it reads few rows of a section. For a query
+// with the beginning of a word (:*) or a weight it is SearchOf, and where the section or the version's pieces are missing it
+// raises as SearchOf does. alias needs the columns id, artifact_id, number and search.
 func SearchForQuery(alias string, query Query) string {
-	p := colPrefix(alias)
-	return strings.NewReplacer(
-		"{folded}", IsFolded(alias), "{search}", p+"search", "{id}", p+"id", "{rows}", sectionRowsOf(alias), "{offset}", "("+p+"number - s.section)",
-		"{from}", query.From, "{query}", query.Words, "{needed}", "(select "+query.Needed+" from "+query.From+")",
-	).Replace(strings.ReplaceAll(searchForQuery, "{found}", wordsFound))
+	return readForQuery(alias, query, "when "+wordsHeld+" then "+wordsPlaced)
 }
 
-const wordsFound = `from unnest((select array(select distinct replace(replace(quoted[1], '''''', ''''), '\\', '\')
-                                                      from regexp_matches({query}::text, '''((?:[^'']|'''')+)''', 'g') quoted) from {from})::text[]) word (lexeme)
+// WordsForQuery is SearchForQuery for a version whose words are only a part of what the query is matched against: of a
+// folded version that holds none of the query's words it gives an empty list.
+func WordsForQuery(alias string, query Query) string {
+	return readForQuery(alias, query, "else "+wordsPlaced)
+}
+
+func readForQuery(alias string, query Query, folded string) string {
+	p := colPrefix(alias)
+	return strings.NewReplacer(
+		"{folded}", IsFolded(alias), "{search}", p+"search", "{whole}", SearchOf(alias), "{id}", p+"id", "{rows}", sectionRowsOf(alias),
+		"{offset}", "("+p+"number - s.section)", "{from}", query.From, "{query}", query.Words, "{needed}", query.Needed,
+	).Replace("case when {folded} then case when " + needsTheWhole + " then {whole} " + folded + " end else {search} end")
+}
+
+const needsTheWhole = `(select {query}::text ~ ''':[*A-D]' from {from})
+                         or not exists (select from public.artifact_version_sections s where {rows})
+                         or not exists (select from public.artifact_version_forms f where f.version_id = {id} and f.word_pieces is not null)`
+
+func wordsFoundOf(query string) string {
+	return `from unnest((select array(select distinct replace(replace(quoted[1], '''''', ''''), '\\', '\')
+                                                      from regexp_matches((` + query + `)::text, '''((?:[^'']|'''')+)''', 'g') quoted) from {from})::text[]) word (lexeme)
                        cross join lateral (select s.section, s.words, s.spans, s.starts, s.places from public.artifact_version_sections s
                                             where {rows} and s.word <= word.lexeme collate "C" order by s.word desc limit 1) s
                        cross join lateral (select array_position(s.words, word.lexeme collate "C") as i offset 0) spot
                       where {offset} between s.spans[spot.i] >> 7 and s.spans[spot.i] & 127`
+}
 
-const searchForQuery = `case when {folded} then
-                  case when coalesce(coalesce((select array_to_tsvector(array_agg(word.lexeme)) {found}), '') @@ {needed}, true) then
-                    (select coalesce(string_agg('''' || replace(replace(held.lexeme, '\', '\\'), '''', '''''') || ''':' || held.places, ' '), '')::tsvector
+var wordsHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(word.lexeme)) ` + wordsFoundOf("{needed}") + `), '') @@ (select {needed} from {from}), true)`
+
+var wordsPlaced = `(select coalesce(string_agg('''' || replace(replace(held.lexeme, '\', '\\'), '''', '''''') || ''':' || held.places, ' '), '')::tsvector
                        from (select word.lexeme, (select string_agg(((place.held & 16383) + piece.start)::text || (array['D', 'C', 'B', 'A'])[1 + ((place.held >> 14) & 3)], ',')
                                                     from unnest(s.places[s.starts[spot.i] + 1 : coalesce(s.starts[spot.i + 1], cardinality(s.places))]) place (held)
                                                     join (select pieces.number, pieces.start from public.artifact_version_forms f
                                                            cross join lateral unnest(f.word_pieces, f.word_starts) pieces (number, start)
                                                            where f.version_id = {id}) piece on piece.number = place.held >> 16) as places
-                               {found}) held
-                      where held.places is not null)
-                  end
-                else {search} end`
+                               ` + wordsFoundOf("{query}") + `) held
+                      where held.places is not null)`

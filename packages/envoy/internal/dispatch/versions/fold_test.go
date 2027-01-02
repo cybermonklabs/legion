@@ -2,16 +2,19 @@ package versions_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -147,10 +150,14 @@ func TestAFoldKeepsEachKindOfList(t *testing.T) {
 	before := wordsRead(t, db, id, "v.search")
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 	foldToTheEnd(t, db)
-	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(120)) {
-		t.Errorf("these versions are folded: %v, want 1 to 120", folded)
+	withWords := slices.DeleteFunc(upTo(120), func(number int) bool { return number%len(lists) == 0 })
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, withWords) {
+		t.Errorf("these versions are folded: %v, want each from 1 to 120 whose list is not empty", folded)
 	}
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+	requireSameAnswers(t, db, id, `'rope'`, `'rope' <-> 'sail'`, `'rope' <2> 'sail'`, `'rope' & !'sail'`, `!'rope'`, `'rope' | 'last'`,
+		`'rope' <-> 'last'`, `'rope' & 'other'`, `'last' & 'other'`, `'folded'`, `'fold':*`, `'ro':* & !'sail'`, `'rope':A`, `'rope' <-> ('last' | 'sail')`,
+		`'it''s' <-> 'back\\slash'`, `'комната' & '* & | !'`, `'sp ace' | 'barnacle'`, `'w16383'`, `'w16382' <-> 'w16383'`, `'often' <-> 'often'`)
 }
 
 func TestAnUnfoldedVersionsWordsAreReadWithoutACall(t *testing.T) {
@@ -168,5 +175,216 @@ func TestAnUnfoldedVersionsWordsAreReadWithoutACall(t *testing.T) {
 	t.Log(plan)
 	if !strings.Contains(plan, "CASE WHEN") || strings.Contains(plan, "artifact_version_search(") {
 		t.Errorf("the plan calls artifact_version_search for each version, want its expression in place:\n%s", plan)
+	}
+}
+
+func TestAWordWithManyPlacesInEachVersionStaysInOneRow(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "many", 100)
+	var writes []string
+	for number := 1; number <= 100; number++ {
+		writes = append(writes, fmt.Sprintf(`update artifact_versions set search =
+			(select string_agg('''rope'':' || i * 40 + %[2]d * (i %% 7), ' ') || ' ''anchor'':1 ''sail'':2' from generate_series(1, 250) i)::tsvector
+			where artifact_id = '%[1]s' and number = %[2]d`, id, number))
+	}
+	storetest.PastTheTriggers(t, db, "give one word other places in each version", writes...)
+	before := wordsRead(t, db, id, "v.search")
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(100)) {
+		t.Fatalf("these versions are folded: %v, want 1 to 100", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+	requireSameAnswers(t, db, id, `'rope'`, `'anchor' <-> 'sail'`, `'anchor' & 'rope'`)
+}
+
+func TestAFoldedVersionWithoutItsSectionOrPiecesRaises(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "lost", 100)
+	foldToTheEnd(t, db)
+	for what, statement := range map[string]string{
+		"the rows of its section": `delete from artifact_version_sections where artifact_id = $1::uuid and section = 21`,
+		"its pieces":              `update artifact_version_forms set word_pieces = null where version_id in (select id from artifact_versions where artifact_id = $1::uuid and number = 21)`,
+		"its row of pieces":       `delete from artifact_version_forms where version_id in (select id from artifact_versions where artifact_id = $1::uuid and number = 21)`,
+	} {
+		for read, words := range map[string]string{
+			"whole": versions.SearchOf("v"), "for a query": versions.SearchForQuery("v", foldedQuery), "for a part of a query": versions.WordsForQuery("v", foldedQuery),
+		} {
+			if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), statement, id); err != nil {
+					t.Fatalf("take %s away: %v", what, err)
+				}
+				var held *string
+				err := tx.QueryRow(t.Context(), `with q as materialized (select 'barnacle'::tsquery as tsq) select (`+words+`)::text from artifact_versions v where v.artifact_id = $1::uuid and v.number = 21`, id).Scan(&held)
+				if !sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
+					t.Errorf("a folded version without %s, read %s, gives %v, want an error that says so", what, read, err)
+				}
+				return errors.New("keep the rows")
+			}); err == nil {
+				t.Fatal("the rows are gone")
+			}
+		}
+	}
+}
+
+var foldedQuery = versions.Query{
+	From: "q", Words: "q.tsq",
+	Needed: `case when querytree(q.tsq) in ('T', '') then null else regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery end`,
+}
+
+func requireSameAnswers(t *testing.T, db *store.Store, artifactID string, queries ...string) {
+	t.Helper()
+	for _, query := range queries {
+		var matches, search, part int
+		if err := db.Pool.QueryRow(t.Context(), `
+			with q as materialized (select $2::text::tsquery as tsq)
+			select count(*) filter (where w.whole @@ q.tsq),
+			       count(*) filter (where w.whole @@ q.tsq is distinct from coalesce(w.search @@ q.tsq, false)
+			                           or w.whole @@ q.tsq and ts_rank_cd(w.whole, q.tsq, 32) is distinct from ts_rank_cd(w.search, q.tsq, 32)),
+			       count(*) filter (where w.whole @@ q.tsq is distinct from (w.part @@ q.tsq)
+			                           or ts_rank_cd(w.whole, q.tsq, 32) is distinct from ts_rank_cd(w.part, q.tsq, 32))
+			  from q cross join artifact_versions v
+			 cross join lateral (select `+versions.SearchOf("v")+` as whole, `+versions.SearchForQuery("v", foldedQuery)+` as search,
+			                            `+versions.WordsForQuery("v", foldedQuery)+` as part offset 0) w
+			 where v.artifact_id = $1::uuid`, artifactID, query).Scan(&matches, &search, &part); err != nil {
+			t.Fatalf("ask the versions for %s: %v", query, err)
+		}
+		if matches == 0 {
+			t.Errorf("no version matches %s, so it compares little", query)
+		}
+		if search != 0 || part != 0 {
+			t.Errorf("for %s, %d versions answer otherwise than by their whole words with SearchForQuery, and %d with WordsForQuery; want none", query, search, part)
+		}
+	}
+}
+
+func TestASectionThatCannotFoldStaysAsItWas(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "strip", 100)
+	storetest.PastTheTriggers(t, db, "store a list without places", fmt.Sprintf(`update artifact_versions set search = strip(search) where artifact_id = '%s' and number = 47`, id))
+	before := wordsRead(t, db, id, "v.search")
+	report := foldOnce(t, db, versions.DefaultFoldLimits)
+	if !slices.Equal(report.FailedArtifacts, []string{id}) || report.Versions != 80 || report.Left != 0 {
+		t.Errorf("the fold did %+v, want the document named, the 80 versions of its other sections folded and none left", report)
+	}
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:40], upTo(100)[60:])) {
+		t.Errorf("these versions are folded: %v, want all but 41 to 60", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+	var failed []int
+	if err := db.Pool.QueryRow(t.Context(), `select failed from artifact_version_folds where artifact_id = $1::uuid`, id).Scan(&failed); err != nil || !slices.Equal(failed, []int{41}) {
+		t.Errorf("the failed sections are %v, %v; want 41", failed, err)
+	}
+	if report := foldOnce(t, db, versions.DefaultFoldLimits); report.Documents != 0 || report.Failed != 0 {
+		t.Errorf("the next call did %+v, want nothing", report)
+	}
+}
+
+func TestASectionWithAVersionThatWaitsForItsWordsIsFoldedLater(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "waits", 100)
+	before := wordsRead(t, db, id, "v.search")
+	storetest.PastTheTriggers(t, db, "take a version's words away", fmt.Sprintf(`update artifact_versions set search = null where artifact_id = '%s' and number = 47`, id))
+	if report := foldOnce(t, db, versions.DefaultFoldLimits); report.Versions != 40 || report.Failed != 0 {
+		t.Errorf("the fold did %+v, want the 40 versions before the section that waits", report)
+	}
+	storetest.PastTheTriggers(t, db, "give the version its words", fmt.Sprintf(`update artifact_versions set search = document_version_words(markdown) where artifact_id = '%s' and number = 47`, id))
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(100)) {
+		t.Errorf("these versions are folded: %v, want 1 to 100", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+}
+
+func TestAFoldWaitsForNobody(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "held", 100)
+	for what, hold := range map[string]func(tx pgx.Tx) error{
+		"the document's room": func(tx pgx.Tx) error { return docs.LockDocumentRoom(t.Context(), tx, id) },
+		"the document's row": func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `select from artifacts where id = $1::uuid for update`, id)
+			return err
+		},
+	} {
+		tx, err := db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hold(tx); err != nil {
+			t.Fatalf("hold %s: %v", what, err)
+		}
+		if report := foldOnce(t, db, versions.DefaultFoldLimits); report.Versions != 0 || report.Failed != 0 || report.Left != 100 {
+			t.Errorf("while another transaction holds %s the fold did %+v, want its 100 old versions left for later", what, report)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if report := foldOnce(t, db, versions.DefaultFoldLimits); report.Versions != 100 {
+		t.Errorf("once nobody holds the document the fold did %+v, want its 100 old versions folded", report)
+	}
+}
+
+func TestUnfoldingASectionGivesTheListsBackAndKeepsNoOldWord(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "secret", 100)
+	before := wordsRead(t, db, id, "v.search")
+	foldToTheEnd(t, db)
+	const replaced = 25
+	storetest.PastTheTriggers(t, db, "replace a version's text", fmt.Sprintf(`update artifact_versions set markdown = 'Gone.', search = document_version_words('Gone.') where artifact_id = '%s' and number = %d`, id, replaced))
+	before[replaced] = "'gone':1"
+	held := func() (rows int) {
+		if err := db.Pool.QueryRow(t.Context(), `select count(*) from artifact_version_sections where artifact_id = $1::uuid and section = 21 and 'version24' = any (words)`, id).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if held() == 0 {
+		t.Fatal("the section does not hold the words of the version that is replaced")
+	}
+	var unfolded int
+	if err := db.Pool.QueryRow(t.Context(), `select artifact_version_unfold($1::uuid, 21)`, id).Scan(&unfolded); err != nil || unfolded != 19 {
+		t.Errorf("artifact_version_unfold answers %d, %v; want the 19 versions that were folded", unfolded, err)
+	}
+	if rows := held(); rows != 0 {
+		t.Errorf("%d rows of the section still hold a word of the replaced text", rows)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:20], upTo(100)[40:])) {
+		t.Errorf("these versions are folded: %v, want all but 21 to 40", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+}
+
+func TestDeletingADocumentDeletesItsSections(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "deleted", 100)
+	foldToTheEnd(t, db)
+	rows := func() (sections, folds int) {
+		if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from artifact_version_sections where artifact_id = $1::uuid), (select count(*) from artifact_version_folds where artifact_id = $1::uuid)`, id).Scan(&sections, &folds); err != nil {
+			t.Fatal(err)
+		}
+		return sections, folds
+	}
+	if sections, folds := rows(); sections == 0 || folds != 1 {
+		t.Fatalf("the folded document has %d rows of sections and %d of progress", sections, folds)
+	}
+	if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), versions.DeleteVersionsOf, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `delete from artifacts where id = $1::uuid`, id)
+		return err
+	}); err != nil {
+		t.Fatalf("delete the document: %v", err)
+	}
+	if sections, folds := rows(); sections != 0 || folds != 0 {
+		t.Errorf("the deleted document leaves %d rows of sections and %d of progress, want none", sections, folds)
 	}
 }

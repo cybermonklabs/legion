@@ -4,4 +4,4 @@ package versions
 
 func beforeWrite(string) {}
 
-func duringFold(string, int) {}
+func beforeFold(string, int) {}

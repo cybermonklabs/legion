@@ -15,11 +15,11 @@ func beforeWrite(artifactID string) {
 	}
 }
 
-var duringFoldForTest func(artifactID string, section int)
+var beforeFoldForTest func(artifactID string, section int)
 
-func duringFold(artifactID string, section int) {
-	if duringFoldForTest != nil {
-		duringFoldForTest(artifactID, section)
+func beforeFold(artifactID string, section int) {
+	if beforeFoldForTest != nil {
+		beforeFoldForTest(artifactID, section)
 	}
 }
 
