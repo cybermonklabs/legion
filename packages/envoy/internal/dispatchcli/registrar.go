@@ -115,6 +115,11 @@ func (f *runtimeFrame) run(cmd *cobra.Command, args []string, command Command, s
 		sessionless: cmd.CommandPath() == "dispatch result record" && flagValue(cmd, "project") != "",
 		stdout:      stdout,
 	}
+	if command.Tool != "" {
+		for _, step := range command.Steps {
+			x.own = append(x.own, step.Name)
+		}
+	}
 	err := command.Run(cmd.Context(), x, args)
 	var exit ExitCode
 	if errors.As(err, &exit) {

@@ -33,6 +33,7 @@ type commandExec struct {
 	cmd         *cobra.Command
 	args        []string
 	declaration tools.Declaration
+	own         []string
 	guards      map[string]Guard
 	sessionless bool
 	dryRunReads bool
@@ -59,7 +60,7 @@ func (x *commandExec) Command() *cobra.Command { return x.cmd }
 
 func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answer any) (dispatchclient.Answer, error) {
 	i := slices.IndexFunc(x.declaration.Steps, func(step tools.Step) bool { return step.Name == name })
-	if i < 0 {
+	if i < 0 || len(x.own) != 0 && !slices.Contains(x.own, name) {
 		return dispatchclient.Answer{}, clikit.Failure(clikit.Problem{Code: "UNDECLARED_STEP", Detail: fmt.Sprintf("%s does not declare a step named %q.", x.cmd.CommandPath(), name)})
 	}
 	step := x.declaration.Steps[i]
@@ -216,7 +217,7 @@ func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request
 func (x *commandExec) compoundWrite() bool {
 	count := 0
 	for _, step := range x.declaration.Steps {
-		if step.Writes {
+		if step.Writes && (len(x.own) == 0 || slices.Contains(x.own, step.Name)) {
 			count++
 		}
 	}

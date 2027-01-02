@@ -26,10 +26,14 @@ type Run func(ctx context.Context, x Exec, args []string) error
 // leaves Tool empty and sets Declaration.Right itself. A built-in leaf with no Tool that sends
 // requests, such as a launcher leaf, declares them in Steps, and the frame treats them as the steps
 // of a declaration: Step resolves its names there, the route check reads each step's Route, and help
-// lists each step with its Route and Final. Guards holds the check of each guard that the
-// declaration names, by the name of the step it guards. The frame gives each leaf with a Tool the
-// flag --dry-run: in a dry run Step sends nothing and refuses, except a read step of a leaf whose
-// DryRunReads is true, so the leaf prints its parsed input and returns.
+// lists each step with its Route and Final. A leaf with a Tool whose declaration has steps that the
+// leaf never sends, such as one write of a declaration that several commands share, names the steps
+// it sends in Steps by Name alone: Step refuses any other step, and the leaf makes several writes,
+// and takes --invocation-id, only when two or more of those steps write. Guards holds the check of
+// each guard that the declaration names, by the name of the step it guards; the frame calls it once
+// for each write of that step. The frame gives each leaf with a Tool the flag --dry-run: in a dry run
+// Step sends nothing and refuses, except a read step of a leaf whose DryRunReads is true, so the leaf
+// prints its parsed input and returns.
 type Command struct {
 	Tool        string
 	Steps       []tools.Step
