@@ -35,8 +35,8 @@ test("the Board's first load reads pages and counts, not the entire project @pho
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (
-        url.pathname === "/api/v2/projects/BOARD/issues" ||
-        (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "BOARD")
+        ["/api/v1/issues", "/api/v2/issues"].includes(url.pathname) &&
+        url.searchParams.get("project") === "BOARD"
       ) {
         lists.push({
           path: url.pathname + url.search,
@@ -70,7 +70,7 @@ test("the Board's first load reads pages and counts, not the entire project @pho
       listsRead
         .filter((params) => params.get("status") === "done")
         .map((params) => params.get("limit"))
-    ).toEqual(["1"]);
+    ).toEqual(["0"]);
     await expect(triage.getByTestId("board-column-header")).toContainText("53");
     await triage.getByRole("button", { name: "Load more Triage cards" }).scrollIntoViewIfNeeded();
     await expect(triage.getByRole("article", { name: "BOARD-53 Visible card 53" })).toBeVisible();
@@ -195,7 +195,9 @@ test("each Board column mounts one window of its cards, a column far off the scr
   const reads = readsOf(page, (request) => {
     const url = new URL(request.url());
     return (
-      url.pathname === "/api/v2/projects/WIN/issues" && url.searchParams.get("status") === "triage"
+      url.pathname === "/api/v2/issues" &&
+      url.searchParams.get("project") === "WIN" &&
+      url.searchParams.get("status") === "triage"
     );
   });
   const board = await openSeededBoard(
@@ -251,9 +253,13 @@ for (const returnByChoice of [false, true]) {
     await page.setViewportSize(WINDOW_VIEWPORT);
     const resume = Promise.withResolvers<void>();
     let further = 0;
-    await page.route("**/api/v2/projects/WAIT/issues?*", async (route) => {
+    await page.route("**/api/v2/issues?*", async (route) => {
       const params = new URL(route.request().url()).searchParams;
-      if (params.get("status") === "triage" && Number(params.get("offset")) > 0) {
+      if (
+        params.get("project") === "WAIT" &&
+        params.get("status") === "triage" &&
+        params.has("page_token")
+      ) {
         further += 1;
         await resume.promise;
       }

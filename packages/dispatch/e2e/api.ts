@@ -8,6 +8,7 @@ import {
   type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
@@ -530,11 +531,18 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
 }
 
 export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project: [project] } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
+  type IssuePage = Result<"/api/v2/issues", "get">;
+  const rows = new Map<string, NonNullable<IssuePage["items"]>[number]>();
+  let page: IssuePage = await get(
+    "/api/v2/issues",
+    { query: { limit: MAX_ISSUE_PAGE_LIMIT, project: [project], sort: "status" } },
+    options
+  );
+  for (;;) {
+    for (const row of page.items ?? []) rows.set(row.key, row);
+    if (page.next === null) return [...rows.values()];
+    page = await request<IssuePage>(page.next, "GET", undefined, options);
   }
-  return answered;
 }
 
 const EVERY_ROW = { limit: 200 } as const;

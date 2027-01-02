@@ -384,7 +384,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const pinnedListRead = () =>
     page.waitForRequest((request) => {
       const url = new URL(request.url());
-      return url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true";
+      return url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true";
     });
   try {
     const firstPinnedRead = pinnedListRead();

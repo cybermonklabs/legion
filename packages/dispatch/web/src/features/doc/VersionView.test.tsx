@@ -219,7 +219,7 @@ test("VersionView keeps a saved issue query visible where a comment quotes it", 
       return Response.json({
         items,
         limit: Number(params.get("limit")),
-        offset: Number(params.get("offset")),
+        next: null,
         total: items.length,
       });
     })

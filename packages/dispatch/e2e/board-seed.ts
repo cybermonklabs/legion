@@ -27,12 +27,19 @@ export async function openBoardPages(
     .getByRole("region", { name: "Todo", exact: true });
   await expect(todo.locator('[data-board-card="PAGE-1"]'), "the Board draws cards").toBeVisible();
   const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
-  const holdPageAt = (offset: number) =>
-    holdRequests(
+  const holdPageAt = async (offset: number) => {
+    const answer = await page.request.get("/api/v2/issues", {
+      params: { limit: offset, project: "PAGE", sort: "status", status: "todo" },
+    });
+    const { next }: { next: string | null } = await answer.json();
+    const place = next && new URL(next, page.url()).searchParams.get("page_token");
+    if (!place) throw new Error(`No page of Todo cards follows card ${offset}.`);
+    return holdRequests(
       page,
       "GET",
-      /\/api\/v2\/projects\/PAGE\/issues\?/,
-      (request) => new URL(request.url()).searchParams.get("offset") === String(offset)
+      /\/api\/v2\/issues\?/,
+      (request) => new URL(request.url()).searchParams.get("page_token") === place
     );
+  };
   return { holdPageAt, more, todo };
 }

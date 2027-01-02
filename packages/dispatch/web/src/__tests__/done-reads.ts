@@ -1,7 +1,7 @@
 import type { IssueSummary } from "@legion/contracts";
 import type { PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
-import { issueStatuses } from "../lib/issue-status";
+import { issueListAnswer } from "./issue-list-answers";
 import { issueSummary } from "./issue-picks";
 import { answerRequests } from "./network";
 
@@ -65,6 +65,7 @@ export interface DoneServer {
   older: boolean;
   readonly pages: URLSearchParams[];
   readonly projectReads: number[];
+  refusesFacts: boolean;
   readonly trees: (string | null)[];
   readonly wholes: URLSearchParams[];
 }
@@ -80,16 +81,7 @@ const projectOf = (key: string, name: string) => ({
 export const CORE = projectOf("CORE", "Core");
 const OPS = projectOf("OPS", "Operations");
 
-const inWindow = (at: string | null, from: string | null, to: string | null) =>
-  (from === null || (at !== null && Date.parse(at) >= Date.parse(from))) &&
-  (to === null || (at !== null && Date.parse(at) < Date.parse(to)));
-
-const statusOrder: readonly string[] = issueStatuses;
-const statusThenRank = (left: IssueSummary, right: IssueSummary) =>
-  statusOrder.indexOf(left.status) - statusOrder.indexOf(right.status) ||
-  left.rank.localeCompare(right.rank);
-const newestCloseFirst = (left: IssueSummary, right: IssueSummary) =>
-  Date.parse(right.closed_at ?? "") - Date.parse(left.closed_at ?? "");
+const WHOLE_LIST_SORTS = ["created", "-created", "closed_at"];
 
 export const pagesWithFacts = (server: DoneServer) =>
   server.pages.filter((params) => params.get("include") === "plan_facts");
@@ -106,6 +98,7 @@ export function answerDoneReads(
     hold: {},
     issues: [],
     older: false,
+    refusesFacts: false,
     ...initial,
     pages: [],
     projectReads: [],
@@ -119,20 +112,6 @@ export function answerDoneReads(
     return typeof server.access === "object"
       ? Response.json({ code: "PROJECT_NOT_FOUND", error: "no" }, { status: server.access.status })
       : undefined;
-  };
-  const readable = (params: URLSearchParams) => {
-    const statuses = params.getAll("status");
-    const keys = params.getAll("key");
-    const project = params.get("project");
-    return server.access === "hidden"
-      ? []
-      : server.issues.filter(
-          ({ key, status }) =>
-            key.startsWith(`${project}-`) &&
-            (statuses.length === 0 || statuses.includes(status)) &&
-            (keys.length === 0 || keys.includes(key)) &&
-            (params.get("open") !== "true" || status !== "done")
-        );
   };
   answerRequests(
     http.get("/api/v1/projects", async () => {
@@ -151,50 +130,31 @@ export function answerDoneReads(
         total: server.builds.length,
       });
     }),
-    http.get("/api/v1/issues", async ({ request }) => {
-      const params = new URL(request.url).searchParams;
-      server.wholes.push(params);
-      await server.hold.wholes;
-      return (
-        refusal(params) ??
-        Response.json(
-          readable(params)
-            .filter(({ closed_at: at }) =>
-              inWindow(at, params.get("closed_since"), params.get("closed_before"))
-            )
-            .sort(statusThenRank)
-        )
-      );
-    }),
     http.get("/api/v2/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
+      const sort = params.get("sort") ?? "";
+      const withFacts = params.get("include") === "plan_facts";
       server.pages.push(params);
       server.trees.push(request.headers.get("Dispatch-Trees"));
-      if (params.has("include")) await server.hold.pages;
-      if (server.older && (params.has("include") || params.get("sort") === "-closed_at")) {
+      const whole = WHOLE_LIST_SORTS.includes(sort);
+      if (whole) server.wholes.push(params);
+      await (withFacts ? server.hold.pages : whole ? server.hold.wholes : undefined);
+      if (
+        (withFacts && (server.older || server.refusesFacts)) ||
+        (server.older && (whole || sort === "-closed_at"))
+      ) {
         return Response.json({ code: "INVALID_QUERY", error: "unknown value" }, { status: 400 });
       }
-      const matching = readable(params)
-        .filter(({ closed_at: at }) =>
-          inWindow(at, params.get("closed_from"), params.get("closed_to"))
-        )
-        .sort(params.get("sort") === "-closed_at" ? newestCloseFirst : statusThenRank);
-      const limit = Number(params.get("limit") ?? 50);
-      const offset = Number(params.get("offset") ?? 0);
-      return (
-        refusal(params) ??
-        Response.json({
-          items: matching
-            .slice(offset, offset + limit)
-            .map((row) =>
-              params.get("include") === "plan_facts"
-                ? { ...row, plan_facts: server.facts(row.key) }
-                : row
-            ),
-          limit,
-          offset,
-          total: matching.length,
-        })
+      const refused = refusal(params);
+      if (refused !== undefined) return refused;
+      const page = issueListAnswer(server.access === "hidden" ? [] : server.issues, request.url);
+      return Response.json(
+        withFacts
+          ? {
+              ...page,
+              items: page.items.map((row) => ({ ...row, plan_facts: server.facts(row.key) })),
+            }
+          : page
       );
     })
   );

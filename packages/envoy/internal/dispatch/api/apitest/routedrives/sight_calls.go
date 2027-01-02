@@ -137,6 +137,8 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 			read := single.read + single.value
 			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{"read": {read}}.Encode(), Sent: []string{read, single.value}})
 		}
+		spec := "/api/v2/issues/" + of.Issue + "/artifacts?slug=spec"
+		calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{"read": {spec}}.Encode(), Sent: []string{spec, of.Issue}})
 	}
 	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)

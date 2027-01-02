@@ -4,6 +4,10 @@ import type {
   IssueSummary,
   UserStateStaleError,
 } from "@legion/contracts";
+import {
+  DEFAULT_ISSUE_PAGE_LIMIT,
+  MAX_ISSUE_PAGE_LIMIT,
+} from "@legion/contracts/dispatch-api-constants";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -180,10 +184,28 @@ function statusPlace(status: string): number {
   return (ISSUE_STATUSES as readonly string[]).indexOf(status);
 }
 
-export function pinnedIssues(world: World): IssueSummary[] {
+type IssuePage = Result<"/api/v2/issues", "get">;
+type IssueRow = NonNullable<IssuePage["items"]>[number];
+type IssuePlace = Pick<IssueRow, "created_at" | "key" | "rank" | "status">;
+type IssueOrder = (left: IssuePlace, right: IssuePlace) => number;
+
+const byCreation: IssueOrder = (left, right) =>
+  compareTimestamps(left.created_at, right.created_at) || byText(left.key, right.key);
+
+const byStatus: IssueOrder = (left, right) =>
+  statusPlace(left.status) - statusPlace(right.status) ||
+  byText(left.rank, right.rank) ||
+  byCreation(left, right);
+
+const issueOrders = new Map([
+  ["created", byCreation],
+  ["status", byStatus],
+]);
+
+export function pinnedIssues(world: World): IssueRow[] {
   return [...marksOf(world)]
     .filter(([, mark]) => mark.pinned)
-    .map(([key]): IssueSummary => {
+    .map(([key]): IssueRow => {
       const issue = heldIssue(world, key);
       return {
         ...sharedFields(world, issue, stateOf(world, issue)),
@@ -192,12 +214,45 @@ export function pinnedIssues(world: World): IssueSummary[] {
         progress: progressOf(issue),
       };
     })
-    .sort(
-      (left, right) =>
-        statusPlace(left.status) - statusPlace(right.status) ||
-        compareTimestamps(left.created_at, right.created_at) ||
-        byText(left.key, right.key)
-    );
+    .sort(byStatus);
+}
+
+function pageToken(sort: string, { created_at, key, rank, status }: IssuePlace): string {
+  return Buffer.from(JSON.stringify({ created_at, key, rank, sort, status })).toString("base64url");
+}
+
+function placeOf(token: string, sort: string): IssuePlace {
+  let place: IssuePlace & { readonly sort: string };
+  try {
+    place = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw new UnmodelledQuery("expected the page_token of a page's next");
+  }
+  if (place.sort !== sort) throw new UnmodelledQuery("expected the sort that made the page_token");
+  return place;
+}
+
+export function pinnedIssuePage(world: World, ask: Ask): IssuePage {
+  const sort = singleQuery(ask, "sort") ?? "status";
+  const order = issueOrders.get(sort);
+  if (order === undefined) throw new UnmodelledQuery("expected sort=created or sort=status");
+  const limit = Number(singleQuery(ask, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT);
+  if (!Number.isInteger(limit) || limit < 0 || limit > MAX_ISSUE_PAGE_LIMIT) {
+    throw new UnmodelledQuery(`expected a limit from 0 to ${MAX_ISSUE_PAGE_LIMIT}`);
+  }
+  const pinned = pinnedIssues(world).sort(order);
+  const token = singleQuery(ask, "page_token");
+  const place = token === undefined ? undefined : placeOf(token, sort);
+  const left = place === undefined ? pinned : pinned.filter((issue) => order(issue, place) > 0);
+  const items = left.slice(0, limit);
+  const last = items.at(-1);
+  let next: string | null = null;
+  if (last !== undefined && items.length < left.length) {
+    const query = new URLSearchParams(ask.query);
+    query.set("page_token", pageToken(sort, last));
+    next = `${ask.path}?${query}`;
+  }
+  return { items, limit, next, offset: 0, total: pinned.length };
 }
 
 const issueReadOptions = [
