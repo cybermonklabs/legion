@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/subjectforms"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -103,6 +104,46 @@ func (w *issueWarnings) level(issue string, now time.Time) slog.Level {
 
 func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) bool {
 	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
+}
+
+const ownedFailureToldSource = "intake-owned-failure-told"
+
+func (r consumerRun) tellOwnedFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
+	now := r.spec.Clock.Now()
+	if !giveUpDue(metadata.NumDelivered, metadata.Timestamp, now, r.spec) {
+		return
+	}
+	event := fmt.Sprintf("%s/%d/%s", metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp.UTC().Format(time.RFC3339Nano))
+	reason := fmt.Sprintf("Legion could not apply an event of %s for an hour and keeps trying: %d deliveries failed since Dispatch stored it at %s. "+
+		"Until it applies, what Legion holds of %s can be out of date. You get no other notice of this event. "+
+		"Consumer %s, subject %s, stream sequence %d. The last error: %s",
+		issue, metadata.NumDelivered, metadata.Timestamp.UTC().Format(time.RFC3339), issue,
+		metadata.Consumer, storetext.Text(message.Subject()), metadata.Sequence.Stream, storetext.FarSideError(cause.Error()))
+	told := false
+	err := store.Transact(pg.Worker(ctx, pg.ClassSupervise), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		told = false
+		records := record.NewStore()
+		owned, err := records.Issue(ctx, tx, issue)
+		if err != nil || owned == nil {
+			return err
+		}
+		if told, err = records.MarkProcessed(ctx, tx, ownedFailureToldSource, event); err != nil || !told {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}, now)
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	})
+	if err != nil {
+		logMessage(r.spec.Logger, slog.LevelWarn, "intake: the architect was not told of an event that keeps failing; the next delivery tells it", message,
+			"issue", issue, "error", err)
+		return
+	}
+	if told && r.spec.WakeOutbox != nil {
+		r.spec.WakeOutbox(issue, record.OutboxKindNotice)
+	}
 }
 
 func retentionEnds(stored, next time.Time, margin time.Duration) bool {

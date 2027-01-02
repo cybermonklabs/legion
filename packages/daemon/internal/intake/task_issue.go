@@ -1601,6 +1601,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
 				"intake: the issue worker could not settle the notification and is returning it for retry", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
+			run.tellOwnedFailure(ctx, message, metadata, hint.Issue, err)
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
@@ -1691,12 +1692,12 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			return
 		}
 		if err != nil {
-			r.returnTaskSource(message, metadata, hint.Issue, err)
+			r.returnTaskSource(ctx, message, metadata, hint.Issue, err)
 			return
 		}
 		acknowledged(message, metadata, r, position)
 	}) {
-		r.returnTaskSource(message, metadata, hint.Issue, nil)
+		r.returnTaskSource(ctx, message, metadata, hint.Issue, nil)
 	}
 	return false
 }
@@ -1712,10 +1713,11 @@ func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
 	return IssueHint{}
 }
 
-func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
+func (r consumerRun) returnTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
 	if cause != nil {
 		logMessage(r.spec.Logger, r.warned.level(issue, r.spec.Clock.Now()), "intake: could not reconcile the issue affected by a retained event", message,
 			"issue", issue, "delivered", metadata.NumDelivered, "error", cause)
+		r.tellOwnedFailure(ctx, message, metadata, issue, cause)
 	}
 	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, r.spec)); err != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)

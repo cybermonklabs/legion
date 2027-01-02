@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An event of a Legion issue that intake retries without end now reaches the issue's architect:
+  once it has failed 21 times and an hour has passed since Dispatch stored it, the architect gets
+  one notice with the event and the last error, and intake goes on retrying. A restart of the
+  daemon sends no second notice. An event of an issue that no Legion tree records gets no notice.
+time: 2027-01-02T13:05:38Z
+custom:
+  Issue: INFRA-3570
