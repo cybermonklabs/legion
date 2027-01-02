@@ -28,6 +28,7 @@ import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../hooks/re
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
+import { useRowReads } from "../../issue/row-reads";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -119,7 +120,6 @@ interface RouteRead {
   readonly fetching: boolean;
   readonly hasNext: boolean;
   readonly nextFailed: boolean;
-  readonly refetchFailed: boolean;
   readonly next: () => void;
   readonly retry: () => void;
 }
@@ -140,14 +140,13 @@ function routeRead<P extends ThreadPage>(
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
-    refetchFailed: failed !== undefined && !failed.nextPage,
     retry,
   };
 }
 
 function failedRoute(route: RouteRead): FailedLine[] {
   if (isNotOfferedYet(route.error)) return [];
-  if ((route.pages === undefined ? route.failure > 0 : route.refetchFailed) || route.nextFailed) {
+  if ((route.pages === undefined && route.failure > 0) || route.nextFailed) {
     return [
       {
         error: route.error,
@@ -239,7 +238,10 @@ function useWaitingChoice({
   readonly on: boolean;
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
-}): ChoiceView & { readonly read: readonly ThreadRecord[] } {
+}): ChoiceView & {
+  readonly read: readonly ThreadRecord[];
+  readonly readKeys: readonly QueryKey[];
+} {
   const client = useQueryClient();
   const asked = (rows ?? []).slice(0, shown);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
@@ -297,6 +299,7 @@ function useWaitingChoice({
     next: [],
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
+    readKeys: unheld.map((row) => threadQuery(issueKey, row).queryKey),
     rows: pages?.rows,
   };
 }
@@ -384,6 +387,14 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     rows: waitingRows(replies.data, project),
     shown: shown.waiting,
   });
+
+  const choiceReads: Readonly<Record<ThreadChoice, readonly QueryKey[]>> = {
+    agents: [agentMessages.queryKey],
+    all: [],
+    mine: [mineComments.queryKey, mineMessages.queryKey, mineAsks.queryKey],
+    waiting: [dashboardRepliesQuery(key).queryKey, ...waitingView.readKeys],
+  };
+  useRowReads([comments.queryKey, messages.queryKey, asks.queryKey, ...choiceReads[choice]]);
 
   const marks: MarkReads | undefined =
     login === undefined ||

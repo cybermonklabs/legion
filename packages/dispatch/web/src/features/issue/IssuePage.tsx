@@ -80,6 +80,7 @@ import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
 import { stateForIssue } from "./pins";
+import { RowReadsProvider } from "./row-reads";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
@@ -116,7 +117,9 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} route={route} />
+      <RowReadsProvider key={route.key}>
+        <IssueDetail route={route} />
+      </RowReadsProvider>
     </FollowingReaderActsProvider>
   );
 }

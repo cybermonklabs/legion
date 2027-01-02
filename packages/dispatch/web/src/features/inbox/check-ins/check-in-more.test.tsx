@@ -212,6 +212,7 @@ function holdRefusal(part: ReactNode, live: typeof checkIn | null) {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: live });
   client.setQueryData(commentQuery("comment-2").queryKey, sessionPost);
+  client.setQueryData(commentQuery("comment-3").queryKey, sessionPost);
   const view = render(<QueryClientProvider client={client}>{part}</QueryClientProvider>);
   return {
     refuse: () => act(async () => answer.resolve()),
@@ -302,6 +303,32 @@ test("the schedule pressed for a new check-in says that it saves, and the others
     await held.refuse();
     expect(await screen.findByText("Not now.")).toBeInTheDocument();
     expectWords(pressed, { words: "Every 2 hours" });
+  } finally {
+    await held.unmount();
+  }
+});
+
+test("while a schedule is saved for one thread, another thread's rows are held with their own words", async () => {
+  const held = holdRefusal(
+    ["comment-2", "comment-3"].map((threadId) => (
+      <CheckInMoreSection
+        close={() => undefined}
+        issueKey={issue.key}
+        key={threadId}
+        onChooseAgent={() => undefined}
+        threadId={threadId}
+      />
+    )),
+    null
+  );
+  try {
+    const [here, elsewhere] = screen.getAllByRole("menuitem", { name: "Every 2 hours" });
+    if (here === undefined || elsewhere === undefined) throw new Error("No row in one thread");
+    await held.user.click(here);
+    await waitFor(() => expect(held.sent).toHaveLength(1));
+    expectWords(here, { words: "Every 2 hours: saving…" });
+    expectWords(elsewhere, { words: "Every 2 hours" });
+    expect(elsewhere).toHaveAttribute("aria-disabled", "true");
   } finally {
     await held.unmount();
   }

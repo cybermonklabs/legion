@@ -19,10 +19,12 @@ function pillClasses(marked: boolean): string {
 }
 
 export function PhaseTrack({
+  error,
   handoffs,
   issueKey,
   legion,
 }: {
+  error?: ReactNode;
   handoffs: readonly RoundHandoff[] | undefined;
   issueKey: string;
   legion: LegionIssueResponse | undefined;
@@ -86,6 +88,7 @@ export function PhaseTrack({
           </p>
         )}
       </div>
+      {error}
     </section>
   );
 }

@@ -359,6 +359,49 @@ test("Dismiss hands the focus on once its write lands", async () => {
   }
 });
 
+test("the requests stay under one line with Retry while a later read gets no answer, and a refusal puts the error in their place", async () => {
+  const user = userEvent.setup();
+  const list = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [expiredSecretRow()],
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const readAgain = () => act(() => client.refetchQueries({ queryKey: ["credential-pending"] }));
+  function Requests() {
+    return <CredentialRequestsSection credentials={useCredentialRequests()} />;
+  }
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Requests />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("DEEL_API_KEY")).toBeInTheDocument();
+
+    list.mockRejectedValue(new ApiError(503, { error: "no" }));
+    await readAgain();
+    const line = screen.getByText(
+      "Could not refresh the credential requests. Showing what was last loaded."
+    );
+    expect(screen.getByText("DEEL_API_KEY")).toBeInTheDocument();
+
+    list.mockResolvedValue({ pending: [expiredSecretRow()] });
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(line).not.toBeInTheDocument());
+    expect(screen.getByText("DEEL_API_KEY")).toBeInTheDocument();
+
+    list.mockRejectedValue(new ApiError(403, { error: "no" }));
+    await readAgain();
+    expect(screen.getByText("Couldn't load credential requests.")).toBeInTheDocument();
+    expect(screen.queryByText("DEEL_API_KEY")).toBeNull();
+  } finally {
+    cleanup();
+    client.clear();
+    list.mockRestore();
+  }
+});
+
 test("Dismiss stays held and keeps the focus after its dismissal lands, until the list is read again", async () => {
   const user = userEvent.setup();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);

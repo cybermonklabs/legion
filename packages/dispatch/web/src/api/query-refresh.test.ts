@@ -619,6 +619,35 @@ test("a refresh that discards a query reads it again when it cancels a read begu
   }
 });
 
+test.each([
+  [401, undefined],
+  [403, undefined],
+  [404, undefined],
+  [410, undefined],
+  [408, "held"],
+  [429, "held"],
+  [503, "held"],
+])(
+  "a later read that ends with %i leaves a query that gives its answer up at a refusal with %p",
+  async (status, left) => {
+    const client = newClient();
+    client.setQueryData(["list"], "held");
+    try {
+      await client
+        .fetchQuery({
+          meta: { discardOnAccessRefusal: true },
+          queryFn: () => Promise.reject(new ApiError(status, { error: "no" })),
+          queryKey: ["list"],
+          retry: false,
+        })
+        .catch(() => undefined);
+      expect(client.getQueryData<string>(["list"])).toBe(left);
+    } finally {
+      client.clear();
+    }
+  }
+);
+
 test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
   const client = newClient();
   const inactive = questionsQuery(textOf("comment", "comment-inactive"));

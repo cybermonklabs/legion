@@ -1,59 +1,120 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueQuery } from "../../api/queries";
+import type { LegionIssueResponse } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { ANSWER_LINES, DASHBOARD_WORDS, STATE_LINES } from "../issue-page/page-words";
 import { AppProviders, stubReads } from "../issue-page/slots/stage-fixtures";
 import DashboardTab from "./DashboardTab";
 import configuredFalse from "./fixtures/legion-issue/configured-false.json";
+import planning from "./fixtures/legion-issue/planning.json";
 
-test.each([
-  { full: true, page: "new" },
-  { full: false, page: "today" },
-] as const)(
-  "on the $page issue page, the Dashboard view reads no issue beside the one the page holds",
-  async ({ full, page }) => {
-    const issue = issueDetails();
-    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-    const stubs = [
-      ...stubReads(),
-      getIssue,
-      spyOn(api, "listHandoffs").mockResolvedValue([]),
-      spyOn(api, "listMyReplies").mockResolvedValue({
-        as_of: "2026-10-12T00:00:00Z",
-        limit: 0,
-        offset: 0,
-        rows: [],
-        total: 0,
-      }),
-    ];
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(issueQuery(KEY, full).queryKey, issue);
-    client.setQueryData(legionIssueQuery(KEY).queryKey, {
-      ...configuredFalse,
-      issue: KEY,
-      project: issue.project,
-    });
-    const view = render(
-      <MemoryRouter>
-        <AppProviders client={client}>
-          <DashboardTab issueKey={KEY} page={page} />
-        </AppProviders>
-      </MemoryRouter>
-    );
+function openDashboard(page: "new" | "today", legion: LegionIssueResponse = configuredFalse) {
+  const issue = issueDetails();
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const stubs = [
+    ...stubReads(),
+    getIssue,
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+  ];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(issueQuery(KEY, page === "new").queryKey, issue);
+  client.setQueryData(legionIssueQuery(KEY).queryKey, {
+    ...legion,
+    issue: KEY,
+    project: issue.project,
+  });
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <DashboardTab issueKey={KEY} page={page} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  return {
+    client,
+    getIssue,
+    restore: () => {
+      view.unmount();
+      client.clear();
+      for (const stub of stubs) stub.mockRestore();
+    },
+    view,
+  };
+}
+
+test.each(["new", "today"] as const)(
+  "on the %s issue page, the Dashboard view reads no issue beside the one the page holds",
+  async (page) => {
+    const { client, getIssue, restore, view } = openDashboard(page);
     try {
       expect((await view.findByTestId("dashboard-waiting-count")).textContent).toBe("0");
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(getIssue.mock.calls).toEqual([]);
     } finally {
-      view.unmount();
-      client.clear();
-      for (const stub of stubs) stub.mockRestore();
+      restore();
+    }
+  }
+);
+
+test.each([
+  {
+    counts: true,
+    method: "getIssueDecisions",
+    queryKey: ["decisions", KEY],
+    said: DASHBOARD_WORDS.waiting_unreadable,
+  },
+  {
+    counts: false,
+    method: "getIssueCoverage",
+    queryKey: ["issue", KEY, "coverage"],
+    said: DASHBOARD_WORDS.waiting_unreadable,
+  },
+  {
+    counts: false,
+    method: "getIssueResults",
+    queryKey: ["issue", KEY, "results"],
+    said: STATE_LINES.results_unreadable,
+  },
+  {
+    counts: true,
+    method: "listHandoffs",
+    queryKey: ["handoffs", KEY],
+    said: ANSWER_LINES.handoffs_unreadable,
+  },
+] as const)(
+  "a refused $method says so in the place of what it took away: $said",
+  async ({ counts, method, queryKey, said }) => {
+    const { client, restore, view } = openDashboard("today", planning);
+    const waitingCount = () => view.queryByTestId("dashboard-waiting-count");
+    const progress = () => view.queryByText(DASHBOARD_WORDS.parts.progress);
+    try {
+      await waitFor(() => expect(waitingCount()).not.toBeNull());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(progress()).not.toBeNull();
+
+      (api[method] as unknown as Mock<() => Promise<unknown>>).mockRejectedValue(refusal());
+      await act(() => client.refetchQueries({ queryKey }));
+      expect(view.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([said]);
+      expect(waitingCount() === null).toBe(said === DASHBOARD_WORDS.waiting_unreadable);
+      expect(progress() !== null).toBe(counts);
+    } finally {
+      restore();
     }
   }
 );

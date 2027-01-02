@@ -1,4 +1,4 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -183,6 +183,7 @@ const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
     queryFn: () => api.listComments(key, artifact),
+    meta: { discardOnAccessRefusal: true },
   });
 
 function everyDocumentsChanges(
@@ -196,6 +197,7 @@ function everyDocumentsChanges(
 export interface WaitingView {
   readonly items: readonly WaitingItem[];
   readonly loaded: boolean;
+  readonly readKeys: readonly QueryKey[];
 }
 
 export interface WaitingOptions {
@@ -231,13 +233,21 @@ export function useWaitingItems(
     decisions !== undefined &&
     coverage !== undefined &&
     replies !== undefined;
-  return useMemo(
-    () => ({
-      items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),
-      loaded,
-    }),
-    [asks, changes, coverage, decisions, issue, loaded, replies, viewer]
+  const items = useMemo(
+    () => waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),
+    [asks, changes, coverage, decisions, issue, replies, viewer]
   );
+  return {
+    items,
+    loaded,
+    readKeys: [
+      issueOpenAsksQuery(issueKey),
+      issueDecisionsQuery(issueKey, true),
+      issueCoverageQuery(issueKey, trees),
+      dashboardRepliesQuery(issueKey),
+      ...changeDocuments.map((artifact) => decisionChangesQuery(issueKey, artifact)),
+    ].map(({ queryKey }) => queryKey),
+  };
 }
 
 export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;

@@ -4,6 +4,7 @@ import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
@@ -12,6 +13,7 @@ import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
 import { blocksKey } from "../tree-read-state";
+import { treeReadKeys } from "../useIssueTree";
 import {
   type FailedRead,
   queryTyped,
@@ -31,6 +33,7 @@ export function ViewVerificationSlot({
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  useRowReads(treeReadKeys(issue));
   const { checks, documentId, reads } = useVerificationReads(issue.key);
   const { named } = useAddressTarget(root, address);
   const revealed = [...named].at(0);

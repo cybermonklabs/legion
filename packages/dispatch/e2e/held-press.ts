@@ -154,13 +154,12 @@ export async function expectHeld(
   control: ElementHandle,
   label: string,
   busy: RegExp,
-  busyIn?: Locator | "description"
+  busyIn?: Locator
 ) {
   const state = await control.evaluate((node) => {
     if (!(node instanceof HTMLElement)) throw new Error("Expected an HTML control");
     return {
       ariaDisabled: node.getAttribute("aria-disabled"),
-      description: node.getAttribute("aria-description"),
       disabled: node.matches(":disabled"),
       words: [node.getAttribute("aria-label"), node.innerText].filter(Boolean).join(" "),
     };
@@ -171,10 +170,6 @@ export async function expectHeld(
     .toBe("true");
   if (busyIn === undefined) {
     expect.soft(state.words, `${label}: its own text or name must say it is busy`).toMatch(busy);
-  } else if (busyIn === "description") {
-    expect
-      .soft(state.description, `${label}: its accessible description must say it is busy`)
-      .toMatch(busy);
   } else {
     expect
       .soft(await busyIn.allTextContents(), `${label}: its form or row must say it is busy`)
@@ -199,7 +194,7 @@ export async function pressHeld(
     busy,
     busyIn,
     key = "Enter",
-  }: { label: string; busy: RegExp; busyIn?: Locator | "description"; key?: string }
+  }: { label: string; busy: RegExp; busyIn?: Locator; key?: string }
 ) {
   await expect(locator, `${label}: control is enabled before pressing it`).toBeEnabled();
   const control = await captureControl(locator, label);
