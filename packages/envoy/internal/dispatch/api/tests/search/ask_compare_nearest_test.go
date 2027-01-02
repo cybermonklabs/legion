@@ -465,6 +465,8 @@ func TestQuestionsHiddenAfterTheIndexHeldThemTakeNoPlace(t *testing.T) {
 	}
 	near := w.seedAll(t, beside...)
 	buildWalkTwinGraphs(t, w.database, "DEMO")
+	apitest.SeedExec(t, w.database, "the hidden questions keep their places in the graph",
+		"alter table "+meaningVectorPartitionOf(t, w.database, "DEMO")+" set (autovacuum_enabled = false)")
 	w.walks = true
 	if got := w.nearest(t, sought); w.read != "index" || slices.ContainsFunc(got, func(ask string) bool { return !slices.Contains(near, ask) }) {
 		t.Fatalf("control: before they are hidden the search reads by %q and finds %v, want a walk that finds the near questions alone", w.read, got)
@@ -569,10 +571,7 @@ func TestTheNearestReadWalksItsProjectsOwnIndex(t *testing.T) {
 	}
 	buildWalkTwinGraphs(t, w.database, "DEMO")
 	w.walks = true
-	var partition string
-	if err := w.database.Pool.QueryRow(t.Context(), `select public.meaning_vectors_partition_name('DEMO')`).Scan(&partition); err != nil {
-		t.Fatalf("read the name of DEMO's partition: %v", err)
-	}
+	partition := meaningVectorPartitionOf(t, w.database, "DEMO")
 	plans := &apitest.ReportedPlans{}
 	w.deps.Store = apitest.ExplainedStoreOf(t, w.database, 4, plans.Notice)
 	w.nearest(t, w.sought)
