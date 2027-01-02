@@ -394,7 +394,7 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	apitest.CloseIssue(t, handler, issue.Key)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+edited.ID,
-		map[string]any{"body": "the corrected body"}, "alice")
+		map[string]any{"body": "the corrected body", "words_revision": nil}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit a comment of a closed issue: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
@@ -451,7 +451,7 @@ func TestEditAndDeleteOfAnAnchoredPostOfAClosedIssue(t *testing.T) {
 		{name: "a reply to an anchored root", id: editedReply.ID, body: "the reply's corrected body"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+test.id,
-			map[string]any{"body": test.body}, "alice")
+			map[string]any{"body": test.body, "words_revision": nil}, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("edit %s of a closed issue: status=%d body=%s, want 200",
 				test.name, response.Code, response.Body.String())

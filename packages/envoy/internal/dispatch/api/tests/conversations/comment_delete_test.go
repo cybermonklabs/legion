@@ -146,7 +146,7 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 				return comment
 			},
 			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
-				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten})
+				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten, "words_revision": nil})
 			}},
 	} {
 		t.Run(write.name, func(t *testing.T) {

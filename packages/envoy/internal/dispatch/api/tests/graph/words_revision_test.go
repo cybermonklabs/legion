@@ -335,7 +335,7 @@ func TestEveryEditOfAPostsWordsRaisesTheirRevision(t *testing.T) {
 			map[string]any{"body": "One.\n\nThree."}), http.StatusOK)
 	})
 	raises("a comment edit that adds an empty line alone", comment, func() {
-		patch("add an empty line", "/api/v2/comments/"+commentID, "alice", map[string]any{"body": "One.\n\n\nThree."})
+		patch("add an empty line", "/api/v2/comments/"+commentID, "alice", map[string]any{"body": "One.\n\n\nThree.", "words_revision": nil})
 	})
 
 	question := rig.ask(issue, "")
