@@ -41,6 +41,7 @@ export interface PageWords {
     | "not_running"
     | "priority_from"
     | "priority_to_advance"
+    | "reply"
     | "repository_from"
     | "repository_from_project"
     | "repository_inherited"

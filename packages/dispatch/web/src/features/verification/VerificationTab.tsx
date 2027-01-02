@@ -127,11 +127,17 @@ export interface WhenProps {
   readonly when: string;
 }
 
+export interface ScreenshotProps {
+  readonly reference: string;
+}
+
 export interface VerificationParts {
   readonly Run?: ComponentType<RunProps>;
+  readonly Screenshot?: ComponentType<ScreenshotProps>;
   readonly Unreadable?: ComponentType<UnreadableProps>;
   readonly When?: ComponentType<WhenProps>;
   readonly useLanding?: (place: ChecksPlace) => void;
+  readonly placed?: (check: CheckBlock) => boolean;
 }
 
 function PlainRun({ run }: RunProps): ReactNode {
@@ -161,7 +167,7 @@ function UnreadableLine({ held, pending }: UnreadableProps): ReactNode {
 
 function useNoLanding(): void {}
 
-function Screenshot({ reference }: { reference: string }): ReactNode {
+function ScreenshotLink({ reference }: ScreenshotProps): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
 }
 
@@ -234,9 +240,11 @@ function checkWordsText(result: CheckResult, checkVersion: number): string | und
 }
 
 function Result({
+  Screenshot,
   checkVersion,
   result,
 }: {
+  Screenshot: ComponentType<ScreenshotProps>;
   checkVersion: number;
   result: CheckResult;
 }): ReactNode {
@@ -369,12 +377,14 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
 
 export function Check({
   Run,
+  Screenshot,
   When,
   active,
   check,
   issueKey,
 }: {
   Run: ComponentType<RunProps>;
+  Screenshot: ComponentType<ScreenshotProps>;
   When: ComponentType<WhenProps>;
   active: boolean;
   check: CheckBlock;
@@ -440,16 +450,18 @@ export function Check({
         </Fact>
       </dl>
       <BlockReferences reference={check.ref as ItemReference} />
-      <CheckResults active={active} check={check} issueKey={issueKey} />
+      <CheckResults Screenshot={Screenshot} active={active} check={check} issueKey={issueKey} />
     </li>
   );
 }
 
 function CheckResults({
+  Screenshot,
   active,
   check,
   issueKey,
 }: {
+  Screenshot: ComponentType<ScreenshotProps>;
   active: boolean;
   check: CheckBlock;
   issueKey: string;
@@ -488,7 +500,12 @@ function CheckResults({
         data-testid="verification-check-results"
       >
         {results.map((result) => (
-          <Result checkVersion={check.version} key={result.id} result={result} />
+          <Result
+            Screenshot={Screenshot}
+            checkVersion={check.version}
+            key={result.id}
+            result={result}
+          />
         ))}
       </ul>
       {earlier > 0 ? (
@@ -515,21 +532,25 @@ function CheckResults({
 
 function Checks({
   Run,
+  Screenshot,
   Unreadable,
   When,
   active,
   documentSettled,
   issueKey,
   markEmpty,
+  placed,
   useLanding,
 }: {
   Run: ComponentType<RunProps>;
+  Screenshot: ComponentType<ScreenshotProps>;
   Unreadable: ComponentType<UnreadableProps>;
   When: ComponentType<WhenProps>;
   active: boolean;
   documentSettled: boolean;
   issueKey: string;
   markEmpty: boolean;
+  placed: VerificationParts["placed"];
   useLanding: (place: ChecksPlace) => void;
 }): ReactNode {
   const results = useQuery({
@@ -566,18 +587,22 @@ function Checks({
             message="This Verification document marks no checks."
           />
         </div>
-      ) : (
+      ) : checks.every((check) => placed?.(check)) ? null : (
         <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={rows}>
-          {checks.map((check) => (
-            <Check
-              Run={Run}
-              When={When}
-              active={active}
-              check={check}
-              issueKey={issueKey}
-              key={check.block_id}
-            />
-          ))}
+          {checks.map(
+            (check) =>
+              !placed?.(check) && (
+                <Check
+                  Run={Run}
+                  Screenshot={Screenshot}
+                  When={When}
+                  active={active}
+                  check={check}
+                  issueKey={issueKey}
+                  key={check.block_id}
+                />
+              )
+          )}
         </ul>
       )}
     </>
@@ -586,6 +611,7 @@ function Checks({
 
 export function VerificationTab({
   Run = PlainRun,
+  Screenshot = ScreenshotLink,
   Unreadable = UnreadableLine,
   When = PlainWhen,
   active = true,
@@ -594,6 +620,7 @@ export function VerificationTab({
   documentHasWords,
   documentSettled,
   issueKey,
+  placed,
   useLanding = useNoLanding,
 }: RoleDocumentTabProps & VerificationParts): ReactNode {
   if (artifact === undefined) {
@@ -616,12 +643,14 @@ export function VerificationTab({
       {children}
       <Checks
         Run={Run}
+        Screenshot={Screenshot}
         Unreadable={Unreadable}
         When={When}
         active={active}
         documentSettled={documentSettled}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}
+        placed={placed}
         useLanding={useLanding}
       />
     </section>

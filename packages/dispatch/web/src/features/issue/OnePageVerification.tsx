@@ -1,26 +1,34 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { lazy, type ReactNode, Suspense, useCallback, useLayoutEffect, useRef } from "react";
 
-import { heldIssueQuery, standingResultsQuery } from "../../api/queries";
+import { issueCoverageQuery } from "../../api/queries";
 import { CopiedRun } from "../../components/CopiedRun";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { checkWhenWords } from "../issue-page/attribute-words";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { buildIssuePath } from "../refs/page-routes";
+import { FramedReference } from "../refs/DispatchPicture";
 import {
-  Check,
   type ChecksPlace,
+  type ScreenshotProps,
   type UnreadableProps,
   VerificationTab,
   type WhenProps,
 } from "../verification/VerificationTab";
-import { BelowDocument, useDocumentSettled } from "./below-document";
+import { BelowDocument } from "./below-document";
+
+const ServedChecks = lazy(() => import("./ServedChecks"));
 
 function WhenWords({ when }: WhenProps): ReactNode {
   return checkWhenWords(when);
+}
+
+function ScreenshotPicture({ reference }: ScreenshotProps): ReactNode {
+  return (
+    <span className="block w-full" data-testid="verification-result-picture">
+      <FramedReference reference={reference} />
+    </span>
+  );
 }
 
 function RetryLine({ error, failure, held, retry, retrying }: UnreadableProps): ReactNode {
@@ -63,68 +71,32 @@ function useLandOnFirstCheck({ active, pending, rows }: ChecksPlace): void {
   });
 }
 
-function ChildChecks({ active, childKey }: { active: boolean; childKey: string }): ReactNode {
-  const results = useQuery({ ...standingResultsQuery(childKey, true), enabled: active });
-  const documentSettled = useDocumentSettled();
-  const checks = results.data?.checks ?? [];
-  if (!documentSettled || (checks.length === 0 && !results.isError)) return null;
-  return (
-    <div className="space-y-3" data-testid="verification-child">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <Link
-          className={`dispatch-inline-link text-xs font-medium ${textMutedOnCanvas}`}
-          data-testid="verification-child-key"
-          to={buildIssuePath({ key: childKey, kind: "verification" })}
-        >
-          {childKey}
-        </Link>
-      </div>
-      {results.isError ? (
-        <QueryError
-          error={results.error}
-          failure={results.errorUpdateCount}
-          message={`Could not load the checks of ${childKey}.`}
-          onRetry={() => results.refetch()}
-          retrying={results.fetchStatus !== "idle"}
-        />
-      ) : null}
-      {checks.length === 0 ? null : (
-        <ul aria-label={`Checks of ${childKey}`} className="space-y-3">
-          {checks.map((check) => (
-            <Check
-              Run={CopiedRun}
-              When={WhenWords}
-              active={active}
-              check={check}
-              issueKey={childKey}
-              key={check.block_id}
-            />
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function ChildrenChecks({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
-  const client = useQueryClient();
-  const children = useQuery({ ...heldIssueQuery(client, issueKey), enabled: false }).data?.children;
-  return (children ?? []).map((child) => (
-    <ChildChecks active={active} childKey={child.key} key={child.key} />
-  ));
-}
-
 export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
+  const active = props.active ?? true;
+  const coverage = useQuery({ ...issueCoverageQuery(props.issueKey), enabled: active });
+  const here = coverage.data?.requirements?.map((statement) => statement.ref) ?? [];
+  const settled = props.documentSettled && !coverage.isPending;
   return (
-    <BelowDocument settled={props.documentSettled}>
+    <BelowDocument settled={settled}>
       <VerificationTab
         {...props}
         Run={CopiedRun}
+        Screenshot={ScreenshotPicture}
         Unreadable={RetryLine}
         When={WhenWords}
+        documentSettled={settled}
+        placed={(check) => check.serves?.some((ref) => here.includes(ref)) === true}
         useLanding={useLandOnFirstCheck}
       />
-      <ChildrenChecks active={props.active ?? true} issueKey={props.issueKey} />
+      <Suspense fallback={null}>
+        <ServedChecks
+          Run={CopiedRun}
+          Screenshot={ScreenshotPicture}
+          When={WhenWords}
+          active={active}
+          issueKey={props.issueKey}
+        />
+      </Suspense>
     </BelowDocument>
   );
 }

@@ -42,14 +42,18 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import {
   TreeReplacesListContext,
+  useFocusAtVisit,
   useTreeReplacesList,
+  VisitFocusContext,
 } from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
+import { TreeWaits } from "../conversation-tree/tree-waits";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { useInShortReads } from "../issue-page/in-short-reads";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
@@ -82,7 +86,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
 import { issueDocuments } from "./issue-documents";
-import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, PageFrame, VerificationTreeProps } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { useQueriedInView } from "./queried-in-view";
@@ -389,6 +393,10 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
   return under;
 }
 
+function PlainTree({ children }: VerificationTreeProps): ReactNode {
+  return children;
+}
+
 function IssueDetail({
   Decisions,
   Frame,
@@ -396,6 +404,7 @@ function IssueDetail({
   OverPanels,
   TabRow,
   Verification = VerificationTab,
+  VerificationTree = PlainTree,
   body,
   contentsInSheet,
   dashboard,
@@ -458,6 +467,7 @@ function IssueDetail({
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
@@ -558,6 +568,7 @@ function IssueDetail({
   const treeReplacesList = useTreeReplacesList(
     activatedTabs.conversation === true && conversationTree === false
   );
+  const focusAtVisit = useFocusAtVisit();
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
@@ -824,16 +835,19 @@ function IssueDetail({
             conversationTree === undefined ? (
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
-              <React.Suspense fallback={null}>
+              <React.Suspense fallback={<TreeWaits Loading={Loading} />}>
                 <TreeReplacesListContext.Provider value={treeReplacesList}>
-                  <ConversationTreeTab
-                    contentsInSheet={contentsInSheet}
-                    isClosed={isClosed}
-                    issueKey={issueKey}
-                    target={treeRowOf(search)}
-                    {...(isItemRoute(route) ? { turn: route } : {})}
-                    visible={activeTab === "conversation"}
-                  />
+                  <VisitFocusContext.Provider value={focusAtVisit}>
+                    <ConversationTreeTab
+                      Loading={Loading}
+                      contentsInSheet={contentsInSheet}
+                      isClosed={isClosed}
+                      issueKey={issueKey}
+                      target={treeRowOf(search)}
+                      {...(isItemRoute(route) ? { turn: route } : {})}
+                      visible={activeTab === "conversation"}
+                    />
+                  </VisitFocusContext.Provider>
                 </TreeReplacesListContext.Provider>
               </React.Suspense>
             ) : (
@@ -909,7 +923,11 @@ function IssueDetail({
           onVersionChange={selectDocumentVersion}
           tab="verification"
         >
-          {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
+          {documentsDrawn.verificationWithoutTree ? null : (
+            <VerificationTree active={activeTab === "verification"}>
+              {treeView("verification")}
+            </VerificationTree>
+          )}
         </RoleDocumentPanel>
         {planChart ? (
           <KeptPanel

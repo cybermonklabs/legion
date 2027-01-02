@@ -7,18 +7,23 @@ import {
   focusOnHeldControlLanding,
   type WritePress,
 } from "../../components/focus-place";
-
+import { useHeldThroughAnswer } from "../../components/held-press";
+import { useInboxComposerHold } from "../inbox/send-form-landing";
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
-import type { HeldSend } from "./held-sends";
 import type { SentRequest } from "./send-request";
 import type { ComposerSend } from "./useComposerSend";
 
-export function heldThroughAnswer(
-  heldSend: boolean,
-  sending: boolean,
-  held: HeldSend | undefined
-): boolean {
-  return heldSend && sending && held?.status !== "late";
+export function useComposerHold(outgoing: ComposerSend, heldSend: boolean): boolean {
+  const { held, inboxThreadId, preparingFocus, readHeld, sending } = outgoing;
+  const inInbox = inboxThreadId !== undefined;
+  const holds = sending || (inInbox && readHeld);
+  const listHold = useInboxComposerHold(inboxThreadId);
+  useHeldThroughAnswer(
+    (inInbox && (holds || listHold !== undefined)) ||
+      (heldSend && sending && held?.status !== "late"),
+    inInbox ? (preparingFocus ?? (held === undefined ? listHold : held.focus) ?? null) : undefined
+  );
+  return holds;
 }
 
 interface HeldSendInput {

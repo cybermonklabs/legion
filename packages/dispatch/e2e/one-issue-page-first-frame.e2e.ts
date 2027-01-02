@@ -18,7 +18,7 @@ const PROJECT = "CORE";
 
 const WIDTHS = [1440, 800, 390] as const;
 
-const LAYOUT_SHIFT_LIMIT = 0.1;
+const NOTE_MOVE_LIMIT_PX = 4;
 
 const DIAGRAMS = 5;
 
@@ -62,8 +62,18 @@ const DOCUMENT = [
 ].join("\n");
 
 const NOTE_VIEWS = [
-  { name: "Spec", note: "Requirements empty state", path: "spec" },
-  { name: "Verification", note: "Verification checks empty state", path: "verification" },
+  {
+    name: "Spec",
+    note: "Requirements empty state",
+    notes: ['[aria-label="Requirements empty state"]'],
+    path: "spec",
+  },
+  {
+    name: "Verification",
+    note: "Verification checks empty state",
+    notes: ['[aria-label="Verification checks empty state"]', '[data-testid="verification-child"]'],
+    path: "verification",
+  },
 ] as const;
 
 const CHILD_CHECK_WORDS = "The child's own check passes.";
@@ -76,7 +86,15 @@ interface Moved {
   readonly value: number;
 }
 
+interface NoteTrack {
+  first: number;
+  firstAt: number;
+  last: number;
+  most: number;
+}
+
 interface ShiftWatch {
+  readonly notes: Record<string, NoteTrack>;
   readonly shifts: Moved[];
   readonly supported: boolean;
   drawn: number;
@@ -97,12 +115,13 @@ declare global {
   }
 }
 
-async function watchShifts(page: Page): Promise<void> {
+async function watchShifts(page: Page, notes: readonly string[]): Promise<void> {
   await page.addInitScript(
-    ({ activePanel, diagrams }) => {
+    ({ activePanel, diagrams, notes }) => {
       const watch: ShiftWatch = {
         drawn: 0,
         drawnAt: null,
+        notes: {},
         shifts: [],
         supported: PerformanceObserver.supportedEntryTypes?.includes("layout-shift") ?? false,
       };
@@ -143,6 +162,28 @@ async function watchShifts(page: Page): Promise<void> {
         }).observe({ buffered: true, type: "layout-shift" });
       }
       const frame = () => {
+        const panel = document.querySelector(activePanel);
+        const article = panel?.querySelector('article[aria-label="Document"]');
+        if (panel != null && article != null) {
+          const top = article.getBoundingClientRect().top;
+          for (const selector of notes) {
+            const note = panel.querySelector(selector);
+            if (!(note instanceof HTMLElement) || note.offsetHeight === 0) continue;
+            const offset = note.getBoundingClientRect().top - top;
+            const seen = watch.notes[selector];
+            if (seen === undefined) {
+              watch.notes[selector] = {
+                first: offset,
+                firstAt: performance.now(),
+                last: offset,
+                most: 0,
+              };
+            } else {
+              seen.last = offset;
+              seen.most = Math.max(seen.most, Math.abs(offset - seen.first));
+            }
+          }
+        }
         const drawn = Array.from(
           document.querySelectorAll(`${activePanel} .proof-mermaid-preview`)
         ).filter(
@@ -159,7 +200,7 @@ async function watchShifts(page: Page): Promise<void> {
       };
       requestAnimationFrame(frame);
     },
-    { activePanel: ACTIVE_PANEL, diagrams: DIAGRAMS }
+    { activePanel: ACTIVE_PANEL, diagrams: DIAGRAMS, notes }
   );
 }
 
@@ -216,7 +257,7 @@ for (const view of NOTE_VIEWS) {
     }, testInfo) => {
       test.setTimeout(60_000);
       await page.setViewportSize(viewportAt(width));
-      await watchShifts(page);
+      await watchShifts(page, view.notes);
       const key = await seedNotes(view);
 
       await page.goto(`/issues/${key}/${view.path}?conversation=tree&issue_page=new`);
@@ -246,19 +287,18 @@ for (const view of NOTE_VIEWS) {
       if (wait > 0) await page.waitForTimeout(wait);
       const settled = await readShifts(page);
 
-      const fromNotes = settled.shifts.filter(
-        (shift) =>
-          shift.sources.some((source) => source.place === "note") &&
-          !shift.sources.some((source) => source.place === "document")
-      );
-      const sum = fromNotes.reduce((total, shift) => total + shift.value, 0);
-      await testInfo.attach("layout shifts", {
+      const tracked = (selector: string): string => {
+        const note = settled.notes[selector];
+        return note === undefined
+          ? `${selector} never drawn`
+          : `${selector} first drawn at ${note.firstAt.toFixed(0)} ms ${note.first.toFixed(0)} px below the document's top, last ${note.last.toFixed(0)} px, moved up to ${note.most.toFixed(0)} px; the diagrams drew at ${settled.drawnAt?.toFixed(0)} ms`;
+      };
+      await testInfo.attach("note places", {
         body: JSON.stringify(
           {
             drawnAt: settled.drawnAt,
-            fromNotes: fromNotes.map(placed),
-            all: settled.shifts.map(placed),
-            sum,
+            notes: settled.notes,
+            shifts: settled.shifts.map(placed),
             view: view.name,
             width,
           },
@@ -267,11 +307,12 @@ for (const view of NOTE_VIEWS) {
         ),
         contentType: "application/json",
       });
-      test.skip(!settled.supported, "this engine reports no layout shifts");
-      expect(
-        sum,
-        `the layout shifts of the notes below the ${view.name} document add up to ${LAYOUT_SHIFT_LIMIT} or less at ${width} px: ${fromNotes.map(placed).join("; ")}`
-      ).toBeLessThanOrEqual(LAYOUT_SHIFT_LIMIT);
+      for (const selector of view.notes) {
+        expect(
+          settled.notes[selector]?.most ?? Number.POSITIVE_INFINITY,
+          `the ${view.name} document pushes a note below it at ${width} px: ${tracked(selector)}`
+        ).toBeLessThanOrEqual(NOTE_MOVE_LIMIT_PX);
+      }
     });
   }
 }

@@ -142,3 +142,59 @@ for (const place of PLACES) {
     ).toBeFocused();
   });
 }
+
+// SLOW(>=2s): a seeded issue with nothing said, loaded twice at each of two widths, once with the conversation's code held.
+test("at 1024 and 390 px Shift+M pressed before the empty conversation lands keeps the focus in Details, and an ordinary arrival still puts the caret in Row words", async ({
+  page,
+}) => {
+  await createProject({ key: "OPN", name: "Opener" });
+  const { key } = await createIssue({
+    project: "OPN",
+    title: "An issue where nothing is said yet",
+  });
+  const address = `/issues/${key}/conversation?conversation=tree`;
+  const treeCode = "**/assets/ConversationTreeTab-*.js";
+  const rowWords = page.getByRole("textbox", { exact: true, name: "Row words" });
+  const focusInDetails = () => drawer(page).evaluate((box) => box.contains(document.activeElement));
+  for (const width of [1024, 390] as const) {
+    await page.setViewportSize(viewportAt(width));
+    await gotoIssue(page, address);
+    await expect(
+      rowWords,
+      `at ${width} px an ordinary arrival put no caret in Row words`
+    ).toBeFocused();
+
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    await page.route(treeCode, async (route) => {
+      asked.resolve();
+      await answer.promise;
+      await route.continue();
+    });
+    await page.goto("about:blank");
+    await page.goto(address);
+    await asked.promise;
+    await expect(detailsControl(page), "the page draws no Details control").toBeVisible();
+    await expect(drawer(page), `at ${width} px Details is open on arrival`).toBeHidden();
+    await page.keyboard.press("Shift+M");
+    await expect(
+      drawer(page),
+      `at ${width} px Shift+M before the landing opened no Details`
+    ).toBeVisible();
+    await expect
+      .poll(() => focusInDetails(), `at ${width} px Shift+M put the focus outside Details`)
+      .toBe(true);
+    answer.resolve();
+    await expect(
+      page.locator("[data-tree-blank], [data-tree-line]").first(),
+      `at ${width} px the empty conversation did not draw`
+    ).toBeAttached();
+    await nextFrames(page);
+    expect(
+      await focusInDetails(),
+      `at ${width} px the empty conversation's landing took the focus out of Details`
+    ).toBe(true);
+    await expect(rowWords, `at ${width} px the caret went to Row words`).toHaveCount(0);
+    await page.unroute(treeCode);
+  }
+});

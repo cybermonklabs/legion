@@ -224,3 +224,12 @@ export function DispatchPicture({
     />
   );
 }
+
+export function FramedReference({ reference }: { readonly reference: string }): ReactNode {
+  const route = parseNodeReference(reference);
+  return route === undefined ? null : (
+    <span className={pictureFrameClassName}>
+      <DispatchPicture caption={`Screenshot ${shortForm(route)}`} route={route} variant="framed" />
+    </span>
+  );
+}

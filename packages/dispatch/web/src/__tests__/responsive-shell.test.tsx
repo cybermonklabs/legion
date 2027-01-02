@@ -271,6 +271,7 @@ test("with the new page stored, a link to a row of the tree draws the tree under
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   answerRequests(...READ_MARK_ANSWERS);
   api.getInbox = async () => [];
   const reads = stubOutlineReads();
@@ -292,6 +293,7 @@ test("with the new page stored, a link to a row of the tree draws the tree under
     cleanup();
     get.mockRestore();
     for (const read of reads) read.mockRestore();
+    blocks.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
 });
