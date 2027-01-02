@@ -474,13 +474,12 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		name     string
 		listener *listenertest.Listener
 		id       any
-		binds    int
 		moves    float64
 		machine  float64
 	}{
-		{"A", a, aProcess, 1, aMoves, aMachine},
-		{"C", c, cProcess, 1, cMoves, cMachine},
-		{"D", d, dProcess, 2, processSeries(t, d, moveSeries(moveBinding)), processSeries(t, d, moveSeries(moveMachine))},
+		{"A", a, aProcess, aMoves, aMachine},
+		{"C", c, cProcess, cMoves, cMachine},
+		{"D", d, dProcess, processSeries(t, d, moveSeries(moveBinding)), processSeries(t, d, moveSeries(moveMachine))},
 	} {
 		for _, record := range linesIn(process.listener.Output.String(), relayLogRecord, nil) {
 			if record["machine_id"] != machineA || record["process_id"] != process.id {
@@ -496,8 +495,8 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 			}
 		}
 		binds := listenerRecords(process.listener, relayEventBind, nil)
-		if len(binds) != process.binds {
-			t.Errorf("%s wrote %d bind records, want one for each of its %d binds: %v", process.name, len(binds), process.binds, binds)
+		if began := strings.Count(process.listener.Output.String(), `"msg":"durable receiving"`); len(binds) != began {
+			t.Errorf("%s wrote %d bind records, want one for each of the %d times it began to receive the durable: %v", process.name, len(binds), began, binds)
 		}
 		if judged := judgeGainStarts(t, process.name, binds, listenerRecords(process.listener, relayEventStart, nil)); judged != process.moves {
 			t.Errorf("%s's gain starts judged by the binding rule count %g binding moves, and its /metrics %g", process.name, judged, process.moves)

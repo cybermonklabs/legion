@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,7 +207,7 @@ const quotedForTheLoad = "c-quoted"
 
 func testAWriteBehindALoad(t *testing.T, name string, write func(ctx context.Context, service *Service, artifactID string) error, hold func(*testing.T, *PgVersioned) func()) {
 	t.Helper()
-	const bound = 400 * time.Millisecond
+	const held = 1200 * time.Millisecond
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
@@ -221,28 +222,70 @@ func testAWriteBehindALoad(t *testing.T, name string, write func(ctx context.Con
 			t.Fatalf("mark the comment's quote: %v", err)
 		}
 		closeDocumentRoom(t, seeding, artifactID)
-		impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+		recorder := &roundTripRecorder{}
+		bounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(store.IdleTransactionTimeout.Milliseconds(), 10)
+			config.ConnConfig.Tracer = recorder
 		})
-		versioned := NewPgVersioned(impatient)
-		service := newReadCacheService(t, impatient, versioned)
+		versioned := NewPgVersioned(bounded)
+		service := newReadCacheService(t, bounded, versioned)
 		release := hold(t, versioned)
 		testcleanup.Add(t, release)
-		wrote := make(chan error, 1)
+		sessions, wrote := make(chan *pgx.Conn, 1), make(chan error, 1)
 		go func() {
 			wrote <- joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				sessions <- store.ConnForTest(tx)
 				if err := write(ctx, service, artifactID); err != nil {
 					return err
 				}
-				return requireIdleBound(ctx, "400ms")
+				return requireIdleBound(ctx, store.IdleTransactionTimeout.String())
 			})
 		}()
-		testwait.Quiet(t, "the write's end", wrote, 3*bound, "the wait is the load that the write sits idle for")
+		session := testwait.Receive(t, "the write's session", sessions)
+		mayOutwaitALoad := func() bool { return lastIdleLimit(recorder.recorded(), session) == idleLimitOfALoad }
+		testwait.Until(t, "the write to let its session sit idle for as long as a load may take", func() (string, bool) {
+			select {
+			case err := <-wrote:
+				t.Fatalf("the write ended before its document loaded: %v", err)
+			default:
+			}
+			return lastIdleLimit(recorder.recorded(), session), mayOutwaitALoad()
+		})
+		testwait.Quiet(t, "the write's end", wrote, held, "the wait is the load that the write sits idle for")
+		if !mayOutwaitALoad() {
+			t.Errorf("the write still waits for its load, and its session may sit idle for %q ms, want %s", lastIdleLimit(recorder.recorded(), session), idleLimitOfALoad)
+		}
 		release()
 		if err := testwait.Receive(t, "the write to end once its document loads", wrote); err != nil {
-			t.Fatalf("the write behind a load of %s: %v, want it to wait", 3*bound, err)
+			t.Fatalf("the write behind a load of %s: %v, want it to wait", held, err)
+		}
+		if !slices.ContainsFunc(recorder.recorded(), func(trip roundTrip) bool {
+			return trip.conn != session && lastIdleLimit([]roundTrip{trip}, trip.conn) == idleLimitOfALoad
+		}) {
+			t.Errorf("no transaction of the load may sit idle for %s ms", idleLimitOfALoad)
 		}
 	})
+}
+
+const idleLimitOfALoad = "75000"
+
+func lastIdleLimit(trips []roundTrip, session *pgx.Conn) string {
+	limit := ""
+	for _, trip := range trips {
+		if trip.conn != session || trip.prepare {
+			continue
+		}
+		for _, sql := range trip.sql {
+			if strings.Contains(sql, "set_config('idle_in_transaction_session_timeout', $1") {
+				limit = fmt.Sprint(trip.args...)
+			} else if _, set, found := strings.Cut(sql, "set local idle_in_transaction_session_timeout = "); found {
+				value, _, _ := strings.Cut(set, ";")
+				limit = strings.Trim(value, "' \n")
+			}
+		}
+	}
+	return limit
 }
 
 func requireIdleBound(ctx context.Context, want string) error {

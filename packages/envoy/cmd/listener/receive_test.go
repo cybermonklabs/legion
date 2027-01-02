@@ -172,7 +172,7 @@ func startReceiverRig(t *testing.T, uri, machineID, instance string, handle dura
 func startReceiverRigOnHeldLeaseClock(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig, options ...bus.ConnectOption) *receiverRig {
 	t.Helper()
 	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming, options...)
-	rig.lease.now = clocktest.New(time.Now()).Now
+	rig.holdLeaseClock()
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
 	return rig
@@ -196,6 +196,10 @@ func startReceiverRigTakingAnExpiredRecord(t *testing.T, uri, machineID, instanc
 	leaseClock.Advance(leaseTiming.ttl)
 	waitFor(t, instance+" to take the expired record", rig.lease.Holding)
 	return rig
+}
+
+func (rig *receiverRig) holdLeaseClock() {
+	rig.lease.now = clocktest.New(time.Now()).Now
 }
 
 func (rig *receiverRig) awaitLeaseReads(t *testing.T, what string) {

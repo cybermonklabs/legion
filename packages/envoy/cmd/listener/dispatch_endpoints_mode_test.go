@@ -294,7 +294,7 @@ func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
 
 func (hub *dispatchHub) recordAgent(t *testing.T, sessionID string) {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

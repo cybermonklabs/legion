@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -89,20 +85,9 @@ func TestAListNeverNamesTwoHoldersOrNoneOfARoleWhoseGroupChangesItsSide(t *testi
 			lists("ten seconds after the change", row.then)
 
 			rig.serveAtOnce(t, small, row.before)
-			inner, listing, moved := *rig.readKeys.Load(), atomic.Bool{}, atomic.Bool{}
-			changing := readKey(func(ctx context.Context, key string) (rolestore.GroupRead, error) {
-				if listing.Load() && moved.CompareAndSwap(false, true) {
-					rolestoretest.Serve(t, rig.admin, small, row.after)
-				}
-				return inner(ctx, key)
-			})
-			rig.readKeys.Store(&changing)
-			listing.Store(true)
-			got, answer := rig.holdersListed(t, holder, sidesRole)
-			listing.Store(false)
-			if !moved.Load() {
-				t.Fatal("UNKNOWN: the list read no record again, so nothing changed between its halves")
-			}
+			var got []string
+			var answer *httptest.ResponseRecorder
+			rig.changesDuring(t, small, row.after, func() { got, answer = rig.holdersListed(t, holder, sidesRole) })
 			switch {
 			case answer.Code != http.StatusOK:
 				requireTryAgain(t, answer, "a list whose group changes its record between the two halves", listenerwire.CodeBusUnanswered, "the role service", "changed their side")

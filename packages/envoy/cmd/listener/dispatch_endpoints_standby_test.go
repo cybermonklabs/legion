@@ -78,7 +78,7 @@ func TestAStandbyAnswersDispatchAsItsOwnRoutesDo(t *testing.T) {
 		follow, kept                  = "notifications.team.standby", "notifications.team.deploy"
 	)
 	hub := startDispatchHub(t)
-	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

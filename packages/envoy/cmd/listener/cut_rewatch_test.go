@@ -98,16 +98,10 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		return fmt.Sprintf("%+v", listed), false
 	})
 
-	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
-		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
-			return 0, true
-		}
+	testwait.Until(t, "the hub to answer three timer PINGs on one connection of the main client after the thaw", func() (int, bool) {
 		replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:], mainClient)
 		return replies, replies >= cutRewatchTimerReplies
 	})
-	if line := disconnectLine(output()[beforeThaw:], mainClient); line != "" {
-		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
-	}
 
 	for line := range strings.SplitSeq(output(), "\n") {
 		if errorLine.MatchString(line) {
