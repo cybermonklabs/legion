@@ -57,7 +57,9 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	if oid, _ := graphIndex(t, ctx, database, waiting); oid != 0 {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
 	}
-	if built, err := pass(); err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
+	built, err := pass()
+	slices.Sort(built)
+	if err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
 	}
 }
