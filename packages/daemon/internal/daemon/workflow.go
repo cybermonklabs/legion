@@ -88,6 +88,7 @@ type workflowRuntime struct {
 	agentRuns                                               *taskwayRuns
 	agentProgramOf                                          func(claim.Role) string
 	custodyRefusals                                         taskCustodyRefusals
+	taskStartAsks                                           taskStartAsks
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
 	taskEndsRead                                            sync.Map
@@ -115,6 +116,7 @@ type workflowRuntime struct {
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
+	beforeTaskStartAnswers                                  func(ctx context.Context, issue string)
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool

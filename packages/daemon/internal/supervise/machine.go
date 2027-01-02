@@ -444,10 +444,12 @@ type Deps struct {
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
-	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
-	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
-	// start waited for has ended. It runs on the machine, so it must not wait for the roster's pass. The daemon
-	// calls passed once that pass has ended, whatever it started. Nil leaves task process starts unpaced.
+	// TaskStartDue asks the daemon's task roster to run the claim's task launch again, since the roster's pass starts
+	// a task process: the wake pacing held the claim's task process start (ErrTaskStartPaced) and its turn has come,
+	// the update round the claim's start waited for ended (startAfterPodRound), or the machine owes the claim a start,
+	// as a start row asks (askTaskStart). The pass answers a start the claim was asked for (AnswerTaskStart). It runs
+	// on the machine, so it must not wait for the roster's pass. The daemon calls passed once that pass has ended,
+	// whatever it started. Nil leaves task process starts unpaced and asks for none.
 	TaskStartDue func(c Claim, passed func())
 	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
 	// sweep: a start of the claim waits for that round, the round opened on the claim, or the claim answered it.
@@ -661,6 +663,9 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
+	taskStartAsked        *askedTaskStart
+	taskStartRows         map[int64]bool
+	bootLookOwed          bool
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -815,7 +820,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
+	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro, m.taskStartAsked, m.taskStartRows = nil, nil, nil, false, nil, nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -835,6 +840,7 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
+	m.bootLookOwed = c.State == StateLaunching && !c.ProcessEndedAt().IsZero()
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -1235,9 +1241,11 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 			m.claim = before
 			return err
 		}
+		m.taskStartAsked = nil
 		m.armBoot()
 		return nil
 	}
+	m.taskStartAsked = nil
 	m.armBoot()
 	return m.persist(ctx)
 }
@@ -1469,6 +1477,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
+		m.taskStartAsked = nil
 		m.claim.WorkingRepository = m.workingRepository(starting, loc, repository)
 		profile := m.launchProfiles.Load()
 		m.claim.LaunchProfile = profile.profile
@@ -2249,6 +2258,7 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
+	m.endHandedBackStart()
 	var tellKeyReady func(claim.Token)
 	token := m.claim.Token
 	if m.rereadOwed == "" {
@@ -2710,24 +2720,52 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 		if exact {
 			c := m.claim
-			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
-			// nothing open has no task to start it, so its run of unproductive exits launches it again.
-			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
-			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
-			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
-				return nil
-			}
-			if c.Start.Generation != 0 {
-				if err := m.startHolds(ctx, c.Start); err != nil {
-					return err
+			switch {
+			case c.Role == claim.RoleArchitect:
+				// A task's start request makes an exact claim's launches. An architect whose exit left its issue
+				// nothing open has no task to start it, so its run of unproductive exits launches it again.
+				unproductive := c.ArchitectExitStep == ArchitectExitRelaunch
+				asked := requested && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
+				if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
+					return nil
 				}
+				if c.Start.Generation != 0 {
+					if err := m.startHolds(ctx, c.Start); err != nil {
+						return err
+					}
+				}
+			case !holdsMachineTask(c.Pending):
+				if asked := m.taskStartAsked; asked != nil && asked.handedBack {
+					// A retry of a start the roster's pass handed back (AnswerTaskStart), after its launch waited: the pass
+					// has already said that it starts nothing for the claim, so the machine makes the start. The claim holds
+					// no task here, so a claim that took a task launch's delivery or a relaunch notice meanwhile stands no
+					// more, and goes to the roster.
+					if handedBackStartStands(c) {
+						return m.launchPastTaskGate(ctx, charged, exempt, requested, place, cause, retryingEnded, true)
+					}
+					m.taskStartAsked = nil
+				}
+				return m.askTaskStart(ctx, askedTaskStart{charged: charged, exempt: exempt, requested: requested, cause: cause, retryingEnded: retryingEnded})
 			}
 		}
 	}
+	return m.launchPastTaskGate(ctx, charged, exempt, requested, place, cause, retryingEnded, false)
+}
+
+// launchPastTaskGate makes a launch that launchGated lets through, or that no slot of the task roster serves
+// (AnswerTaskStart, handedBack). A handed-back launch that waits tries again past the gate, since the roster's pass
+// has already said it starts nothing for the claim, unless the claim has since taken a task launch's delivery or a
+// relaunch notice: the roster starts that process, so the retry goes through the gate again (launchGated). The
+// retries that the launch's own waits set up (launchNow, waitOutLaunchFailures) come back through launchGated, which
+// lets them past the gate while the machine keeps the handed-back start (askedTaskStart.handedBack).
+func (m *Machine) launchPastTaskGate(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded, handedBack bool) error {
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
 		m.relaunch = nil
 	}
 	again := func(ctx context.Context) error {
+		if p := m.claim.Pending; handedBack && (p == nil || holdsMachineTask(p)) {
+			return m.launchPastTaskGate(ctx, charged, exempt, false, nil, cause, retryingEnded, true)
+		}
 		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
@@ -2764,6 +2802,294 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
 	}, again)
+}
+
+// holdsMachineTask reports whether p is a task the machine owes the claim itself (an operator's, the workflow's or a
+// start row's task), not the delivery of a task launch or the notice of a relaunch. The task roster starts a task
+// worker's process for its task launch, but its pass starts a worker that holds such a task only for a role that an
+// agent program runs (runSelectedTask), so the machine starts that worker itself, as it starts any claim: after a
+// retirement for prompt failures, say. Only one start is made: each start runs under the machine's lock, and the
+// roster's start refuses a launch under way and starts nothing for a running process (startTaskProcess).
+func holdsMachineTask(p *Delivery) bool {
+	return p != nil && p.TaskLaunch == nil && !p.Relaunch()
+}
+
+// askedTaskStart is a launch an exact task claim was asked for (a start row's retry, say) and asked
+// the task roster for instead (askTaskStart), kept until the roster's pass answers it (AnswerTaskStart).
+//
+// handedBack says that the pass handed the start back to the machine, which makes it: the machine keeps the start
+// until a process starts (the sites that record a process clear it), also while its launch waits, so that each retry
+// after a wait makes the start (launchGated) and the start row stays open (TaskStartWait). It keeps it only while
+// that launch is under way (handedBackLaunchUnderWay): the pass has already answered the start, so nothing else makes
+// it once the launch is no longer under way (an end of the claim's session cleared it, say).
+type askedTaskStart struct {
+	charged, exempt, requested, retryingEnded, handedBack bool
+	cause                                                 string
+}
+
+// taskStartAskStands reports whether the start the machine asked the task roster for (askTaskStart) is still the
+// machine's to make: a start the pass has not answered yet while it stands for the claim (taskStartStands), and a start
+// the pass handed back while its launch is under way (handedBackLaunchUnderWay).
+func (m *Machine) taskStartAskStands() bool {
+	asked := m.taskStartAsked
+	if asked == nil {
+		return false
+	}
+	if asked.handedBack {
+		return m.handedBackLaunchUnderWay()
+	}
+	return taskStartStands(m.claim)
+}
+
+// askTaskStart asks the task roster for the start the machine owes an exact task claim (Deps.TaskStartDue). The
+// roster's pass starts a task worker's process (startTaskProcess), so a start row's start, or any other start
+// the machine would make, only asks the roster to pass over the claim's task again; the pass starts what it owes, and
+// leaves a worker whose stop still holds. The machine keeps a start it was asked for until the pass answers whether
+// the pass asked it to start the claim's task process (AnswerTaskStart), a process of the claim starts, or a request's
+// end of the claim's session acts (dropTaskStartAsk). A claim whose process still runs asks for nothing, and so does a
+// launch that nobody asked for (a relaunch the machine makes itself), as before the machine asked the roster for
+// starts: the roster's own passes start a task worker's process. The relaunch after a failed process that the
+// machine made for a claim that holds no task does not come here: the roster's pass handed that start back, so the
+// machine makes the relaunch itself (relaunchFailed).
+//
+// A start asked of a failed or exhausted claim (a start row's retry, say) queues the claim again first, as an
+// operator's retry of a failed or exhausted task worker does (PrepareTaskRetry): the retry has cleared the claim's
+// end, and the start, the claim's next task and the pass's answer all need a claim that is not gone (IsGone).
+func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error {
+	if !asked.requested || m.deps.TaskStartDue == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+		return nil
+	}
+	if IsGone(m.claim.State) {
+		m.log.Info("supervise: a start asked of the failed or exhausted task worker queues it again, so that the task roster's pass or its machine starts it",
+			"state", m.claim.State, "cause", asked.cause, "budgets", m.claim.Budgets)
+		m.claim.State = StateQueued
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
+	m.taskStartAsked = &asked
+	// The pass answers the ask itself (AnswerTaskStart), so the end of the pass has nothing more to do here.
+	m.deps.TaskStartDue(m.current(), func() {})
+	return nil
+}
+
+var errTaskStartAsked = wait.Errorf("the claim's start waits for the task roster's answer to the start it asked for")
+
+// WaitedForTaskStart reports whether start row row waited for this claim's task start (TaskStartWaitOf): a run of the
+// row found a start that it or another start asked of the task roster still standing, and kept the row open. Such a
+// row asks for no start again, whatever the claim's state: once the start is no longer asked, it was made (its
+// process may have ended since), or it no longer stands (the claim failed or ended again, or was stopped), so the row
+// finishes. A row that never waited, as the row of a claim that asks the roster for nothing, keeps its retries, as
+// before start rows waited. The mark lives in the machine's memory: a daemon restart or a rebuild of the machine
+// drops it (a rebuild follows a refused write, which may be of the retry itself), so the row's next run asks for the
+// start once more.
+func (m *Machine) WaitedForTaskStart(row int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return row != 0 && m.taskStartRows[row]
+}
+
+// ForgetStartRow drops the mark of start row row (WaitedForTaskStart) once the row has finished.
+func (m *Machine) ForgetStartRow(row int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.taskStartRows, row)
+}
+
+// TaskStartWaitOf is TaskStartWait for start row row: when it answers a wait for the claim's task start, it marks the
+// row as one that waited for that start (WaitedForTaskStart). It also answers a wait, with no mark, for a claim whose
+// launch a restart or a rebuild of the machine dropped (launchDropped), until the machine decides that launch: the row
+// runs again then, and asks for the start again if the machine queued the claim.
+func (m *Machine) TaskStartWaitOf(row int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.taskStartAskStands() {
+		if m.launchDropped() {
+			return wait.Routine(errLaunchDropped)
+		}
+		return nil
+	}
+	if row != 0 {
+		if m.taskStartRows == nil {
+			m.taskStartRows = map[int64]bool{}
+		}
+		m.taskStartRows[row] = true
+	}
+	return wait.Routine(errTaskStartAsked)
+}
+
+var errLaunchDropped = wait.Errorf("the claim is launching over its ended process, and a restart or a rebuild of its machine dropped that launch; " +
+	"the start waits until a look at the ended process gets an answer, or until the launch's registration deadline")
+
+// launchOverRecordedEnd reports whether the claim is launching over the process whose end it recorded, with no death
+// charged and nothing in the machine's memory to make the launch (no wake waits and no relaunch is armed). A daemon
+// restart or a rebuild of the machine leaves a claim in that state when it drops a launch that waitOnMachine wrote
+// (launchDropped). That launch made no process, and the end was counted when it was recorded, so neither a look that
+// finds that process gone (died, taskProcessDied) nor the launch's registration deadline (registrationDeadline) may
+// count the end again.
+func (m *Machine) launchOverRecordedEnd() bool {
+	c := m.claim
+	return c.State == StateLaunching && !c.ProcessEndedAt().IsZero() && !c.DeathCharged && m.wake == nil && m.relaunch == nil
+}
+
+// launchDropped reports whether a machine built over a claim that is launching over its recorded end
+// (launchOverRecordedEnd) has not decided that launch yet (bootLookOwed). waitOnMachine writes a claim queued over its
+// ended process launching while its wake waits (the wake pacing holds a start that the task roster's pass handed back,
+// say), and a daemon restart or a rebuild of the machine drops the wake and the handed-back start. Boot relaunch takes
+// such a claim neither as an unfinished launch (it records a process) nor as a recorded death. The rebuilt machine's
+// boot timer looks at the process one boot timeout after the build (build, bootInterval), and the process's end queues
+// an exact task claim that holds no task of its own for the task roster again (taskProcessDied) or relaunches another
+// claim, with no charge (died). A start row that finished before that decision would leave the claim with no start, so
+// the row waits, with no mark, and asks for the start again at its next run. A look that gets no answer (the runtime
+// cannot probe, or its answer is uncertain) decides nothing, and the timer looks again. The wait ends at the first of
+// three events: a look that gets an answer (judge); the launch's registration deadline, or a later try of it, whose
+// read of the task claim succeeds and which decides the launch as the end of the process would
+// (registrationDeadline); or the claim leaving that state (an end, a stop, a registration). It has no end only while
+// the runtime gives no answer and the read of the task claim fails at the same time.
+func (m *Machine) launchDropped() bool {
+	return m.bootLookOwed && m.launchOverRecordedEnd()
+}
+
+// holdsOwnTask reports whether the claim, other than an architect, holds a task of its own (an operator's, the
+// workflow's or a start row's): its machine starts it after an end (died, launchGated), not the task roster's pass.
+func (m *Machine) holdsOwnTask() bool {
+	return m.claim.Role != claim.RoleArchitect && holdsMachineTask(m.claim.Pending)
+}
+
+// TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the
+// task roster for a start (askTaskStart) that is still the machine's to make (taskStartAskStands). The caller keeps
+// its row open, as a routine wait, until the start is made or no longer stands. A start the roster's pass handed back
+// to the machine stands until a process starts, also while its launch waits (a pod's update round, a full launch
+// failure hold), but only while that launch is under way: an end of the claim's session that clears the launch ends
+// the start. The ask lives in the machine's memory, so a daemon restart or a rebuild of the machine drops it, but
+// not the row: boot recovery queues a claim whose launch made no process again (recoverUnfinishedTaskProcess), the
+// machine's decision of a launch that was written over an ended process queues the claim (launchDropped,
+// TaskStartWaitOf), the row runs again, and its retry starts the claim, which then holds the row's task (launchGated).
+func (m *Machine) TaskStartWait() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskStartAskStands() {
+		return wait.Routine(errTaskStartAsked)
+	}
+	return nil
+}
+
+// AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): started
+// says that the roster's pass asked this machine to start the claim's task process (StartTaskProcess). The machine
+// makes a start it was asked for that the pass did not make, as it did before the roster owned task process starts: a
+// start row's start of a worker whose attempt's report Dispatch holds, say, or of a worker that holds a task of its
+// own (an operator's, the workflow's or a start row's), which the roster's pass starts only for a role that an agent
+// program runs (runSelectedTask). It makes none for a claim whose start no longer stands (taskStartStands).
+//
+// It returns whether the machine still asks for the start, so that the pass keeps the ask for its next pass over the
+// claim's issue (answerTaskStarts). A start the pass asked for that has not launched (the wake pacing holds it, say)
+// waits for the pass that makes it, and a launch of the machine's own that fails first (its launch check, say) and
+// that nothing retries is given back to the next pass, which answers it again, as the outbox once retried such a
+// start row. A start the machine makes whose launch waits (a pod's update round, a full launch failure hold, a launch
+// check of the launching claim) is the machine's own retry to make: the pass asks for nothing more, and the machine
+// keeps the handed-back start while its launch is under way, until a process starts (askedTaskStart.handedBack), so
+// that the retry after the wait makes it once. The ask lives in the machine's memory, so a daemon restart or a
+// rebuild of the machine drops it; the start row that asked stays open while the ask stands (TaskStartWait), and its
+// next run makes the start.
+func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	asked := m.taskStartAsked
+	if asked == nil {
+		return false, nil
+	}
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	m.section = "AnswerTaskStart"
+	c := m.claim
+	if asked.handedBack && m.handedBackLaunchUnderWay() {
+		// The launch of the start handed back earlier waits, and the machine's retry makes it (launchGated).
+		return false, nil
+	}
+	if !taskStartStands(c) {
+		m.taskStartAsked = nil
+		return false, nil
+	}
+	if started {
+		m.log.Info("supervise: the task roster's pass asked for this task claim's process start, which has not launched yet; the claim keeps its ask for the next pass",
+			"cause", asked.cause, "state", c.State, "pending", pendingID(c.Pending))
+		return true, nil
+	}
+	m.log.Info("supervise: the task roster's pass starts no process for the start this task claim was asked for; the machine starts it",
+		"cause", asked.cause, "state", c.State, "pending", pendingID(c.Pending))
+	asked.handedBack = true
+	err := m.launchPastTaskGate(ctx, asked.charged, asked.exempt, asked.requested, nil, asked.cause, asked.retryingEnded, true)
+	switch {
+	case m.taskStartAsked != asked:
+		// A process started, and its record cleared the ask.
+		return false, err
+	case err != nil && !m.launchMet() && taskStartStands(m.claim):
+		m.logFarSideError(ctx, slog.LevelWarn, "supervise: the start this task claim was asked for failed before its launch, and nothing retries it; "+
+			"the next pass of the task roster over its issue makes it", err, "cause", asked.cause)
+		// Nothing of the machine's makes this start now, so the ask goes back to the roster's next pass, which answers
+		// it again (a plain ask, not a handed-back one, whose launch is no longer under way).
+		asked.handedBack = false
+		return true, err
+	case m.handedBackLaunchUnderWay():
+		m.log.Info("supervise: the launch of the start this task claim was asked for waits; the machine tries it again and keeps the start until a process starts",
+			"cause", asked.cause, "state", m.claim.State, "error", err)
+		return false, err
+	}
+	m.taskStartAsked = nil
+	return false, err
+}
+
+// taskStartStands reports whether a start the machine was asked for (askTaskStart) is still the machine's to make for
+// claim c: c is not failed or exhausted (IsGone), over or stopped, it is not launching or running, and it holds no task
+// launch's delivery and no relaunch notice, whose start is the task roster's.
+func taskStartStands(c Claim) bool {
+	return handedBackStartStands(c) && !c.UnfinishedLaunch()
+}
+
+// handedBackStartStands reports whether a start the roster's pass handed back to the machine (AnswerTaskStart) is
+// still the machine's to make for claim c: as taskStartStands, but c may also be launching with no process, since the
+// start's own launch waits there (a pod's update round, a full launch failure hold) and the machine's retry makes it.
+func handedBackStartStands(c Claim) bool {
+	return !IsGone(c.State) && !ClaimOver(&c) && !c.StopHolds() &&
+		(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && (c.Pending == nil || holdsMachineTask(c.Pending))
+}
+
+// handedBackLaunchUnderWay reports whether the launch of a start the roster's pass handed back to the machine is
+// still under way: the start still stands for the claim (handedBackStartStands), and the claim is launching with no
+// process or a retry or wake of the machine's own is armed (launchMet). The pass has already answered such a start, so
+// only that launch makes it: once an end of the claim's session clears the launch (ended, letGo), with nothing armed,
+// the start no longer stands.
+func (m *Machine) handedBackLaunchUnderWay() bool {
+	return handedBackStartStands(m.claim) && (m.claim.UnfinishedLaunch() || m.launchMet())
+}
+
+// endHandedBackStart drops, at the end of each section, a start the roster's pass handed back to the machine whose
+// launch is no longer under way (handedBackLaunchUnderWay): the claim failed, ended or stopped, or took a task launch's
+// delivery or a relaunch notice, or an end of its session cleared the launch. A later start of a claim that is brought
+// back is a new start, which asks the roster again (askTaskStart).
+func (m *Machine) endHandedBackStart() {
+	if asked := m.taskStartAsked; asked != nil && asked.handedBack && !m.handedBackLaunchUnderWay() {
+		m.taskStartAsked = nil
+	}
+}
+
+// dropTaskStartAsk ends a start the machine asked the task roster for (askTaskStart) when a request's end of the
+// claim's session acts: an end (endSession, endQueuedSession), or a stop or a close (end). The end is newer than the
+// start, as the outbox acts on an end row only when no newer start row has run (workflow.StopActs), so the roster's
+// answer must start nothing after it. An end of a queued claim changes nothing else, and the start would still stand
+// for the claim (taskStartStands). The machine's fences keep an end that is not the claim's from acting (endFenced,
+// endNamesAnotherStart), and so from dropping the start. An end the machine makes on its own (an exit or a death over a
+// process that ended, a pause's gate, a fresh session) does not come here and keeps the start.
+func (m *Machine) dropTaskStartAsk(why string) {
+	if asked := m.taskStartAsked; asked != nil {
+		m.log.Info("supervise: an end of the claim's session ends the start the machine asked the task roster for; the roster's answer starts nothing",
+			"why", why, "cause", asked.cause, "handedBack", asked.handedBack, "state", m.claim.State)
+		m.taskStartAsked = nil
+	}
 }
 
 func (m *Machine) endCompletedReportLaunch(ctx context.Context, err error) error {
@@ -2990,6 +3316,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.leftTreeWaitLogged = ""
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
+			m.taskStartAsked = nil
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
@@ -3886,7 +4213,7 @@ func (m *Machine) endWhileChildrenWait(ctx context.Context) (bool, error) {
 	return true, m.ended(ctx, exitEnd, releaseAfter)
 }
 
-func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
+func (m *Machine) died(ctx context.Context, observation runtime.Observation, endRecorded bool) error {
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
@@ -3905,12 +4232,35 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	}
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
-		if err != nil || exact {
-			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind))
+		// A worker other than an architect that holds a task of its own (an operator's, the workflow's or a start
+		// row's) is relaunched by its machine, as after a prompt retirement (launchGated): the task roster's pass
+		// starts such a worker only for a role that an agent program runs, so a queued worker of another role would
+		// stay down. For an agent program's role both may try, but only one start is made: each start runs under the
+		// machine's lock, and the roster's start refuses a launch under way and starts nothing for a running process
+		// (startTaskProcess). A roster's start that finds the machine's relaunch armed writes the claim's next
+		// generation (writeTry), so the armed relaunch's timer, which carries the generation it was armed in, is
+		// dropped as stale when it fires (fence). The start also lets the ended process go (letGo), which disarms that
+		// relaunch. Either one stops a second start.
+		ownTask := m.holdsOwnTask()
+		if err != nil || exact && !ownTask {
+			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind, endRecorded))
 		}
 	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
+	}
+	if endRecorded && m.launchOverRecordedEnd() {
+		// The claim launches over a process whose end it had already recorded (launchOverRecordedEnd): a daemon
+		// restart or a rebuild of its machine dropped that launch (launchDropped), and a look finds the process gone.
+		// The end was counted when it was recorded, and the launch made no process, so no start failed now: the death
+		// relaunch below would count the one end a second time (a death, and a failed launch through
+		// relaunchAfterFailure), and could fill the claim's failed launch hour. An exact task claim that holds no task
+		// of its own went to taskProcessDied, which queues it for the task roster. The machine starts any other claim
+		// (a worker that holds its own task, say), as it would have after that end, and nothing is charged or
+		// reported.
+		m.log.Info("supervise: the process whose end this claim had recorded is gone; its launch made no process, so "+
+			"nothing is charged, and the machine launches the claim", "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.relaunchFailed(ctx, false, nil, ended)
 	}
 	o := m.deathOutcome(observation.Cause.Kind)
 	if m.claim.DeathCharged {
@@ -3931,8 +4281,20 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
 }
 
-func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
+// taskProcessDied ends the process of an exact task claim that holds no task of its own. endRecorded says that the
+// claim had recorded the end of that process (its locator, the same incarnation) before this observation.
+func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind, endRecorded bool) error {
 	m.finishTaskProcessEnd()
+	if endRecorded && m.claim.State == StateLaunching {
+		// The claim launches over a process whose end it had already recorded: a daemon restart or a rebuild of its
+		// machine dropped that launch (launchDropped), and a look at the process (the boot timer's first look, say)
+		// finds it gone. The end was counted when it was recorded, and the launch made no process, so no start failed
+		// now: a failed start here (below) would count the one end a second time and could fill the claim's failed
+		// launch hour. The claim is queued for the task roster, as after that end, and nothing is charged or reported.
+		m.log.Info("supervise: the process whose end this task claim had recorded is gone; its launch made no process, so "+
+			"nothing is charged, and the claim is queued for the task roster", "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.queueEndedTaskProcess(ctx)
+	}
 	if cause == runtime.DeathMissingCheckout {
 		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
 	}
@@ -4242,7 +4604,22 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	return after
 }
 
+// endRecordedBefore reports whether the claim has already recorded the end of the observed process: the claim's own
+// locator, the same incarnation.
+func (m *Machine) endRecordedBefore(observation runtime.Observation) bool {
+	c := m.claim
+	return c.Locator != nil && !c.ProcessEndedAt().IsZero() && c.ProcessEnded.Incarnation == c.Locator.Incarnation &&
+		observesProcess(*c.Locator, observation)
+}
+
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
+	if observation.Kind != runtime.Uncertain {
+		// A look that gets an answer decides a launch that a restart or a rebuild dropped (launchDropped), so a start
+		// row waits for it no more. An uncertain answer decides nothing: the claim stays launching over its ended
+		// process, and the row waits for the next look or for the launch's registration deadline.
+		m.bootLookOwed = false
+	}
+	endRecorded := m.endRecordedBefore(observation)
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, outlived := m.recordProcessVerdict(observation)
 	marked := processReadOf(observation.Kind) == ProcessGone && m.markObservedProcessEnd(observation)
@@ -4299,7 +4676,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		if (m.claim.recordedDisplaced() || m.podReplacementHolds()) && !m.claim.judgedDeath() {
 			return m.displaced(ctx, observation)
 		}
-		return m.died(ctx, observation)
+		return m.died(ctx, observation, endRecorded)
 	case runtime.StaleAddress:
 		if observation.AfterTurn && m.claim.State == StateWorking {
 			m.holdRepoint(observation)

@@ -250,24 +250,30 @@ func ProcessEnds() []ProcessEnd {
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
 func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {
+	return m.replaceProcessBy(ctx, interruption, outOfMemory, ending, m.launch)
+}
+
+// replaceProcessBy replaces the claim's process as replaceProcess does, and makes the new launch with launch.
+func (m *Machine) replaceProcessBy(ctx context.Context, interruption string, outOfMemory bool, ending string,
+	launch func(context.Context, string) error) (ProcessEnd, error) {
 	found := ""
 	if loc := m.claim.Locator; loc != nil {
 		found = loc.Incarnation
 	}
 	parked := m.wake
 	m.stopUnconfirmed = false
-	err := m.replaceNow(ctx, interruption, outOfMemory, ending)
+	err := m.replaceNow(ctx, interruption, outOfMemory, ending, launch)
 	return m.endReached(found, parked), err
 }
 
-func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
+func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string, launch func(context.Context, string) error) error {
 	if _, holds := m.pauseHolds(); holds && m.claim.Locator != nil && !m.processGone && m.claim.ProcessEndedAt().IsZero() {
-		return m.launch(ctx, ending)
+		return launch(ctx, ending)
 	}
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
-	return m.launch(ctx, ending)
+	return launch(ctx, ending)
 }
 
 func (m *Machine) endReached(found string, parked *wake) ProcessEnd {

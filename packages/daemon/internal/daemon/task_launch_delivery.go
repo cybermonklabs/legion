@@ -34,6 +34,178 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	return nil
 }
 
+// taskStartPass is a roster pass over one issue (applyTaskSnapshot) as it answers the starts the claims' machines
+// asked the roster for (taskStartDue): the asks it took when it began, each claim whose task process the pass asked
+// its machine to start (noteTaskProcessStart), and each claim whose start main's launch gate refused
+// (refuseTaskProcessStart). A pass that never reached its task graph decision answers nothing, and keepUnanswered
+// keeps its asks for the next.
+type taskStartPass struct {
+	issue    string
+	asked    []claim.Token
+	answered bool
+	mu       sync.Mutex
+	started  map[claim.Token]bool
+	refused  map[claim.Token]bool
+}
+
+type taskStartPassKey struct{}
+
+// withTaskStartPass carries pass in ctx, so that each task process start the pass makes is noted in it
+// (noteTaskProcessStart).
+func withTaskStartPass(ctx context.Context, pass *taskStartPass) context.Context {
+	return context.WithValue(ctx, taskStartPassKey{}, pass)
+}
+
+// noteTaskProcessStart notes that the roster pass ctx carries (withTaskStartPass) asks the machine of claim token to
+// start its task process (taskStart.startForMessage, taskStart.start). It notes the start whether or not the machine
+// then starts the process. Outside a pass it notes nothing.
+func noteTaskProcessStart(ctx context.Context, token claim.Token) {
+	pass, ok := ctx.Value(taskStartPassKey{}).(*taskStartPass)
+	if !ok || pass == nil {
+		return
+	}
+	pass.mu.Lock()
+	defer pass.mu.Unlock()
+	if pass.started == nil {
+		pass.started = make(map[claim.Token]bool)
+	}
+	pass.started[token] = true
+}
+
+func (pass *taskStartPass) startedClaim(token claim.Token) bool {
+	pass.mu.Lock()
+	defer pass.mu.Unlock()
+	return pass.started[token]
+}
+
+// refuseTaskProcessStart notes that the roster pass ctx carries holds back the start of claim token's task process:
+// main's launch gate (mayLaunch) refused it, or a replacement waits until the worker is free (taskStart.stillFree).
+// The pass keeps that claim's ask unanswered for a later pass (answerTaskStarts), as a pass over a held issue keeps its
+// asks: the pass started nothing, and the claim's machine must not start the process past the gate or the hold.
+// Outside a pass it notes nothing.
+func refuseTaskProcessStart(ctx context.Context, token claim.Token) {
+	pass, ok := ctx.Value(taskStartPassKey{}).(*taskStartPass)
+	if !ok || pass == nil {
+		return
+	}
+	pass.mu.Lock()
+	defer pass.mu.Unlock()
+	if pass.refused == nil {
+		pass.refused = make(map[claim.Token]bool)
+	}
+	pass.refused[token] = true
+}
+
+// heldBack reports whether the pass keeps the ask of claim token unanswered: main's launch gate refused its start, or
+// its replacement waits until the worker is free, and the pass asked for no start of it.
+func (pass *taskStartPass) heldBack(token claim.Token) bool {
+	pass.mu.Lock()
+	defer pass.mu.Unlock()
+	return pass.refused[token] && !pass.started[token]
+}
+
+// takeTaskStartAsks begins the answers of a roster pass over issue: it takes the starts asked for since the last
+// pass over the issue took them.
+func (w *workflowRuntime) takeTaskStartAsks(issue string) *taskStartPass {
+	return &taskStartPass{issue: issue, asked: w.taskStartAsks.take(issue)}
+}
+
+// keepUnanswered keeps the asks of a pass that answered none of them for the next pass over the issue.
+func (w *workflowRuntime) keepUnanswered(pass *taskStartPass) {
+	if !pass.answered {
+		w.taskStartAsks.keep(pass.issue, pass.asked...)
+	}
+}
+
+// taskStartAsks holds, for each issue, the claims whose machine asked the task roster for a start (taskStartDue)
+// since the roster's last pass over the issue took them (takeTaskStartAsks). Its zero value holds none.
+type taskStartAsks struct {
+	mu     sync.Mutex
+	issues map[string]map[claim.Token]struct{}
+}
+
+func (a *taskStartAsks) keep(issue string, tokens ...claim.Token) {
+	if len(tokens) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.issues == nil {
+		a.issues = make(map[string]map[claim.Token]struct{})
+	}
+	asked := a.issues[issue]
+	if asked == nil {
+		asked = make(map[claim.Token]struct{})
+		a.issues[issue] = asked
+	}
+	for _, token := range tokens {
+		asked[token] = struct{}{}
+	}
+}
+
+func (a *taskStartAsks) take(issue string) []claim.Token {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	asked := a.issues[issue]
+	delete(a.issues, issue)
+	tokens := make([]claim.Token, 0, len(asked))
+	for token := range asked {
+		tokens = append(tokens, token)
+	}
+	slices.Sort(tokens)
+	return tokens
+}
+
+// answerTaskStarts tells the machine of each claim whose ask the pass took whether the pass asked that machine to
+// start the claim's task process (noteTaskProcessStart): the answer is what the pass did for the claim, not what its
+// slots say. The machine makes a start the pass did not (supervise.Machine.AnswerTaskStart), such as the start of a
+// reported worker that a start row wakes for a message to its role. A machine that still owes the start after its
+// answer (a start the pass asked for that has not launched yet, or a launch that failed with no retry of its own)
+// keeps asking, and the pass keeps its ask for the next pass over the issue. A done issue's pass launches no slot but
+// its retro's, and a stopped, parked or unadmitted issue's none (taskgraph.Decide); a pass over an issue of another
+// project launches none of it. A pass over an issue whose work is held keeps the asks for a later pass, as does one
+// that cannot answer an ask, and it keeps unanswered the ask of a claim whose start main's launch gate refused in the
+// pass (refuseTaskProcessStart), also when the hold ended after the gate.
+func (w *workflowRuntime) answerTaskStarts(ctx context.Context, pass *taskStartPass) error {
+	pass.answered = true
+	if len(pass.asked) == 0 {
+		return nil
+	}
+	if w.beforeTaskStartAnswers != nil {
+		// A test's hook, nil in production: it runs after the pass's starts and before the pass reads the issue's hold.
+		w.beforeTaskStartAnswers(ctx, pass.issue)
+	}
+	if hold, err := w.taskWorkHold(ctx, pass.issue); hold != taskWorkFree || err != nil {
+		w.taskStartAsks.keep(pass.issue, pass.asked...)
+		return err
+	}
+	var failures []error
+	for _, token := range pass.asked {
+		if pass.heldBack(token) {
+			w.taskStartAsks.keep(pass.issue, token)
+			continue
+		}
+		asking, err := w.answerTaskStart(ctx, token, pass.startedClaim(token))
+		if asking || err != nil {
+			w.taskStartAsks.keep(pass.issue, token)
+		}
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// answerTaskStart answers the ask of the machine of claim token, if the daemon holds that machine. An ask lives in
+// its machine's memory, so a machine the daemon does not hold has none.
+func (w *workflowRuntime) answerTaskStart(ctx context.Context, token claim.Token, started bool) (bool, error) {
+	m, held := w.outbox.supervisor.Machine(token)
+	if !held {
+		return false, nil
+	}
+	return m.AnswerTaskStart(ctx, started)
+}
+
 func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
 	a, found := taskAttemptOf(snapshot, launch.Attempt)
 	if !found {

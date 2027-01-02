@@ -1901,6 +1901,36 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	// The deadline decides a launch that a restart or a rebuild dropped (launchDropped): a start row waits for it no
+	// more, also when no look at the ended process got an answer. A deadline that decides nothing (the read of the task
+	// claim fails, below) keeps the wait.
+	owed := m.bootLookOwed
+	m.bootLookOwed = false
+	if m.launchOverRecordedEnd() && m.deps.TaskClaim != nil && !m.holdsOwnTask() {
+		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if err != nil {
+			// The deadline decides nothing: it tries again after the probe interval, and the claim stays launching over
+			// its ended process. The start row waits on (launchDropped) until the next try decides the launch. A row
+			// that finished now would leave the claim with no start asked when that try queues it for the task roster.
+			m.bootLookOwed = owed
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("decide the dropped launch of %s at its registration deadline: %w", m.claim.Token, err)
+		}
+		if exact {
+			// The exact task claim is launching over a process whose end it had already recorded, and nothing made
+			// that launch (launchOverRecordedEnd): a daemon restart or a rebuild of its machine dropped it, and no look
+			// at the process got an answer. The launch made no process, and the end was counted when it was recorded,
+			// so no start failed: a failed start here (below) would count the one end a second time and could fill the
+			// claim's failed launch hour. The claim is queued for the task roster, as after that end (taskProcessDied),
+			// and nothing is charged or reported. The machine decides any other claim below: a look that finds its
+			// process gone launches it with no charge (died).
+			m.finishTaskProcessEnd()
+			m.log.Info("supervise: the registration deadline of a launch that made no process came; the end of the process "+
+				"it was written over was counted when it was recorded, so nothing is charged, and the claim is queued for the task roster",
+				"incarnation", m.claim.ProcessEnded.Incarnation)
+			return m.queueEndedTaskProcess(ctx)
+		}
+	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
@@ -2265,6 +2295,10 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
 			"by", string(by))
+		// The stop goes past Machine.end, so it drops the start asked of the task roster here: the project releaser
+		// stops each claim it holds with the daemon's stop, which writes no stop mark, and a start asked after the
+		// release's end would otherwise stand, and the roster's answer would start the stopped claim.
+		m.dropTaskStartAsk("a stop of the claim whose session the project release ended")
 		return m.ended(ctx, kind, stopMade)
 	}
 	return m.end(ctx, kind)
@@ -2349,6 +2383,7 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) end(ctx context.Context, kind endKind) error {
+	m.dropTaskStartAsk("a stop or a close of the claim")
 	if err := m.release(ctx); err != nil {
 		return err
 	}

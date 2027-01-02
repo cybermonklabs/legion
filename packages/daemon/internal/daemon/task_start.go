@@ -521,6 +521,17 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	return nil
 }
 
+// admits asks main's launch gate (mayLaunch) whether the pass may start the worker's process now. When the gate
+// refuses, or cannot answer, the pass keeps the worker's ask unanswered (refuseTaskProcessStart): it started nothing,
+// and the worker's machine must not start the process past the gate.
+func (s *taskStart) admits(ctx context.Context) (bool, error) {
+	allowed, err := s.mayLaunch(ctx)
+	if !allowed || err != nil {
+		refuseTaskProcessStart(ctx, s.c.Token)
+	}
+	return allowed, err
+}
+
 func (s *taskStart) turnEndsUnreported() bool {
 	f := s.facts
 	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
@@ -528,9 +539,10 @@ func (s *taskStart) turnEndsUnreported() bool {
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
-	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+	if allowed, err := s.admits(ctx); !allowed || err != nil {
 		return err
 	}
+	noteTaskProcessStart(ctx, s.c.Token)
 	err := s.m.StartTaskProcess(ctx, "", false, s.kind, nil)
 	if s.w.waitsForFailedPod(s.snapshot, err) {
 		return nil
@@ -765,7 +777,7 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 		// its bind. A free worker's next turn brings that look.
 		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
-	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+	if allowed, err := s.admits(ctx); !allowed || err != nil {
 		return err
 	}
 	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
@@ -797,9 +809,12 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
 		if free, err := s.stillFree(ctx); !free || err != nil {
+			// The replacement waits for the worker to be free (main's hold), and the pass starts nothing: it keeps the
+			// worker's ask for a later pass, so that the worker's machine does not start the process past the hold.
+			refuseTaskProcessStart(ctx, s.c.Token)
 			return true, err
 		}
-		if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+		if allowed, err := s.admits(ctx); !allowed || err != nil {
 			return true, err
 		}
 		if step.Do == taskgraph.RestartProcess {
@@ -853,6 +868,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		if step.Do == taskgraph.ResumeSession {
 			role = ""
 		}
+		noteTaskProcessStart(ctx, s.c.Token)
 		return s.started(ctx, spec,
 			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
@@ -874,6 +890,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return w.bootStore.BindTaskProcess(ctx, s.launch, generation)
 		}
 	}
+	noteTaskProcessStart(ctx, s.c.Token)
 	return s.started(ctx, spec,
 		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
 }

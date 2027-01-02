@@ -3582,6 +3582,11 @@ func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispa
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) (result error) {
+	// The pass answers each start a claim's machine asked the roster for once its task graph decision has run, by the
+	// task process starts the pass asked for (answerTaskStarts); a pass that stops before it keeps the asks for the next.
+	asks := w.takeTaskStartAsks(snapshot.Issue)
+	defer w.keepUnanswered(asks)
+	ctx = withTaskStartPass(ctx, asks)
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
@@ -3596,7 +3601,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	outsideErr := errors.Join(waitsErr, w.endMergersOfDroppedTasks(ctx, snapshot), w.applyOutsideTasks(ctx, snapshot, plans, starts))
 	if snapshot.Project != w.dispatchProject {
 		starts.examinedAll()
-		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
+		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""), w.answerTaskStarts(ctx, asks))
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
@@ -3698,7 +3703,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	starts.examinedAll()
 	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.retroWorkers)
 	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
-	return errors.Join(outsideErr, errors.Join(failures...))
+	return errors.Join(outsideErr, errors.Join(failures...), w.answerTaskStarts(ctx, asks))
 }
 
 func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {

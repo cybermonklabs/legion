@@ -948,8 +948,19 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
+// taskStartDue reads the claim's task issue again, so that the roster's pass starts the task process the
+// machine owes the claim (supervise.Deps.TaskStartDue): the wake pacing held its task process start
+// (supervise.ErrTaskStartPaced) and its turn has come, the update round its start waited for ended, or the
+// machine was asked to start the claim, as a start row asks. It records the ask, which the pass answers
+// (answerTaskStarts): a start the pass does not make is the machine's to make. It runs on the claim's machine,
+// so it wakes the claim's issues on their own goroutine (wakeTaskClaimStart) and does not wait for the pass,
+// which calls passed once it has ended, whatever it started.
 func (w *workflowRuntime) taskStartDue(c supervise.Claim, passed func()) {
-	if w.life != nil && c.Issue != "" {
+	if c.Issue == "" {
+		return
+	}
+	w.taskStartAsks.keep(c.Issue, c.Token)
+	if w.life != nil {
 		go w.wakeTaskClaimStart(w.life, c, passed)
 	}
 }

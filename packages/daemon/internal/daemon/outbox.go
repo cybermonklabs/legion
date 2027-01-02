@@ -731,10 +731,39 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
+	r.forgetStartRow(row)
 	if finished != nil && finished.recheckClose && r.wakeFoldTasks != nil {
 		r.wakeFoldTasks(row.Issue)
 	}
 	return nil
+}
+
+// forgetStartRow drops the mark of supervise row row in its claim's machine (supervise.Machine.WaitedForTaskStart)
+// once the row's finish is recorded (finish). No supervise row is refused for good (permanentRefusal), so the drop of
+// a refused row (endRefused) never ends one. The mark keeps a start row that waited for its claim's task start from
+// asking for the start again at a later run, so it must last for every run of the row, and no longer: no other row
+// takes the id. A finish that is not recorded leaves the mark, since the row then runs again. The row's run may have
+// ended it at any step, before it reached the start (the claim's stop, say), so the row's finish drops the mark, not
+// the run.
+func (r *outbox) forgetStartRow(row record.OutboxRow) {
+	if row.Kind != record.OutboxKindSupervise || r.supervisor == nil {
+		return
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return
+	}
+	request, ok := payload.(record.SuperviseRequest)
+	if !ok {
+		return
+	}
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, request.Role, request.Claim)
+	if err != nil {
+		return
+	}
+	if machine, found := r.supervisor.Machine(token); found {
+		machine.ForgetStartRow(row.ID)
+	}
 }
 
 func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
@@ -4549,6 +4578,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
+			if machine.TaskStartWait() != nil {
+				// An earlier run of this row, or another start, has asked the task roster for this claim's start, and the
+				// start still stands: the row waits for it below, and asks nothing again.
+				break
+			}
+			if machine.WaitedForTaskStart(row.ID) {
+				// An earlier run of this row waited for the claim's task start, which is no longer asked: it was made, and
+				// its process may have ended since, or it no longer stands (an end of the claim's session, say). The row
+				// asks for no start again, and finishes.
+				r.log.Info("outbox start row already waited for its claim's start, which is no longer asked; finished without another start",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+				break
+			}
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
@@ -4579,6 +4621,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
+			}
+			if machine.WaitedForTaskStart(row.ID) {
+				// The row stays open while the start it asked of the task roster stands (TaskStartWait), so it can run
+				// again after its own retry failed: it retries the claim once, as before it stayed open. A row that
+				// carries its task dealt with it at its first run (it gave it to the claim, or found the claim holding
+				// its phase's task), and a failed or exhausted claim keeps its task and refuses a delivery, so the row
+				// finishes.
+				if !byCommand {
+					r.log.Info("outbox start row already waited for its claim's start, and the claim ended failed or exhausted again; finished without another retry",
+						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+					return nil
+				}
+				// A by-command row recorded its words' entry as given at its first run, and kept the words back while it
+				// waited (TaskStartWaitOf), so it goes on to queue them (queueStartWords), as main queues them whatever
+				// the start did.
+				r.log.Info("outbox by-command start row already waited for its claim's start, and the claim ended failed or exhausted again; "+
+					"it queues its start words without another retry", "row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+				break
 			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
@@ -4684,6 +4744,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
+		}
+		if err := machine.TaskStartWaitOf(row.ID); err != nil {
+			return fmt.Errorf("start claim %s: %w", token, err)
 		}
 		if !says {
 			return nil
