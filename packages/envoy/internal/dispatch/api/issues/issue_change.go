@@ -157,7 +157,6 @@ func (s *Server) patchIssueState(w http.ResponseWriter, r *http.Request, body Pa
 			Status: *body.State, IncludeChildren: asked(body.IncludeChildren), UnlinkChildren: asked(body.UnlinkChildren),
 			IncludeParent: asked(body.IncludeParent), DryRun: asked(body.DryRun), ExpectedSeq: body.ExpectedSeq, Actor: body.Actor,
 		},
-		reason: body.Reason,
 		answer: func(answer core.StatusChangeAnswer) any { return s.issueStateChange(r.Context(), answer, body) },
 	}, core.RecoveryHandle[core.IssueStateRecovery]{})
 }

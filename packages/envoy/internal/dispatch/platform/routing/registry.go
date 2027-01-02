@@ -198,7 +198,7 @@ func behindPointers(t reflect.Type) map[string]bool {
 	behind := map[string]bool{}
 	for _, field := range reflect.VisibleFields(t) {
 		for depth := 1; depth < len(field.Index); depth++ {
-			if t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer {
+			if t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Map {
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 				behind[cmp.Or(name, field.Name)] = true
 			}

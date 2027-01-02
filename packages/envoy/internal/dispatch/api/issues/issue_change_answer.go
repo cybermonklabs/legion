@@ -74,7 +74,6 @@ func (s *Server) issueStateChange(ctx context.Context, answer core.StatusChangeA
 	})
 	return IssuePatchAnswer{
 		IssueChange: issuekit.IssueChange{IssuePatchAnswer: core.IssuePatchAnswer{Issue: answer.Issue}, Changed: &others},
-		Close:       s.closePart(ctx, key, body),
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 
 type UpdateIssueInput struct {
 	issues.Patch
-	Title         *string               `json:"title,omitempty" nullable:"true"`
+	Title         *string               `json:"title" nullable:"true"`
 	FoldedInto    *string               `json:"folded_into,omitempty"`
 	FoldReason    *string               `json:"fold_reason,omitempty"`
 	Rank          *RankInput            `json:"rank,omitempty" ornull:"true"`
