@@ -4,6 +4,7 @@ go_library(
     name = "issues",
     srcs = [
         "artifact_lookup.go",
+        "children.go",
         "claim.go",
         "delivery_rank.go",
         "document_lookup.go",

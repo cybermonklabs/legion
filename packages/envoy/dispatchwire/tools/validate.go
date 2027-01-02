@@ -8,9 +8,10 @@ import (
 
 // Validate returns each fault of a catalogue of declarations: no declaration at all, a tool with no
 // name or declared twice, a step with no name, role, method, path or document, a route in a document
-// that does not list its prefix, a step whose writes mark disagrees with its method, a keyless step that is no write, a declaration
-// with no main step, a step built from no earlier step,
-// a guard of no step or with neither a server twin nor a notice, a missing or unknown right, a
+// that does not list its prefix, a step whose writes mark disagrees with its method, a keyless step
+// that is no write, a final route that pages by offset or sends next, a declaration with no main
+// step, a step built from no earlier step, a guard of no step or with neither a server twin nor a
+// notice, a missing or unknown right, a command right that is unknown or equal to its tool's, a
 // command path with no words or more than three, a path that two tools claim without disjoint
 // targets, an operand with no binding, an argument bound twice, and an example that is missing,
 // claimed twice, starts with another path or names none of its command's flag targets.

@@ -2,7 +2,6 @@ package advice
 
 import (
 	"context"
-	"net/url"
 	"strings"
 	"time"
 
@@ -96,7 +95,7 @@ func meaningTimedOut(s *Suggestions) bool {
 
 func askedByMeaning(ctx context.Context, x dispatchcli.Exec, w Written, first *Suggestions, request search.RelatedRequest) *Suggestions {
 	var second Suggestions
-	in := dispatchcli.StepInput{Path: map[string]string{"key": w.Project}, Query: url.Values{"include": {"other_projects"}}, Body: request}
+	in := dispatchcli.StepInput{Path: map[string]string{"key": w.Project}, Query: search.RelatedQuery{Include: []string{"other_projects"}}.Values(), Body: request}
 	if _, err := x.Step(ctx, w.Step, in, &second); err != nil {
 		return first
 	}

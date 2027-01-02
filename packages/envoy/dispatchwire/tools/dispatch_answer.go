@@ -59,6 +59,6 @@ func dispatchAnswer() Declaration {
 			{Step: "answer-ask", Description: "Refuse an ask reference that names a different owner from the stored ask.", Notice: "the caller's key skipped the client check that the ask reference names the stored ask's owner; the server does not repeat it"},
 			{Step: "answer-ask", Description: "Refuse an approval request; its answer is a review of the document version.", Notice: "the caller's key skipped the client check that the ask is a question; the server does not repeat it"},
 		},
-		Right: RightApprove,
+		Right: RightPerson,
 	}
 }

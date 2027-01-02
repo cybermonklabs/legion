@@ -12,11 +12,6 @@ func dispatchSpecForm() Declaration {
 		},
 		Steps: []Step{
 			{
-				Name: "read-caller", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/me", Document: Public},
-				Condition: "when the reference is an HTTP URL that matches none of the configured Dispatch origins",
-			},
-			{
 				Name: "resolve-issue", Role: Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"ref"}},
 				Condition: "when the issue is given as an external repository reference",
@@ -28,14 +23,14 @@ func dispatchSpecForm() Declaration {
 			},
 			{
 				Name: "list-child-issue", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"parent"}},
-				Condition: "once for each parent in the subtree when --root is given",
+				Route:     Route{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"parent", "limit", "offset"}},
+				Condition: "once for each page of children of each parent in the subtree when --root is given",
 			},
 			{
 				Name: "list-child-artifact", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/artifacts", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue"}}},
-				Condition: "once for each descendant issue when --root is given",
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/artifacts", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue", "limit"}}},
+				Condition: "once for each page of documents of each descendant issue when --root is given",
 			},
 			{
 				Name: "read-issue", Role: Support,
@@ -64,7 +59,7 @@ func dispatchSpecForm() Declaration {
 				Name: "read-removed-artifact", Role: Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}", Document: Public},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/documents/{id}", Document: Public}},
-				Condition: "when lookup finds a removed document and the command requires a live one",
+				Condition: "when the reference is a whole artifact id, or lookup finds a removed document and the command requires a live one",
 			},
 			{
 				Name: "read-spec-form", Role: Main,

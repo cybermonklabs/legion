@@ -3,6 +3,7 @@ package problem_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit/problem"
@@ -36,5 +37,35 @@ func TestCompleteGivesTheMembersEveryPrintedProblemHas(t *testing.T) {
 				t.Errorf("Write printed\n%s\nwant what Complete gives\n%s", got, want)
 			}
 		})
+	}
+}
+
+func TestMembersFollowTheFixedMembersAndNeverReplaceThem(t *testing.T) {
+	p := problem.Problem{Code: "POSSIBLE_DUPLICATE", Detail: "Near copy.", Status: 409, IdempotencyKey: "key-1", Members: map[string]json.RawMessage{
+		"candidates":      json.RawMessage(`[{"key":"DSP-9"},{"key":"DSP-12"}]`),
+		"a_member":        json.RawMessage(`1`),
+		"code":            json.RawMessage(`"PLANTED"`),
+		"idempotency_key": json.RawMessage(`"PLANTED"`),
+		"retryable":       json.RawMessage(`true`),
+	}}
+	const want = `{"type":"urn:legion:cli:problem:POSSIBLE_DUPLICATE","title":"Command failed","detail":"Near copy.","status":409,` +
+		`"code":"POSSIBLE_DUPLICATE","idempotency_key":"key-1","a_member":1,"candidates":[{"key":"DSP-9"},{"key":"DSP-12"}]}`
+	var printed bytes.Buffer
+	if err := problem.Write(&printed, true, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bytes.TrimSpace(printed.Bytes())); got != want {
+		t.Errorf("JSON problem =\n%s\nwant\n%s", got, want)
+	}
+	printed.Reset()
+	if err := problem.Write(&printed, false, p); err != nil {
+		t.Fatal(err)
+	}
+	if text := printed.String(); !strings.HasPrefix(text, "POSSIBLE_DUPLICATE: Near copy.\n") || strings.Contains(text, "DSP-9") || strings.Contains(text, "PLANTED") {
+		t.Errorf("text problem = %q, want the fixed members alone", text)
+	}
+	p.Members = map[string]json.RawMessage{"candidates": json.RawMessage(`[{"key":`)}
+	if err := problem.Write(&printed, true, p); err == nil {
+		t.Error("a member that is not JSON was written")
 	}
 }
