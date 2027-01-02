@@ -1871,6 +1871,23 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 		}
 	}
+	childHint := nativeLifecycleHint(childKey, seq)
+	// The notice is spent before anything else reads the child, in every order: in a root-first order that is before
+	// the root's listing, whose stop wakes the child's worker.
+	if tc.noticeFirst {
+		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
+			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
+		}
+		id := intake.DispatchEventID(earlyStop.Event)
+		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+		if err != nil || !applied[id] {
+			t.Fatalf("SETUP: the descendant's stop %s must already be marked applied: %v, %v\n%s", id, applied, err, logs.String())
+		}
+		if child := readIssue(t, w.pool, childKey); child == nil || child.StoppedBy != "" || child.StopSeq != 0 || !child.Behind(seq) {
+			t.Fatalf("SETUP: the notice %s must be marked before the todo and without a hold: %+v\n%s", id, child, logs.String())
+		}
+		t.Logf("SETUP: descendant stop %s is marked applied before the todo without a hold", id)
+	}
 	if strings.HasPrefix(tc.order, "RF-") {
 		if err := list(rootKey); err != nil {
 			t.Fatalf("SETUP: root-first read: %v\n%s", err, logs.String())
@@ -1883,6 +1900,27 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if err := pass("matrix-root-first"); err != nil {
 			t.Fatalf("END: root-first admission pass: %v\n%s", err, logs.String())
 		}
+		if tc.noticeFirst {
+			// The root's stop wakes the child's worker from the root's own worker, which list and pass do not wait for;
+			// that worker must take the child's todo and replay its spent stop before the todo is delivered.
+			testwait.Eventually(t, "the root's issue worker to finish", func() bool {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				return q.issues[rootKey] == nil
+			})
+			waitForChildReplay()
+			todoID := intake.DispatchEventID(childHint.Event)
+			spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{todoID})
+			if err != nil {
+				t.Fatalf("SETUP: read the processed mark of %s: %v", todoID, err)
+			}
+			child, replays := readIssue(t, w.pool, childKey), strings.Count(logs.String(), reopenMatrixReplayLine)
+			if !spent[todoID] || child == nil || child.StoppedBy != rootKey || child.StopSeq != earlyStop.Revision ||
+				child.LastDispatchSeq != seq-1 || replays != 1 {
+				t.Errorf("WINDOW: the root-first listing did not take the child's todo and replay its spent stop: todo applied=%t, replay lines=%d, child=%+v\n%s",
+					spent[todoID], replays, child, logs.String())
+			}
+		}
 	}
 	if tc.order == "MF" {
 		if err := list(middleKey); err != nil {
@@ -1894,7 +1932,6 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if cold && free != 0 || !cold && free < 2 {
 		t.Fatalf("SETUP: unexpected free slots %d before the deciding transaction (cold=%t, holders=%v)", free, cold, holders)
 	}
-	childHint := nativeLifecycleHint(childKey, seq)
 	deliverTodo := func() error {
 		_, err := q.applyLifecycle(ctx, snapshot, childHint, wire.IssueEvent)
 		return err
@@ -1906,20 +1943,6 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return fmt.Errorf("child event %s did not apply", id)
 		}
 		return err
-	}
-	if tc.noticeFirst {
-		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
-			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
-		}
-		id := intake.DispatchEventID(earlyStop.Event)
-		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
-		if err != nil || !applied[id] {
-			t.Fatalf("SETUP: the descendant's stop %s must already be marked applied: %v, %v", id, applied, err)
-		}
-		if child := readIssue(t, w.pool, childKey); child == nil || child.StoppedBy != "" || child.StopSeq != 0 || !child.Behind(seq) {
-			t.Fatalf("SETUP: the notice %s must be marked before the todo and without a hold: %+v", id, child)
-		}
-		t.Logf("SETUP: descendant stop %s is marked applied before the todo without a hold", id)
 	}
 	if tc.foldHeld || tc.joinHold != "" {
 		heldKey := childKey
