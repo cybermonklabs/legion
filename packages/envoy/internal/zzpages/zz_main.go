@@ -43,6 +43,7 @@ type options struct {
 	label   string
 	try     time.Duration
 	reads   int
+	both    int
 	places  int
 	limit   time.Duration
 	warm    bool
@@ -71,6 +72,7 @@ func main() {
 	set.StringVar(&o.label, "label", "base", "")
 	set.DurationVar(&o.try, "try", time.Second, "")
 	set.IntVar(&o.reads, "reads", 0, "")
+	set.IntVar(&o.both, "both", 0, "")
 	set.IntVar(&o.places, "places", 256, "")
 	set.DurationVar(&o.limit, "limit", 5*time.Minute, "")
 	set.BoolVar(&o.warm, "warm", true, "")
@@ -93,6 +95,8 @@ func main() {
 		err = lead(o)
 	case "drop":
 		err = drop(o)
+	case "note":
+		err = note(o)
 	case "ladder":
 		err = ladder(o)
 	default:

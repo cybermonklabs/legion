@@ -95,15 +95,24 @@ type timedMail struct {
 	now  func() *meters
 }
 
-func (m timedMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
-	if m.room != nil {
-		select {
-		case m.room <- struct{}{}:
-			defer func() { <-m.room }()
-		case <-ctx.Done():
-			return rolemailbox.Copy{}, ctx.Err()
-		}
+func enter(ctx context.Context, room chan struct{}) (func(), error) {
+	if room == nil {
+		return func() {}, nil
 	}
+	select {
+	case room <- struct{}{}:
+		return func() { <-room }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m timedMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+	leave, err := enter(ctx, m.room)
+	if err != nil {
+		return rolemailbox.Copy{}, err
+	}
+	defer leave()
 	began := time.Now()
 	c, err := m.Store.Read(ctx, subject)
 	end := time.Now()
@@ -152,9 +161,15 @@ type timedBucket struct {
 	roleservice.Bucket
 	now      func() *meters
 	outcomes bool
+	room     chan struct{}
 }
 
 func (b timedBucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	leave, err := enter(ctx, b.room)
+	if err != nil {
+		return roleservice.Record{}, err
+	}
+	defer leave()
 	began := time.Now()
 	record, err := b.Bucket.Read(ctx, key)
 	end := time.Now()

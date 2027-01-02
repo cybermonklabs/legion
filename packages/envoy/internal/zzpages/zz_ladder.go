@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +57,7 @@ type result struct {
 	Send    spread         `json:"engine_send"`
 	Lease   spread         `json:"lease_read"`
 	CPU     [3]float64     `json:"server_cpu_s"`
+	Own     float64        `json:"replicas_cpu_s"`
 	Read    [3]float64     `json:"server_read_gb"`
 	Disk    [3]float64     `json:"server_disk_gb"`
 	RSS     [3]float64     `json:"server_rss_gb"`
@@ -84,9 +86,14 @@ func ladder(o options) error {
 		if o.reads > 0 {
 			mail.room = make(chan struct{}, o.reads)
 		}
+		var outcomes chan struct{}
+		if o.both > 0 {
+			outcomes = make(chan struct{}, o.both)
+			mail.room = outcomes
+		}
 		stores.Mail = mail
-		stores.Outcomes = timedBucket{stores.Outcomes, meter.Load, true}
-		stores.Leases = timedBucket{stores.Leases, meter.Load, false}
+		stores.Outcomes = timedBucket{stores.Outcomes, meter.Load, true, outcomes}
+		stores.Leases = timedBucket{stores.Leases, meter.Load, false, nil}
 		return &replica{conn, engineOn(stores, signals, tally), make(chan struct{}, o.places)}, nil
 	}
 	roles := byKind(s.Roles, o.layout)
@@ -197,8 +204,8 @@ func one(ctx context.Context, o options, step string, roles []*role, replicas []
 		use = nil
 	}
 	r.Roles = len(use)
-	before, slow, dropped, other := o.usage(), 0, 0, 0
-	slow, dropped, other = o.warnings()
+	before, own := o.usage(), usageOf(os.Getpid())
+	slow, dropped, other := o.warnings()
 	probes.begin(ctx)
 	watched, watching := make(chan struct{}), sync.WaitGroup{}
 	watching.Go(func() {
@@ -233,6 +240,7 @@ func one(ctx context.Context, o options, step string, roles []*role, replicas []
 		r.CPU[i] = (p.CPU - before[i].CPU).Seconds()
 		r.Read[i], r.Disk[i] = float64(p.Read-before[i].Read)/1e9, float64(p.FromDisk-before[i].FromDisk)/1e9
 	}
+	r.Own = (usageOf(os.Getpid()).CPU - own.CPU).Seconds()
 	slowNow, droppedNow, otherNow := o.warnings()
 	r.Slow, r.Dropped, r.Other = slowNow-slow, droppedNow-dropped, otherNow-other
 	r.OneMail, r.OneOut, r.OneID = m.mail.spread(), m.outcomes.spread(), m.identities.spread()
@@ -363,6 +371,7 @@ func (r result) print() {
 		fmt.Printf("   raw send to stream %d %s\n", n, s)
 	}
 	fmt.Printf("   engine send %s\n   lease read %s\n", r.Send, r.Lease)
+	fmt.Printf("   the replicas and the probes: CPU s %.1f\n", r.Own)
 	fmt.Printf("   servers: CPU s %.1f, read GB %.2f, from disk GB %.2f, most RSS GB %.1f, API waiting %d, slow warnings %d, queue drops %d, other warnings %d\n",
 		r.CPU, r.Read, r.Disk, r.RSS, r.API, r.Slow, r.Dropped, r.Other)
 	if len(r.Causes) > 0 {

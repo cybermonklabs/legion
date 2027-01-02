@@ -123,12 +123,15 @@ for name in ${ZZ_BUILDS:-public}; do
 		[[ -n $line ]] || continue
 		read -r which rest <<<"$line"
 		say "$name: $line"
-		zz "$which" ladder -label "$name/$which" $rest || say "$name: this part of the plan FAILED: $line"
+		command=ladder
+		[[ $rest == -* ]] || read -r command rest <<<"$rest"
+		zz "$which" "$command" -label "$name/$which" $rest || say "$name: this part of the plan FAILED: $line"
 		zz base lead || true
 	done < <(tr ';' '\n' <<<"$plan")
 	halt
 	say "$name: what the servers wrote, without what names the build"
 	for i in 1 2 3; do
+		grep -i -E 'slow consumer|stale connection|maxpending' "$dir/n$i.log" | sed -E 's/^.*\[INF\] //; s/127[0-9.:]+//' | sort | uniq -c | sort -rn | head -n 6 | sed "s/^/n$i closed: /" || true
 		grep -E '\[(WRN|ERR|FTL)\]' "$dir/n$i.log" | sed -E 's/^.*\[(WRN|ERR|FTL)\] //; s/[0-9]+/<n>/g' | sort | uniq -c | sort -rn | head -n 12 | sed "s/^/n$i /" || true
 	done
 	rm -rf "$dir"
