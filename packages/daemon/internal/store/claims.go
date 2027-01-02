@@ -87,6 +87,34 @@ const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
+const claimRowColumns = `c.token, c.project, c.tree, c.issue, c.role, c.generation, c.operator_tree, c.session, c.session_file,
+	c.locator, c.working_repository, c.working_repository_incarnation, c.state, c.failure, c.pod_end,
+	c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause, c.launch_failures, c.deaths,
+	c.prompt_failures, c.prompt_retires, c.boot_token_hash, c.capability_hash, c.terminal_capability_hash,
+	c.terminal_capability_generation, c.uncertain_streak, c.last_start_row, c.stopped_start_row,
+	c.serving_generation, c.given_entry, c.served_entry, c.role_entries, c.handshake_entry,
+	c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at, c.serving_check_look,
+	c.serving_check_opened_at, c.serving_retro_run, c.agent_secrets_enrollment,
+	c.agent_secrets_enrollment_incarnation, c.agent_secrets_registered_incarnation, c.plugin_contract,
+	c.plugin_relaunch_for, c.agent_resume_generation, c.review_launch_head, c.review_launch_generation,
+	c.delivered_rows, c.last_turn_start, c.last_turn_end, c.message_mark_at, c.sign_off_mark_row,
+	c.sign_off_mark_at, c.sign_off_mark_entry, c.last_death_cause, c.last_death_at, c.last_death_digest,
+	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready, c.turn_outcomes,
+	c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run, c.update_round,
+	c.update_reasons, c.update_repository, c.update_repository_round, c.update_opened_at, c.update_tasked_at,
+	c.update_signalled_at, c.update_head, c.update_told_at, c.update_left_round, c.provider_error_run,
+	c.death_charged, c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
+	c.step_args_hash, c.step_started_at, c.step_ended_at, c.activity_at, c.activity_background,
+	c.activity_background_since, c.activity_kinds, c.activity_next_reminder_at, c.start_phase,
+	c.start_generation, c.start_plan_task, c.session_agent, c.launch_failure_times, c.readmissions,
+	c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task,
+	c.completed_phase_entry, c.work_revision, c.work_revision_op, c.completed_phase_revision,
+	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
+	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
+	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid, c.wake_place,
+	c.answered_model, c.start_obligation, c.over, c.native_task_start_binding, c.boot_relaunch_owed,
+	c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
+
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	var over bool
 	var wrote error
@@ -796,7 +824,7 @@ func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchP
 		query := `with over_tokens as materialized (` + storetext.ShownOverTokens + `)
 			select * from ((` + claimSelect + ` where c.project = $1 and not c.over)
 			union all (` + claimColumns + ` from over_tokens r
-				cross join lateral (select * from claims where token = r.token offset 0) c
+				cross join lateral (select ` + claimRowColumns + ` from claims c where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token)) shown
 			order by token collate "C"`
 		return queryClaims(ctx, tx, query, project, dispatchProject, now)
@@ -813,13 +841,13 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 		}
 		return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 			query := `with live_claims as materialized (
-				select * from claims where project = $1 and not over
+				select ` + claimRowColumns + ` from claims c where project = $1 and not over
 			), over_tokens as materialized (` + storetext.ShownOverTokens + `)
 			select * from ((` + claimColumns + ` from live_claims c
 				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
 				union all (` + claimColumns + ` from over_tokens r
-				cross join lateral (select * from claims where token = r.token offset 0) c
+				cross join lateral (select ` + claimRowColumns + ` from claims c where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
 				order by token collate "C" limit $5`
@@ -978,7 +1006,7 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	}
 	claims, err := ReadOnly(ctx, s.pool, "read the claim of a session on "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, `with issue_claims as materialized (
-			select * from claims where issue = $1 and project = $2
+			select `+claimRowColumns+` from claims c where issue = $1 and project = $2
 		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
 			where $3 in (c.tree, c.issue) and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
