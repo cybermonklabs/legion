@@ -17,9 +17,21 @@ const CONTAINERS: ReadonlySet<string> = new Set([
   "listItem",
 ]);
 
-const referredInCell = new WeakMap<State, Map<string, boolean>>();
+type Spelling = (name: string, state: State) => string;
+
+interface Naming {
+  readonly names: Set<string>;
+  referred: boolean;
+  referredInCell: boolean;
+}
+
+interface Spelled {
+  readonly spell: Spelling;
+  readonly inCell: boolean;
+}
+
+const spelledByName = new WeakMap<State, ReadonlyMap<string, Spelled>>();
 const afterCheckbox = new WeakSet<Written>();
-const interruptsParagraph = new WeakSet<Written>();
 const startsBelowItsName = new WeakSet<Definition>();
 
 function referringKey(name: string): string {
@@ -36,32 +48,95 @@ function standsRightUnder(above: Child, node: Child, parent: Parent, state: Stat
   );
 }
 
-export function noteFootnoteReferences(root: Parent, state: State): void {
-  const referred = new Map<string, boolean>();
-  const visit = (node: Written, inCell: boolean, interrupts: boolean): void => {
-    if (interrupts) interruptsParagraph.add(node);
-    if (node.type === "footnoteReference") {
-      const key = referringKey(state.associationId(node));
-      referred.set(key, inCell || referred.get(key) === true);
-    } else if ("children" in node) {
-      if (node.type === "listItem" && typeof node.checked === "boolean") {
-        const [first] = node.children;
-        const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
-        if (opening !== undefined) afterCheckbox.add(opening);
-      }
-      let above: Child | undefined;
-      for (const child of node.children) {
-        visit(
-          child,
-          inCell || node.type === "tableCell",
-          above === undefined ? interrupts : standsRightUnder(above, child, node, state)
-        );
-        above = child;
-      }
-    }
+export function withFootnoteListsOpened<Node extends Written>(
+  node: Node,
+  state: State,
+  interrupts = false,
+  onFootnoteLine = false
+): Node {
+  if (!("children" in node)) return node;
+  const opens =
+    (onFootnoteLine && CONTAINERS.has(node.type)) ||
+    (interrupts && node.type === "footnoteDefinition");
+  const children: readonly Child[] =
+    opens && node.type === "listItem" && opensWithSecondBlock(node)
+      ? node.children.slice(1)
+      : node.children;
+  return {
+    ...node,
+    children: children.map((child, index) =>
+      index === 0
+        ? withFootnoteListsOpened(child, state, interrupts, opens)
+        : withFootnoteListsOpened(
+            child,
+            state,
+            standsRightUnder(children[index - 1], child, node, state)
+          )
+    ),
   };
-  visit(root, false, false);
-  referredInCell.set(state, referred);
+}
+
+function safeName(name: string, constructs: State["stack"], state: State): string {
+  const { stack } = state;
+  state.stack = constructs;
+  const written = state.safe(name, { before: OPENING, after: "]" });
+  state.stack = stack;
+  return written;
+}
+
+const spelledBesideWords: Spelling = (name, state) =>
+  safeName(name, ["phrasing", "reference"], state);
+
+const spelledAlone: Spelling = (name, state) =>
+  safeName(name, ["label"], state).replace(/&(?:#\w+|\w+);/g, (code) =>
+    state.associationId({ identifier: code }) === code ? code : `\\${code}`
+  );
+
+const spelledWithEachSignEscaped: Spelling = (name) => name.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+
+function spellingOf({ names, referred }: Naming, state: State): Spelling {
+  if (!referred) return spelledAlone;
+  const findsEachName = (spell: Spelling) =>
+    new Set([...names].map((name) => referringKey(spell(name, state)))).size === 1;
+  return [spelledBesideWords, spelledAlone].find(findsEachName) ?? spelledWithEachSignEscaped;
+}
+
+export function noteFootnoteReferences(root: Parent, state: State): void {
+  const namings = new Map<string, Naming>();
+  const visit = (node: Written, inCell: boolean): void => {
+    if (node.type === "footnoteReference" || node.type === "footnoteDefinition") {
+      const name = state.associationId(node);
+      const key = referringKey(name);
+      const naming = namings.get(key) ?? {
+        names: new Set(),
+        referred: false,
+        referredInCell: false,
+      };
+      naming.names.add(name);
+      if (node.type === "footnoteReference") {
+        naming.referred = true;
+        naming.referredInCell ||= inCell;
+      }
+      namings.set(key, naming);
+    }
+    if (!("children" in node)) return;
+    if (node.type === "listItem" && typeof node.checked === "boolean") {
+      const [first] = node.children;
+      const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
+      if (opening !== undefined) afterCheckbox.add(opening);
+    }
+    for (const child of node.children) visit(child, inCell || node.type === "tableCell");
+  };
+  visit(root, false);
+  spelledByName.set(
+    state,
+    new Map(
+      [...namings].map(([key, naming]) => [
+        key,
+        { spell: spellingOf(naming, state), inCell: naming.referredInCell },
+      ])
+    )
+  );
 }
 
 type Placed = readonly [definition: Definition, parent: Written];
@@ -97,12 +172,12 @@ export function noteFootnotesThatSpaceItems<Root extends Parent>(
   }
 }
 
-function isReferredInCell(name: string, state: State): boolean | undefined {
-  const referred = referredInCell.get(state);
-  if (referred === undefined) {
+function spelledIn(state: State, name: string): Spelled {
+  const spelled = spelledByName.get(state)?.get(referringKey(name));
+  if (spelled === undefined) {
     throw new Error("A footnote is written before noteFootnoteReferences read its document");
   }
-  return referred.get(referringKey(name));
+  return spelled;
 }
 
 function opensEscape(text: string, at: number): boolean {
@@ -113,17 +188,8 @@ function opensEscape(text: string, at: number): boolean {
 
 function writtenName(node: Definition | Reference, state: State): string {
   const name = state.associationId(node);
-  const inCell = isReferredInCell(name, state);
-  const unreferred = node.type === "footnoteDefinition" && inCell === undefined;
-  const { stack } = state;
-  state.stack = unreferred ? ["label"] : ["phrasing", "reference"];
-  let written = state.safe(name, { before: OPENING, after: "]" });
-  state.stack = stack;
-  if (unreferred) {
-    written = written.replace(/&(?:#\w+|\w+);/g, (code) =>
-      state.associationId({ identifier: code }) === code ? code : `\\${code}`
-    );
-  }
+  const { spell, inCell } = spelledIn(state, name);
+  let written = spell(name, state);
   if (inCell) {
     written = written.replace(/\|/g, (bar, at: number) => (opensEscape(written, at) ? bar : "\\|"));
   }
@@ -131,17 +197,6 @@ function writtenName(node: Definition | Reference, state: State): string {
     /[\t\n\r ]/g,
     (blank, at: number) => `${opensEscape(written, at) ? "\\" : ""}&#${blank.charCodeAt(0)};`
   );
-}
-
-function withFirstItemOpened<Block extends Written>(block: Block): Block {
-  if (!("children" in block) || !CONTAINERS.has(block.type)) return block;
-  const [first, ...rest] =
-    block.type === "listItem" && opensWithSecondBlock(block)
-      ? block.children.slice(1)
-      : block.children;
-  return first === undefined
-    ? block
-    : { ...block, children: [withFirstItemOpened(first), ...rest] };
 }
 
 function definitionHandler(
@@ -155,12 +210,8 @@ function definitionHandler(
   let written = tracker.move(`${OPENING}${writtenName(node, state)}]:`);
   if (node.children?.length) {
     tracker.shift(INDENT.length);
-    const body = state.indentLines(
-      state.containerFlow(
-        interruptsParagraph.has(node) ? withFirstItemOpened(node) : node,
-        tracker.current()
-      ),
-      (line, index) => (index === 0 || /^[\t ]*$/.test(line) ? line : `${INDENT}${line}`)
+    const body = state.indentLines(state.containerFlow(node, tracker.current()), (line, index) =>
+      index === 0 || /^[\t ]*$/.test(line) ? line : `${INDENT}${line}`
     );
     written += `${startsBelowItsName.has(node) ? `\n${INDENT}` : " "}${body}`;
   }

@@ -37,18 +37,25 @@ function emptyLike(row: ProseMirrorNode, like: ProseMirrorNode | undefined): Pro
   );
 }
 
-function coveredGrid(table: ProseMirrorNode, left: CellsLeft): ProseMirrorNode[][] | undefined {
+interface Place {
+  readonly cell: ProseMirrorNode | undefined;
+  readonly covered: boolean;
+}
+
+function coveredGrid(table: ProseMirrorNode, left: CellsLeft): Place[][] | undefined {
   const width = widestOf(table.children.map((row) => row.children));
   const columns = Math.max(width, MAX_COLSPAN);
   const coveredFromAbove = table.children.map(() => new Map<number, ProseMirrorNode>());
   let covered = 0;
-  const grid: ProseMirrorNode[][] = [];
+  const grid: Place[][] = [];
   for (const [rowIndex, row] of table.children.entries()) {
-    const cells: ProseMirrorNode[] = [];
+    const places: Place[] = [];
     const fromAbove = coveredFromAbove[rowIndex];
     for (const cell of row.children) {
-      while (fromAbove.has(cells.length)) cells.push(emptyLike(row, fromAbove.get(cells.length)));
-      const column = cells.length;
+      while (fromAbove.has(places.length)) {
+        places.push({ cell: fromAbove.get(places.length), covered: true });
+      }
+      const column = places.length;
       const across = spanOf(
         cell.attrs.colspan,
         Math.max(1, Math.min(MAX_COLSPAN, columns - column))
@@ -56,13 +63,13 @@ function coveredGrid(table: ProseMirrorNode, left: CellsLeft): ProseMirrorNode[]
       const down = spanOf(cell.attrs.rowspan, table.childCount - rowIndex);
       covered += across * down - 1;
       if (covered > left.covered) return undefined;
-      cells.push(cell);
-      while (cells.length < column + across) cells.push(emptyLike(row, cell));
+      places.push({ cell, covered: false });
+      while (places.length < column + across) places.push({ cell, covered: true });
       for (const below of coveredFromAbove.slice(rowIndex + 1, rowIndex + down)) {
         for (let offset = 0; offset < across; offset++) below.set(column + offset, cell);
       }
     }
-    grid.push(cells);
+    grid.push(places);
   }
   const added = (widestOf(grid) - width) * table.childCount;
   if (covered === 0 || added > left.added) return undefined;
@@ -77,12 +84,16 @@ function withCoveredCellsWritten(table: ProseMirrorNode, left: CellsLeft): Prose
   const [heading, ...body] = grid;
   const width = widestOf(grid);
   for (let column = heading.length; column < width; column++) {
-    const under = body.find((cells) => cells.length > column)?.[column];
-    heading.push(emptyLike(table.child(0), under));
+    const under = body.find((places) => places.length > column)?.[column];
+    heading.push({ cell: under?.cell, covered: true });
   }
-  return table.copy(
-    Fragment.from(table.children.map((row, index) => row.copy(Fragment.from(grid[index]))))
-  );
+  const written = table.children.map((row, index) => {
+    const cells = grid[index].map(({ cell, covered }) =>
+      cell === undefined || covered ? emptyLike(row, cell) : cell
+    );
+    return row.copy(Fragment.from(cells));
+  });
+  return table.copy(Fragment.from(written));
 }
 
 export function coveredCellsWritten(spec: NodeSchema): NodeSchema {
