@@ -19,6 +19,9 @@ func TestCreateWritesTheNodeFirst(t *testing.T) {
 				or not exists (select from graph_tuples where from_kind = 'interaction' and from_id = new.id::text and kind = 'conversation') then
 				raise exception 'queued run % comes before its node', new.id;
 			end if;
+			if new.author_login is null or new.created_at is null or new.conversation_id is null then
+				raise exception 'queued run % leaves a value to the fill, which reads the node and the fact again', new.id;
+			end if;
 			return new;
 		end $$`)
 	execTest(t, pool, `create trigger a_node_comes_first before insert on going_runs for each row execute function refuse_a_run_before_its_node()`)
