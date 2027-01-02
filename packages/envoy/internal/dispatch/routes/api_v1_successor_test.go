@@ -72,7 +72,8 @@ func TestAnEndedAPIV1AddressIsJudgedByTheServersOwnFiles(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
 	for path, use := range map[string]string{
-		"/projects/CORE/legion/observations": "use its /api/v2 route: GET /api/v2 lists",
+		"/projects/CORE/legion/fence":        "use its /api/v2 route: GET /api/v2 lists",
+		"/projects/CORE/legion/observations": "use GET /api/v2/issues/{key}/runs in its place. GET /api/v2 lists",
 		"/source-maps/index.js":              "use GET /assets/{chunk}.js.map in its place.",
 	} {
 		body := requireCodedRefusal(t, path, serveAt(handler, http.MethodGet, "/api/v1"+path), http.StatusGone, "API_V1_ENDED")

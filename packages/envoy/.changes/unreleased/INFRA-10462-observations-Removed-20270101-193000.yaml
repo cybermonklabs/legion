@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `GET /api/v2/projects/{key}/legion/observations`, the list of each change that Dispatch saw in the state of a project's Legion daemon, is gone.
+  It answers `410 API_ROUTE_ENDED`, which names `GET /api/v2/issues/{key}/runs`: one issue's runs, each with its role, its start, its end and its result.
+  Dispatch still records what it sees of a daemon.
+time: 2027-01-01T19:30:00Z
+custom:
+  Issue: INFRA-10462

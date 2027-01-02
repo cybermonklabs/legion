@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The OpenAPI document of `/api/v2` no longer has `GET /api/v2/projects/{key}/legion/observations`, and its schemas `LegionObservationItem` and `PageOfLegionObservationItem` are gone.
+time: 2027-01-01T19:30:00Z
+custom:
+  Issue: INFRA-10462

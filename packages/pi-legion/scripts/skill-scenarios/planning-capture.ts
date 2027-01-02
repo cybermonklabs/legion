@@ -51,7 +51,7 @@ function walkUp(
   for (let key = parent; key != null && !walked.has(key); key = parentOf(key)) walked.add(key);
 }
 
-export function cliRoute(
+function cliRoute(
   segments: readonly string[],
   query: Readonly<Record<string, string | number | boolean>> = {}
 ): string {
@@ -83,7 +83,7 @@ const EventsPage = z.array(
   z.looseObject({ type: z.string(), issue_key: z.string().nullish(), payload: z.unknown() })
 );
 
-export function capturedBody(read: CapturedRead | undefined): unknown {
+function capturedBody(read: CapturedRead | undefined): unknown {
   return read !== undefined && read.status === 200 && "body" in read
     ? parsedJson(read.body)
     : undefined;

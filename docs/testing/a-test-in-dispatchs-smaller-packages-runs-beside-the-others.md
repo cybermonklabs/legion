@@ -56,7 +56,7 @@ The event Log keeps its normal handler and pipe-write path; only these builds se
 The signalled-stop test observes the end of `runDispatch`'s deferred cleanup, all but the emptying of the diagnostic and stop-report queues, before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
-Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
+Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), so the test runs no go command there.
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).

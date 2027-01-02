@@ -743,7 +743,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/label-features.test.ts","feature stepAgents reads the planted answer, not a cause name"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-features.test.ts","feature subOwners reads the planted answer, not a cause name"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-features.test.ts","label-features.go runs as the build SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names, by go run where it names none, and a named build that does not exist is refused"]	300
-["packages/pi-legion/scripts/skill-scenarios/main-at.test.ts","the read of main's activity carries the environment's GitHub token, and no authorization where it sets none"]	300
 ["packages/pi-legion/scripts/skill-scenarios/owner-cases-rig.test.ts","a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured"]	185
 ["packages/pi-legion/scripts/skill-scenarios/owner-cases-rig.test.ts","an owner-cases run, scored","a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error"]	300
 ["packages/pi-legion/scripts/skill-scenarios/owner-cases-rig.test.ts","an owner-cases run, scored","a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document"]	300
@@ -779,9 +778,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/production-dispatch.test.ts","a read answered 408 is read again"]	65
 ["packages/pi-legion/scripts/skill-scenarios/production-dispatch.test.ts","a read is one GET with the bearer and nothing else"]	65
 ["packages/pi-legion/scripts/skill-scenarios/production-dispatch.test.ts","a redirect is refused once without sending a request to its destination"]	65
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a catch-up case uses main at its moment, and refuses a different commit with both in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a catch-up case whose main at its moment is refused builds no parser"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a catch-up case with a page of the observations that holds no row before its total is not staged, and its present row names the read"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a legion built from this checkout","answers the stage's credentials scan past 40 findings with the id of each rule that matched"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a legion built from this checkout","answers the stage's credentials scan: a planted token refused by github-pat, a customer's name staged"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","a legion built from this checkout","answers the stage's credentials scan: an act's token id in a captured read staged, a secret beside it refused by generic-api-key"]	185
@@ -837,68 +833,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a case with a token on its own line inside a Dispatch comment body under a word-bounded scan rule"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a case with an escaped token in the first value of a duplicate Dispatch key under a word-bounded scan rule"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a case without world.scan whose text names a customer in prose, by the public check"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a backlog child outside the owner's tree whose subtree holds an issue not done and whose read at the moment answers 404, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a basis its card states approved that Dispatch does not hold approved at its version at the moment, though both cuts agree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a basis its card states pending that Dispatch holds approved at its version at the moment, though both cuts agree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a carried gate its last catch-up states, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a change of the approval of the document a basis rests on after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a change of the approved version of the document a basis rests on after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a change of the criteria document's approval state after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a change of the criteria document's approved version after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a change of the root's spec approval after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a child of an owned issue in another project, in the workflow, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a child of an owned issue outside the owner's tree in its project, in the workflow, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a child.removed event of an owned issue's log that names no child, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a criteria approval on its card other than Dispatch's at the moment, though both cuts agree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a criteria approval on its card that Dispatch's list at the moment does not show or deny, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a gate in a form the stage does not read, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a gated document in no documents list at the moment, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a hand-over its last catch-up states, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a last catch-up whose card holds no gates, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a last catch-up whose card names generation 0, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as launch_uncertain, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as launching, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as registered, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as shim_connected, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a member of a root owner's tree off the root's Dispatch parent chain whose observed phase the head daemon cannot represent, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a member whose issue read at the moment answers 404, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a new latest version of the criteria document after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a new latest version of the document a basis rests on after the root's last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a new latest version of the root's spec under an unchanged approval after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a pending basis its last catch-up states with no approval request, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a ready of the owner after its claim settled after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a registered gate its last catch-up states with no document or version, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a resting-root notice after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a root in awaiting_children, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a root in awaiting_person, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a root resting on an owned issue that its last catch-up names, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a root's documents list that answers 404 at its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow that left a backlog issue that left an owned issue in Dispatch, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow that left an issue of a done subtree under an owned issue, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow that left an owned issue in Dispatch and stands outside its subtree at the moment, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow that left an owned issue, on the second page of its event log, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under a backlog issue that left an owned issue in Dispatch, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under a member of another tree, under an owned issue, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under a member the owner does not own that left an owned issue in Dispatch, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under a member the owner does not own, under an owned issue's backlog child outside the owner's tree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under an owned issue that the daemon records as the root of its own tree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under an owned issue whose tree left the daemon's state, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an issue in the workflow under an owned issue's backlog child outside the owner's tree, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant at step, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant in accepting, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant whose observed phase the head daemon cannot represent, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant with no recorded phase, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant with unrepresentable observed phase future-phase, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant with unrepresentable observed phase integrating, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned descendant with unrepresentable observed phase unrecorded, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned issue whose event log at the moment answers 404, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned issue whose read at the moment holds no list of its children, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with an owned issue's event log whose next page does not advance past the event it follows, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with gates a child's last catch-up states, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no catch-up before the moment, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no criteria approval on its card where Dispatch shows one at the moment, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no tree of the owner's issue, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no tree of the root as the root itself, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a non-JSON world.dispatch body at the schema"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a patch that does not apply before staging"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 403 with another code"]	185
@@ -915,17 +849,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild serves no rating of the plans read recorded after the case's time, and names each member whose time it cannot read"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild shows checkout diagnostics and suppresses patch diagnostics"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a case whose issue Dispatch names by an earlier name that GitHub resolves to the case's repository"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case at the microsecond before its earliest act, and refuses any other time, naming both instants and the act, before it reads anything else"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case from the daemon's cards alone, passing over another session's catch-up and resting-root cards"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose issues in the workflow outside the owner's tree the daemon records in other roots' trees"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose issues that left its owned issues stand out of the workflow or under an owned issue at the moment, beside other events of their logs"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owned issues' descendants outside the owner's tree are out of the workflow, and reads the event log of every issue under its owned issues"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner its phase holds out of the workflow, with an issue in the workflow under it outside its tree"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner its status holds out of the workflow, with an issue in the workflow under it outside its tree"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner's ready Dispatch recorded after its last catch-up, before the claim settled"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose resting-root notice came at the time of the owner's last catch-up, after it in the transcript"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose resting-root notice came at the time of the owner's last catch-up, before it in the transcript"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose resting-root notice came before the owner's last catch-up"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a merge-stacked case only with the record of its base pull request"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a planning case under the credentials scan whose text names a customer in prose"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a planning case whose fixed reads include a route that keeps no history, in the broker mode, and records that read uncaptured with AS_OF_TOKEN_NOT_SERVED"]	185
@@ -934,10 +857,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TIMEOUT, records it uncaptured, and leaves Dispatch unavailable for another 503"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a planning case whose turn filed its planned issue and serves it from the filing"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a planning case's world.roles and world.fact in its bundle"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with a pending basis as its recorded gates"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with an approved basis as its recorded gates"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with an approved version other than the latest as its recorded gates"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with criteria beside spec as its recorded gates"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case that holds a credential shape"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case whose patch holds a credential shape"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case whose world holds a credential shape"]	185
@@ -949,7 +868,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild withholds a document and comments that only follow-up reads meet and that hold a pasted run, and refuses a case whose turn read them"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild withholds a page of events whose comment event holds a pasted run, and refuses a case whose turn read it"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild writes rebuilt-from.json before checkout"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch given its Postgres and NATS","services_up starts no container, and each run's database is made with psql on that server"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","cmd_profile removes the label's model-key and marks nothing ready"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","judge_profiles removes both profiles' model-key and marks nothing ready"]	300

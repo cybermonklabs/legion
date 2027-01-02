@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,6 +71,8 @@ type runtimeRecorder struct {
 	mu       sync.Mutex
 	requests []runtimeHTTP
 }
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (r *runtimeRecorder) add(item runtimeHTTP) {
 	r.mu.Lock()

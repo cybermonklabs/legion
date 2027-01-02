@@ -151,7 +151,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	routes := testserver.ServedRoutes(served)
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
-		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
 		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
