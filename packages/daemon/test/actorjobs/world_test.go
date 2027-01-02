@@ -335,7 +335,7 @@ func (w *world) imagePlan(atespace, name, template, volume, share, metadata stri
 	a.mu.Lock()
 	a.metadata, a.volume, a.share = metadata, volume, share
 	a.mu.Unlock()
-	a.images.Add(1)
+	w.t.Logf("actor %s (template %s) asks for its image, start %d: volume %s, share %s", a.key, template, a.images.Add(1), volume, share)
 	hosts := filepath.Join(share, "hosts")
 	if err := os.WriteFile(hosts, []byte(w.hostsFile(a)), 0o644); err != nil {
 		return imagePlan{}, err
@@ -402,8 +402,12 @@ func (w *world) waitActor(template string, within time.Duration) *actorRecord {
 		}
 		if time.Now().After(deadline) {
 			listed, err := w.substrate.actors(context.Background(), w.atespace)
-			w.t.Fatalf("no actor of template %s started its PID 1 within %s; Agent Substrate lists %d actors in %s (%v); daemon output:\n%s",
-				template, within, len(listed), w.atespace, err, w.daemonOutput())
+			var logs strings.Builder
+			for _, a := range w.actorsOf("") {
+				fmt.Fprintf(&logs, "actor %s (template %s) PID 1 log:\n%s\n", a.key, a.template, a.pid1Log())
+			}
+			w.t.Fatalf("no actor of template %s started its PID 1 within %s; Agent Substrate lists %d actors in %s (%v)\n%sdaemon output:\n%s",
+				template, within, len(listed), w.atespace, err, logs.String(), w.daemonOutput())
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

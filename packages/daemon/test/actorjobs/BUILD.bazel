@@ -56,6 +56,7 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/runtime/actors",
         "//packages/daemon/internal/runtime/actors/substrate",
         "//packages/daemon/internal/testbuild",
