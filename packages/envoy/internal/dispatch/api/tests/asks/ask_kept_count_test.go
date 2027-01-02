@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +113,31 @@ func (k *keptServers) Read(handler http.Handler, target, login string) []byte {
 	return response.Body.Bytes()
 }
 
+type keptRead struct {
+	handler       http.Handler
+	target, login string
+}
+
+func (k *keptServers) readEach(reads []keptRead) [][]byte {
+	k.t.Helper()
+	responses := make([]*httptest.ResponseRecorder, len(reads))
+	var sent sync.WaitGroup
+	for index, read := range reads {
+		sent.Go(func() {
+			responses[index] = apitest.DispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, read.login)
+		})
+	}
+	sent.Wait()
+	bodies := make([][]byte, len(reads))
+	for index, response := range responses {
+		if response.Code != http.StatusOK {
+			k.t.Fatalf("GET %s as %s: status=%d body=%s", reads[index].target, reads[index].login, response.Code, response.Body.String())
+		}
+		bodies[index] = response.Body.Bytes()
+	}
+	return bodies
+}
+
 func (k *keptServers) expand() {
 	k.t.Helper()
 	for range 500 {
@@ -148,17 +175,23 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
 			k.t.Fatal(err)
 		}
-		live := make([][]byte, len(targets))
-		for index, target := range targets {
-			live[index] = k.Read(started, target, login)
+		reads := make([]keptRead, 0, len(targets)*(1+len(servers)))
+		for _, target := range targets {
+			reads = append(reads, keptRead{started, target, login})
 		}
+		live := k.readEach(reads)
 		k.asWorker(`delete from backlink_pending where id = $1`, probe)
+		reads = reads[:0]
+		for _, handler := range servers {
+			for _, target := range targets {
+				reads = append(reads, keptRead{handler, target, login})
+			}
+		}
 		var differs []string
-		for server, handler := range servers {
-			for index, target := range targets {
-				if kept := k.Read(handler, target, login); !bytes.Equal(kept, live[index]) {
-					differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, target, kept, live[index]))
-				}
+		for read, kept := range k.readEach(reads) {
+			server, index := read/len(targets), read%len(targets)
+			if !bytes.Equal(kept, live[index]) {
+				differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, targets[index], kept, live[index]))
 			}
 		}
 		if len(differs) > 0 {

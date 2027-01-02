@@ -272,7 +272,6 @@
 ["TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues"]	300
 ["TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt"]	300
 ["TestTwoServersAnswerAnAsksKeptCountAfterARestore"]	300
-["TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite"]	300
 ["TestUploadsHoldAskBlocksToTheirContentRule"]	300
 ["TestUploadsRefuseAnAskWrittenWithOptionsAndNoQuestion"]	300
 ["TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached"]	300
