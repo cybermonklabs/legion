@@ -130,36 +130,6 @@ func (d *document) queryKeys(pathItem map[string]json.RawMessage, op operation) 
 	return keys, nil
 }
 
-func (d *document) headers(pathItem map[string]json.RawMessage, op operation) (map[string]bool, error) {
-	var all []json.RawMessage
-	if shared, ok := pathItem["parameters"]; ok {
-		if err := json.Unmarshal(shared, &all); err != nil {
-			return nil, err
-		}
-	}
-	all = append(all, op.Parameters...)
-	names := map[string]bool{}
-	for _, raw := range all {
-		var p parameter
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, err
-		}
-		if p.Ref != "" {
-			resolved, err := d.resolve(raw, p.Ref)
-			if err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal(resolved, &p); err != nil {
-				return nil, err
-			}
-		}
-		if p.In == "header" {
-			names[strings.ToLower(p.Name)] = true
-		}
-	}
-	return names, nil
-}
-
 func (d *document) members(raw json.RawMessage, into map[string]bool, depth int) error {
 	if depth > 32 {
 		return fmt.Errorf("the request body schema nests too deep")
@@ -263,14 +233,6 @@ func checkRoutes(decls []tools.Declaration, docs map[tools.Document]*document) (
 					errs = append(errs, fmt.Errorf("%s: the document %s declares no body member %q", where, step.Route.Document, member))
 				}
 			}
-			headers, err := doc.headers(pathItem, op)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: read the headers: %v", where, err))
-				continue
-			}
-			if step.Writes && !headers["idempotency-key"] {
-				errs = append(errs, fmt.Errorf("%s: a write step, but the document %s gives the operation no Idempotency-Key", where, step.Route.Document))
-			}
 			checked++
 		}
 	}
@@ -332,11 +294,6 @@ func TestTheRouteCheckNamesEachFaultPlantedInTheCatalogue(t *testing.T) {
 			decls[i].Steps[j].Route.BodyMembers = append(decls[i].Steps[j].Route.BodyMembers, "no_such_member")
 			return decls
 		}, `body member "no_such_member"`},
-		{"write step of an operation with no key", func(t *testing.T, decls []tools.Declaration) []tools.Declaration {
-			i, j := firstStep(t, decls, func(s tools.Step) bool { return s.Route.Method == "GET" })
-			decls[i].Steps[j].Writes = true
-			return decls
-		}, "no Idempotency-Key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

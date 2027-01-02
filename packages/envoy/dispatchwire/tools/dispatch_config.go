@@ -71,13 +71,15 @@ func dispatchConfig() Declaration {
 				Condition: "When listing settings or viewing new-issue.",
 			},
 			{
-				Name: "set-legion-daemon", Role: Main,
+				Writes: true,
+				Name:   "set-legion-daemon", Role: Main,
 				Route:     Route{Method: "PUT", Path: "/api/v2/projects/{key}/legion/daemon", Document: Public, BodyMembers: []string{"actor", "state_url"}},
 				Final:     []Route{{Method: "PATCH", Path: "/api/v2/projects/{key}", Document: Public, BodyMembers: []string{"actor", "legion_daemon"}}},
 				Condition: "When setting legion-daemon.",
 			},
 			{
-				Name: "delete-legion-daemon", Role: Main,
+				Writes: true,
+				Name:   "delete-legion-daemon", Role: Main,
 				Route:     Route{Method: "DELETE", Path: "/api/v2/projects/{key}/legion/daemon", Document: Public, BodyMembers: []string{"actor"}},
 				Final:     []Route{{Method: "PATCH", Path: "/api/v2/projects/{key}", Document: Public, BodyMembers: []string{"actor", "legion_daemon"}}},
 				Condition: "When deleting legion-daemon.",

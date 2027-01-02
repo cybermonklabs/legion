@@ -36,13 +36,15 @@ func dispatchResult() Declaration {
 				Condition: "When --issue names an external reference.",
 			},
 			{
-				Name: "preview-result-carry", Role: Main, BuiltFrom: "resolve-issue",
+				Writes: true,
+				Name:   "preview-result-carry", Role: Main, BuiltFrom: "resolve-issue",
 				Route:     Route{Method: "POST", Path: "/api/v2/issues/{key}/result-carries/dry-run", Document: Public, BodyMembers: []string{"actor", "check", "commit", "screenshots", "carried_from", "reason"}},
 				Final:     []Route{{Method: "POST", Path: "/api/v2/results", Document: Public, BodyMembers: []string{"issue", "actor", "check", "commit", "screenshots", "carried_from", "reason", "dry_run"}}},
 				Condition: "When --issue and --carried-from are given in a dry run.",
 			},
 			{
-				Name: "preview-result", Role: Main, BuiltFrom: "resolve-issue",
+				Writes: true,
+				Name:   "preview-result", Role: Main, BuiltFrom: "resolve-issue",
 				Route:     Route{Method: "POST", Path: "/api/v2/issues/{key}/results/dry-run", Document: Public, BodyMembers: []string{"actor", "check", "commit", "screenshots", "verdict", "surface", "run", "observed", "negative_control", "failed", "skipped", "excluded", "request_id", "ran"}},
 				Final:     []Route{{Method: "POST", Path: "/api/v2/results", Document: Public, BodyMembers: []string{"issue", "actor", "check", "commit", "screenshots", "verdict", "surface", "run", "observed", "negative_control", "failed", "skipped", "excluded", "request_id", "ran", "dry_run"}}},
 				Condition: "When --issue is given without --carried-from in a dry run.",

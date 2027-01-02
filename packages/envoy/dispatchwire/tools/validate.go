@@ -8,7 +8,8 @@ import (
 
 // Validate returns each fault of a catalogue of declarations: no declaration at all, a tool with no
 // name or declared twice, a step with no name, role, method, path or document, a route in a document
-// that does not list its prefix, a declaration with no main step, a step built from no earlier step,
+// that does not list its prefix, a step whose writes mark disagrees with its method, a declaration
+// with no main step, a step built from no earlier step,
 // a guard of no step or with neither a server twin nor a notice, a missing or unknown right, a
 // command path with no words or more than three, a path that two tools claim without disjoint
 // targets, an operand with no binding, an argument bound twice, and an example that is missing,
@@ -109,6 +110,9 @@ func validateSteps(name string, decl Declaration) []error {
 			fault("%s: the role %q is neither %s nor %s", where, step.Role, Main, Support)
 		}
 		errs = append(errs, validateRoute(where, step.Route)...)
+		if write := step.Route.Method != "GET" && step.Route.Method != "HEAD"; step.Writes != write {
+			fault("%s: writes is %t, and a %s step is a write when and only when its method is not GET or HEAD", where, step.Writes, step.Route.Method)
+		}
 		for j, final := range step.Final {
 			errs = append(errs, validateRoute(fmt.Sprintf("%s final route %d", where, j+1), final)...)
 		}

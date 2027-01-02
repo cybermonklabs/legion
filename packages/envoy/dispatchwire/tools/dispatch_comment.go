@@ -130,8 +130,7 @@ func dispatchComment() Declaration {
 			{
 				Name:      "create-agent-comment",
 				Role:      Main,
-				Route:     Route{Method: "POST", Path: "/api/v2/agents/{session_id}/messages", Document: Public, BodyMembers: []string{"body", "delivery", "in_reply_to", "in_reply_to_block"}},
-				Final:     []Route{{Method: "POST", Path: "/api/v2/comments", Document: Public, BodyMembers: []string{"body", "reply_to", "reply_to_block", "mentions", "delivery", "agent"}}},
+				Route:     Route{Method: "POST", Path: "/api/v2/agents/{session_id}/comments", Document: Public, BodyMembers: []string{"body", "reply_to", "reply_to_block", "mentions", "delivery"}},
 				Writes:    true,
 				Condition: "when the TypeScript command names --session",
 			},
