@@ -1,0 +1,1 @@
+This head is e085f9c1 plus main and two web app lines (#22515). No Go package of the role service changes. Other changes in the compiled code give these tests the same result or are not reached. The model catalog gains a model; the role's entry is the same. A new reader agreed.

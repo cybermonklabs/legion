@@ -1,0 +1,107 @@
+PLANT hardclaim exit 1, wants a_hard_claim red
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim
+    faults_test.go:178: call 4 of 4, Leases.Write ACME.reviewer, is lost, and no repeat: the page of the former holder ses_a = {Result:page Next:1 More:false GapAt:0 Copies:[{Copy:38a53b236001b464a1c25a2a6cdb468eb26e342a8419d33fa8ab594d7be8f7c4 Seq:1 FirstAt:1798372800000 Repeat:false PublicationDigest:8270be989e44867ee5bfaae498b629966b62414254cbdf2ebe6f45480da29880 OriginSubject:envoy.roles.v1.send.session.x OriginProject:ACME Body:{"event_id":"878831f398ba92ddbe778a56d45f63e1","source":"agent","source_event_id":"878831f398ba92ddbe778a56d45f63e1","source_session":"ses_sender","topic":"notifications.role.ACME.reviewer","dedupe_key":"m-1","issued_at":1798372800000,"payload_summary":"the text of m-1","trace_id":"878831f398ba92ddbe778a56d45f63e1","sender":{"session_id":"ses_sender"}}}] RetryAfterMs:0}
+    faults_test.go:178: call 4 of 4, Leases.Write ACME.reviewer, is lost, and no repeat: the receipt of the former holder ses_a = {Result:done RetryAfterMs:0}
+    faults_test.go:178: call 4 of 4, Leases.Write ACME.reviewer, is lost, and no repeat: the refusal of the former holder ses_a = {Result:done RetryAfterMs:0}
+    faults_test.go:178: call 4 of 4, Leases.Write ACME.reviewer, is lost, and no repeat: the release of the former holder ses_a = {Result:done RetryAfterMs:0}
+    scene_test.go:105: call 4 of 4, Leases.Write ACME.reviewer, is lost, and no repeat: ses_last holds the role with epoch 1798372800000001, not above {by:{Kind:session Principal:person-1 Session:ses_b Context:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc Projects:[ACME] SeesAll:false Limited:false Ceiling:{Known:false Projects:[] Limited:false}} epoch:1798372800000001}
+    zz_acts_test.go:70: FACT a hard claim: 4 store calls, 14 faults, 8 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_holders
+    zz_acts_test.go:70: FACT the holders: 3 store calls, 9 faults, 7 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_successors
+    zz_acts_test.go:70: FACT the successors: 5 store calls, 15 faults, 15 of them without an answer or with unavailable
+--- FAIL: TestZZAFaultAtEachCallOfTheOtherActs (0.08s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim (0.04s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/the_holders (0.02s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/the_successors (0.03s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	0.099s
+FAIL
+
+PLANT holders exit 1, wants the_holders red
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim
+    zz_acts_test.go:70: FACT a hard claim: 4 store calls, 14 faults, 11 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_holders
+    faults_test.go:174: call 1 of 3, Groups.Read , is refused: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 1 of 3, Groups.Read , is refused, and no repeat: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 1 of 3, Groups.Read , is lost: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 1 of 3, Groups.Read , is lost, and no repeat: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 3 of 3, Presence.Known , is refused: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 3 of 3, Presence.Known , is refused, and no repeat: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 3 of 3, Presence.Known , is lost: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    faults_test.go:174: call 3 of 3, Presence.Known , is lost, and no repeat: the act = {Result:page Next: ListenerServesAll:false Small:{Side: Number:0} Rest:{Side: Number:0} Holders:[] Unreadable:[] RetryAfterMs:0}, want {Result:page Next: ListenerServesAll:false Small:{Side:service Number:0} Rest:{Side:service Number:0} Holders:[{HeldRole:{Role:reviewer Project:ACME HolderEpoch:1798372800000000} Session:ses_a ClientInstanceID:p}] Unreadable:[] RetryAfterMs:0} or unavailable
+    zz_acts_test.go:70: FACT the holders: 3 store calls, 9 faults, 3 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_successors
+    zz_acts_test.go:70: FACT the successors: 5 store calls, 15 faults, 15 of them without an answer or with unavailable
+--- FAIL: TestZZAFaultAtEachCallOfTheOtherActs (0.08s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim (0.03s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheOtherActs/the_holders (0.02s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/the_successors (0.03s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	0.094s
+FAIL
+
+PLANT successors exit 1, wants the_successors red
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim
+    zz_acts_test.go:70: FACT a hard claim: 4 store calls, 14 faults, 11 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_holders
+    zz_acts_test.go:70: FACT the holders: 3 store calls, 9 faults, 7 of them without an answer or with unavailable
+=== RUN   TestZZAFaultAtEachCallOfTheOtherActs/the_successors
+    zz_acts_test.go:43: call 1 of 5, Links.Keys link.ses_b.*, is refused: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 1 of 5, Links.Keys link.ses_b.*, is refused: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 1 of 5, Links.Keys link.ses_b.*, is refused, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 1 of 5, Links.Keys link.ses_b.*, is refused, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 1 of 5, Links.Keys link.ses_b.*, is lost: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 1 of 5, Links.Keys link.ses_b.*, is lost: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 1 of 5, Links.Keys link.ses_b.*, is lost, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 1 of 5, Links.Keys link.ses_b.*, is lost, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 1 of 5, Links.Keys link.ses_b.*, is the last one of the service: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    zz_acts_test.go:43: call 2 of 5, Links.Read link.ses_b.ses_a, is refused: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 2 of 5, Links.Read link.ses_b.ses_a, is refused: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 2 of 5, Links.Read link.ses_b.ses_a, is refused, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 2 of 5, Links.Read link.ses_b.ses_a, is refused, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 2 of 5, Links.Read link.ses_b.ses_a, is lost: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 2 of 5, Links.Read link.ses_b.ses_a, is lost: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 2 of 5, Links.Read link.ses_b.ses_a, is lost, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 2 of 5, Links.Read link.ses_b.ses_a, is lost, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 2 of 5, Links.Read link.ses_b.ses_a, is the last one of the service: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    zz_acts_test.go:43: call 3 of 5, Links.Keys link.ses_a.*, is refused: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 3 of 5, Links.Keys link.ses_a.*, is refused: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 3 of 5, Links.Keys link.ses_a.*, is refused, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 3 of 5, Links.Keys link.ses_a.*, is refused, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 3 of 5, Links.Keys link.ses_a.*, is lost: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 3 of 5, Links.Keys link.ses_a.*, is lost: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 3 of 5, Links.Keys link.ses_a.*, is lost, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 3 of 5, Links.Keys link.ses_a.*, is lost, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 3 of 5, Links.Keys link.ses_a.*, is the last one of the service: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    zz_acts_test.go:43: call 4 of 5, Presence.Known , is refused: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 4 of 5, Presence.Known , is refused: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 4 of 5, Presence.Known , is refused, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 4 of 5, Presence.Known , is refused, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 4 of 5, Presence.Known , is lost: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 4 of 5, Presence.Known , is lost: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 4 of 5, Presence.Known , is lost, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 4 of 5, Presence.Known , is lost, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 4 of 5, Presence.Known , is the last one of the service: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    zz_acts_test.go:43: call 5 of 5, Presence.Read ses_a.p, is refused: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 5 of 5, Presence.Read ses_a.p, is refused: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 5 of 5, Presence.Read ses_a.p, is refused, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 5 of 5, Presence.Read ses_a.p, is refused, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 5 of 5, Presence.Read ses_a.p, is lost: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 5 of 5, Presence.Read ses_a.p, is lost: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 5 of 5, Presence.Read ses_a.p, is lost, and no repeat: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    faults_test.go:174: call 5 of 5, Presence.Read ses_a.p, is lost, and no repeat: the act = {Result:page Answer:{Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}}, want {Result:page Answer:{Outcome:page Rows:[{Successor:ses_b Predecessor:ses_a State:live}] Continuation: RetryAfterMs:0 Reason:}} or unavailable
+    zz_acts_test.go:43: call 5 of 5, Presence.Read ses_a.p, is the last one of the service: the chain is {Outcome:page Rows:[] Continuation: RetryAfterMs:0 Reason:}, want the one replaced session
+    zz_acts_test.go:70: FACT the successors: 5 store calls, 15 faults, 5 of them without an answer or with unavailable
+--- FAIL: TestZZAFaultAtEachCallOfTheOtherActs (0.10s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/a_hard_claim (0.04s)
+    --- PASS: TestZZAFaultAtEachCallOfTheOtherActs/the_holders (0.02s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheOtherActs/the_successors (0.04s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	0.117s
+FAIL
+
+@@EXIT 0

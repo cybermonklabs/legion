@@ -1,0 +1,14 @@
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease
+    zz_tidy_test.go:108: FACT the clean-up of a released lease: 12 store calls, 42 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went
+    zz_tidy_test.go:108: FACT the clean-up of a lease whose holder went: 13 store calls, 45 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went
+    zz_tidy_test.go:108: FACT the clean-up of the note that a holder went: 11 store calls, 39 faults, 10 of them at the writes of the clean-up
+--- PASS: TestZZAFaultAtEachCallOfTheCleanUp (0.34s)
+    --- PASS: TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease (0.08s)
+    --- PASS: TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went (0.13s)
+    --- PASS: TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went (0.12s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/roleservice	0.363s
+@@EXIT 0

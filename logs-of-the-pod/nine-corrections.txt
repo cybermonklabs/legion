@@ -1,0 +1,56 @@
+BEFORE: is read and pushed. Before the repair {red} of these cases were red (at f87af28df699, run
+AFTER:  is read and pushed. Before the repair {red} pairs of a kind and a holder were red
+
+BEFORE: read and pushed. Before the repair {red} of these cases were red (at f87af28df699, run {BFR}). " f"KNOWN
+AFTER:  and pushed. Before the repair {red} pairs of a kind and a holder were red (at f87af28df699, run {BFR}). " f"KNOWN
+
+BEFORE: " f"KNOWN LIMIT, the 14th kind: an event with a part that the page cannot cut
+AFTER:  " f"KNOWN LIMIT, the 14th kind: an event of the public project with a part that the page cannot cut
+
+BEFORE: while a project is private, and still causes {int(uncut[0][3])+int(uncut[0][4])} pushes in five minutes and {uncut[0][5]} wake. A push
+AFTER:  while a project is private, and still causes {uncut[0][3]} push at the send, {uncut[0][4]} in five minutes and {uncut[0][5]} wake. A push
+
+BEFORE: the role and its epoch alone (TestThePushNamesTheRoleAndTheEpoch, in this same run, with stores in memory). The
+AFTER:  the role and its epoch alone (TestThePushNamesTheRoleAndTheEpoch, in the run of this check, with stores in memory). The architect
+
+BEFORE: role and its epoch alone (TestThePushNamesTheRoleAndTheEpoch, in this same run, with stores in memory). The architect decided in
+AFTER:  epoch alone (TestThePushNamesTheRoleAndTheEpoch, in the run of this check, with stores in memory). The architect decided in
+
+BEFORE: a role, for four kinds of holder: {int(ek[1])-int(km[1])} recorded ones and {km[1]} made from the known types on
+AFTER:  a role, for four kinds of holder: {int(ek[1])-int(km[1])} from the listener's test data and {km[1]} made from the known types on
+
+BEFORE: made from the known types on two projects. Push and read never differ; with the two repaired
+AFTER:  made from the known types on two projects. The push at the send and the read never differ; with the two
+
+BEFORE: the known types on two projects. Push and read never differ; with the two repaired files
+AFTER:  two projects. The push at the send and the read never differ; with the two repaired files
+
+BEFORE: {eo[3]} times. " "Two facts, which the architect accepted in messages to me. Where no project is private, as in production
+AFTER:  {eo[3]} times. " "Two facts, which the architect takes as facts and not as faults. Where no project is private, as in production
+
+BEFORE: could not be written by a pass. Until then the passes push the holder although it has
+AFTER:  could not be written by a pass. Until then, where the notice is the missing part, each pass
+
+BEFORE: be written by a pass. Until then the passes push the holder although it has nothing to read
+AFTER:  written by a pass. Until then, where the notice is the missing part, each pass pushes the holder once although it has nothing to
+
+BEFORE: pass. Until then the passes push the holder although it has nothing to read yet (21
+AFTER:  the missing part, each pass pushes the holder once although it has nothing to read yet (up
+
+BEFORE: holder although it has nothing to read yet (21 pushes over ten passes). Then it is pushed
+AFTER:  once although it has nothing to read yet (up to 21 pushes in 21 passes). Then it is pushed
+
+BEFORE: it has nothing to read yet (21 pushes over ten passes). Then it is pushed again, and its
+AFTER:  nothing to read yet (up to 21 pushes in 21 passes). Then it is pushed again, and its
+
+BEFORE: the token for a public project too shows such a message to nobody: \"{saidp('publicnamed',r'it reads 0 copies,
+AFTER:  the token for a public project too shows an undelivered event of a public project that the token does not
+
+BEFORE: for a public project too shows such a message to nobody: \"{saidp('publicnamed',r'it reads 0 copies, want sees
+AFTER:  project too shows an undelivered event of a public project that the token does not name to nobody: \"{saidp('publicnamed',r'it reads 0 copies, want sees
+
+BEFORE: text under one id. TestTheRulesFollowTheModel plays {traces:,} behaviours; over all of them it compares {cmp_[1]} end
+AFTER:  text under one id. TestTheRulesFollowTheModel plays {traces:,} behaviours; of ends, it compares over all of them {cmp_[1]} end by a
+
+BEFORE: TestTheRulesFollowTheModel plays {traces:,} behaviours; over all of them it compares {cmp_[1]} end by a receipt, {cmp_[2]} by age
+AFTER:  of ends, it compares over all of them {cmp_[1]} end by a receipt, {cmp_[2]} by age

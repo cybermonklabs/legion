@@ -201,3 +201,4 @@ No check was carried. Run again there: the six with ten labels (20270101T210213Z
 - #22474 stands at e72c491a4192d8ab9a870741737645f1cf757744 (= c1c03496231e + 9d866471). Since 3d3292e7aba0: three documents, one test's login time (8 s instead of 1 h), main. For lc-v-two-sets judge git diff 3d3292e7aba0 c1c03496231e: the login time touches a stop test? then run both tests once at the new head.
 - carried all six to 9d866471cc6f at 06:12Z; next: handoff_complete
 - 06:13Z handoff_complete PASS at 9d866471cc6f taken. INFRA-9913's tester: the merger runs #22355's listener tests at 9d866471, since ci selects none of the 20 listener_test shards.
+- lc-v-two-sets: 3d3292e7aba0 -> c1c03496231e changes in rolescenarios ONLY two_sets_test.go: login 8 s in place of 1 h (+ bus kv.go/renewal.go/stored.go of main, docs). INFRA-9913's tester runs both tests afresh at e72c491a4192 (plain, -race, planted) and sends the ids; record by them after the architect publishes the check.

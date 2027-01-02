@@ -1,0 +1,2 @@
+# the six passes at the tested head, which was a head of #19752
+set -u; H=$1; for c in ${2:-lc-v-running lc-v-faults lc-v-mail-order lc-v-private lc-v-loss lc-v-model}; do dispatch result --issue INFRA-8535 --check $c --commit $H --verdict pass --surface cli --run-file $c.run --observed-file $c.observed --negative-control-file $c.negative > out.$c 2>&1; x=$?; echo "== $c at ${H:0:12} exit $x $(grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}' out.$c | head -1)"; [ $x = 0 ] || tail -5 out.$c | cut -c1-500; done

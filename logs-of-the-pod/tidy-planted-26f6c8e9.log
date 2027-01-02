@@ -1,0 +1,48 @@
+PLANT linkdelete exit 1
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease
+    zz_tidy_test.go:102: call 12 of 12, Links.Delete link.ses_b.ses_x, lands and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 12 of 12, Links.Delete link.ses_b.ses_x, is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 12 of 12, Links.Delete link.ses_b.ses_x, lands after the next read and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:108: FACT the clean-up of a released lease: 12 store calls, 42 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went
+    zz_tidy_test.go:102: call 13 of 13, Links.Delete link.ses_b.ses_x, lands and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 13 of 13, Links.Delete link.ses_b.ses_x, is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 13 of 13, Links.Delete link.ses_b.ses_x, lands after the next read and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:108: FACT the clean-up of a lease whose holder went: 13 store calls, 45 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went
+    zz_tidy_test.go:102: call 11 of 11, Links.Delete link.ses_b.ses_x, lands and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 11 of 11, Links.Delete link.ses_b.ses_x, is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 11 of 11, Links.Delete link.ses_b.ses_x, lands after the next read and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:108: FACT the clean-up of the note that a holder went: 11 store calls, 39 faults, 10 of them at the writes of the clean-up
+--- FAIL: TestZZAFaultAtEachCallOfTheCleanUp (0.40s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease (0.10s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went (0.14s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went (0.16s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	0.417s
+FAIL
+
+PLANT leasedelete exit 1
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease
+    zz_tidy_test.go:102: call 9 of 12, Leases.Delete ACME.reviewer, lands and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 9 of 12, Leases.Delete ACME.reviewer, is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 9 of 12, Leases.Delete ACME.reviewer, lands after the next read and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:108: FACT the clean-up of a released lease: 12 store calls, 42 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went
+    zz_tidy_test.go:102: call 10 of 13, Leases.Delete ACME.reviewer, lands and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 10 of 13, Leases.Delete ACME.reviewer, is lost: the pass says that it is whole
+    zz_tidy_test.go:102: call 10 of 13, Leases.Delete ACME.reviewer, lands after the next read and its answer is lost: the pass says that it is whole
+    zz_tidy_test.go:108: FACT the clean-up of a lease whose holder went: 13 store calls, 45 faults, 10 of them at the writes of the clean-up
+=== RUN   TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went
+    zz_tidy_test.go:108: FACT the clean-up of the note that a holder went: 11 store calls, 39 faults, 10 of them at the writes of the clean-up
+--- FAIL: TestZZAFaultAtEachCallOfTheCleanUp (0.34s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheCleanUp/a_released_lease (0.10s)
+    --- FAIL: TestZZAFaultAtEachCallOfTheCleanUp/a_lease_whose_holder_went (0.11s)
+    --- PASS: TestZZAFaultAtEachCallOfTheCleanUp/the_note_that_a_holder_went (0.13s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	0.356s
+FAIL
+
+@@EXIT 0

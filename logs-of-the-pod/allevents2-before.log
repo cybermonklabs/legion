@@ -1,0 +1,1126 @@
+=== RUN   TestZZEveryKnownEventIsPushedWhereItIsRead
+    zz_allevents_test.go:95: LINE frame: a BTW in the session's own conversation | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a BTW in the session's own conversation | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a BTW in the session's own conversation | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a BTW in the session's own conversation | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event naming neither a project nor an issue | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event naming neither a project nor an issue | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event naming neither a project nor an issue | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event naming neither a project nor an issue | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event of PRIV whose issue key is INFRA's | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event of PRIV whose issue key is INFRA's | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event of PRIV whose issue key is INFRA's | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a Dispatch event of PRIV whose issue key is INFRA's | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a broadcast's copy to the session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a broadcast's copy to the session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a broadcast's copy to the session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a broadcast's copy to the session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment mention on another project's document | all, nothing private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: a comment mention on another project's document | all, two private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: a comment mention on another project's document | one, two private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: a comment mention on another project's document | one, nothing private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names its project | all, nothing private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names its project | all, two private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names its project | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names its project | one, nothing private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names no project | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names no project | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names no project | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment mention on the token's project's document whose event names no project | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by system | all, nothing private | delivered | reads 1 875cdef820c1
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by system | all, two private | delivered | reads 1 875cdef820c1
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by system | one, two private | delivered | reads 1 01ceb181d19b
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by system | one, nothing private | delivered | reads 1 875cdef820c1
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by user | all, nothing private | delivered | reads 1 e0c5728bbcc6
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by user | all, two private | delivered | reads 1 e0c5728bbcc6
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by user | one, two private | delivered | reads 1 78cc18df2ca3
+    zz_allevents_test.go:95: LINE frame: a comment on ALPHA-1 listing PRIV-2's move, by user | one, nothing private | delivered | reads 1 e0c5728bbcc6
+    zz_allevents_test.go:95: LINE frame: a comment on ROOM-1, its text left out | all, nothing private | delivered | reads 1 23119caaf02f
+    zz_allevents_test.go:95: LINE frame: a comment on ROOM-1, its text left out | all, two private | delivered | reads 1 23119caaf02f
+    zz_allevents_test.go:95: LINE frame: a comment on ROOM-1, its text left out | one, two private | delivered | reads 1 23119caaf02f
+    zz_allevents_test.go:95: LINE frame: a comment on ROOM-1, its text left out | one, nothing private | delivered | reads 1 23119caaf02f
+    zz_allevents_test.go:95: LINE frame: a comment that an agent wrote with a person's login | all, nothing private | delivered | reads 1 73915a54c459
+    zz_allevents_test.go:95: LINE frame: a comment that an agent wrote with a person's login | all, two private | delivered | reads 1 7338338e9e9a
+    zz_allevents_test.go:95: LINE frame: a comment that an agent wrote with a person's login | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a comment that an agent wrote with a person's login | one, nothing private | delivered | reads 1 73915a54c459
+    zz_allevents_test.go:95: LINE frame: a direct message written by a session of PRIV | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct message written by a session of PRIV | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct message written by a session of PRIV | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct message written by a session of PRIV | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a Define side question, which records no attempt, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a broadcast's copy to the session, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to another session, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a long post to the session, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply in the conversation, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a reply that quotes a long block, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: a suggestion of a long text, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: an Ask Rewrite side question, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the attempt of a carried direct message, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a direct post: the post that starts the session's conversation, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue aimed at another session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue aimed at another session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue aimed at another session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue aimed at another session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue delivered as a comment's mention | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue delivered as a comment's mention | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue delivered as a comment's mention | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue delivered as a comment's mention | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue naming a document | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue naming a document | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue naming a document | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue naming a document | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue whose delivery line names a mode and more | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue whose delivery line names a mode and more | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue whose delivery line names a mode and more | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue whose delivery line names a mode and more | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with a key no direct message carries | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with a key no direct message carries | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with a key no direct message carries | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with a key no direct message carries | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with its thread's logins | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with its thread's logins | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with its thread's logins | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message on no issue with its thread's logins | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message that an agent wrote with a person's login | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message that an agent wrote with a person's login | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message that an agent wrote with a person's login | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message that an agent wrote with a person's login | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message whose body the event cut short | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message whose body the event cut short | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message whose body the event cut short | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a message whose body the event cut short | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation, its text left out | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation, its text left out | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation, its text left out | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a person's message in the session's own conversation, its text left out | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in another session's thread | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in another session's thread | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in another session's thread | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in another session's thread | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation to a long message | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation to a long message | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation to a long message | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply in the session's own conversation to a long message | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting PRIV-2's move, naming no source project | all, nothing private | delivered | reads 1 b25217e7856d
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting PRIV-2's move, naming no source project | all, two private | delivered | reads 1 b25217e7856d
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting PRIV-2's move, naming no source project | one, two private | delivered | reads 1 562e2a020eea
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting PRIV-2's move, naming no source project | one, nothing private | delivered | reads 1 b25217e7856d
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting a block of PRIV, naming its source project | all, nothing private | delivered | reads 1 02fa6915761b
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting a block of PRIV, naming its source project | all, two private | delivered | reads 1 02fa6915761b
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting a block of PRIV, naming its source project | one, two private | delivered | reads 1 b40aa9c58c16
+    zz_allevents_test.go:95: LINE frame: a reply on ALPHA-1 quoting a block of PRIV, naming its source project | one, nothing private | delivered | reads 1 02fa6915761b
+    zz_allevents_test.go:95: LINE frame: a targeted message of the token's project carrying a comment's delivery line | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a targeted message of the token's project carrying a comment's delivery line | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a targeted message of the token's project carrying a comment's delivery line | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: a targeted message of the token's project carrying a comment's delivery line | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: artifact.approved on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 90a1e6ef78c8
+    zz_allevents_test.go:95: LINE frame: artifact.approved on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 90a1e6ef78c8
+    zz_allevents_test.go:95: LINE frame: artifact.approved on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 3dfe5f154f95
+    zz_allevents_test.go:95: LINE frame: artifact.approved on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 90a1e6ef78c8
+    zz_allevents_test.go:95: LINE frame: artifact.changes_requested on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 e94efc9b3a90
+    zz_allevents_test.go:95: LINE frame: artifact.changes_requested on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 e94efc9b3a90
+    zz_allevents_test.go:95: LINE frame: artifact.changes_requested on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 11593e08a683
+    zz_allevents_test.go:95: LINE frame: artifact.changes_requested on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 e94efc9b3a90
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 c65bcb74f417
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 c65bcb74f417
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 e3a067b4060a
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 c65bcb74f417
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, by a session of PRIV | all, nothing private | delivered | reads 1 fa83a19f6f92
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, by a session of PRIV | all, two private | delivered | reads 1 fa83a19f6f92
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, by a session of PRIV | one, two private | delivered | reads 1 0ddd94bf907d
+    zz_allevents_test.go:95: LINE frame: artifact.created on PUB-1, by a session of PRIV | one, nothing private | delivered | reads 1 fa83a19f6f92
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 41476576a5a2
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 41476576a5a2
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 807e0e78758e
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 41476576a5a2
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, by a session of PRIV | all, nothing private | delivered | reads 1 5e44a2522613
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, by a session of PRIV | all, two private | delivered | reads 1 5e44a2522613
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, by a session of PRIV | one, two private | delivered | reads 1 0600dbb59eeb
+    zz_allevents_test.go:95: LINE frame: artifact.removed on PUB-1, by a session of PRIV | one, nothing private | delivered | reads 1 5e44a2522613
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 3ce2da86c63e
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 3ce2da86c63e
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 48478159324d
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 3ce2da86c63e
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, by a session of PRIV | all, nothing private | delivered | reads 1 c5eaab373313
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, by a session of PRIV | all, two private | delivered | reads 1 c5eaab373313
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, by a session of PRIV | one, two private | delivered | reads 1 b4feae74a83e
+    zz_allevents_test.go:95: LINE frame: artifact.renamed on PUB-1, by a session of PRIV | one, nothing private | delivered | reads 1 c5eaab373313
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 8c97c99f3539
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 8c97c99f3539
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 87c8862dedeb
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 8c97c99f3539
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, by a session of PRIV | all, nothing private | delivered | reads 1 3886929051c8
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, by a session of PRIV | all, two private | delivered | reads 1 3886929051c8
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, by a session of PRIV | one, two private | delivered | reads 1 3317b1a3f29b
+    zz_allevents_test.go:95: LINE frame: artifact.version on PUB-1, by a session of PRIV | one, nothing private | delivered | reads 1 3886929051c8
+    zz_allevents_test.go:95: LINE frame: ask.anchor_refreshed on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 fd5d538b68ea
+    zz_allevents_test.go:95: LINE frame: ask.anchor_refreshed on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 fd5d538b68ea
+    zz_allevents_test.go:95: LINE frame: ask.anchor_refreshed on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 da9580ecbe89
+    zz_allevents_test.go:95: LINE frame: ask.anchor_refreshed on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 fd5d538b68ea
+    zz_allevents_test.go:95: LINE frame: ask.answered on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 439ecbda2b98
+    zz_allevents_test.go:95: LINE frame: ask.answered on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 439ecbda2b98
+    zz_allevents_test.go:95: LINE frame: ask.answered on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 c6845e58af83
+    zz_allevents_test.go:95: LINE frame: ask.answered on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 439ecbda2b98
+    zz_allevents_test.go:95: LINE frame: ask.asked_of on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 98bb1d11356f
+    zz_allevents_test.go:95: LINE frame: ask.asked_of on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 98bb1d11356f
+    zz_allevents_test.go:95: LINE frame: ask.asked_of on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 fbf2cbf45eb1
+    zz_allevents_test.go:95: LINE frame: ask.asked_of on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 98bb1d11356f
+    zz_allevents_test.go:95: LINE frame: ask.edited on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 a96079875768
+    zz_allevents_test.go:95: LINE frame: ask.edited on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 a96079875768
+    zz_allevents_test.go:95: LINE frame: ask.edited on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 0954de8c24cf
+    zz_allevents_test.go:95: LINE frame: ask.edited on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 a96079875768
+    zz_allevents_test.go:95: LINE frame: ask.follower_added on PUB-1, sent to one session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_added on PUB-1, sent to one session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_added on PUB-1, sent to one session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_added on PUB-1, sent to one session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_removed on PUB-1, sent to one session | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_removed on PUB-1, sent to one session | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_removed on PUB-1, sent to one session | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.follower_removed on PUB-1, sent to one session | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: ask.handed_back on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 bfd1c8044931
+    zz_allevents_test.go:95: LINE frame: ask.handed_back on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 bfd1c8044931
+    zz_allevents_test.go:95: LINE frame: ask.handed_back on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 0f72cc0c6334
+    zz_allevents_test.go:95: LINE frame: ask.handed_back on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 bfd1c8044931
+    zz_allevents_test.go:95: LINE frame: ask.opened on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 3aa787a012b3
+    zz_allevents_test.go:95: LINE frame: ask.opened on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 3aa787a012b3
+    zz_allevents_test.go:95: LINE frame: ask.opened on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 28f8a821710e
+    zz_allevents_test.go:95: LINE frame: ask.opened on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 3aa787a012b3
+    zz_allevents_test.go:95: LINE frame: ask.resolved on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 10df87345e51
+    zz_allevents_test.go:95: LINE frame: ask.resolved on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 10df87345e51
+    zz_allevents_test.go:95: LINE frame: ask.resolved on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 73cc0dd0eed7
+    zz_allevents_test.go:95: LINE frame: ask.resolved on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 10df87345e51
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "INFRA"] | all, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "INFRA"] | all, two private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "INFRA"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "INFRA"] | one, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PRIV"] | all, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PRIV"] | all, two private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PRIV"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PRIV"] | one, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PUB"] | all, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PUB"] | all, two private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PUB"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of ["INFRA" "PUB"] | one, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of [] | all, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of [] | all, two private | delivered | reads 1 1e51ac391c84
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of [] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: check.state_changed on INFRA-1, with results of [] | one, nothing private | delivered | reads 1 b6ac7b02d356
+    zz_allevents_test.go:95: LINE frame: child.added on ALPHA-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 a1c702b27773
+    zz_allevents_test.go:95: LINE frame: child.added on ALPHA-1, naming the child PRIV-2 | all, two private | delivered | reads 1 a1c702b27773
+    zz_allevents_test.go:95: LINE frame: child.added on ALPHA-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.added on ALPHA-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 a1c702b27773
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child OTHER-2 | all, nothing private | delivered | reads 1 56c92a733edb
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child OTHER-2 | all, two private | delivered | reads 1 56c92a733edb
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child OTHER-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child OTHER-2 | one, nothing private | delivered | reads 1 56c92a733edb
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 5d392f8c0c83
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child PRIV-2 | all, two private | delivered | reads 1 5d392f8c0c83
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.added on PRIV-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 5d392f8c0c83
+    zz_allevents_test.go:95: LINE frame: child.removed on ALPHA-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 7eb8082fe889
+    zz_allevents_test.go:95: LINE frame: child.removed on ALPHA-1, naming the child PRIV-2 | all, two private | delivered | reads 1 7eb8082fe889
+    zz_allevents_test.go:95: LINE frame: child.removed on ALPHA-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.removed on ALPHA-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 7eb8082fe889
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child OTHER-2 | all, nothing private | delivered | reads 1 bff9b88c2dcb
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child OTHER-2 | all, two private | delivered | reads 1 bff9b88c2dcb
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child OTHER-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child OTHER-2 | one, nothing private | delivered | reads 1 bff9b88c2dcb
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 a56f1f46ae9b
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child PRIV-2 | all, two private | delivered | reads 1 a56f1f46ae9b
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.removed on PRIV-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 a56f1f46ae9b
+    zz_allevents_test.go:95: LINE frame: child.status on ALPHA-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 75bde53b2c7d
+    zz_allevents_test.go:95: LINE frame: child.status on ALPHA-1, naming the child PRIV-2 | all, two private | delivered | reads 1 75bde53b2c7d
+    zz_allevents_test.go:95: LINE frame: child.status on ALPHA-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.status on ALPHA-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 75bde53b2c7d
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child OTHER-2 | all, nothing private | delivered | reads 1 e40b3957d252
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child OTHER-2 | all, two private | delivered | reads 1 e40b3957d252
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child OTHER-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child OTHER-2 | one, nothing private | delivered | reads 1 e40b3957d252
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child PRIV-2 | all, nothing private | delivered | reads 1 8c268591c05b
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child PRIV-2 | all, two private | delivered | reads 1 8c268591c05b
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: child.status on PRIV-1, naming the child PRIV-2 | one, nothing private | delivered | reads 1 8c268591c05b
+    zz_allevents_test.go:95: LINE frame: claimant: PRIV's claimed issue's event | all, nothing private | delivered | reads 1 02aa3baabab6
+    zz_allevents_test.go:95: LINE frame: claimant: PRIV's claimed issue's event | all, two private | delivered | reads 1 02aa3baabab6
+    zz_allevents_test.go:95: LINE frame: claimant: PRIV's claimed issue's event | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: claimant: PRIV's claimed issue's event | one, nothing private | delivered | reads 1 02aa3baabab6
+    zz_allevents_test.go:95: LINE frame: claimant: PUB's claimed issue's event | all, nothing private | delivered | reads 1 cde6e80d857b
+    zz_allevents_test.go:95: LINE frame: claimant: PUB's claimed issue's event | all, two private | delivered | reads 1 cde6e80d857b
+    zz_allevents_test.go:95: LINE frame: claimant: PUB's claimed issue's event | one, two private | delivered | reads 1 cde6e80d857b
+    zz_allevents_test.go:95: LINE frame: claimant: PUB's claimed issue's event | one, nothing private | delivered | reads 1 cde6e80d857b
+    zz_allevents_test.go:95: LINE frame: control: the token's project's document event on the document's topic | all, nothing private | delivered | reads 1 062b4fb9d4a4
+    zz_allevents_test.go:95: LINE frame: control: the token's project's document event on the document's topic | all, two private | delivered | reads 1 062b4fb9d4a4
+    zz_allevents_test.go:95: LINE frame: control: the token's project's document event on the document's topic | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: control: the token's project's document event on the document's topic | one, nothing private | delivered | reads 1 062b4fb9d4a4
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PRIV's document | all, nothing private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PRIV's document | all, two private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PRIV's document | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PRIV's document | one, nothing private | delivered | reads 1 01bf3969fd3d
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PUB's document | all, nothing private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PUB's document | all, two private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PUB's document | one, two private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: document mention, as the API sends it: PUB's document | one, nothing private | delivered | reads 1 0483412fed48
+    zz_allevents_test.go:95: LINE frame: document.retired on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 b25ba8db0332
+    zz_allevents_test.go:95: LINE frame: document.retired on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 b25ba8db0332
+    zz_allevents_test.go:95: LINE frame: document.retired on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 40b7099f6546
+    zz_allevents_test.go:95: LINE frame: document.retired on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 b25ba8db0332
+    zz_allevents_test.go:95: LINE frame: handoff.recorded on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 def4ddbd0ba0
+    zz_allevents_test.go:95: LINE frame: handoff.recorded on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 def4ddbd0ba0
+    zz_allevents_test.go:95: LINE frame: handoff.recorded on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 b9aa311f47df
+    zz_allevents_test.go:95: LINE frame: handoff.recorded on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 def4ddbd0ba0
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by ALPHA-2 | all, nothing private | delivered | reads 1 889efdff97fd
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by ALPHA-2 | all, two private | delivered | reads 1 889efdff97fd
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by ALPHA-2 | one, two private | delivered | reads 1 889efdff97fd
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by ALPHA-2 | one, nothing private | delivered | reads 1 889efdff97fd
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by PRIV-2 | all, nothing private | delivered | reads 1 5501b0aff885
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by PRIV-2 | all, two private | delivered | reads 1 5501b0aff885
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by PRIV-2 | one, two private | delivered | reads 1 d4feae1ca4be
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1 for a reason, caused by PRIV-2 | one, nothing private | delivered | reads 1 5501b0aff885
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1, closed for a reason with its parent PRIV-2 | all, nothing private | delivered | reads 1 76c2a14f56ce
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1, closed for a reason with its parent PRIV-2 | all, two private | delivered | reads 1 76c2a14f56ce
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1, closed for a reason with its parent PRIV-2 | one, two private | delivered | reads 1 a26d3c4e136e
+    zz_allevents_test.go:95: LINE frame: issue.closed on ALPHA-1, closed for a reason with its parent PRIV-2 | one, nothing private | delivered | reads 1 76c2a14f56ce
+    zz_allevents_test.go:95: LINE frame: issue.created on ALPHA-1, naming PRIV's parent, dependency and citation | all, nothing private | delivered | reads 1 53403c236df2
+    zz_allevents_test.go:95: LINE frame: issue.created on ALPHA-1, naming PRIV's parent, dependency and citation | all, two private | delivered | reads 1 53403c236df2
+    zz_allevents_test.go:95: LINE frame: issue.created on ALPHA-1, naming PRIV's parent, dependency and citation | one, two private | delivered | reads 1 c91029fc3313
+    zz_allevents_test.go:95: LINE frame: issue.created on ALPHA-1, naming PRIV's parent, dependency and citation | one, nothing private | delivered | reads 1 53403c236df2
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by ALPHA-2 | all, nothing private | delivered | reads 1 ef25d01ab176
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by ALPHA-2 | all, two private | delivered | reads 1 ef25d01ab176
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by ALPHA-2 | one, two private | delivered | reads 1 ef25d01ab176
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by ALPHA-2 | one, nothing private | delivered | reads 1 ef25d01ab176
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by PRIV-2 | all, nothing private | delivered | reads 1 e603ce836ad3
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by PRIV-2 | all, two private | delivered | reads 1 e603ce836ad3
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by PRIV-2 | one, two private | delivered | reads 1 0c6833a754a5
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1 for a reason, caused by PRIV-2 | one, nothing private | delivered | reads 1 e603ce836ad3
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, closed for a reason with its parent PRIV-2 | all, nothing private | delivered | reads 1 87062e93cbda
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, closed for a reason with its parent PRIV-2 | all, two private | delivered | reads 1 87062e93cbda
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, closed for a reason with its parent PRIV-2 | one, two private | delivered | reads 1 b142c0d7c333
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, closed for a reason with its parent PRIV-2 | one, nothing private | delivered | reads 1 87062e93cbda
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships | all, nothing private | delivered | reads 1 da76884d587c
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships | all, two private | delivered | reads 1 da76884d587c
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships | one, two private | delivered | reads 1 da76884d587c
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships | one, nothing private | delivered | reads 1 da76884d587c
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships | all, nothing private | delivered | reads 1 382e806f33d1
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships | all, two private | delivered | reads 1 382e806f33d1
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships | one, two private | delivered | reads 1 da76884d587c
+    zz_allevents_test.go:95: LINE frame: issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships | one, nothing private | delivered | reads 1 382e806f33d1
+    zz_allevents_test.go:95: LINE frame: issue.updated on INFRA-1, naming its parent PRIV-2 | all, nothing private | delivered | reads 1 ab22559ba766
+    zz_allevents_test.go:95: LINE frame: issue.updated on INFRA-1, naming its parent PRIV-2 | all, two private | delivered | reads 1 ab22559ba766
+    zz_allevents_test.go:95: LINE frame: issue.updated on INFRA-1, naming its parent PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: issue.updated on INFRA-1, naming its parent PRIV-2 | one, nothing private | delivered | reads 1 ab22559ba766
+    zz_allevents_test.go:95: LINE frame: issue.updated on PRIV-1, naming its parent INFRA-2 | all, nothing private | delivered | reads 1 9a1faac24523
+    zz_allevents_test.go:95: LINE frame: issue.updated on PRIV-1, naming its parent INFRA-2 | all, two private | delivered | reads 1 9a1faac24523
+    zz_allevents_test.go:95: LINE frame: issue.updated on PRIV-1, naming its parent INFRA-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: issue.updated on PRIV-1, naming its parent INFRA-2 | one, nothing private | delivered | reads 1 9a1faac24523
+    zz_allevents_test.go:95: LINE frame: issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9 | all, nothing private | delivered | reads 1 37634784a725
+    zz_allevents_test.go:95: LINE frame: issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9 | all, two private | delivered | reads 1 37634784a725
+    zz_allevents_test.go:95: LINE frame: issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9 | one, two private | delivered | reads 1 0ed577948087
+    zz_allevents_test.go:95: LINE frame: issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9 | one, nothing private | delivered | reads 1 37634784a725
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PRIV's comment | all, nothing private | delivered | reads 1 c2032fa004f7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PRIV's comment | all, two private | delivered | reads 1 c2032fa004f7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PRIV's comment | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PRIV's comment | one, nothing private | delivered | reads 1 c2032fa004f7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PUB's comment | all, nothing private | delivered | reads 1 dbf7c41828e7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PUB's comment | all, two private | delivered | reads 1 dbf7c41828e7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PUB's comment | one, two private | delivered | reads 1 dbf7c41828e7
+    zz_allevents_test.go:95: LINE frame: mention, the API's send: PUB's comment | one, nothing private | delivered | reads 1 dbf7c41828e7
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PRIV's comment | all, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PRIV's comment | all, two private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PRIV's comment | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PRIV's comment | one, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PUB's comment | all, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PUB's comment | all, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PUB's comment | one, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: mention, the outbox's copy: PUB's comment | one, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: owner route: INFRA's issue event | all, nothing private | delivered | reads 1 55d20d2082ba
+    zz_allevents_test.go:95: LINE frame: owner route: INFRA's issue event | all, two private | delivered | reads 1 55d20d2082ba
+    zz_allevents_test.go:95: LINE frame: owner route: INFRA's issue event | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: owner route: INFRA's issue event | one, nothing private | delivered | reads 1 55d20d2082ba
+    zz_allevents_test.go:95: LINE frame: owner route: PRIV's issue event | all, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: owner route: PRIV's issue event | all, two private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: owner route: PRIV's issue event | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: owner route: PRIV's issue event | one, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: owner route: PUB's issue event | all, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: owner route: PUB's issue event | all, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: owner route: PUB's issue event | one, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: owner route: PUB's issue event | one, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 7266fcdaba7d
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 7266fcdaba7d
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 1b2a362a8cfb
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 7266fcdaba7d
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, by PRIV's daemon | all, nothing private | delivered | reads 1 49eecc5403ba
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, by PRIV's daemon | all, two private | delivered | reads 1 49eecc5403ba
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, by PRIV's daemon | one, two private | delivered | reads 1 1321a192fe3a
+    zz_allevents_test.go:95: LINE frame: plan.recorded on PUB-1, by PRIV's daemon | one, nothing private | delivered | reads 1 49eecc5403ba
+    zz_allevents_test.go:95: LINE frame: previous claimant: PRIV's issue claimed by another | all, nothing private | delivered | reads 1 b4649c35a77f
+    zz_allevents_test.go:95: LINE frame: previous claimant: PRIV's issue claimed by another | all, two private | delivered | reads 1 b4649c35a77f
+    zz_allevents_test.go:95: LINE frame: previous claimant: PRIV's issue claimed by another | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: previous claimant: PRIV's issue claimed by another | one, nothing private | delivered | reads 1 b4649c35a77f
+    zz_allevents_test.go:95: LINE frame: previous claimant: PUB's issue claimed by another | all, nothing private | delivered | reads 1 e94894ae9fd9
+    zz_allevents_test.go:95: LINE frame: previous claimant: PUB's issue claimed by another | all, two private | delivered | reads 1 e94894ae9fd9
+    zz_allevents_test.go:95: LINE frame: previous claimant: PUB's issue claimed by another | one, two private | delivered | reads 1 e94894ae9fd9
+    zz_allevents_test.go:95: LINE frame: previous claimant: PUB's issue claimed by another | one, nothing private | delivered | reads 1 e94894ae9fd9
+    zz_allevents_test.go:95: LINE frame: primary document author: PRIV's document's comment | all, nothing private | delivered | reads 1 d9b7fd4a8560
+    zz_allevents_test.go:95: LINE frame: primary document author: PRIV's document's comment | all, two private | delivered | reads 1 d9b7fd4a8560
+    zz_allevents_test.go:95: LINE frame: primary document author: PRIV's document's comment | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: primary document author: PRIV's document's comment | one, nothing private | delivered | reads 1 d9b7fd4a8560
+    zz_allevents_test.go:95: LINE frame: primary document author: PUB's document's comment | all, nothing private | delivered | reads 1 03c9f278cd45
+    zz_allevents_test.go:95: LINE frame: primary document author: PUB's document's comment | all, two private | delivered | reads 1 03c9f278cd45
+    zz_allevents_test.go:95: LINE frame: primary document author: PUB's document's comment | one, two private | delivered | reads 1 03c9f278cd45
+    zz_allevents_test.go:95: LINE frame: primary document author: PUB's document's comment | one, nothing private | delivered | reads 1 03c9f278cd45
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue INFRA-2 | all, nothing private | delivered | reads 1 ae539bd4c953
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue INFRA-2 | all, two private | delivered | reads 1 ae539bd4c953
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue INFRA-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue INFRA-2 | one, nothing private | delivered | reads 1 ae539bd4c953
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue PRIV-1 | all, nothing private | delivered | reads 1 474904d6a993
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue PRIV-1 | all, two private | delivered | reads 1 474904d6a993
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue PRIV-1 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.recorded on INFRA-1, naming the issue PRIV-1 | one, nothing private | delivered | reads 1 474904d6a993
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue OTHER-2 | all, nothing private | delivered | reads 1 860662d2be30
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue OTHER-2 | all, two private | delivered | reads 1 860662d2be30
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue OTHER-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue OTHER-2 | one, nothing private | delivered | reads 1 860662d2be30
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue PRIV-2 | all, nothing private | delivered | reads 1 eb40a07e7c34
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue PRIV-2 | all, two private | delivered | reads 1 eb40a07e7c34
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.recorded on PRIV-1, naming the issue PRIV-2 | one, nothing private | delivered | reads 1 eb40a07e7c34
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue OTHER-2 | all, nothing private | delivered | reads 1 73e805276251
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue OTHER-2 | all, two private | delivered | reads 1 73e805276251
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue OTHER-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue OTHER-2 | one, nothing private | delivered | reads 1 73e805276251
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue PRIV-2 | all, nothing private | delivered | reads 1 c9286fe22f0a
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue PRIV-2 | all, two private | delivered | reads 1 c9286fe22f0a
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue PRIV-2 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: result.retracted on PRIV-1, naming the issue PRIV-2 | one, nothing private | delivered | reads 1 c9286fe22f0a
+    zz_allevents_test.go:95: LINE frame: role forward: PRIV's issue event on the token's role's lane | all, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: role forward: PRIV's issue event on the token's role's lane | all, two private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: role forward: PRIV's issue event on the token's role's lane | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role forward: PRIV's issue event on the token's role's lane | one, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: role forward: PUB's issue event on the token's role's lane | all, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: role forward: PUB's issue event on the token's role's lane | all, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: role forward: PUB's issue event on the token's role's lane | one, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: role forward: PUB's issue event on the token's role's lane | one, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["" "INFRA"] | all, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["" "INFRA"] | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER frame: role.undelivered on INFRA-1, of an event of ["" "INFRA"] | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["" "INFRA"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["" "INFRA"] | one, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PRIV"] | all, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PRIV"] | all, two private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PRIV"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PRIV"] | one, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PUB"] | all, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PUB"] | all, two private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PUB"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA" "PUB"] | one, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA"] | all, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA"] | all, two private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of ["INFRA"] | one, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of [] | all, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of [] | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER frame: role.undelivered on INFRA-1, of an event of [] | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of [] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on INFRA-1, of an event of [] | one, nothing private | delivered | reads 1 0476fa224b62
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["" "PRIV"] | all, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["" "PRIV"] | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER frame: role.undelivered on PRIV-1, of an event of ["" "PRIV"] | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["" "PRIV"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["" "PRIV"] | one, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["OTHER" "PRIV"] | all, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["OTHER" "PRIV"] | all, two private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["OTHER" "PRIV"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["OTHER" "PRIV"] | one, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["PRIV"] | all, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["PRIV"] | all, two private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["PRIV"] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of ["PRIV"] | one, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of [] | all, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of [] | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER frame: role.undelivered on PRIV-1, of an event of [] | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of [] | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: role.undelivered on PRIV-1, of an event of [] | one, nothing private | delivered | reads 1 08a210b0c3e6
+    zz_allevents_test.go:95: LINE frame: step.recorded on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 d6c41b9f4b3e
+    zz_allevents_test.go:95: LINE frame: step.recorded on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 d6c41b9f4b3e
+    zz_allevents_test.go:95: LINE frame: step.recorded on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 0f21ffcc034b
+    zz_allevents_test.go:95: LINE frame: step.recorded on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 d6c41b9f4b3e
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PRIV's issue's message | all, nothing private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PRIV's issue's message | all, two private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PRIV's issue's message | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PRIV's issue's message | one, nothing private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PUB's issue's message | all, nothing private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PUB's issue's message | all, two private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PUB's issue's message | one, two private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message for a role, role-marked: PUB's issue's message | one, nothing private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message: PRIV's issue's message | all, nothing private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message: PRIV's issue's message | all, two private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message: PRIV's issue's message | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: targeted message: PRIV's issue's message | one, nothing private | delivered | reads 1 b8971989c269
+    zz_allevents_test.go:95: LINE frame: targeted message: PUB's issue's message | all, nothing private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message: PUB's issue's message | all, two private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message: PUB's issue's message | one, two private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: targeted message: PUB's issue's message | one, nothing private | delivered | reads 1 68272e13c54b
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PRIV's issue event | all, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PRIV's issue event | all, two private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PRIV's issue event | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PRIV's issue event | one, nothing private | delivered | reads 1 7430e977f44e
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PUB's issue event | all, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PUB's issue event | all, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PUB's issue event | one, two private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: the session's own topic and the token's role mark: PUB's issue event | one, nothing private | delivered | reads 1 b2ae5eab3e3d
+    zz_allevents_test.go:95: LINE frame: the small copy of a person's short message, which keeps its text | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a person's short message, which keeps its text | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a person's short message, which keeps its text | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a person's short message, which keeps its text | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a reply to a long message, which keeps its text | all, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a reply to a long message, which keeps its text | all, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a reply to a long message, which keeps its text | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: the small copy of a reply to a long message, which keeps its text | one, nothing private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: withheld log: PRIV's comment | all, nothing private | delivered | reads 1 ec12c595d523
+    zz_allevents_test.go:95: LINE frame: withheld log: PRIV's comment | all, two private | delivered | reads 1 ec12c595d523
+    zz_allevents_test.go:95: LINE frame: withheld log: PRIV's comment | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE frame: withheld log: PRIV's comment | one, nothing private | delivered | reads 1 ec12c595d523
+    zz_allevents_test.go:95: LINE frame: withheld log: PUB's comment | all, nothing private | delivered | reads 1 e927a34812ce
+    zz_allevents_test.go:95: LINE frame: withheld log: PUB's comment | all, two private | delivered | reads 1 e927a34812ce
+    zz_allevents_test.go:95: LINE frame: withheld log: PUB's comment | one, two private | delivered | reads 1 e927a34812ce
+    zz_allevents_test.go:95: LINE frame: withheld log: PUB's comment | one, nothing private | delivered | reads 1 e927a34812ce
+    zz_allevents_test.go:95: LINE frame: workflow.report.accepted on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 6d9390a3a88e
+    zz_allevents_test.go:95: LINE frame: workflow.report.accepted on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 6d9390a3a88e
+    zz_allevents_test.go:95: LINE frame: workflow.report.accepted on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 cc92730a5236
+    zz_allevents_test.go:95: LINE frame: workflow.report.accepted on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 6d9390a3a88e
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on ALPHA-1, by PRIV's daemon | all, nothing private | delivered | reads 1 f6b11a46d9d9
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on ALPHA-1, by PRIV's daemon | all, two private | delivered | reads 1 f6b11a46d9d9
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on ALPHA-1, by PRIV's daemon | one, two private | delivered | reads 1 93652434ceaa
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on ALPHA-1, by PRIV's daemon | one, nothing private | delivered | reads 1 f6b11a46d9d9
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, attributed to a session of PRIV | all, nothing private | delivered | reads 1 d017174223a8
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, attributed to a session of PRIV | all, two private | delivered | reads 1 d017174223a8
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, attributed to a session of PRIV | one, two private | delivered | reads 1 10885ec9895a
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, attributed to a session of PRIV | one, nothing private | delivered | reads 1 d017174223a8
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by PRIV's daemon | all, nothing private | delivered | reads 1 e25cc2b3855c
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by PRIV's daemon | all, two private | delivered | reads 1 e25cc2b3855c
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by PRIV's daemon | one, two private | delivered | reads 1 c2f420e18e4a
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by PRIV's daemon | one, nothing private | delivered | reads 1 e25cc2b3855c
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project | all, nothing private | delivered | reads 1 fd36d6331681
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project | all, two private | delivered | reads 1 fd36d6331681
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project | one, two private | delivered | reads 1 4a6939c6802e
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project | one, nothing private | delivered | reads 1 fd36d6331681
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project, its text left out | all, nothing private | delivered | reads 1 4562ef23c427
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project, its text left out | all, two private | delivered | reads 1 4562ef23c427
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project, its text left out | one, two private | delivered | reads 1 a72f156d247d
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by its project, its text left out | one, nothing private | delivered | reads 1 4562ef23c427
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through | all, nothing private | delivered | reads 1 9a8a6b0b54ea
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through | all, two private | delivered | reads 1 9a8a6b0b54ea
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through | one, two private | delivered | reads 1 4a6939c6802e
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through | one, nothing private | delivered | reads 1 9a8a6b0b54ea
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through, its text left out | all, nothing private | delivered | reads 1 160bebd5e4cd
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through, its text left out | all, two private | delivered | reads 1 160bebd5e4cd
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through, its text left out | one, two private | delivered | reads 1 a72f156d247d
+    zz_allevents_test.go:95: LINE frame: workflow.task.changed on PUB-1, by a session of PRIV named by the session it acts through, its text left out | one, nothing private | delivered | reads 1 160bebd5e4cd
+    zz_allevents_test.go:95: LINE type: access_group.changed on ACME-4 | all, nothing private | delivered | reads 1 b596d7913bad
+    zz_allevents_test.go:95: LINE type: access_group.changed on ACME-4 | all, two private | delivered | reads 1 b596d7913bad
+    zz_allevents_test.go:95: LINE type: access_group.changed on ACME-4 | one, two private | delivered | reads 1 b596d7913bad
+    zz_allevents_test.go:95: LINE type: access_group.changed on ACME-4 | one, nothing private | delivered | reads 1 b596d7913bad
+    zz_allevents_test.go:95: LINE type: access_group.changed on PRIV-4 | all, nothing private | delivered | reads 1 9d112c2c66c2
+    zz_allevents_test.go:95: LINE type: access_group.changed on PRIV-4 | all, two private | delivered | reads 1 9d112c2c66c2
+    zz_allevents_test.go:95: LINE type: access_group.changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: access_group.changed on PRIV-4 | one, nothing private | delivered | reads 1 9d112c2c66c2
+    zz_allevents_test.go:95: LINE type: artifact.approved on ACME-4 | all, nothing private | delivered | reads 1 6b12f6d27eb7
+    zz_allevents_test.go:95: LINE type: artifact.approved on ACME-4 | all, two private | delivered | reads 1 54177e74b7cf
+    zz_allevents_test.go:95: LINE type: artifact.approved on ACME-4 | one, two private | delivered | reads 1 54177e74b7cf
+    zz_allevents_test.go:95: LINE type: artifact.approved on ACME-4 | one, nothing private | delivered | reads 1 6b12f6d27eb7
+    zz_allevents_test.go:95: LINE type: artifact.approved on PRIV-4 | all, nothing private | delivered | reads 1 995807c579f8
+    zz_allevents_test.go:95: LINE type: artifact.approved on PRIV-4 | all, two private | delivered | reads 1 e35c46593fe9
+    zz_allevents_test.go:95: LINE type: artifact.approved on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: artifact.approved on PRIV-4 | one, nothing private | delivered | reads 1 995807c579f8
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on ACME-4 | all, nothing private | delivered | reads 1 70574c808168
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on ACME-4 | all, two private | delivered | reads 1 625dd02d1889
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on ACME-4 | one, two private | delivered | reads 1 625dd02d1889
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on ACME-4 | one, nothing private | delivered | reads 1 70574c808168
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on PRIV-4 | all, nothing private | delivered | reads 1 e525d992715e
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on PRIV-4 | all, two private | delivered | reads 1 0c53be2557a5
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: artifact.changes_requested on PRIV-4 | one, nothing private | delivered | reads 1 e525d992715e
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on ACME-4 | all, nothing private | delivered | reads 1 d9bbff90b696
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on ACME-4 | all, two private | delivered | reads 1 d9bbff90b696
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on ACME-4 | one, two private | delivered | reads 1 d9bbff90b696
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on ACME-4 | one, nothing private | delivered | reads 1 d9bbff90b696
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on PRIV-4 | all, nothing private | delivered | reads 1 07b5a34d5d57
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on PRIV-4 | all, two private | delivered | reads 1 07b5a34d5d57
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: artifact.human_edited on PRIV-4 | one, nothing private | delivered | reads 1 07b5a34d5d57
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on ACME-4 | all, nothing private | delivered | reads 1 12799f0aec3d
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on ACME-4 | all, two private | delivered | reads 1 f8d615c0f211
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on ACME-4 | one, two private | delivered | reads 1 f8d615c0f211
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on ACME-4 | one, nothing private | delivered | reads 1 12799f0aec3d
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on PRIV-4 | all, nothing private | delivered | reads 1 3550e4f8a962
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on PRIV-4 | all, two private | delivered | reads 1 db1763461261
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.anchor_refreshed on PRIV-4 | one, nothing private | delivered | reads 1 3550e4f8a962
+    zz_allevents_test.go:95: LINE type: ask.answered on ACME-4 | all, nothing private | delivered | reads 1 aa0d18c1d73f
+    zz_allevents_test.go:95: LINE type: ask.answered on ACME-4 | all, two private | delivered | reads 1 57c122488962
+    zz_allevents_test.go:95: LINE type: ask.answered on ACME-4 | one, two private | delivered | reads 1 57c122488962
+    zz_allevents_test.go:95: LINE type: ask.answered on ACME-4 | one, nothing private | delivered | reads 1 aa0d18c1d73f
+    zz_allevents_test.go:95: LINE type: ask.answered on PRIV-4 | all, nothing private | delivered | reads 1 1de2575f1c17
+    zz_allevents_test.go:95: LINE type: ask.answered on PRIV-4 | all, two private | delivered | reads 1 21bb02edc1fd
+    zz_allevents_test.go:95: LINE type: ask.answered on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.answered on PRIV-4 | one, nothing private | delivered | reads 1 1de2575f1c17
+    zz_allevents_test.go:95: LINE type: ask.asked_of on ACME-4 | all, nothing private | delivered | reads 1 8081ea6a9f63
+    zz_allevents_test.go:95: LINE type: ask.asked_of on ACME-4 | all, two private | delivered | reads 1 c07710fd9c01
+    zz_allevents_test.go:95: LINE type: ask.asked_of on ACME-4 | one, two private | delivered | reads 1 c07710fd9c01
+    zz_allevents_test.go:95: LINE type: ask.asked_of on ACME-4 | one, nothing private | delivered | reads 1 8081ea6a9f63
+    zz_allevents_test.go:95: LINE type: ask.asked_of on PRIV-4 | all, nothing private | delivered | reads 1 cc1d468086d2
+    zz_allevents_test.go:95: LINE type: ask.asked_of on PRIV-4 | all, two private | delivered | reads 1 c60e6c23c902
+    zz_allevents_test.go:95: LINE type: ask.asked_of on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.asked_of on PRIV-4 | one, nothing private | delivered | reads 1 cc1d468086d2
+    zz_allevents_test.go:95: LINE type: ask.edited on ACME-4 | all, nothing private | delivered | reads 1 ab24dfea83f1
+    zz_allevents_test.go:95: LINE type: ask.edited on ACME-4 | all, two private | delivered | reads 1 9f23d42e6567
+    zz_allevents_test.go:95: LINE type: ask.edited on ACME-4 | one, two private | delivered | reads 1 9f23d42e6567
+    zz_allevents_test.go:95: LINE type: ask.edited on ACME-4 | one, nothing private | delivered | reads 1 ab24dfea83f1
+    zz_allevents_test.go:95: LINE type: ask.edited on PRIV-4 | all, nothing private | delivered | reads 1 913ed3332074
+    zz_allevents_test.go:95: LINE type: ask.edited on PRIV-4 | all, two private | delivered | reads 1 8f9b462beee8
+    zz_allevents_test.go:95: LINE type: ask.edited on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.edited on PRIV-4 | one, nothing private | delivered | reads 1 913ed3332074
+    zz_allevents_test.go:95: LINE type: ask.follower_added on ACME-4 | all, nothing private | delivered | reads 1 b1665521bcc4
+    zz_allevents_test.go:95: LINE type: ask.follower_added on ACME-4 | all, two private | delivered | reads 1 f844e2d49a4b
+    zz_allevents_test.go:95: LINE type: ask.follower_added on ACME-4 | one, two private | delivered | reads 1 f844e2d49a4b
+    zz_allevents_test.go:95: LINE type: ask.follower_added on ACME-4 | one, nothing private | delivered | reads 1 b1665521bcc4
+    zz_allevents_test.go:95: LINE type: ask.follower_added on PRIV-4 | all, nothing private | delivered | reads 1 ac86c5c50f9e
+    zz_allevents_test.go:95: LINE type: ask.follower_added on PRIV-4 | all, two private | delivered | reads 1 88dbd533e57a
+    zz_allevents_test.go:95: LINE type: ask.follower_added on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.follower_added on PRIV-4 | one, nothing private | delivered | reads 1 ac86c5c50f9e
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on ACME-4 | all, nothing private | delivered | reads 1 581633385d5d
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on ACME-4 | all, two private | delivered | reads 1 f2a79823335e
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on ACME-4 | one, two private | delivered | reads 1 f2a79823335e
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on ACME-4 | one, nothing private | delivered | reads 1 581633385d5d
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on PRIV-4 | all, nothing private | delivered | reads 1 78c24cd0255c
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on PRIV-4 | all, two private | delivered | reads 1 84cd4a71cf5e
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.follower_removed on PRIV-4 | one, nothing private | delivered | reads 1 78c24cd0255c
+    zz_allevents_test.go:95: LINE type: ask.handed_back on ACME-4 | all, nothing private | delivered | reads 1 1d55f7725b16
+    zz_allevents_test.go:95: LINE type: ask.handed_back on ACME-4 | all, two private | delivered | reads 1 96fc8eff2d41
+    zz_allevents_test.go:95: LINE type: ask.handed_back on ACME-4 | one, two private | delivered | reads 1 96fc8eff2d41
+    zz_allevents_test.go:95: LINE type: ask.handed_back on ACME-4 | one, nothing private | delivered | reads 1 1d55f7725b16
+    zz_allevents_test.go:95: LINE type: ask.handed_back on PRIV-4 | all, nothing private | delivered | reads 1 35c19b61fa8e
+    zz_allevents_test.go:95: LINE type: ask.handed_back on PRIV-4 | all, two private | delivered | reads 1 da000d9c997a
+    zz_allevents_test.go:95: LINE type: ask.handed_back on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.handed_back on PRIV-4 | one, nothing private | delivered | reads 1 35c19b61fa8e
+    zz_allevents_test.go:95: LINE type: ask.opened on ACME-4 | all, nothing private | delivered | reads 1 4d55e2440d62
+    zz_allevents_test.go:95: LINE type: ask.opened on ACME-4 | all, two private | delivered | reads 1 e6ad689495a6
+    zz_allevents_test.go:95: LINE type: ask.opened on ACME-4 | one, two private | delivered | reads 1 e6ad689495a6
+    zz_allevents_test.go:95: LINE type: ask.opened on ACME-4 | one, nothing private | delivered | reads 1 4d55e2440d62
+    zz_allevents_test.go:95: LINE type: ask.opened on PRIV-4 | all, nothing private | delivered | reads 1 a5aca0682e42
+    zz_allevents_test.go:95: LINE type: ask.opened on PRIV-4 | all, two private | delivered | reads 1 6aa9f9997b89
+    zz_allevents_test.go:95: LINE type: ask.opened on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.opened on PRIV-4 | one, nothing private | delivered | reads 1 a5aca0682e42
+    zz_allevents_test.go:95: LINE type: ask.resolved on ACME-4 | all, nothing private | delivered | reads 1 577bec130773
+    zz_allevents_test.go:95: LINE type: ask.resolved on ACME-4 | all, two private | delivered | reads 1 e0d56d419fa1
+    zz_allevents_test.go:95: LINE type: ask.resolved on ACME-4 | one, two private | delivered | reads 1 e0d56d419fa1
+    zz_allevents_test.go:95: LINE type: ask.resolved on ACME-4 | one, nothing private | delivered | reads 1 577bec130773
+    zz_allevents_test.go:95: LINE type: ask.resolved on PRIV-4 | all, nothing private | delivered | reads 1 26910178e07f
+    zz_allevents_test.go:95: LINE type: ask.resolved on PRIV-4 | all, two private | delivered | reads 1 a08bdd9dba3d
+    zz_allevents_test.go:95: LINE type: ask.resolved on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.resolved on PRIV-4 | one, nothing private | delivered | reads 1 26910178e07f
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on ACME-4 | all, nothing private | delivered | reads 1 90f8236f7f1e
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on ACME-4 | all, two private | delivered | reads 1 90f8236f7f1e
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on ACME-4 | one, two private | delivered | reads 1 90f8236f7f1e
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on ACME-4 | one, nothing private | delivered | reads 1 90f8236f7f1e
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on PRIV-4 | all, nothing private | delivered | reads 1 cc51ff97ecdb
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on PRIV-4 | all, two private | delivered | reads 1 cc51ff97ecdb
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.rewrite_failed on PRIV-4 | one, nothing private | delivered | reads 1 cc51ff97ecdb
+    zz_allevents_test.go:95: LINE type: ask.rewriting on ACME-4 | all, nothing private | delivered | reads 1 7bed4480d3d9
+    zz_allevents_test.go:95: LINE type: ask.rewriting on ACME-4 | all, two private | delivered | reads 1 7bed4480d3d9
+    zz_allevents_test.go:95: LINE type: ask.rewriting on ACME-4 | one, two private | delivered | reads 1 7bed4480d3d9
+    zz_allevents_test.go:95: LINE type: ask.rewriting on ACME-4 | one, nothing private | delivered | reads 1 7bed4480d3d9
+    zz_allevents_test.go:95: LINE type: ask.rewriting on PRIV-4 | all, nothing private | delivered | reads 1 0ad965b2e538
+    zz_allevents_test.go:95: LINE type: ask.rewriting on PRIV-4 | all, two private | delivered | reads 1 0ad965b2e538
+    zz_allevents_test.go:95: LINE type: ask.rewriting on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: ask.rewriting on PRIV-4 | one, nothing private | delivered | reads 1 0ad965b2e538
+    zz_allevents_test.go:95: LINE type: block.invalid on ACME-4 | all, nothing private | delivered | reads 1 46a9a7f7e680
+    zz_allevents_test.go:95: LINE type: block.invalid on ACME-4 | all, two private | delivered | reads 1 b79fa9239b0d
+    zz_allevents_test.go:95: LINE type: block.invalid on ACME-4 | one, two private | delivered | reads 1 b79fa9239b0d
+    zz_allevents_test.go:95: LINE type: block.invalid on ACME-4 | one, nothing private | delivered | reads 1 46a9a7f7e680
+    zz_allevents_test.go:95: LINE type: block.invalid on PRIV-4 | all, nothing private | delivered | reads 1 7852df051c45
+    zz_allevents_test.go:95: LINE type: block.invalid on PRIV-4 | all, two private | delivered | reads 1 d8bc48fbf64d
+    zz_allevents_test.go:95: LINE type: block.invalid on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: block.invalid on PRIV-4 | one, nothing private | delivered | reads 1 7852df051c45
+    zz_allevents_test.go:95: LINE type: block.repaired on ACME-4 | all, nothing private | delivered | reads 1 6d0c3285a2ef
+    zz_allevents_test.go:95: LINE type: block.repaired on ACME-4 | all, two private | delivered | reads 1 a6917442148e
+    zz_allevents_test.go:95: LINE type: block.repaired on ACME-4 | one, two private | delivered | reads 1 a6917442148e
+    zz_allevents_test.go:95: LINE type: block.repaired on ACME-4 | one, nothing private | delivered | reads 1 6d0c3285a2ef
+    zz_allevents_test.go:95: LINE type: block.repaired on PRIV-4 | all, nothing private | delivered | reads 1 06374ff1f746
+    zz_allevents_test.go:95: LINE type: block.repaired on PRIV-4 | all, two private | delivered | reads 1 48a0ca27e205
+    zz_allevents_test.go:95: LINE type: block.repaired on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: block.repaired on PRIV-4 | one, nothing private | delivered | reads 1 06374ff1f746
+    zz_allevents_test.go:95: LINE type: check.state_changed on ACME-4 | all, nothing private | delivered | reads 1 234c637e019c
+    zz_allevents_test.go:95: LINE type: check.state_changed on ACME-4 | all, two private | delivered | reads 1 f4ea316f649d
+    zz_allevents_test.go:95: LINE type: check.state_changed on ACME-4 | one, two private | delivered | reads 1 f4ea316f649d
+    zz_allevents_test.go:95: LINE type: check.state_changed on ACME-4 | one, nothing private | delivered | reads 1 234c637e019c
+    zz_allevents_test.go:95: LINE type: check.state_changed on PRIV-4 | all, nothing private | delivered | reads 1 021874615d86
+    zz_allevents_test.go:95: LINE type: check.state_changed on PRIV-4 | all, two private | delivered | reads 1 e90c2e2a1196
+    zz_allevents_test.go:95: LINE type: check.state_changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: check.state_changed on PRIV-4 | one, nothing private | delivered | reads 1 021874615d86
+    zz_allevents_test.go:95: LINE type: check_in.changed on ACME-4 | all, nothing private | delivered | reads 1 7a42f37930b9
+    zz_allevents_test.go:95: LINE type: check_in.changed on ACME-4 | all, two private | delivered | reads 1 f5d56f3e8464
+    zz_allevents_test.go:95: LINE type: check_in.changed on ACME-4 | one, two private | delivered | reads 1 f5d56f3e8464
+    zz_allevents_test.go:95: LINE type: check_in.changed on ACME-4 | one, nothing private | delivered | reads 1 7a42f37930b9
+    zz_allevents_test.go:95: LINE type: check_in.changed on PRIV-4 | all, nothing private | delivered | reads 1 ca763fbbeab6
+    zz_allevents_test.go:95: LINE type: check_in.changed on PRIV-4 | all, two private | delivered | reads 1 fb820433c1b2
+    zz_allevents_test.go:95: LINE type: check_in.changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: check_in.changed on PRIV-4 | one, nothing private | delivered | reads 1 ca763fbbeab6
+    zz_allevents_test.go:95: LINE type: check_in.reminded on ACME-4 | all, nothing private | delivered | reads 1 fc80f0e47354
+    zz_allevents_test.go:95: LINE type: check_in.reminded on ACME-4 | all, two private | delivered | reads 1 2ea72828a133
+    zz_allevents_test.go:95: LINE type: check_in.reminded on ACME-4 | one, two private | delivered | reads 1 2ea72828a133
+    zz_allevents_test.go:95: LINE type: check_in.reminded on ACME-4 | one, nothing private | delivered | reads 1 fc80f0e47354
+    zz_allevents_test.go:95: LINE type: check_in.reminded on PRIV-4 | all, nothing private | delivered | reads 1 d65321cbe515
+    zz_allevents_test.go:95: LINE type: check_in.reminded on PRIV-4 | all, two private | delivered | reads 1 e53a05eed82c
+    zz_allevents_test.go:95: LINE type: check_in.reminded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: check_in.reminded on PRIV-4 | one, nothing private | delivered | reads 1 d65321cbe515
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on ACME-4 | all, nothing private | delivered | reads 1 3b7b44e69207
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on ACME-4 | all, two private | delivered | reads 1 f96c96f4b6ce
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on ACME-4 | one, two private | delivered | reads 1 f96c96f4b6ce
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on ACME-4 | one, nothing private | delivered | reads 1 3b7b44e69207
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on PRIV-4 | all, nothing private | delivered | reads 1 ad22f9c7c687
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on PRIV-4 | all, two private | delivered | reads 1 fb4e82380316
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.anchor_refreshed on PRIV-4 | one, nothing private | delivered | reads 1 ad22f9c7c687
+    zz_allevents_test.go:95: LINE type: comment.answered on ACME-4 | all, nothing private | delivered | reads 1 16510da4c8a3
+    zz_allevents_test.go:95: LINE type: comment.answered on ACME-4 | all, two private | delivered | reads 1 0a0078ddb03f
+    zz_allevents_test.go:95: LINE type: comment.answered on ACME-4 | one, two private | delivered | reads 1 0a0078ddb03f
+    zz_allevents_test.go:95: LINE type: comment.answered on ACME-4 | one, nothing private | delivered | reads 1 16510da4c8a3
+    zz_allevents_test.go:95: LINE type: comment.answered on PRIV-4 | all, nothing private | delivered | reads 1 c0a0aaded085
+    zz_allevents_test.go:95: LINE type: comment.answered on PRIV-4 | all, two private | delivered | reads 1 6f241119f41b
+    zz_allevents_test.go:95: LINE type: comment.answered on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.answered on PRIV-4 | one, nothing private | delivered | reads 1 c0a0aaded085
+    zz_allevents_test.go:95: LINE type: comment.created on ACME-4 | all, nothing private | delivered | reads 1 1d3062de414d
+    zz_allevents_test.go:95: LINE type: comment.created on ACME-4 | all, two private | delivered | reads 1 38add6d70c33
+    zz_allevents_test.go:95: LINE type: comment.created on ACME-4 | one, two private | delivered | reads 1 38add6d70c33
+    zz_allevents_test.go:95: LINE type: comment.created on ACME-4 | one, nothing private | delivered | reads 1 1d3062de414d
+    zz_allevents_test.go:95: LINE type: comment.created on PRIV-4 | all, nothing private | delivered | reads 1 4063a68c39f7
+    zz_allevents_test.go:95: LINE type: comment.created on PRIV-4 | all, two private | delivered | reads 1 b9c735d62c1d
+    zz_allevents_test.go:95: LINE type: comment.created on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.created on PRIV-4 | one, nothing private | delivered | reads 1 4063a68c39f7
+    zz_allevents_test.go:95: LINE type: comment.deleted on ACME-4 | all, nothing private | delivered | reads 1 0f1bb6748909
+    zz_allevents_test.go:95: LINE type: comment.deleted on ACME-4 | all, two private | delivered | reads 1 6cd7b1b028fe
+    zz_allevents_test.go:95: LINE type: comment.deleted on ACME-4 | one, two private | delivered | reads 1 6cd7b1b028fe
+    zz_allevents_test.go:95: LINE type: comment.deleted on ACME-4 | one, nothing private | delivered | reads 1 0f1bb6748909
+    zz_allevents_test.go:95: LINE type: comment.deleted on PRIV-4 | all, nothing private | delivered | reads 1 fe8926ffb5fe
+    zz_allevents_test.go:95: LINE type: comment.deleted on PRIV-4 | all, two private | delivered | reads 1 f1975bc7b172
+    zz_allevents_test.go:95: LINE type: comment.deleted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.deleted on PRIV-4 | one, nothing private | delivered | reads 1 fe8926ffb5fe
+    zz_allevents_test.go:95: LINE type: comment.delivery on ACME-4 | all, nothing private | delivered | reads 1 094bfac48095
+    zz_allevents_test.go:95: LINE type: comment.delivery on ACME-4 | all, two private | delivered | reads 1 24ff70fe1f4f
+    zz_allevents_test.go:95: LINE type: comment.delivery on ACME-4 | one, two private | delivered | reads 1 24ff70fe1f4f
+    zz_allevents_test.go:95: LINE type: comment.delivery on ACME-4 | one, nothing private | delivered | reads 1 094bfac48095
+    zz_allevents_test.go:95: LINE type: comment.delivery on PRIV-4 | all, nothing private | delivered | reads 1 a701517043f3
+    zz_allevents_test.go:95: LINE type: comment.delivery on PRIV-4 | all, two private | delivered | reads 1 8c8b1c02d332
+    zz_allevents_test.go:95: LINE type: comment.delivery on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.delivery on PRIV-4 | one, nothing private | delivered | reads 1 a701517043f3
+    zz_allevents_test.go:95: LINE type: comment.edited on ACME-4 | all, nothing private | delivered | reads 1 4545833a86ac
+    zz_allevents_test.go:95: LINE type: comment.edited on ACME-4 | all, two private | delivered | reads 1 4622ea532f1e
+    zz_allevents_test.go:95: LINE type: comment.edited on ACME-4 | one, two private | delivered | reads 1 4622ea532f1e
+    zz_allevents_test.go:95: LINE type: comment.edited on ACME-4 | one, nothing private | delivered | reads 1 4545833a86ac
+    zz_allevents_test.go:95: LINE type: comment.edited on PRIV-4 | all, nothing private | delivered | reads 1 621732e560c1
+    zz_allevents_test.go:95: LINE type: comment.edited on PRIV-4 | all, two private | delivered | reads 1 86f17cc82a65
+    zz_allevents_test.go:95: LINE type: comment.edited on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.edited on PRIV-4 | one, nothing private | delivered | reads 1 621732e560c1
+    zz_allevents_test.go:95: LINE type: comment.reopened on ACME-4 | all, nothing private | delivered | reads 1 655626b71614
+    zz_allevents_test.go:95: LINE type: comment.reopened on ACME-4 | all, two private | delivered | reads 1 cd418c104cf1
+    zz_allevents_test.go:95: LINE type: comment.reopened on ACME-4 | one, two private | delivered | reads 1 cd418c104cf1
+    zz_allevents_test.go:95: LINE type: comment.reopened on ACME-4 | one, nothing private | delivered | reads 1 655626b71614
+    zz_allevents_test.go:95: LINE type: comment.reopened on PRIV-4 | all, nothing private | delivered | reads 1 ab46df1df44d
+    zz_allevents_test.go:95: LINE type: comment.reopened on PRIV-4 | all, two private | delivered | reads 1 88a41ff74baa
+    zz_allevents_test.go:95: LINE type: comment.reopened on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.reopened on PRIV-4 | one, nothing private | delivered | reads 1 ab46df1df44d
+    zz_allevents_test.go:95: LINE type: comment.resolved on ACME-4 | all, nothing private | delivered | reads 1 b624e45537b2
+    zz_allevents_test.go:95: LINE type: comment.resolved on ACME-4 | all, two private | delivered | reads 1 37a901eab251
+    zz_allevents_test.go:95: LINE type: comment.resolved on ACME-4 | one, two private | delivered | reads 1 37a901eab251
+    zz_allevents_test.go:95: LINE type: comment.resolved on ACME-4 | one, nothing private | delivered | reads 1 b624e45537b2
+    zz_allevents_test.go:95: LINE type: comment.resolved on PRIV-4 | all, nothing private | delivered | reads 1 c0343ea55843
+    zz_allevents_test.go:95: LINE type: comment.resolved on PRIV-4 | all, two private | delivered | reads 1 6c4f652c3ac1
+    zz_allevents_test.go:95: LINE type: comment.resolved on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: comment.resolved on PRIV-4 | one, nothing private | delivered | reads 1 c0343ea55843
+    zz_allevents_test.go:95: LINE type: controller.feed on ACME-4 | all, nothing private | delivered | reads 1 3ffb80d779a7
+    zz_allevents_test.go:95: LINE type: controller.feed on ACME-4 | all, two private | delivered | reads 1 e0a68d4567e1
+    zz_allevents_test.go:95: LINE type: controller.feed on ACME-4 | one, two private | delivered | reads 1 e0a68d4567e1
+    zz_allevents_test.go:95: LINE type: controller.feed on ACME-4 | one, nothing private | delivered | reads 1 3ffb80d779a7
+    zz_allevents_test.go:95: LINE type: controller.feed on PRIV-4 | all, nothing private | delivered | reads 1 33b10709b373
+    zz_allevents_test.go:95: LINE type: controller.feed on PRIV-4 | all, two private | delivered | reads 1 dac2cac98ae7
+    zz_allevents_test.go:95: LINE type: controller.feed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: controller.feed on PRIV-4 | one, nothing private | delivered | reads 1 33b10709b373
+    zz_allevents_test.go:95: LINE type: document.retired on ACME-4 | all, nothing private | delivered | reads 1 7a80744d29c8
+    zz_allevents_test.go:95: LINE type: document.retired on ACME-4 | all, two private | delivered | reads 1 0b48e12f8a65
+    zz_allevents_test.go:95: LINE type: document.retired on ACME-4 | one, two private | delivered | reads 1 0b48e12f8a65
+    zz_allevents_test.go:95: LINE type: document.retired on ACME-4 | one, nothing private | delivered | reads 1 7a80744d29c8
+    zz_allevents_test.go:95: LINE type: document.retired on PRIV-4 | all, nothing private | delivered | reads 1 24415e27aad0
+    zz_allevents_test.go:95: LINE type: document.retired on PRIV-4 | all, two private | delivered | reads 1 2ad43ca6e5af
+    zz_allevents_test.go:95: LINE type: document.retired on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: document.retired on PRIV-4 | one, nothing private | delivered | reads 1 24415e27aad0
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on ACME-4 | all, nothing private | delivered | reads 1 5813fd94bdfc
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on ACME-4 | all, two private | delivered | reads 1 5813fd94bdfc
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on ACME-4 | one, two private | delivered | reads 1 5813fd94bdfc
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on ACME-4 | one, nothing private | delivered | reads 1 5813fd94bdfc
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on PRIV-4 | all, nothing private | delivered | reads 1 81d77875da1b
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on PRIV-4 | all, two private | delivered | reads 1 81d77875da1b
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: github_repository.invalidated on PRIV-4 | one, nothing private | delivered | reads 1 81d77875da1b
+    zz_allevents_test.go:95: LINE type: handoff.recorded on ACME-4 | all, nothing private | delivered | reads 1 6a90055ebc0e
+    zz_allevents_test.go:95: LINE type: handoff.recorded on ACME-4 | all, two private | delivered | reads 1 6a90055ebc0e
+    zz_allevents_test.go:95: LINE type: handoff.recorded on ACME-4 | one, two private | delivered | reads 1 6a90055ebc0e
+    zz_allevents_test.go:95: LINE type: handoff.recorded on ACME-4 | one, nothing private | delivered | reads 1 6a90055ebc0e
+    zz_allevents_test.go:95: LINE type: handoff.recorded on PRIV-4 | all, nothing private | delivered | reads 1 e4eea3a29173
+    zz_allevents_test.go:95: LINE type: handoff.recorded on PRIV-4 | all, two private | delivered | reads 1 e4eea3a29173
+    zz_allevents_test.go:95: LINE type: handoff.recorded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: handoff.recorded on PRIV-4 | one, nothing private | delivered | reads 1 e4eea3a29173
+    zz_allevents_test.go:95: LINE type: issue.claimed on ACME-4 | all, nothing private | delivered | reads 1 523dbc56a2e7
+    zz_allevents_test.go:95: LINE type: issue.claimed on ACME-4 | all, two private | delivered | reads 1 1f981f12eab3
+    zz_allevents_test.go:95: LINE type: issue.claimed on ACME-4 | one, two private | delivered | reads 1 1f981f12eab3
+    zz_allevents_test.go:95: LINE type: issue.claimed on ACME-4 | one, nothing private | delivered | reads 1 523dbc56a2e7
+    zz_allevents_test.go:95: LINE type: issue.claimed on PRIV-4 | all, nothing private | delivered | reads 1 75909e7ff23e
+    zz_allevents_test.go:95: LINE type: issue.claimed on PRIV-4 | all, two private | delivered | reads 1 203b8b796c68
+    zz_allevents_test.go:95: LINE type: issue.claimed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.claimed on PRIV-4 | one, nothing private | delivered | reads 1 75909e7ff23e
+    zz_allevents_test.go:95: LINE type: issue.closed on ACME-4 | all, nothing private | delivered | reads 1 a295e487bba4
+    zz_allevents_test.go:95: LINE type: issue.closed on ACME-4 | all, two private | delivered | reads 1 2be6beb8746c
+    zz_allevents_test.go:95: LINE type: issue.closed on ACME-4 | one, two private | delivered | reads 1 2be6beb8746c
+    zz_allevents_test.go:95: LINE type: issue.closed on ACME-4 | one, nothing private | delivered | reads 1 a295e487bba4
+    zz_allevents_test.go:95: LINE type: issue.closed on PRIV-4 | all, nothing private | delivered | reads 1 27fa77cb6498
+    zz_allevents_test.go:95: LINE type: issue.closed on PRIV-4 | all, two private | delivered | reads 1 16fe23281892
+    zz_allevents_test.go:95: LINE type: issue.closed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.closed on PRIV-4 | one, nothing private | delivered | reads 1 27fa77cb6498
+    zz_allevents_test.go:95: LINE type: issue.created on ACME-4 | all, nothing private | delivered | reads 1 58ddc22c14de
+    zz_allevents_test.go:95: LINE type: issue.created on ACME-4 | all, two private | delivered | reads 1 393e759f7e54
+    zz_allevents_test.go:95: LINE type: issue.created on ACME-4 | one, two private | delivered | reads 1 393e759f7e54
+    zz_allevents_test.go:95: LINE type: issue.created on ACME-4 | one, nothing private | delivered | reads 1 58ddc22c14de
+    zz_allevents_test.go:95: LINE type: issue.created on PRIV-4 | all, nothing private | delivered | reads 1 61e84c72d11f
+    zz_allevents_test.go:95: LINE type: issue.created on PRIV-4 | all, two private | delivered | reads 1 b762c5e0bf61
+    zz_allevents_test.go:95: LINE type: issue.created on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.created on PRIV-4 | one, nothing private | delivered | reads 1 61e84c72d11f
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on ACME-4 | all, nothing private | delivered | reads 1 9f3e8c4974a3
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on ACME-4 | all, two private | delivered | reads 1 9f3e8c4974a3
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on ACME-4 | one, two private | delivered | reads 1 9f3e8c4974a3
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on ACME-4 | one, nothing private | delivered | reads 1 9f3e8c4974a3
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on PRIV-4 | all, nothing private | delivered | reads 1 b1e614289711
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on PRIV-4 | all, two private | delivered | reads 1 b1e614289711
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.eligibility_changed on PRIV-4 | one, nothing private | delivered | reads 1 b1e614289711
+    zz_allevents_test.go:95: LINE type: issue.role_failed on ACME-4 | all, nothing private | delivered | reads 1 b8587ca73fd7
+    zz_allevents_test.go:95: LINE type: issue.role_failed on ACME-4 | all, two private | delivered | reads 1 367d166185cf
+    zz_allevents_test.go:95: LINE type: issue.role_failed on ACME-4 | one, two private | delivered | reads 1 367d166185cf
+    zz_allevents_test.go:95: LINE type: issue.role_failed on ACME-4 | one, nothing private | delivered | reads 1 b8587ca73fd7
+    zz_allevents_test.go:95: LINE type: issue.role_failed on PRIV-4 | all, nothing private | delivered | reads 1 6930a8a7c8dc
+    zz_allevents_test.go:95: LINE type: issue.role_failed on PRIV-4 | all, two private | delivered | reads 1 dd2697570285
+    zz_allevents_test.go:95: LINE type: issue.role_failed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.role_failed on PRIV-4 | one, nothing private | delivered | reads 1 6930a8a7c8dc
+    zz_allevents_test.go:95: LINE type: issue.updated on ACME-4 | all, nothing private | delivered | reads 1 366125108881
+    zz_allevents_test.go:95: LINE type: issue.updated on ACME-4 | all, two private | delivered | reads 1 867544d228a5
+    zz_allevents_test.go:95: LINE type: issue.updated on ACME-4 | one, two private | delivered | reads 1 867544d228a5
+    zz_allevents_test.go:95: LINE type: issue.updated on ACME-4 | one, nothing private | delivered | reads 1 366125108881
+    zz_allevents_test.go:95: LINE type: issue.updated on PRIV-4 | all, nothing private | delivered | reads 1 6b139285b6f0
+    zz_allevents_test.go:95: LINE type: issue.updated on PRIV-4 | all, two private | delivered | reads 1 998dd0e6b02e
+    zz_allevents_test.go:95: LINE type: issue.updated on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: issue.updated on PRIV-4 | one, nothing private | delivered | reads 1 6b139285b6f0
+    zz_allevents_test.go:95: LINE type: message.accepted on ACME-4 | all, nothing private | delivered | reads 1 efaf02faa651
+    zz_allevents_test.go:95: LINE type: message.accepted on ACME-4 | all, two private | delivered | reads 1 5c9c02d82c8a
+    zz_allevents_test.go:95: LINE type: message.accepted on ACME-4 | one, two private | delivered | reads 1 5c9c02d82c8a
+    zz_allevents_test.go:95: LINE type: message.accepted on ACME-4 | one, nothing private | delivered | reads 1 efaf02faa651
+    zz_allevents_test.go:95: LINE type: message.accepted on PRIV-4 | all, nothing private | delivered | reads 1 ce24e44c5311
+    zz_allevents_test.go:95: LINE type: message.accepted on PRIV-4 | all, two private | delivered | reads 1 5ab871e5b4a3
+    zz_allevents_test.go:95: LINE type: message.accepted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.accepted on PRIV-4 | one, nothing private | delivered | reads 1 ce24e44c5311
+    zz_allevents_test.go:95: LINE type: message.answered on ACME-4 | all, nothing private | delivered | reads 1 8b7bd49d80a9
+    zz_allevents_test.go:95: LINE type: message.answered on ACME-4 | all, two private | delivered | reads 1 c54797201b5f
+    zz_allevents_test.go:95: LINE type: message.answered on ACME-4 | one, two private | delivered | reads 1 c54797201b5f
+    zz_allevents_test.go:95: LINE type: message.answered on ACME-4 | one, nothing private | delivered | reads 1 8b7bd49d80a9
+    zz_allevents_test.go:95: LINE type: message.answered on PRIV-4 | all, nothing private | delivered | reads 1 f4bbff294612
+    zz_allevents_test.go:95: LINE type: message.answered on PRIV-4 | all, two private | delivered | reads 1 f0e476c48d19
+    zz_allevents_test.go:95: LINE type: message.answered on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.answered on PRIV-4 | one, nothing private | delivered | reads 1 f4bbff294612
+    zz_allevents_test.go:95: LINE type: message.created on ACME-4 | all, nothing private | delivered | reads 1 bfcbfa3aa41b
+    zz_allevents_test.go:95: LINE type: message.created on ACME-4 | all, two private | delivered | reads 1 680f04319b29
+    zz_allevents_test.go:95: LINE type: message.created on ACME-4 | one, two private | delivered | reads 1 680f04319b29
+    zz_allevents_test.go:95: LINE type: message.created on ACME-4 | one, nothing private | delivered | reads 1 bfcbfa3aa41b
+    zz_allevents_test.go:95: LINE type: message.created on PRIV-4 | all, nothing private | delivered | reads 1 d431654cc782
+    zz_allevents_test.go:95: LINE type: message.created on PRIV-4 | all, two private | delivered | reads 1 d155816a8261
+    zz_allevents_test.go:95: LINE type: message.created on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.created on PRIV-4 | one, nothing private | delivered | reads 1 d431654cc782
+    zz_allevents_test.go:95: LINE type: message.deleted on ACME-4 | all, nothing private | delivered | reads 1 2cdfbf6d0ca7
+    zz_allevents_test.go:95: LINE type: message.deleted on ACME-4 | all, two private | delivered | reads 1 f11d6d664c52
+    zz_allevents_test.go:95: LINE type: message.deleted on ACME-4 | one, two private | delivered | reads 1 f11d6d664c52
+    zz_allevents_test.go:95: LINE type: message.deleted on ACME-4 | one, nothing private | delivered | reads 1 2cdfbf6d0ca7
+    zz_allevents_test.go:95: LINE type: message.deleted on PRIV-4 | all, nothing private | delivered | reads 1 85f2c7a1a569
+    zz_allevents_test.go:95: LINE type: message.deleted on PRIV-4 | all, two private | delivered | reads 1 9de62a6ca0b7
+    zz_allevents_test.go:95: LINE type: message.deleted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.deleted on PRIV-4 | one, nothing private | delivered | reads 1 85f2c7a1a569
+    zz_allevents_test.go:95: LINE type: message.delivery on ACME-4 | all, nothing private | delivered | reads 1 a0cd9d380a71
+    zz_allevents_test.go:95: LINE type: message.delivery on ACME-4 | all, two private | delivered | reads 1 ad498706e2e8
+    zz_allevents_test.go:95: LINE type: message.delivery on ACME-4 | one, two private | delivered | reads 1 ad498706e2e8
+    zz_allevents_test.go:95: LINE type: message.delivery on ACME-4 | one, nothing private | delivered | reads 1 a0cd9d380a71
+    zz_allevents_test.go:95: LINE type: message.delivery on PRIV-4 | all, nothing private | delivered | reads 1 da23b0f338ce
+    zz_allevents_test.go:95: LINE type: message.delivery on PRIV-4 | all, two private | delivered | reads 1 66f29944c693
+    zz_allevents_test.go:95: LINE type: message.delivery on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.delivery on PRIV-4 | one, nothing private | delivered | reads 1 da23b0f338ce
+    zz_allevents_test.go:95: LINE type: message.edited on ACME-4 | all, nothing private | delivered | reads 1 1039f053e42a
+    zz_allevents_test.go:95: LINE type: message.edited on ACME-4 | all, two private | delivered | reads 1 64ea85ea89f8
+    zz_allevents_test.go:95: LINE type: message.edited on ACME-4 | one, two private | delivered | reads 1 64ea85ea89f8
+    zz_allevents_test.go:95: LINE type: message.edited on ACME-4 | one, nothing private | delivered | reads 1 1039f053e42a
+    zz_allevents_test.go:95: LINE type: message.edited on PRIV-4 | all, nothing private | delivered | reads 1 359831feff86
+    zz_allevents_test.go:95: LINE type: message.edited on PRIV-4 | all, two private | delivered | reads 1 fca67bfce22e
+    zz_allevents_test.go:95: LINE type: message.edited on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.edited on PRIV-4 | one, nothing private | delivered | reads 1 359831feff86
+    zz_allevents_test.go:95: LINE type: message.withdrawn on ACME-4 | all, nothing private | delivered | reads 1 a67a710301f7
+    zz_allevents_test.go:95: LINE type: message.withdrawn on ACME-4 | all, two private | delivered | reads 1 43c42eae7494
+    zz_allevents_test.go:95: LINE type: message.withdrawn on ACME-4 | one, two private | delivered | reads 1 43c42eae7494
+    zz_allevents_test.go:95: LINE type: message.withdrawn on ACME-4 | one, nothing private | delivered | reads 1 a67a710301f7
+    zz_allevents_test.go:95: LINE type: message.withdrawn on PRIV-4 | all, nothing private | delivered | reads 1 5a8d7c32c06f
+    zz_allevents_test.go:95: LINE type: message.withdrawn on PRIV-4 | all, two private | delivered | reads 1 5426eeb1a751
+    zz_allevents_test.go:95: LINE type: message.withdrawn on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: message.withdrawn on PRIV-4 | one, nothing private | delivered | reads 1 5a8d7c32c06f
+    zz_allevents_test.go:95: LINE type: milestone.recorded on ACME-4 | all, nothing private | delivered | reads 1 064bbf174ec5
+    zz_allevents_test.go:95: LINE type: milestone.recorded on ACME-4 | all, two private | delivered | reads 1 064bbf174ec5
+    zz_allevents_test.go:95: LINE type: milestone.recorded on ACME-4 | one, two private | delivered | reads 1 064bbf174ec5
+    zz_allevents_test.go:95: LINE type: milestone.recorded on ACME-4 | one, nothing private | delivered | reads 1 064bbf174ec5
+    zz_allevents_test.go:95: LINE type: milestone.recorded on PRIV-4 | all, nothing private | delivered | reads 1 488c407ffe83
+    zz_allevents_test.go:95: LINE type: milestone.recorded on PRIV-4 | all, two private | delivered | reads 1 488c407ffe83
+    zz_allevents_test.go:95: LINE type: milestone.recorded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: milestone.recorded on PRIV-4 | one, nothing private | delivered | reads 1 488c407ffe83
+    zz_allevents_test.go:95: LINE type: node.changed on ACME-4 | all, nothing private | delivered | reads 1 2e4635a9dee1
+    zz_allevents_test.go:95: LINE type: node.changed on ACME-4 | all, two private | delivered | reads 1 d3d6f9d19f79
+    zz_allevents_test.go:95: LINE type: node.changed on ACME-4 | one, two private | delivered | reads 1 d3d6f9d19f79
+    zz_allevents_test.go:95: LINE type: node.changed on ACME-4 | one, nothing private | delivered | reads 1 2e4635a9dee1
+    zz_allevents_test.go:95: LINE type: node.changed on PRIV-4 | all, nothing private | delivered | reads 1 ba71243f0104
+    zz_allevents_test.go:95: LINE type: node.changed on PRIV-4 | all, two private | delivered | reads 1 1e593aa3ce8e
+    zz_allevents_test.go:95: LINE type: node.changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: node.changed on PRIV-4 | one, nothing private | delivered | reads 1 ba71243f0104
+    zz_allevents_test.go:95: LINE type: plan.recorded on ACME-4 | all, nothing private | delivered | reads 1 0808fd6d8dd6
+    zz_allevents_test.go:95: LINE type: plan.recorded on ACME-4 | all, two private | delivered | reads 1 0808fd6d8dd6
+    zz_allevents_test.go:95: LINE type: plan.recorded on ACME-4 | one, two private | delivered | reads 1 0808fd6d8dd6
+    zz_allevents_test.go:95: LINE type: plan.recorded on ACME-4 | one, nothing private | delivered | reads 1 0808fd6d8dd6
+    zz_allevents_test.go:95: LINE type: plan.recorded on PRIV-4 | all, nothing private | delivered | reads 1 b8fcba37240e
+    zz_allevents_test.go:95: LINE type: plan.recorded on PRIV-4 | all, two private | delivered | reads 1 b8fcba37240e
+    zz_allevents_test.go:95: LINE type: plan.recorded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: plan.recorded on PRIV-4 | one, nothing private | delivered | reads 1 b8fcba37240e
+    zz_allevents_test.go:95: LINE type: priority.updated on ACME-4 | all, nothing private | delivered | reads 1 56b4bab2d770
+    zz_allevents_test.go:95: LINE type: priority.updated on ACME-4 | all, two private | delivered | reads 1 56b4bab2d770
+    zz_allevents_test.go:95: LINE type: priority.updated on ACME-4 | one, two private | delivered | reads 1 56b4bab2d770
+    zz_allevents_test.go:95: LINE type: priority.updated on ACME-4 | one, nothing private | delivered | reads 1 56b4bab2d770
+    zz_allevents_test.go:95: LINE type: priority.updated on PRIV-4 | all, nothing private | delivered | reads 1 231e26ab9e0b
+    zz_allevents_test.go:95: LINE type: priority.updated on PRIV-4 | all, two private | delivered | reads 1 231e26ab9e0b
+    zz_allevents_test.go:95: LINE type: priority.updated on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: priority.updated on PRIV-4 | one, nothing private | delivered | reads 1 231e26ab9e0b
+    zz_allevents_test.go:95: LINE type: project.access_changed on ACME-4 | all, nothing private | delivered | reads 1 d49094a69dc9
+    zz_allevents_test.go:95: LINE type: project.access_changed on ACME-4 | all, two private | delivered | reads 1 d49094a69dc9
+    zz_allevents_test.go:95: LINE type: project.access_changed on ACME-4 | one, two private | delivered | reads 1 d49094a69dc9
+    zz_allevents_test.go:95: LINE type: project.access_changed on ACME-4 | one, nothing private | delivered | reads 1 d49094a69dc9
+    zz_allevents_test.go:95: LINE type: project.access_changed on PRIV-4 | all, nothing private | delivered | reads 1 333f4e4acee5
+    zz_allevents_test.go:95: LINE type: project.access_changed on PRIV-4 | all, two private | delivered | reads 1 333f4e4acee5
+    zz_allevents_test.go:95: LINE type: project.access_changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: project.access_changed on PRIV-4 | one, nothing private | delivered | reads 1 333f4e4acee5
+    zz_allevents_test.go:95: LINE type: project.created on ACME-4 | all, nothing private | delivered | reads 1 2d9b28f8cc84
+    zz_allevents_test.go:95: LINE type: project.created on ACME-4 | all, two private | delivered | reads 1 2d9b28f8cc84
+    zz_allevents_test.go:95: LINE type: project.created on ACME-4 | one, two private | delivered | reads 1 2d9b28f8cc84
+    zz_allevents_test.go:95: LINE type: project.created on ACME-4 | one, nothing private | delivered | reads 1 2d9b28f8cc84
+    zz_allevents_test.go:95: LINE type: project.created on PRIV-4 | all, nothing private | delivered | reads 1 d3a82c78dfce
+    zz_allevents_test.go:95: LINE type: project.created on PRIV-4 | all, two private | delivered | reads 1 d3a82c78dfce
+    zz_allevents_test.go:95: LINE type: project.created on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: project.created on PRIV-4 | one, nothing private | delivered | reads 1 d3a82c78dfce
+    zz_allevents_test.go:95: LINE type: references.published on ACME-4 | all, nothing private | delivered | reads 1 e7e0623b6c73
+    zz_allevents_test.go:95: LINE type: references.published on ACME-4 | all, two private | delivered | reads 1 e7e0623b6c73
+    zz_allevents_test.go:95: LINE type: references.published on ACME-4 | one, two private | delivered | reads 1 e7e0623b6c73
+    zz_allevents_test.go:95: LINE type: references.published on ACME-4 | one, nothing private | delivered | reads 1 e7e0623b6c73
+    zz_allevents_test.go:95: LINE type: references.published on PRIV-4 | all, nothing private | delivered | reads 1 2d6a20e8f1ea
+    zz_allevents_test.go:95: LINE type: references.published on PRIV-4 | all, two private | delivered | reads 1 2d6a20e8f1ea
+    zz_allevents_test.go:95: LINE type: references.published on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: references.published on PRIV-4 | one, nothing private | delivered | reads 1 2d6a20e8f1ea
+    zz_allevents_test.go:95: LINE type: result.recorded on ACME-4 | all, nothing private | delivered | reads 1 02f5a1dc6e2c
+    zz_allevents_test.go:95: LINE type: result.recorded on ACME-4 | all, two private | delivered | reads 1 02f5a1dc6e2c
+    zz_allevents_test.go:95: LINE type: result.recorded on ACME-4 | one, two private | delivered | reads 1 02f5a1dc6e2c
+    zz_allevents_test.go:95: LINE type: result.recorded on ACME-4 | one, nothing private | delivered | reads 1 02f5a1dc6e2c
+    zz_allevents_test.go:95: LINE type: result.recorded on PRIV-4 | all, nothing private | delivered | reads 1 dfaf0e8e5468
+    zz_allevents_test.go:95: LINE type: result.recorded on PRIV-4 | all, two private | delivered | reads 1 dfaf0e8e5468
+    zz_allevents_test.go:95: LINE type: result.recorded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: result.recorded on PRIV-4 | one, nothing private | delivered | reads 1 dfaf0e8e5468
+    zz_allevents_test.go:95: LINE type: result.retracted on ACME-4 | all, nothing private | delivered | reads 1 73362251bedc
+    zz_allevents_test.go:95: LINE type: result.retracted on ACME-4 | all, two private | delivered | reads 1 73362251bedc
+    zz_allevents_test.go:95: LINE type: result.retracted on ACME-4 | one, two private | delivered | reads 1 73362251bedc
+    zz_allevents_test.go:95: LINE type: result.retracted on ACME-4 | one, nothing private | delivered | reads 1 73362251bedc
+    zz_allevents_test.go:95: LINE type: result.retracted on PRIV-4 | all, nothing private | delivered | reads 1 73f78f03b1e9
+    zz_allevents_test.go:95: LINE type: result.retracted on PRIV-4 | all, two private | delivered | reads 1 73f78f03b1e9
+    zz_allevents_test.go:95: LINE type: result.retracted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: result.retracted on PRIV-4 | one, nothing private | delivered | reads 1 73f78f03b1e9
+    zz_allevents_test.go:95: LINE type: role.undelivered on ACME-4 | all, nothing private | delivered | reads 1 0f02b081285e
+    zz_allevents_test.go:95: LINE type: role.undelivered on ACME-4 | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER type: role.undelivered on ACME-4 | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE type: role.undelivered on ACME-4 | one, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER type: role.undelivered on ACME-4 | one, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE type: role.undelivered on ACME-4 | one, nothing private | delivered | reads 1 0f02b081285e
+    zz_allevents_test.go:95: LINE type: role.undelivered on PRIV-4 | all, nothing private | delivered | reads 1 e2afd0324601
+    zz_allevents_test.go:95: LINE type: role.undelivered on PRIV-4 | all, two private | delivered | reads 0
+    zz_allevents_test.go:98: DIFFER type: role.undelivered on PRIV-4 | all, two private: 1 pushes and 0 copies read
+    zz_allevents_test.go:95: LINE type: role.undelivered on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: role.undelivered on PRIV-4 | one, nothing private | delivered | reads 1 e2afd0324601
+    zz_allevents_test.go:95: LINE type: step.recorded on ACME-4 | all, nothing private | delivered | reads 1 afb4ffdff1c3
+    zz_allevents_test.go:95: LINE type: step.recorded on ACME-4 | all, two private | delivered | reads 1 a09b60e130c1
+    zz_allevents_test.go:95: LINE type: step.recorded on ACME-4 | one, two private | delivered | reads 1 a09b60e130c1
+    zz_allevents_test.go:95: LINE type: step.recorded on ACME-4 | one, nothing private | delivered | reads 1 afb4ffdff1c3
+    zz_allevents_test.go:95: LINE type: step.recorded on PRIV-4 | all, nothing private | delivered | reads 1 1010015b8e41
+    zz_allevents_test.go:95: LINE type: step.recorded on PRIV-4 | all, two private | delivered | reads 1 09a6d7ff640d
+    zz_allevents_test.go:95: LINE type: step.recorded on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: step.recorded on PRIV-4 | one, nothing private | delivered | reads 1 1010015b8e41
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on ACME-4 | all, nothing private | delivered | reads 1 aaec92fbe4fa
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on ACME-4 | all, two private | delivered | reads 1 01a8407d3325
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on ACME-4 | one, two private | delivered | reads 1 01a8407d3325
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on ACME-4 | one, nothing private | delivered | reads 1 aaec92fbe4fa
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on PRIV-4 | all, nothing private | delivered | reads 1 eea06c391754
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on PRIV-4 | all, two private | delivered | reads 1 8d8153b41ee3
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: suggestion.accepted on PRIV-4 | one, nothing private | delivered | reads 1 eea06c391754
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on ACME-4 | all, nothing private | delivered | reads 1 c9ed519d0723
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on ACME-4 | all, two private | delivered | reads 1 b0443fe82365
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on ACME-4 | one, two private | delivered | reads 1 b0443fe82365
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on ACME-4 | one, nothing private | delivered | reads 1 c9ed519d0723
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on PRIV-4 | all, nothing private | delivered | reads 1 a08e543c496b
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on PRIV-4 | all, two private | delivered | reads 1 5a9d37391ae4
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: suggestion.rejected on PRIV-4 | one, nothing private | delivered | reads 1 a08e543c496b
+    zz_allevents_test.go:95: LINE type: thread.follower_added on ACME-4 | all, nothing private | delivered | reads 1 e2ed27774c23
+    zz_allevents_test.go:95: LINE type: thread.follower_added on ACME-4 | all, two private | delivered | reads 1 f79b9d0a360f
+    zz_allevents_test.go:95: LINE type: thread.follower_added on ACME-4 | one, two private | delivered | reads 1 f79b9d0a360f
+    zz_allevents_test.go:95: LINE type: thread.follower_added on ACME-4 | one, nothing private | delivered | reads 1 e2ed27774c23
+    zz_allevents_test.go:95: LINE type: thread.follower_added on PRIV-4 | all, nothing private | delivered | reads 1 f58fd47a8b89
+    zz_allevents_test.go:95: LINE type: thread.follower_added on PRIV-4 | all, two private | delivered | reads 1 78e941a489eb
+    zz_allevents_test.go:95: LINE type: thread.follower_added on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: thread.follower_added on PRIV-4 | one, nothing private | delivered | reads 1 f58fd47a8b89
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on ACME-4 | all, nothing private | delivered | reads 1 d47162239cc2
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on ACME-4 | all, two private | delivered | reads 1 6f92b3551602
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on ACME-4 | one, two private | delivered | reads 1 6f92b3551602
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on ACME-4 | one, nothing private | delivered | reads 1 d47162239cc2
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on PRIV-4 | all, nothing private | delivered | reads 1 cc320c0b3a3f
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on PRIV-4 | all, two private | delivered | reads 1 43c6f189a0ba
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: thread.follower_removed on PRIV-4 | one, nothing private | delivered | reads 1 cc320c0b3a3f
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on ACME-4 | all, nothing private | delivered | reads 1 dd6f07fe6877
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on ACME-4 | all, two private | delivered | reads 1 dd6f07fe6877
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on ACME-4 | one, two private | delivered | reads 1 dd6f07fe6877
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on ACME-4 | one, nothing private | delivered | reads 1 dd6f07fe6877
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on PRIV-4 | all, nothing private | delivered | reads 1 e73966c9a7bb
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on PRIV-4 | all, two private | delivered | reads 1 e73966c9a7bb
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: user_agent_state.updated on PRIV-4 | one, nothing private | delivered | reads 1 e73966c9a7bb
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on ACME-4 | all, nothing private | delivered | reads 1 0c8c1e0c8726
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on ACME-4 | all, two private | delivered | reads 1 0c8c1e0c8726
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on ACME-4 | one, two private | delivered | reads 1 0c8c1e0c8726
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on ACME-4 | one, nothing private | delivered | reads 1 0c8c1e0c8726
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on PRIV-4 | all, nothing private | delivered | reads 1 bf970e74adc7
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on PRIV-4 | all, two private | delivered | reads 1 bf970e74adc7
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: user_thread_state.updated on PRIV-4 | one, nothing private | delivered | reads 1 bf970e74adc7
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on ACME-4 | all, nothing private | delivered | reads 1 a7ac02879956
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on ACME-4 | all, two private | delivered | reads 1 a7ac02879956
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on ACME-4 | one, two private | delivered | reads 1 a7ac02879956
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on ACME-4 | one, nothing private | delivered | reads 1 a7ac02879956
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on PRIV-4 | all, nothing private | delivered | reads 1 08a74a2255a8
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on PRIV-4 | all, two private | delivered | reads 1 08a74a2255a8
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: workflow.report.accepted on PRIV-4 | one, nothing private | delivered | reads 1 08a74a2255a8
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on ACME-4 | all, nothing private | delivered | reads 1 e5d30feccbc3
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on ACME-4 | all, two private | delivered | reads 1 e5d30feccbc3
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on ACME-4 | one, two private | delivered | reads 1 e5d30feccbc3
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on ACME-4 | one, nothing private | delivered | reads 1 e5d30feccbc3
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on PRIV-4 | all, nothing private | delivered | reads 1 96ba2b2eb3ac
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on PRIV-4 | all, two private | delivered | reads 1 96ba2b2eb3ac
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: workflow.task.changed on PRIV-4 | one, nothing private | delivered | reads 1 96ba2b2eb3ac
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on ACME-4 | all, nothing private | delivered | reads 1 40708936bd60
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on ACME-4 | all, two private | delivered | reads 1 40708936bd60
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on ACME-4 | one, two private | delivered | reads 1 40708936bd60
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on ACME-4 | one, nothing private | delivered | reads 1 40708936bd60
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on PRIV-4 | all, nothing private | delivered | reads 1 59b41ba0f8ca
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on PRIV-4 | all, two private | delivered | reads 1 59b41ba0f8ca
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on PRIV-4 | one, two private | stored | reads 0
+    zz_allevents_test.go:95: LINE type: workflow.task.github_readiness.changed on PRIV-4 | one, nothing private | delivered | reads 1 59b41ba0f8ca
+    zz_allevents_test.go:102: FACT of 130 events made from the known types, the holder who sees everything reads all but 0: []
+    zz_allevents_test.go:106: FACT 278 events for four holders, 818 reads, 7 where push and read differ
+--- FAIL: TestZZEveryKnownEventIsPushedWhereItIsRead (5.43s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/roleservice	5.597s
+FAIL
