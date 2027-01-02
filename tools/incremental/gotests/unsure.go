@@ -160,8 +160,8 @@ func (p *plugin) readUnsure(units map[string]work) {
 	}
 }
 
-// settle notes what stands at the places of these processes once no process of the run is left. Each time that nothing runs can be the last.
-func (p *plugin) settle() error {
+// noteLeft notes what stands at the places of these processes once no process of the run is left. Each time that nothing runs can be the last.
+func (p *plugin) noteLeft() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now, names := map[place]string{}, map[string]bool{}

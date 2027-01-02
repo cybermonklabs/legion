@@ -400,7 +400,7 @@ func run() error {
 				idle := p.active == 0
 				p.mu.Unlock()
 				if idle {
-					if err := p.settle(); err != nil {
+					if err := p.noteLeft(); err != nil {
 						fmt.Fprintln(os.Stderr, "gotests: the processes of which something is not known run again the next time:", err)
 					}
 				}
