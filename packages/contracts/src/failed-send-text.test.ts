@@ -70,6 +70,110 @@ for (const { name, reason, attempt, words, never = false } of [
     words: "envoy listener: the send to agent file-sync: nats: timeout",
   },
   {
+    name: "a cause of another program keeps the id of its session",
+    reason: "Cannot send to session ID abc",
+    attempt: {},
+    words: "Cannot send to session ID abc",
+  },
+  {
+    name: "a cause of another program keeps the name of its file",
+    reason: "Cannot send to session.log",
+    attempt: {},
+    words: "Cannot send to session.log",
+  },
+  {
+    name: "a cause that no login gives the post names the agent",
+    reason: "not sent: no login of this session names a project that gives it this post",
+    attempt: {},
+    words: "not sent: no login of this agent names a project that gives it this post",
+  },
+  {
+    name: "a probe that failed names the agent by its id after any words",
+    reason:
+      "envoy listener: the send to session 01a2d294-8a6a-7a12-afcb-6bb61817d588: could not probe session 01a2d294-8a6a-7a12-afcb-6bb61817d588: nats: timeout",
+    attempt: {},
+    words:
+      "envoy listener: the send to agent 01a2d294-8a6a-7a12-afcb-6bb61817d588: could not probe agent 01a2d294-8a6a-7a12-afcb-6bb61817d588: nats: timeout",
+  },
+  {
+    name: "a cause that starts with an id names the agent",
+    reason:
+      "session 01a2d294-8a6a-7a12-afcb-6bb61817d588 sent a delivery mode that cannot be read unambiguously",
+    attempt: {},
+    words:
+      "agent 01a2d294-8a6a-7a12-afcb-6bb61817d588 sent a delivery mode that cannot be read unambiguously",
+  },
+  {
+    name: "an id in quote marks names the agent",
+    reason: 'read the last list entry of session "01a2d294-8a6a-7a12-afcb-6bb61817d588"',
+    attempt: {},
+    words: 'read the last list entry of agent "01a2d294-8a6a-7a12-afcb-6bb61817d588"',
+  },
+  {
+    name: "a role that no agent holds names the agent it asked for",
+    reason:
+      "role architect has no live holder, and a send that asks for a running session keeps nothing",
+    attempt: {},
+    words:
+      "role architect has no live holder, and a send that asks for a running agent keeps nothing",
+  },
+  {
+    name: "an answer that is not of the agent says so",
+    reason: "the endpoint answered stored, and not of this session",
+    attempt: {},
+    words: "the endpoint answered stored, and not of this agent",
+  },
+  {
+    name: "a cause of another program keeps the place in its file",
+    reason: "session.ts:12 failed",
+    attempt: {},
+    words: "session.ts:12 failed",
+  },
+  {
+    name: "a cause that tells of the end of a session keeps it",
+    reason: "The session closed before the agent saw this message.",
+    attempt: {},
+    words: "The session closed before the agent saw this message.",
+  },
+  {
+    name: "a record that is called by its session keeps its own name",
+    reason:
+      "read the known-session record of session 01a2d294-8a6a-7a12-afcb-6bb61817d588: nats: timeout",
+    attempt: {},
+    words:
+      "read the known-session record of agent 01a2d294-8a6a-7a12-afcb-6bb61817d588: nats: timeout",
+  },
+  {
+    name: "a cause that tells that another session is open keeps the word",
+    reason: "The message was not sent: this session is no longer the one open here.",
+    attempt: {},
+    words: "The message was not sent: this session is no longer the one open here.",
+  },
+  {
+    name: "a cause that tells that the session closed first keeps the word",
+    reason: "The message was not sent: this session closed before the command ran.",
+    attempt: {},
+    words: "The message was not sent: this session closed before the command ran.",
+  },
+  {
+    name: "a cause of another program keeps the number of its session",
+    reason: "SSH session 12345678 closed by remote host",
+    attempt: {},
+    words: "SSH session 12345678 closed by remote host",
+  },
+  {
+    name: "a cause that names the file of a session keeps the word",
+    reason: "ENOENT: session 01a2d294-8a6a-7a12-afcb-6bb61817d588.jsonl",
+    attempt: {},
+    words: "ENOENT: session 01a2d294-8a6a-7a12-afcb-6bb61817d588.jsonl",
+  },
+  {
+    name: "a cause that says session id keeps the word",
+    reason: "unknown session id 01a2d294-8a6a-7a12-afcb-6bb61817d588",
+    attempt: {},
+    words: "unknown session id 01a2d294-8a6a-7a12-afcb-6bb61817d588",
+  },
+  {
     name: "a cause that refuses an agent's id names the agent",
     reason: 'no message can go to session "a b": the id holds a space',
     attempt: {},

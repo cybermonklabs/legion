@@ -794,19 +794,22 @@ function timeTried(ms: number): string {
 }
 
 export const CAUSE_SESSION_PATTERN =
-  "\\b(no|no live|no running|the|This|the recorded|the receiving|send to|go to) session\\b";
+  "\\b(no|no live|no running|a running|the|This|the recorded|the receiving|login of this|not of this|send to|go to) session\\b";
 
 const CAUSE_SESSIONS = new RegExp(
-  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b(?:${NO_LIVE_SESSION}|(?:send|go) to session))|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
+  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b${NO_LIVE_SESSION})|(?! (?:token|file|store|credential|cookie|key|id|ID)s?(?![\\w-])|\\.\\w))`,
   "g"
 );
 
 const MODE_REFUSAL = /^session (?=\S+ .*does not advertise )/s;
 
+const SESSION_BY_ID =
+  /\bsession (?=["'`]?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-]|\.\w))/g;
+
 export function deliveryCauseText(cause: string): string {
   return MODE_REFUSAL.test(cause)
     ? cause.replace(MODE_REFUSAL, "agent ")
-    : cause.replace(CAUSE_SESSIONS, "$1 agent");
+    : cause.replace(CAUSE_SESSIONS, "$1 agent").replace(SESSION_BY_ID, "agent ");
 }
 
 /**

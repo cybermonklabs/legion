@@ -57,8 +57,11 @@ func AddressKind(kind, id string) string {
 
 // KindWord is the word a message gives a node of the kind, where AddressKind's stays in an address.
 func KindWord(kind string) string {
-	if kind == KindRequirement {
+	switch kind {
+	case KindRequirement:
 		return "statement"
+	case KindSession:
+		return "agent"
 	}
 	return kind
 }
