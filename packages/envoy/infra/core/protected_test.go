@@ -14,7 +14,13 @@ var requiredDenies = []string{
 	"notifications.envoy.mailbox.hold.barrier",
 	"$JS.FC.KV_envoy_context_records.>",
 	"$JS.FC._.*.KV_envoy_context_records.>",
+	"notifications.envoy.mailbox.role.0.hold.barrier",
+	"notifications.envoy.mailbox.role.1.hold.barrier",
+	"notifications.envoy.mailbox.role.2.hold.barrier",
+	"notifications.envoy.mailbox.role.3.hold.barrier",
 }
+
+func requiredBarriers() []string { return slices.Concat(requiredDenies[:2], requiredDenies[4:]) }
 
 func without(subject string) []string {
 	return slices.DeleteFunc(slices.Clone(requiredDenies), func(entry string) bool { return entry == subject })
@@ -37,15 +43,17 @@ func TestAdmittedRequiredDenySubjects(t *testing.T) {
 		publish *core.Rules
 		want    []string
 	}{
-		{"all-four-denies", &core.Rules{Allow: []string{">"}, Deny: requiredDenies}, nil},
+		{"every-deny", &core.Rules{Allow: []string{">"}, Deny: requiredDenies}, nil},
 		{"missing-hold-barrier", &core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[0])}, []string{requiredDenies[0]}},
 		{"missing-mailbox-barrier", &core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[1])}, []string{requiredDenies[1]}},
 		{"missing-first-form-deny", &core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[2])}, []string{requiredDenies[2]}},
 		{"missing-second-form-deny", &core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[3])}, []string{requiredDenies[3]}},
+		{"missing-role-mail-barrier", &core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[6])}, []string{requiredDenies[6]}},
+		{"one-deny-for-each-role-mail-barrier", &core.Rules{Allow: []string{">"}, Deny: append(slices.Clone(requiredDenies[:4]), "notifications.envoy.mailbox.role.*.hold.barrier")}, nil},
 		{"partial-first-form-deny", &core.Rules{Allow: []string{">"}, Deny: append(without(requiredDenies[2]), "$JS.FC.KV_envoy_context_records.*")}, []string{requiredDenies[2]}},
 		{"allow-overlaps-none", &core.Rules{Allow: []string{"notifications.agent.>", "$JS.FC.KV_envoy_listener.>", "_INBOX.>"}}, nil},
 		{"one-consumer-allow", &core.Rules{Allow: []string{"$JS.FC.KV_envoy_context_records.epoch-7.>"}}, []string{requiredDenies[2]}},
-		{"notifications-allow", &core.Rules{Allow: []string{"notifications.>"}, Deny: []string{"notifications.dispatch.>"}}, requiredDenies[:2]},
+		{"notifications-allow", &core.Rules{Allow: []string{"notifications.>"}, Deny: []string{"notifications.dispatch.>"}}, requiredBarriers()},
 		{"empty-allow", &core.Rules{}, requiredDenies},
 		{"nil-rules", nil, requiredDenies},
 	} {

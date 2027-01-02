@@ -49,6 +49,8 @@ var leftOut = []string{
 	"GET /api/v2/broadcasts/{id}",
 	"GET /api/v2/messages/{id}: a direct conversation read as its session, with the blocks",
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 }
 
 type absentTwin map[string]string
@@ -453,7 +455,7 @@ func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
 	}
 }
 
-// TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends holds the lists of that walk to the steps without a database. The
+// TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends holds sendsARow to the steps of that walk without a database. The
 // sight class of most routes says what a step's request names: a row of a project, or none. Where a route's answer is
 // filtered, or its caller's own, or for those who see every project, only the step itself says it, so it has a row in sendsARow.
 func TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends(t *testing.T) {
@@ -604,17 +606,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			}
 			twin, sent := absentTwin{}, sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
-			sends := sendsARowOfAProject(step, route.Sight)
-			otherwise := fmt.Sprintf("or say %t for it in sendsARow, where its route is %s", !sends, route.Sight)
-			if sightSaysWhatIsSent(route.Sight) {
-				otherwise = fmt.Sprintf("or give its route another sight class than %s", route.Sight)
-			}
-			switch {
-			case sends && unsent:
-				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, %s: %s", otherwise, sent)
-			case !sends && !unsent:
-				t.Errorf("the walk sends this step's request, since it names a row of a project: let it name none, %s: %s", otherwise, sent)
-			}
+			requireSendsAsListed(t, step, route.Sight, !unsent, sent)
 			if unsent {
 				return
 			}
@@ -649,4 +641,25 @@ func compareHiddenTargets(t *testing.T, walk string) {
 	if !slices.Equal(unproven, silent) {
 		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, walk, unproven, silent)
 	}
+}
+
+// requireSendsAsListed fails t unless the request of step names a row of a project just where the walk expects one.
+func requireSendsAsListed(t *testing.T, step testserver.TourStep, sight routing.SightClass, names bool, sent string) {
+	t.Helper()
+	sends := sendsARowOfAProject(step, sight)
+	if names == sends {
+		return
+	}
+	otherwise := fmt.Sprintf("or say %t for it in sendsARow, where its route is %s", !sends, sight)
+	if sightSaysWhatIsSent(sight) {
+		otherwise = fmt.Sprintf("or give its route another sight class than %s", sight)
+	}
+	if !sends {
+		t.Errorf("%s: the walk sends this step's request, since it names a row of a project: let it name none, %s: %s", step.File, otherwise, sent)
+		return
+	}
+	if slices.Contains(tellsNoReader, step.NameMethod()) {
+		otherwise += " and take it out of tellsNoReader"
+	}
+	t.Errorf("%s: the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, %s: %s", step.File, otherwise, sent)
 }
