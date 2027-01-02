@@ -14466,6 +14466,27 @@ for bad in "|headroom 1.2 warm=stall restart headroom 1-07 1-21 warm=stall" "the
   ) || fail "the steps after the measured one failed: $got"
   [ "${got% }" = "${bad#*|}" ] || fail "with the prewarm step cut for '${bad%%|*}' the later steps are '$got', want '${bad#*|}'"
 done
+for bad in "DISPATCH_MEANING_VECTOR_ARMS=on,DISPATCH_MEANING_PREWARM_SESSIONS=3|set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=off DISPATCH_MEANING_PREWARM_SESSIONS=3 " \
+  "DISPATCH_MEANING_PREWARM_SESSIONS=3|"; do
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    STATE=$tmp/run-setting-state.json
+    echo '{"dispatch_env": {"DISPATCH_MEANING_VECTOR_ARMS": "off"}}' >"$STATE"
+    HEADROOM_LIST=(1.2 1-21) PREWARM_LIST=(restart restart-2) REPLAY_VOID="" REPLAY_LATE="" REPLAY_GRAPHS_WARM=stall
+    shape_prewarm_gate() { :; }
+    shape_untimed() { :; }
+    dispatch_replicas() { echo "dispatch 3"; }
+    copy_is_ours() { :; }
+    note() { :; }
+    kube() { printf '%s ' "$*" >&2; }
+    shape_headroom() { printf 'headroom %s with %s ' "$*" "${PREWARM_SET:-nothing}" >&2; }
+    shape_prewarm() { PREWARM_SET=${bad%%|*}; }
+    shape_later_steps 2>&1
+  ) || fail "the hours after a restart step with '${bad%%|*}' failed: $got"
+  [ "$got" = "headroom 1.2 with nothing ${bad#*|}headroom 1-21 with DISPATCH_MEANING_PREWARM_SESSIONS=3 " ] ||
+    fail "after a restart step with '${bad%%|*}' the hours do not take the run's own settings: $got"
+done
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
