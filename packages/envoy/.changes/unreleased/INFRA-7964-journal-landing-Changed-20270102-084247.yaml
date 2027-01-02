@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merge window's decision journal records, of each pull request, what the merge bot may land
+  it on (`merge_window_decisions.admission`) and whether the window still waits for the conflict
+  worker's answer (`conflict_read_pending`); `merge_window_decision_inputs.admission_decided_at`
+  marks the rows that a window of this build wrote (migration `20270102061029`). The merge bot reads
+  a row that a window of an earlier build wrote or changed as unknown. A pass whose write of the
+  journal fails no longer completes its input: the window tries it again at its retry time.
+time: 2027-01-02T08:42:47Z
+custom:
+    Issue: INFRA-7964

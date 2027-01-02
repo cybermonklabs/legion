@@ -966,7 +966,15 @@ branch itself; GitHub's merge queue takes no part. Each staging step runs
 under the merge-window lease. It takes the bot's latest window evaluation when the window began to
 read that evaluation's facts at or after the staging's passed verdict, both in database time, and
 the window's decision journal (`merge_window_decisions`) records of each member still to merge what
-that evaluation's pass recorded: its head, its verdict and GitHub's conflict result. It also takes
+that evaluation's pass recorded: its head, its verdict, GitHub's conflict result, what the bot may
+land it on (the kind of its admission at that head; `without_admission` where the window lets the
+bot land it with none, since git decides its conflict; `repository_unread` where the pass read the
+repository or the bot's facts as unread; `none` otherwise), and whether the window still waits for
+the conflict worker's answer for it. A row that a window of an earlier build wrote or changed reads
+as unknown, and no evaluation matches it, until a window of this build writes the journal again
+(`admission_decided_at` of `merge_window_decision_inputs` is that pass's `decided_at`). A pass whose
+write of the journal fails does not complete its input: the window tries it again at its retry
+time. It also takes
 an evaluation of the window's recorded input. On a busy repository the window judges a new input
 every few seconds, on each replica in turn, so the first rule is the one that decides there: the
 journal's decision of a member in flight changes only with the member's own facts or a fact of the
@@ -1273,10 +1281,12 @@ A member leaves:
   (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one kind of GitHub fact. The facts
   that Dispatch stores for a pull request, such as its review decision and checks, share one count;
   the conflict-worker answer has a count of its own.
-  A repository wait preserves the answers already collected. The count starts again when the fact
-  comes back, the bot waits for a different kind of fact or a member wait needs no GitHub fact. A
-  stored fact can come back between two asks: the landing reads each member at each step, and a
-  member that it found ready has its facts back.
+  Each kind of fact keeps its own count for each member. A repository wait, and another member's
+  wait for another kind of fact or for no GitHub fact, preserve the counts already collected. A
+  member's count starts again when the fact comes back: where the landing reads it, and where the
+  landing finds the member ready or waiting for another fact. It also starts again when the member
+  waits for a different kind of fact or for no GitHub fact. The landing reads each member at each
+  step, so a fact can come back between two asks.
   It is also the process's own: a restart starts it again, and so does a staging step that another
   process took, as two processes can beside a deploy. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch

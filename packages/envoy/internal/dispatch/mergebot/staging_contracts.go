@@ -29,8 +29,6 @@ type StagingStore interface {
 	SilentHeadStore
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
-	// WindowDecisions is, by number, what the merge window's decision journal records now of each
-	// of numbers, from the last pass of either replica; a number it holds no decision of is absent.
 	WindowDecisions(ctx context.Context, repo string, numbers []int) (map[int]mergewindow.JournalDecision, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)

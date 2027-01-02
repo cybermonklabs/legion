@@ -126,6 +126,7 @@ func (l *landing) advance(ctx context.Context) error {
 		if err != nil || done == unitStopped {
 			return err
 		}
+		l.clock.answers = l.clock.answers.given(factPullRequest, unit)
 		if done == unitLanded {
 			if !confirmed {
 				l.settled++
@@ -165,6 +166,7 @@ func (l *landing) advance(ctx context.Context) error {
 		if profileErr != nil {
 			return profileErr
 		}
+		l.clock.answers = l.clock.answers.given(factChangedFiles, unit)
 		if id, until, waits := directCallMayStillLand(merges, unit, now); waits {
 			l.b.log().InfoContext(ctx, "dispatch: merge bot: waiting until a merge call with no answer can no longer land",
 				"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "until", until)

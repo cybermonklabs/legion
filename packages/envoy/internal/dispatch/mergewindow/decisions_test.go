@@ -13,9 +13,9 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 	const repo = "o/r"
 	before := time.Unix(1_700_000_000, 0).UTC()
 	bound := before.Add(GitHubReadBound)
-	old := decision{number: 1, head: "A", verdict: journalFree, holders: []HeadRef{}}
-	pending := decision{number: 1, head: "B", verdict: journalUnread, mergeable: MergeableYes, holders: []HeadRef{}, peerReadUntil: bound}
-	recovered := decision{number: 1, head: "B", verdict: journalHeld, mergeable: MergeableYes, holders: []HeadRef{{Number: 2, Head: "peer"}}}
+	old := decision{number: 1, JournalDecision: JournalDecision{Head: "A", Verdict: journalFree}, holders: []HeadRef{}}
+	pending := decision{number: 1, JournalDecision: JournalDecision{Head: "B", Verdict: journalUnread, Mergeable: MergeableYes}, holders: []HeadRef{}, peerReadUntil: bound}
+	recovered := decision{number: 1, JournalDecision: JournalDecision{Head: "B", Verdict: journalHeld, Mergeable: MergeableYes}, holders: []HeadRef{{Number: 2, Head: "peer"}}}
 	type source struct{ head, kind string }
 	type row struct {
 		Head, Kind, Verdict, Mergeable string
@@ -121,7 +121,7 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	checkConflict := func(want string) {
 		t.Helper()
 		got := decisionsOf(s, e)
-		if len(got) != 1 || got[0].number != 1 || got[0].head != "head" || got[0].mergeable != want {
+		if len(got) != 1 || got[0].number != 1 || got[0].Head != "head" || got[0].Mergeable != want {
 			t.Errorf("journal decision %+v, want #1 at head with conflict %q", got, want)
 		}
 	}
@@ -130,6 +130,90 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	checkConflict(MergeableConflicting)
 	s.BaseSHA = "new-base"
 	checkConflict(MergeableUnknown)
+}
+
+// The decision journal records the kind of the admission a pass gave a pull request at its head.
+// Where the pass gave it none there, it records "none", or "repository_unread" where the pass read
+// the whole repository or the merge bot's facts as unread, so a pass that admits nobody for that
+// reason differs from one that admits nobody for a fact of the pull request's own. Each verdict kind
+// has its own name, so a kind never reads as another, as either of those, or as the "" that Store
+// reads for a row of an earlier build. The journal also records whether the window still waits for
+// the conflict worker's answer for the pull request, so a pass that found the answer differs from
+// one that waits for it while both leave the pull request unread. A pull request with no admission
+// that the merge bot may land all the same, since git decides its conflict, reads
+// "without_admission", so a later pass that does not judge it for another fact differs.
+func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
+	t.Parallel()
+	p := PullRequest{Number: 1, Head: "head", BaseRef: "main"}
+	e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, PullRequests: []PullRequestVerdict{{Number: p.Number, Kind: Free}}}}}
+	for _, row := range []struct {
+		name       string
+		unread     string
+		bot        *BotFacts
+		admissions []Admission
+		want       string
+	}{
+		{"admitted_free", "", nil, []Admission{{Number: 1, Head: "head", Kind: Free}}, "free"},
+		{"waits_for_the_cap", "", nil, []Admission{{Number: 1, Head: "head", Kind: WaitsForCap}}, "waits_for_cap"},
+		{"no_admission", "", nil, nil, "none"},
+		{"an_admission_at_another_head", "", nil, []Admission{{Number: 1, Head: "old-head", Kind: Free}}, "none"},
+		{"another_pull_requests_admission", "", nil, []Admission{{Number: 2, Head: "head", Kind: Free}}, "none"},
+		{"the_repository_unread", "the merge queue", nil, nil, "repository_unread"},
+		{"the_bots_facts_unread", "", &BotFacts{Unread: "the merge bot's staging"}, nil, "repository_unread"},
+		{"admitted_while_the_repository_is_unread", "the merge queue", nil, []Admission{{Number: 1, Head: "head", Kind: NotJudged}}, "not_judged"},
+	} {
+		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}, Unread: row.unread, Bot: row.bot}
+		e.Admissions = row.admissions
+		got := decisionsOf(s, e)
+		if len(got) != 1 || got[0].Verdict != journalFree || got[0].Admission != row.want {
+			t.Errorf("%s: journal decision %+v, want #1 free with the admission %q", row.name, got, row.want)
+		}
+	}
+	names := map[string]VerdictKind{}
+	for kind := Free; kind <= WaitsForLayer; kind++ {
+		name, ok := journalAdmissionKinds[kind]
+		if !ok || name == "" || name == journalNotAdmitted || name == journalRepositoryUnread {
+			t.Errorf("verdict kind %d has the journal name %q", kind, name)
+		}
+		if other, seen := names[name]; seen {
+			t.Errorf("verdict kinds %d and %d share the journal name %q", other, kind, name)
+		}
+		names[name] = kind
+	}
+	unreadConflict := PullRequestVerdict{Number: 1, Kind: NotJudged, Unread: []string{conflictResultOf(1)}}
+	for _, row := range []struct {
+		name     string
+		verdict  PullRequestVerdict
+		conflict string
+		kept     bool
+		want     string
+	}{
+		{"waits only for its conflict result", unreadConflict, MergeableUnknown, false, "without_admission"},
+		{"lacks another fact too", PullRequestVerdict{Number: 1, Kind: NotJudged, Unread: []string{conflictResultOf(1), "the delivery rank of #1"}}, MergeableUnknown, false, "none"},
+		{"free while GitHub gives no conflict result", PullRequestVerdict{Number: 1, Kind: Free}, MergeableUnknown, false, "without_admission"},
+		{"free where GitHub answers that it conflicts with nothing", PullRequestVerdict{Number: 1, Kind: Free}, MergeableYes, false, "none"},
+		{"at a head that the window keeps", unreadConflict, MergeableUnknown, true, "none"},
+	} {
+		p := PullRequest{Number: 1, Head: "head", BaseRef: "main", GitHubReadiness: &GitHubReadiness{Head: "head", BaseRef: "main", Base: "base", Conflict: row.conflict}}
+		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
+		e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, Kept: row.kept, PullRequests: []PullRequestVerdict{row.verdict}}}}
+		if got := JournalDecisions(s, e)[1].Admission; got != row.want {
+			t.Errorf("%s: the journal records the admission %q, want %q", row.name, got, row.want)
+		}
+		s.Bot = &BotFacts{Unread: "the merge bot's staging"}
+		if got := JournalDecisions(s, e)[1].Admission; got != "repository_unread" {
+			t.Errorf("%s with the merge bot's facts unread: the journal records the admission %q, want repository_unread", row.name, got)
+		}
+	}
+	for _, pending := range []bool{false, true} {
+		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
+		e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, PullRequests: []PullRequestVerdict{{Number: p.Number, Kind: NotJudged, ConflictReadPending: pending}}}},
+			Admissions: []Admission{{Number: 1, Head: "head", Kind: WaitsForCap}}}
+		got := JournalDecisions(s, e)[1]
+		if got.ConflictReadPending != pending || got.Admission != "waits_for_cap" || got.Head != "head" {
+			t.Errorf("a verdict whose conflict answer is pending=%v journals %+v, want that pending with the admission waits_for_cap", pending, got)
+		}
+	}
 }
 
 // endUnreadStacks marks a pull request whose stack is unread now and has been unread at every

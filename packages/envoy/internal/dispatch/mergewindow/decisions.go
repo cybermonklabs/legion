@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,16 +22,54 @@ const (
 )
 
 const (
-	journalHeld   = "held"
-	journalFree   = "free"
-	journalUnread = "unread"
+	journalHeld             = "held"
+	journalFree             = "free"
+	journalUnread           = "unread"
+	journalNotAdmitted      = "none"
+	journalRepositoryUnread = "repository_unread"
+	journalWithoutAdmission = "without_admission"
 )
 
+var journalAdmissionKinds = map[VerdictKind]string{
+	Free: "free", Queued: "queued", ConflictsWithBase: "conflicts_with_base", MergeGroup: "merge_group", Held: "held",
+	NotJudged: "not_judged", GivesWay: "gives_way", WaitsForCap: "waits_for_cap", WaitsForLayer: "waits_for_layer",
+}
+
 type decision struct {
-	number                   int
-	head, verdict, mergeable string
-	holders                  []HeadRef
-	peerReadUntil            time.Time
+	JournalDecision
+	number        int
+	holders       []HeadRef
+	peerReadUntil time.Time
+}
+
+func journalAdmission(s Snapshot, e Evaluation, p PullRequest) string {
+	i := slices.IndexFunc(e.Admissions, func(a Admission) bool { return a.Number == p.Number && a.Head == p.Head })
+	switch {
+	case i < 0 && (s.Unread != "" || s.Bot != nil && s.Bot.Unread != ""):
+		return journalRepositoryUnread
+	case i < 0 && e.PermitsLandingWithoutAdmission(p):
+		return journalWithoutAdmission
+	case i < 0:
+		return journalNotAdmitted
+	}
+	if name, ok := journalAdmissionKinds[e.Admissions[i].Kind]; ok {
+		return name
+	}
+	return "kind_" + strconv.Itoa(int(e.Admissions[i].Kind))
+}
+
+// PermitsLandingWithoutAdmission is whether a merge bot that lands p may merge it at its head
+// without an admission of e, since git decides its conflict: e's verdict of p at that head waits
+// only for GitHub's conflict result for p, conflicts only with the base, or frees p while GitHub
+// does not answer that p conflicts with nothing. A verdict at a head that e keeps
+// (HeadVerdict.Kept) permits nothing.
+func (e Evaluation) PermitsLandingWithoutAdmission(p PullRequest) bool {
+	return slices.ContainsFunc(e.Heads, func(h HeadVerdict) bool {
+		return h.Head == p.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v PullRequestVerdict) bool {
+			return v.Number == p.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase() ||
+				v.Kind == Free && p.GitHubReadiness != nil && p.GitHubReadiness.Conflict != MergeableYes)
+		})
+	})
 }
 
 func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Evaluation, now time.Time) (time.Time, error) {
@@ -195,10 +234,18 @@ func (v PullRequestVerdict) unreadFacts() []string {
 }
 
 // JournalDecision is what the window's decision journal (merge_window_decisions) records of a pull
-// request: the head it judged, its verdict ("held", "free" or "unread") and GitHub's conflict
-// result at its base.
+// request: the head it judged, its verdict ("held", "free" or "unread"), GitHub's conflict result
+// at its base, what the merge bot may land it on (Admission), and whether the window still waits for
+// the conflict worker's answer for it (ConflictReadPending). Admission is the kind of the admission
+// the pass gave it at that head ("free", "waits_for_cap" and the other verdict kinds in snake case);
+// where the pass gave it none, "repository_unread" if the pass read the repository or the merge
+// bot's facts as unread, "without_admission" if the verdict lets the merge bot land it all the same
+// (Evaluation.PermitsLandingWithoutAdmission), and "none" otherwise. A pass never writes an empty
+// Admission: Store reads one for a row that a writer of an earlier build wrote or changed, which no
+// evaluation matches.
 type JournalDecision struct {
-	Head, Verdict, Mergeable string
+	Head, Verdict, Mergeable, Admission string
+	ConflictReadPending                 bool
 }
 
 // JournalDecisions is, by number, what a pass that judged s as e records of each pull request in
@@ -207,7 +254,7 @@ func JournalDecisions(s Snapshot, e Evaluation) map[int]JournalDecision {
 	decisions := decisionsOf(s, e)
 	journal := make(map[int]JournalDecision, len(decisions))
 	for _, d := range decisions {
-		journal[d.number] = JournalDecision{Head: d.head, Verdict: d.verdict, Mergeable: d.mergeable}
+		journal[d.number] = d.JournalDecision
 	}
 	return journal
 }
@@ -225,7 +272,8 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
+			d := decision{number: v.Number, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil, JournalDecision: JournalDecision{
+				Head: p.Head, Verdict: journalFree, Admission: journalAdmission(s, e, p), ConflictReadPending: v.ConflictReadPending}}
 			if s.Unread == "" {
 				base := s.BaseSHA
 				if p.BaseRef != s.DefaultBranch {
@@ -235,7 +283,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 					base = bases[p.BaseRef]
 				}
 				if o := p.gitHubReadinessAt(base); o != nil {
-					d.mergeable = o.Conflict
+					d.Mergeable = o.Conflict
 				}
 			}
 			kind := v.Kind
@@ -244,14 +292,14 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			}
 			switch kind {
 			case Held:
-				d.verdict = journalHeld
+				d.Verdict = journalHeld
 				for _, holder := range v.Holders {
 					if !slices.ContainsFunc(d.holders, func(r HeadRef) bool { return r.Number == holder.Number }) {
 						d.holders = append(d.holders, HeadRef{Number: holder.Number, Head: heads[holder.Number].Head})
 					}
 				}
 			case NotJudged, GivesWay:
-				d.verdict = journalUnread
+				d.Verdict = journalUnread
 			}
 			decisions = append(decisions, d)
 		}
@@ -280,13 +328,15 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
+	admissions, conflictReads := make([]string, len(decisions)), make([]bool, len(decisions))
 	peerReadUntil := make([]*time.Time, len(decisions))
 	for i, d := range decisions {
 		encoded, err := json.Marshal(d.holders)
 		if err != nil {
 			return err
 		}
-		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
+		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.Head, d.Verdict, string(encoded), d.Mergeable
+		admissions[i], conflictReads[i] = d.Admission, d.ConflictReadPending
 		if !d.peerReadUntil.IsZero() {
 			peerReadUntil[i] = &d.peerReadUntil
 		}
@@ -328,18 +378,23 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
-		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until
-		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[]) as d (number, head, verdict, holders, mergeable, peer_read_until)
+	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until, admission, conflict_read_pending)
+		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until, d.admission, d.conflict_read_pending
+		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[], $8::text[], $9::bool[])
+			as d (number, head, verdict, holders, mergeable, peer_read_until, admission, conflict_read_pending)
 		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders,
-			mergeable = excluded.mergeable, peer_read_until = excluded.peer_read_until
-		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable, merge_window_decisions.peer_read_until)
-			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable, excluded.peer_read_until)`,
-		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
+			mergeable = excluded.mergeable, peer_read_until = excluded.peer_read_until, admission = excluded.admission,
+			conflict_read_pending = excluded.conflict_read_pending
+		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable,
+				merge_window_decisions.peer_read_until, merge_window_decisions.admission, merge_window_decisions.conflict_read_pending)
+			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable, excluded.peer_read_until, excluded.admission,
+				excluded.conflict_read_pending)`,
+		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, admissions, conflictReads); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement) values ($1, $2, $3, $4)
-		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at, judgement = excluded.judgement`,
+	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement, admission_decided_at) values ($1, $2, $3, $4, $3)
+		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at, judgement = excluded.judgement,
+			admission_decided_at = excluded.admission_decided_at`,
 		repo, input, now, judgement); err != nil {
 		return err
 	}

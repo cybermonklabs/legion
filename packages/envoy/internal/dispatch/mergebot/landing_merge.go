@@ -39,6 +39,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", gitHubWait(m, factLayerBase, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
 		}
 	}
+	l.clock.answers = l.clock.answers.given(factLayerBase, unit)
 	if mainAt != seen.snapshot.BaseSHA {
 		head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 		if err != nil {
@@ -68,7 +69,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		for _, m := range rest {
 			pr := prs[m.Number]
 			checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
-			if _, ok := errors.AsType[*landWait](err); ok {
+			if wait, ok := errors.AsType[*landWait](err); ok {
+				l.clock.answers = l.clock.answers.keep(func(f gitHubFact, n int) bool {
+					return n != m.Number || f == wait.fact || f.code() != ""
+				})
 				l.noteMemberWait(m.Number, l.b.now(), true)
 				if waits == nil {
 					waits = err
@@ -82,6 +86,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			if l.clock.memberWaits[m.Number].readiness {
 				delete(l.clock.memberWaits, m.Number)
 			}
+			l.clock.answers = l.clock.answers.forget(m.Number)
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
 		if guardErr != nil {

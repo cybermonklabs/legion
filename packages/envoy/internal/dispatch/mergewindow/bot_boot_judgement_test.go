@@ -190,7 +190,9 @@ func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 // what that pass recorded in the decision journal (merge_window_decisions), so the bot can tell
 // where a later pass, of either replica, decided otherwise of a pull request. Both pull requests of
 // the pair are approved, so the pass judges both: #2 free and #1, whose change conflicts with #2's
-// above it, held. The control: the pass judged both pull requests of the pair.
+// above it, held. The pass also marks the repository's inputs row (admission_decided_at) as written
+// by this build, so Store trusts the admissions of its rows. The control: the pass judged both pull
+// requests of the pair.
 func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -206,7 +208,7 @@ func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	if len(judged) != 1 || len(judged[0]) != 2 {
 		t.Fatalf("control: the pass gave the bot %d evaluations deciding %v; want one that decides both pull requests", len(judged), judged)
 	}
-	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
+	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable, admission, conflict_read_pending from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	for rows.Next() {
 		var number int
 		var d mergewindow.JournalDecision
-		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable, &d.Admission, &d.ConflictReadPending); err != nil {
 			t.Fatal(err)
 		}
 		recorded[number] = d
@@ -225,5 +227,47 @@ func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	}
 	if !maps.Equal(recorded, judged[0]) {
 		t.Fatalf("the pass recorded %+v in the decision journal; the evaluation it gave the bot decides %+v", recorded, judged[0])
+	}
+	var marked bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select admission_decided_at = decided_at from merge_window_decision_inputs where repo=$1`, mergewindowtest.Repo).Scan(&marked); err != nil || !marked {
+		t.Fatalf("the pass left its inputs row unmarked as written by this build: marked=%t %v", marked, err)
+	}
+}
+
+// A pass that cannot record its decisions in the decision journal (merge_window_decisions) does not
+// complete its input. The merge bot lands on a pass's evaluation only while the journal holds what
+// that pass decided, so a pass whose journal write failed leaves the input pending and tries it
+// again at its retry time. The control: once the journal takes writes, the pass at that time
+// completes the input that it journaled.
+func TestAPassThatCannotJournalItsDecisionsTriesTheInputAgain(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h := x.h
+	h.Exec(`create function refuse_decision_inputs() returns trigger language plpgsql as $$ begin raise exception 'the journal takes no write'; end $$`)
+	h.Exec(`create trigger refuse_decision_inputs before insert or update on merge_window_decision_inputs for each row execute function refuse_decision_inputs()`)
+	h.Pass()
+	var completed, pending string
+	var retry *time.Time
+	read := func() {
+		t.Helper()
+		if err := h.Store.Pool.QueryRow(t.Context(), `select completed, pending, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &pending, &retry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if completed != "" || pending == "" || retry == nil {
+		t.Fatalf("the pass that could not journal its decisions left completed=%q pending=%q retry=%v; want its input pending with a retry time", completed, pending, retry)
+	}
+	h.Exec(`drop trigger refuse_decision_inputs on merge_window_decision_inputs`)
+	h.Clock.Set(*retry)
+	h.Pass()
+	read()
+	var journaled string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select input from merge_window_decision_inputs where repo=$1`, mergewindowtest.Repo).Scan(&journaled); err != nil {
+		t.Fatalf("control: the pass at the retry time journaled no input: %v", err)
+	}
+	if completed == "" || completed != journaled {
+		t.Fatalf("control: the pass at the retry time completed %q and journaled %q; want the same input", completed, journaled)
 	}
 }

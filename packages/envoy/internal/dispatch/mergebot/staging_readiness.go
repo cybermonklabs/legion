@@ -133,10 +133,11 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	conflictOnly := false
 	if deferConflict {
-		conflictOnly = !found && windowPermitsLandingWithoutAdmission(seen.evaluation, pr)
+		conflictOnly = !found && seen.evaluation.PermitsLandingWithoutAdmission(pr)
 		pr.GitHubReadiness = pr.GitHubReadiness.AssumingNoConflict()
 	}
-	peerPending := !conflictOnly && (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
+	pending, _ := windowReadPending(seen.evaluation, member, b.now())
+	peerPending := !conflictOnly && (!found || admission.Kind == mergewindow.NotJudged) && pending
 	var gate *mergewindow.Admission
 	if found && !peerPending {
 		gate = &admission
@@ -159,16 +160,19 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	return r, results.GroupTargets, nil
 }
 
-func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
+func windowReadPending(e mergewindow.Evaluation, member Member, now time.Time) (pending, conflict bool) {
 	for _, h := range e.Heads {
-		if h.Head == member.Head {
-			return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-				return v.Number == member.Number && v.Kind == mergewindow.NotJudged &&
-					(v.ConflictReadPending || !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil))
-			})
+		if h.Head != member.Head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number == member.Number && v.Kind == mergewindow.NotJudged {
+				conflict = conflict || v.ConflictReadPending
+				pending = pending || v.ConflictReadPending || !v.PeerReadUntil.IsZero() && now.Before(v.PeerReadUntil)
+			}
 		}
 	}
-	return false
+	return pending, conflict
 }
 
 func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {

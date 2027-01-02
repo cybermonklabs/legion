@@ -390,8 +390,9 @@ func (r *stagingRig) nextGroup(t *testing.T) mergebot.Group {
 
 func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now time.Time, judgement int64) {
 	t.Helper()
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement) values ($1,$2,$3,$4)
-		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement`,
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement,admission_decided_at) values ($1,$2,$3,$4,$3)
+		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement,
+			admission_decided_at=excluded.admission_decided_at`,
 		repo, input, now, judgement); err != nil {
 		t.Fatal(err)
 	}
