@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/agents/{session_id}/answers?from=` and `GET /api/v1/agents/{session_id}/answers?since=`
+  leave out an item made less than a microsecond before a start that has more than six digits after
+  the second. Before, the start was cut to microseconds, and such an item was listed.
+time: 2027-01-01T15:21:00Z
+custom:
+  Issue: INFRA-10471

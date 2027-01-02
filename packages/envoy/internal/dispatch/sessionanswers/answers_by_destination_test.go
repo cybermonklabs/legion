@@ -558,6 +558,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	since := f.now.Add(-72 * time.Hour)
 	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
 	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
+	f.writeBeforeTheWindow()
 	f.send()
 	delivered := f.delivered(answersReader, since.Add(-time.Hour), f.now)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s from an hour before the window", delivered, answersReader)
@@ -659,6 +660,8 @@ func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T
 	ctx := context.Background()
 	cut := asof.CutAt(f.now.Add(-45 * time.Minute))
 	since := cut.Time().Add(-72 * time.Hour)
+	f.writeBeforeTheWindow()
+	f.send()
 	delivered, after := f.delivered(answersReader, since.Add(-time.Hour), cut.Time()), f.delivered(answersReader, cut.Time().Add(time.Microsecond), f.now)
 	if after == 0 {
 		t.Fatalf("the fixture delivered no event of a person of the five types to %s after the cut %s, so no read could reach past it", answersReader, cut)
@@ -713,6 +716,11 @@ func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T
 			}
 		}
 	}
+}
+
+func (f *answersFixture) writeBeforeTheWindow() {
+	f.commentCreated(f.comment(fixtureComment{issue: "AN-4", author: alice, body: "The queue is empty.", at: f.now.Add(-72*time.Hour - 50*time.Minute)}),
+		agentTopic(answersReader))
 }
 
 // explainedUnder is explaintest.AnalyzedPlanUnder's plan explained and not run: the plan Postgres

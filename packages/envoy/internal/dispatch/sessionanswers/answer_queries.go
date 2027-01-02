@@ -8,10 +8,12 @@ import (
 
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
-// types created since an hour before the window's start $2, by its type, the id its payload names
-// and the resolution an ask.resolved carries. An event's created_at is its transaction's now(),
-// which precedes the clock_timestamp() of the comment it names, so itemRows holds each item to the
-// window by the item's own time. Its tests of the row repeat the predicate of
+// types created since an hour before the window's start $2, of an answer's or a decline's since that
+// start, by its type, the id its payload names and the resolution an ask.resolved carries. An event's
+// created_at is its transaction's now(), which precedes the clock_timestamp() of the comment it names,
+// so itemRows holds each item to the window by the item's own time. An answer has the time of its
+// event, and the list holds an ask with its current answer, so an answer from before the window that
+// reached the session would list a newer one that did not. Its tests of the row repeat the predicate of
 // event_recipients_session (a session's row of a person's words) and name both of its keys, the
 // addressee and the event's time, so the planner reads the session's rows in the window from that
 // index alone and each row's event by its primary key. The row alone holds the arm's tests of the
@@ -38,7 +40,8 @@ func recipientsArm(atCut bool, bound string) string {
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $1 and r.event_at >= ` + deliveredSince
+		  and r.addressee = $1 and r.event_at >= ` + deliveredSince + `
+		  and (r.event_at >= ` + windowStart + ` or e.type not in ('ask.answered', 'ask.resolved'))`
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
 		  and (r.at_commit or (select d.published_at from event_delivery_state d where d.id = e.id) <= $3::timestamptz)`

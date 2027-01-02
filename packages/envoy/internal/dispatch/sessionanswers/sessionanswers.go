@@ -183,10 +183,10 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 	if hidden {
 		return []model.SessionAnswer{}, nil
 	}
-	seen := access.VisibilityArgument(viewer)
-	statement, arguments := queries.of(reader), []any{session, since, seen}
+	seen, start := access.VisibilityArgument(viewer), store.MicrosecondCeiling(&since)
+	statement, arguments := queries.of(reader), []any{session, start, seen}
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		statement, arguments = cutQueries.of(reader), []any{session, since, cut.Time(), seen}
+		statement, arguments = cutQueries.of(reader), []any{session, start, cut.Time(), seen}
 	} else if asOf != nil {
 		statement, arguments = asOfQueries.of(reader), append(arguments, asOf.id, asOf.moved)
 	}
