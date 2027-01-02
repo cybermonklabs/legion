@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +54,9 @@ func newHeldQuestion(t *testing.T) *heldQuestion {
 		entered: make(chan struct{}), joined: make(chan struct{}, 16),
 	}
 	h.keptRig = keepingClientOf(h.dispatch, h.keeper)
+	_, fault, _ := strings.Cut(t.Name(), "/fault_")
+	fault, _, _ = strings.Cut(fault, "/")
+	projectaccess.SetFault(h.client, fault)
 	projectaccess.SetJoined(h.client, func() { h.joined <- struct{}{} })
 	held := make(chan struct{})
 	h.release = sync.OnceFunc(func() { close(held) })
@@ -111,7 +115,15 @@ func (h *heldQuestion) asked(t *testing.T, want int) {
 }
 
 func TestConcurrentAsksForOneProjectShareOneCall(t *testing.T) {
-	t.Parallel()
+	for _, fault := range []string{"none", "alone", "loss", "status", "each", "asker"} {
+		t.Run("fault_"+fault, func(t *testing.T) {
+			t.Parallel()
+			runTestConcurrentAsksForOneProjectShareOneCall(t)
+		})
+	}
+}
+
+func runTestConcurrentAsksForOneProjectShareOneCall(t *testing.T) {
 	h := newHeldQuestion(t)
 	answers := []<-chan projectAnswer{h.begin(t.Context(), t)}
 	for range 7 {
@@ -133,7 +145,15 @@ func TestConcurrentAsksForOneProjectShareOneCall(t *testing.T) {
 // TestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt has ada lose the project after Dispatch made its
 // answer, which still shows it to her, and before that answer arrives.
 func TestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt(t *testing.T) {
-	t.Parallel()
+	for _, fault := range []string{"none", "alone", "loss", "status", "each", "asker"} {
+		t.Run("fault_"+fault, func(t *testing.T) {
+			t.Parallel()
+			runTestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt(t)
+		})
+	}
+}
+
+func runTestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt(t *testing.T) {
 	request := func(ctx context.Context) context.Context { return ctx }
 	for _, row := range []struct {
 		name          string
@@ -176,7 +196,15 @@ func TestAProjectQuestionFromBeforeTheLossAnswersNobodyAfterIt(t *testing.T) {
 }
 
 func TestAProjectQuestionFromBeforeTheStatusIsNoProofOfMembership(t *testing.T) {
-	t.Parallel()
+	for _, fault := range []string{"none", "alone", "loss", "status", "each", "asker"} {
+		t.Run("fault_"+fault, func(t *testing.T) {
+			t.Parallel()
+			runTestAProjectQuestionFromBeforeTheStatusIsNoProofOfMembership(t)
+		})
+	}
+}
+
+func runTestAProjectQuestionFromBeforeTheStatusIsNoProofOfMembership(t *testing.T) {
 	h := newHeldQuestion(t)
 	first := h.begin(t.Context(), t)
 	h.clock.advance(time.Second)
@@ -199,7 +227,15 @@ func TestAProjectQuestionFromBeforeTheStatusIsNoProofOfMembership(t *testing.T) 
 }
 
 func TestACallerWhoseTimeEndsLeavesTheProjectQuestionToTheOthers(t *testing.T) {
-	t.Parallel()
+	for _, fault := range []string{"none", "alone", "loss", "status", "each", "asker"} {
+		t.Run("fault_"+fault, func(t *testing.T) {
+			t.Parallel()
+			runTestACallerWhoseTimeEndsLeavesTheProjectQuestionToTheOthers(t)
+		})
+	}
+}
+
+func runTestACallerWhoseTimeEndsLeavesTheProjectQuestionToTheOthers(t *testing.T) {
 	for name, firstLeaves := range map[string]bool{"who asked it leaves": true, "who joined it leaves": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -233,7 +269,15 @@ func TestACallerWhoseTimeEndsLeavesTheProjectQuestionToTheOthers(t *testing.T) {
 // TestEachCallerOfASilentDispatchGoesItsOwnWay is one question that Dispatch does not answer, with one caller
 // who takes the answer kept before and others who do not.
 func TestEachCallerOfASilentDispatchGoesItsOwnWay(t *testing.T) {
-	t.Parallel()
+	for _, fault := range []string{"none", "alone", "loss", "status", "each", "asker"} {
+		t.Run("fault_"+fault, func(t *testing.T) {
+			t.Parallel()
+			runTestEachCallerOfASilentDispatchGoesItsOwnWay(t)
+		})
+	}
+}
+
+func runTestEachCallerOfASilentDispatchGoesItsOwnWay(t *testing.T) {
 	for name, keptFirst := range map[string]bool{"who takes the kept answer asked": true, "who takes the kept answer joined": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

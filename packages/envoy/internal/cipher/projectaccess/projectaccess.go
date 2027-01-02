@@ -231,6 +231,7 @@ type Client struct {
 	flights  map[string]*personFlight
 	projects map[accessKey]*projectFlight
 	joined   func()
+	fault    string
 
 	kept *keeping
 }
@@ -334,7 +335,13 @@ func (c *Client) projectAnswer(ctx context.Context, key accessKey, basis basis) 
 		if cached, ok := c.cachedAnswer(key); ok && takes(cached) {
 			return cached, nil
 		}
+		if c.fault == "alone" || again && c.fault == "each" {
+			return c.readProject(ctx, key)
+		}
 		answer, joined, err := c.askTogether(ctx, key)
+		if c.fault == "loss" && !answer.at.Before(since) || c.fault == "status" && basis.takes(answer.counts, answer.refuses(basis)) {
+			return answer, err
+		}
 		if err != nil || !joined || again || takes(answer) {
 			return answer, err
 		}
@@ -359,6 +366,10 @@ func (c *Client) askTogether(ctx context.Context, key accessKey) (answer cachedA
 		return cachedAnswer{}, false, ended()
 	}
 	ttl := c.failureTTL()
+	whole := context.WithoutCancel(ctx)
+	if c.fault == "asker" {
+		whole = ctx
+	}
 	c.mu.Lock()
 	flight, joined := c.projects[key]
 	switch {
@@ -371,7 +382,7 @@ func (c *Client) askTogether(ctx context.Context, key accessKey) (answer cachedA
 			delete(c.projects, key)
 			c.mu.Unlock()
 			close(flight.done)
-		}(context.WithoutCancel(ctx))
+		}(whole)
 	case c.now().Sub(flight.startedAt) >= ttl:
 		c.mu.Unlock()
 		return cachedAnswer{}, true, fmt.Errorf("%w: dispatch has been asked about project %s for over %s with no answer", errStillAsking, key.project, ttl)
