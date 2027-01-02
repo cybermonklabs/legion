@@ -501,10 +501,11 @@ to open it for search alone.
 
 Search covers issue titles, the latest text of every document, comments, asks and their answers, and
 messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
-project, by the first 64 KiB of their latest version. The palette then says so below the results and
-`dispatch search` above them, and both say it at each hit in a longer file. A query needs at least
-two characters and can be up to 1,000. You can use quotes for a phrase, `OR` between words, and `-`
-before a word to leave it out: `"merge queue" -draft`.
+project, by the first 64 KiB of their latest version. A list under the results, "Further back in long
+files", finds such a file by what comes after that, up to 1 MiB. The palette says below the results,
+and `dispatch search` above them, how much of each file is searched, and both say it at each hit in a
+longer file. A query needs at least two characters and can be up to 1,000. You can use quotes for a
+phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
 
 A search of more than 150 different words uses 150 of them to find and count matches by keyword:
 words with a digit first, then longer words. The palette and `dispatch search` then say how many
