@@ -426,7 +426,11 @@ func wantsBodies(t *testing.T, when string, got []string, want ...string) {
 	t.Helper()
 	isRight := len(got) == len(want)
 	for at := range min(len(got), len(want)) {
-		isRight = isRight && strings.Contains(got[at], want[at])
+		part := want[at]
+		if strings.HasPrefix(part, "e-") {
+			part = `"event_id":"` + part + `"`
+		}
+		isRight = isRight && strings.Contains(got[at], part)
 	}
 	if !isRight {
 		t.Errorf("%s the program has %q, want %q", when, got, want)
