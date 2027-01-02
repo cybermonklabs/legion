@@ -392,6 +392,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 				t.Fatalf("record applied %s: %v", m.Name, err)
 			}
+			if m.Version == messageTablesGone {
+				dropMessageTablesAsAServer(t, db)
+			}
 			continue
 		}
 

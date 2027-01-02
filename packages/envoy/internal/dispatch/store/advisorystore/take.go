@@ -258,8 +258,6 @@ func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }
 
-func LockMessageDrop() Take { return take(&MessageDrop, Tried, Session, "", MessageDropKey) }
-
 func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }

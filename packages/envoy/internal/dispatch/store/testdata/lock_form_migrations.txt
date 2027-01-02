@@ -89,3 +89,4 @@
 20270102040756_search_write_tables_closed.up.sql
 20270102060000_messages_left.up.sql
 20270102060002_messages_left_triggers.up.sql
+20270102062000_records_of_the_copy_gone.up.sql

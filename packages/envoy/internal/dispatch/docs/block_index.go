@@ -60,12 +60,6 @@ const BlockIndexOwedWait = BlockIndexReconcileInterval + 2*defaultBlockPassRun
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
 
-// MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
-// this build runs that tick: under BlockIndexLease, a worker of the release before that served each
-// period first, with a tick that never marks a copied post, could hold the marks back for a whole
-// rollout. It is exported for the two-build rows, which hold it to hold the marks back.
-const MovedPostsLease = "moved-posts"
-
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
 // ("document", "comment", "ask"), the owner its batch of that kind starts after. A zero value
@@ -134,22 +128,17 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
-// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is. The same loop,
-// on the same goroutine and its one lease connection, makes the moved posts' ticks
-// (ReconcileMovedPosts) under MovedPostsLease in the same way, each at the wait its own last tick
-// asked for.
+// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
 // The ticks are duty.RunLeasedPassesAfterEachTo's, each one the wait the tick of its lease before it
 // asked for after that tick returned, and so is the period each runs under: a tick inside it is one
 // some process already made. With a zero interval, a tick that could not run waits
-// BlockIndexReconcileInterval. With a nonzero interval, it waits that interval instead. Under
-// MovedPostsLease, which only this build takes, the process that holds a lease or served its period
-// does this work. Under BlockIndexLease, which the release before takes too, it can be a process of
-// that release, which runs that release's block index rather than this build's: this build's
+// BlockIndexReconcileInterval. With a nonzero interval, it waits that interval instead. The
+// release before takes BlockIndexLease too, so the process that holds it or served its period can be
+// one of that release, which runs that release's block index rather than this build's: this build's
 // block-index arms then wait for a period that a process of this build serves first.
 //
-// Between the ticks, left wakes the loop for the documents whose index a write has just left to it,
-// under BlockIndexLease alone.
+// Between the ticks, left wakes the loop for the documents whose index a write has just left to it.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, left *LeftBlockIndexes, interval time.Duration) {
 	duty.RunLeasedPassesAfterEachTo(poolguard.WithTransactionTracking(ctx), s.logger, leases, cmp.Or(interval, BlockIndexReconcileInterval), s.blockIndexPasses(left, interval)...)
 }
@@ -162,9 +151,6 @@ func (s *Service) blockIndexPasses(left *LeftBlockIndexes, interval time.Duratio
 		}, Between: duty.BetweenTicks{
 			Wake: left.wakes(), Retry: blockIndexStep,
 			Pass: func(ctx context.Context) bool { return loop.passOverLeft(ctx, left) },
-		}},
-		{Lease: MovedPostsLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
-			return cmp.Or(interval, s.movedPostsTick(ctx))
 		}},
 	}
 }
@@ -210,25 +196,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return blockIndexStep, tick.Cursor
 	}
 	return BlockIndexReconcileInterval, tick.Cursor
-}
-
-func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
-	owed, err := s.ReconcileMovedPosts(ctx)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
-	case owed > 0:
-		s.log().Info("dispatch: moved posts", "windows_owed", owed)
-	}
-	return BlockIndexReconcileInterval
-}
-
-// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
-// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
-// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
-func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
-	return s.oweMovedWindows(ctx)
 }
 
 type owedDocument struct {
