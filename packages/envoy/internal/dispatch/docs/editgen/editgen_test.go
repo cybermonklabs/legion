@@ -44,6 +44,10 @@ func marked(node *pmdoc.Node, mark string) bool {
 	return slices.ContainsFunc(node.Marks, func(held pmdoc.Mark) bool { return held.Type == mark })
 }
 
+func alignment(cell *pmdoc.Node) string {
+	return cell.Attrs.Core.(pmdoc.TableCellAttrs).Alignment.Value()
+}
+
 func textOf(t *testing.T, node *pmdoc.Node) string {
 	t.Helper()
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
@@ -93,7 +97,13 @@ func TestEachCaseIsMade(t *testing.T) {
 		"a note beside a link": func(m made) bool {
 			return strings.Contains(m.new(), "[^new]: ") && strings.Contains(m.new(), "[used]: ")
 		},
-		"a row":                  func(m made) bool { return strings.HasPrefix(m.new(), "| x |") },
+		"a row":            func(m made) bool { return strings.HasPrefix(m.new(), "| x |") },
+		"code with a pipe": func(m made) bool { return strings.Contains(m.new(), `\|b`) },
+		"a body aligned otherwise": func(m made) bool {
+			return m.any(func(n *pmdoc.Node) bool {
+				return n.Type == "table" && alignment(n.Children[0].Children[0]) != alignment(n.Children[1].Children[0])
+			})
+		},
 		"a table with alignment": func(m made) bool { return strings.Contains(m.new(), ":-:") },
 		"an id of the document": func(m made) bool {
 			_, id, found := strings.Cut(m.new(), "{#")

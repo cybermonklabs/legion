@@ -40,8 +40,6 @@ func (g *Gen) id() string {
 
 var placeholder = regexp.MustCompile(`§w|§id`)
 
-// filled gives each §id of text a new id, and each §w a word that stands nowhere else, so that a
-// quote of it names one place.
 func (g *Gen) filled(text string) string {
 	return placeholder.ReplaceAllStringFunc(text, func(found string) string {
 		if found == "§id" {
@@ -56,7 +54,7 @@ func (g *Gen) words() string {
 	return g.filled(g.one(
 		"alpha", "beta §w", "é §w gamma", "**§w** end.", "`§w` alpha", "[§w](https://example.com/a)", "🎉 §w", "§w🎉", "cafe\u0301 §w",
 		"**§w**🎉", "e\u0301**§w**e\u0301", "~~§w~~ up", "*§w* and **beta**", "![§w](https://example.com/p.png)", `§w \_beta\_`,
-		"https://example.com/b §w", "x <span> §w", "§w & beta", "§w | beta",
+		"https://example.com/b §w", "x <span> §w", "§w & beta", "§w | beta", "`§w\\|b`",
 	))
 }
 
@@ -84,7 +82,6 @@ var typedBlocks = []string{
 	"::::decision{#§id}\nTake §w.\n\n:::reading{#§id}\nIt says §w.\n:::\n::::",
 }
 
-// Each breaks the rule for the content of its type, or for one of its attributes.
 var brokenTypedBlocks = []string{
 	":::ask{#§id urgency=\"med\" multiple=\"false\"}\n- §w\n:::", ":::ask{#§id urgency=\"med\" multiple=\"false\"}\n§w?\n\n- one\n\nAfter.\n:::",
 	":::requirement{#§id}\n- §w\n:::", ":::plan_task{#§id}\n# §w\n:::", ":::check{#§id}\n> §w\n:::", ":::component{#§id}\n- §w\n:::", ":::conclusion{#§id}\n```\n§w\n```\n:::",
@@ -92,7 +89,6 @@ var brokenTypedBlocks = []string{
 	":::callout{#§id kind=\"loud\" title=\"T\"}\n§w\n:::", ":::check{#§id when=\"never\"}\n§w\n:::", ":::ask{#§id urgency=\"soon\"}\n§w?\n:::", ":::unheard{#§id}\n§w\n:::",
 }
 
-// Each holds what only the server writes into a block.
 var forgedTypedBlocks = []string{
 	":::ask{#§id urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-10-02T10:00:00Z\"}\n§w?\n:::",
 	":::ask{#§id urgency=\"med\" multiple=\"false\" answer=\"Yes\" selected=\"one\"}\n§w?\n\n- one\n- two\n:::",
@@ -108,7 +104,6 @@ func (g *Gen) block() string {
 	return g.filled(g.one(plainBlocks...))
 }
 
-// long is a block of more than 1,024 bytes.
 func (g *Gen) long() string {
 	prose := func() string {
 		return g.filled(strings.TrimSpace(strings.Repeat("alpha §w **beta** gamma `§w` and [a link](https://example.com/a), ", 12+g.IntN(8))))
@@ -149,7 +144,6 @@ func (g *Gen) source() string {
 	return g.blocks(3 + g.IntN(7))
 }
 
-// parted is a document with rules between its parts.
 func (g *Gen) parted() string {
 	parts := []string{g.one("", "---\n\n") + g.filled("# §w")}
 	for range 2 + g.IntN(3) {
@@ -158,7 +152,6 @@ func (g *Gen) parted() string {
 	return strings.Join(parts, "\n\n---\n\n") + "\n"
 }
 
-// footnoted is a document whose notes stand far from the words that refer to them.
 func (g *Gen) footnoted() string {
 	return g.filled("§w first[^1] and **second[^two]**.\n\n") + g.blocks(2+g.IntN(4)) + g.filled("\n§w third[^1].\n\n[^1]: note §w\n\n[^two]: note §w\n\n    more §w\n")
 }
@@ -201,6 +194,8 @@ func (g *Gen) live(tree *pmdoc.Node) {
 		case node.Type == "ask" && g.oneIn(3):
 			node.Attrs.Block["state"], node.Attrs.Block["answered_by"], node.Attrs.Block["answered_at"] = "answered", "alice", "2026-10-02T10:00:00.123456Z"
 			node.Attrs.Block["answer"] = g.one("Yes.", "one")
+		case node.Type == "table" && g.oneIn(4):
+			unalign(node)
 		case node.Type == "list_item" && g.oneIn(25):
 			if item, held := node.Attrs.Core.(pmdoc.ListItemAttrs); held {
 				item.Spread = pmdoc.Some(!item.Spread.Value())
@@ -225,8 +220,17 @@ func (g *Gen) live(tree *pmdoc.Node) {
 	}
 }
 
-// withoutTextBeforeHTML leaves the HTML of a paragraph at the start of its line, where Markdown reads
-// no paragraph.
+func unalign(table *pmdoc.Node) {
+	for _, row := range table.Children[1:] {
+		for _, cell := range row.Children {
+			if held, holds := cell.Attrs.Core.(pmdoc.TableCellAttrs); holds {
+				held.Alignment = pmdoc.Some("none")
+				cell.Attrs.Core = held
+			}
+		}
+	}
+}
+
 func withoutTextBeforeHTML(children []*pmdoc.Node) []*pmdoc.Node {
 	if at := slices.IndexFunc(children, func(child *pmdoc.Node) bool { return child.Type == "html" }); at > 0 {
 		return children[at:]
@@ -234,7 +238,6 @@ func withoutTextBeforeHTML(children []*pmdoc.Node) []*pmdoc.Node {
 	return children
 }
 
-// marked lays a comment or a suggestion over a part of some of the texts.
 func (g *Gen) marked(children []*pmdoc.Node) []*pmdoc.Node {
 	var out []*pmdoc.Node
 	for _, child := range children {
@@ -270,8 +273,6 @@ func (g *Gen) marked(children []*pmdoc.Node) []*pmdoc.Node {
 
 var minted = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
-// idOf is the id of a block that holds, or one that no block has. It leaves out an id that an edit
-// gave a block, since the next answer to the same edit gives it another.
 func (g *Gen) idOf(tree *pmdoc.Node, holds func(*pmdoc.Node) bool) string {
 	var ids []string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -292,7 +293,6 @@ func ofType(types ...string) func(*pmdoc.Node) bool {
 
 func isTyped(node *pmdoc.Node) bool { return pmdoc.IsTypedBlock(node.Type) }
 
-// quoteOf is a quote of tree, and what it names.
 func (g *Gen) quoteOf(tree *pmdoc.Node) (quote, shape string) {
 	var holders []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -335,7 +335,6 @@ func firstWord(text string) string {
 	return word
 }
 
-// part is a part of text, more often from one word to another than from one character to another.
 func (g *Gen) part(text string) string {
 	if words := strings.Fields(text); len(words) > 0 && !g.oneIn(3) {
 		from := g.IntN(len(words))
@@ -346,7 +345,6 @@ func (g *Gen) part(text string) string {
 	return string(characters[from:min(len(characters), from+1+g.IntN(12))])
 }
 
-// crossing is a quote that begins in one text of holder and ends in the next, whose marks are others.
 func (g *Gen) crossing(holder *pmdoc.Node) string {
 	var edges []int
 	for index := 1; index < len(holder.Children); index++ {
@@ -362,7 +360,6 @@ func (g *Gen) crossing(holder *pmdoc.Node) string {
 	return string(before[g.IntN(len(before)):]) + string(after[:1+g.IntN(len(after))])
 }
 
-// spelled is a quote that writes the markup of one text of holder.
 func (g *Gen) spelled(holder *pmdoc.Node) string {
 	var texts []*pmdoc.Node
 	for _, child := range holder.Children {
@@ -395,7 +392,7 @@ func (g *Gen) spelled(holder *pmdoc.Node) string {
 // Change is one operation on doc. Its shape is the operation and what it is given, such as
 // insert:quote or replace:crossing.
 func (g *Gen) Change(doc *pmdoc.Node) (change model.EditOp, shape string) {
-	op := model.EditOp{Op: g.one("replace", "replace", "replace", "insert", "insert", "delete", "delete", "move", "move", "retype", "delete_row", "delete_column")}
+	op := model.EditOp{Op: g.one("replace", "replace", "replace", "insert", "insert", "delete", "delete", "move", "move", "retype", "retype", "delete_row", "delete_row", "delete_column", "delete_column")}
 	if op.Op == "delete_row" || op.Op == "delete_column" {
 		if !slices.ContainsFunc(doc.Children, func(block *pmdoc.Node) bool { return holds(block, ofType("table")) }) && !g.oneIn(20) {
 			return g.Change(doc)
@@ -465,15 +462,14 @@ func (g *Gen) retyped() (string, model.EditAttributes) {
 		"check":   {`{"when":"before_merge"}`, `{"when":"never"}`, `{"run":"go test"}`},
 	}[typ]
 	var given model.EditAttributes
-	if encoded := g.one(append(attributes, `{}`)...); encoded != `{}` {
-		if err := json.Unmarshal([]byte(encoded), &given); err != nil {
+	if len(attributes) > 0 && g.oneIn(2) {
+		if err := json.Unmarshal([]byte(g.one(attributes...)), &given); err != nil {
 			panic(err)
 		}
 	}
 	return typ, given
 }
 
-// anchored gives an insert or a move its place.
 func (g *Gen) anchored(doc *pmdoc.Node, op *model.EditOp) (shape string) {
 	if op.Op == "insert" && g.oneIn(5) {
 		op.Into = "block:" + g.idOf(doc, isTyped)
@@ -560,36 +556,35 @@ func (g *Gen) inserted(doc *pmdoc.Node) string {
 func (g *Gen) Guard(doc *pmdoc.Node) model.EditPrecondition {
 	document, blocks := tokens(doc)
 	guard := model.EditPrecondition{DeleteCount: new(int64)}
-	if g.oneIn(4) {
+	if g.oneIn(6) {
 		guard.Removal = model.RemovalNeedsToken
 	}
-	switch g.IntN(20) {
-	case 0, 1, 2:
+	switch g.IntN(40) {
+	case 0, 1, 2, 3, 4, 5:
 		guard.Document = document
-	case 3, 4:
+	case 6, 7, 8, 9:
 		guard.Blocks = blocks
-	case 5, 6, 7:
+	case 10, 11, 12, 13:
 		for _, block := range blocks {
 			if g.oneIn(2) {
 				guard.Blocks = append(guard.Blocks, block)
 			}
 		}
-	case 8:
+	case 14:
 		guard.Blocks = append(slices.Clone(blocks), model.EditBlockPrecondition{ID: "gone", Token: document})
-	case 9:
+	case 15:
 		guard.Document = "sha256:" + strings.Repeat("0", 2*sha256.Size)
-	case 10:
+	case 16:
 		if len(blocks) > 0 {
 			guard.Blocks = slices.Clone(blocks)
 			guard.Blocks[g.IntN(len(blocks))].Token = document
 		}
-	case 11:
+	case 17:
 		guard.Document, guard.Blocks = document, blocks
 	}
 	return guard
 }
 
-// tokens is the token of doc and one for each of its ids.
 func tokens(doc *pmdoc.Node) (document string, blocks []model.EditBlockPrecondition) {
 	valid, err := pmdoc.ValidateDocument(doc, "a guarded document")
 	if err != nil {

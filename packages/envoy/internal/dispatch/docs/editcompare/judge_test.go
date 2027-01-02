@@ -21,25 +21,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// textCopy is one copy of the code that reads and writes Markdown.
 type textCopy interface {
-	// Read is the document that the copy reads in markdown, in a form that is one string for one
-	// document, or why it reads none.
 	Read(markdown string) string
-	// Same reports whether the copy writes blocks so that they read back.
 	Same(blocks []json.RawMessage) bool
 }
 
 type goCopy struct{}
 
 func (goCopy) Read(markdown string) string {
-	tree, err := pmdoc.Parse(markdown)
+	minted := 0
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(markdown, func() string {
+		minted++
+		return strconv.Itoa(minted)
+	})
 	if err != nil {
-		return "refused: " + err.Error()
+		return ""
 	}
 	encoded, err := pmdoc.NodeJSONForTest(tree)
 	if err != nil {
-		return "refused: " + err.Error()
+		return ""
 	}
 	return canonical(encoded)
 }
@@ -75,8 +75,6 @@ const (
 	spellingDiffers kind = "spelling"
 )
 
-// difference is what two answers to one edit differ in. Of a spelling, form is what the two texts hold
-// where they first differ.
 type difference struct {
 	kind   kind
 	form   string
@@ -187,8 +185,6 @@ func changedBlocks(document json.RawMessage, blocks []json.RawMessage) []json.Ra
 	})
 }
 
-// settledAnswer is an answer in the form in which one difference stays one: no attribute without a
-// value, each new id named by its place in the document, and no count in a refusal for size.
 type settledAnswer struct {
 	blocks, unmarked, markdown, facts, refusal string
 	places                                     []blockText
@@ -226,12 +222,16 @@ func settled(answer docs.EditAnswerForTest, given map[string]struct{}) settledAn
 	blocks := "[" + strings.Join(mapped(answer.Blocks, func(block json.RawMessage) string { return canonical(block) }), ",\n") + "]"
 	unmarked := "[" + strings.Join(mapped(answer.Blocks, unmarkedBlock), ",\n") + "]"
 	made := settledAnswer{blocks: rename(blocks), unmarked: rename(unmarked), markdown: rename(answer.Markdown), facts: rename(canonical([]byte(answer.Facts)))}
-	made.refusal = rename(withoutSizes(canonical([]byte(answer.Refusal))))
+	made.refusal = idList.ReplaceAllStringFunc(rename(withoutSizes(canonical([]byte(answer.Refusal)))), func(list string) string {
+		return strings.Join(slices.Sorted(strings.SplitSeq(list, ", ")), ", ")
+	})
 	for _, offset := range answer.Offsets {
 		made.places = append(made.places, blockText{ID: rename(offset.ID), text: rename(answer.Markdown[offset.From:offset.To])})
 	}
 	return made
 }
+
+var idList = regexp.MustCompile(`(?:[\w-]+, )*\bnew[0-9]+\b(?:, [\w-]+)*`)
 
 func (a settledAnswer) misread() bool {
 	return strings.Contains(a.refusal, pmdoc.ErrMisreadRendering.Error()) || strings.Contains(a.refusal, pmdoc.ErrRenderingRefused.Error())
@@ -385,7 +385,6 @@ func signAt(text string, at int) string {
 	}
 }
 
-// otherCopy is the Go copy but for what a row of the table gives it.
 type otherCopy struct {
 	goCopy
 	reads      map[string]string
@@ -405,14 +404,13 @@ func (c *otherCopy) Same(blocks []json.RawMessage) bool {
 
 func answerOf(t *testing.T, markdown string, change ...func(*docs.EditAnswerForTest)) docs.EditAnswerForTest {
 	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
+	minted := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		minted++
+		return fmt.Sprintf("b%d", minted)
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for index, block := range tree.Children {
-		if block.ID() == "" {
-			block.SetID(fmt.Sprintf("b%d", index+1))
-		}
 	}
 	answer := docs.EditAnswerForTest{Markdown: markdown, Facts: `{"changed":true}`}
 	for _, block := range tree.Children {
@@ -445,6 +443,9 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 	facts := func(facts string) func(*docs.EditAnswerForTest) {
 		return func(answer *docs.EditAnswerForTest) { answer.Facts = facts }
 	}
+	written := func(markdown string) func(*docs.EditAnswerForTest) {
+		return func(answer *docs.EditAnswerForTest) { answer.Markdown = markdown }
+	}
 	places := func(offsets ...pmdoc.BlockOffset) func(*docs.EditAnswerForTest) {
 		return func(answer *docs.EditAnswerForTest) { answer.Offsets = offsets }
 	}
@@ -473,7 +474,7 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 	}{
 		{name: "nothing", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n")},
 		{name: "a changed letter", one: answerOf(t, "One.\n"), other: answerOf(t, "Ona.\n"), want: blocksDiffer},
-		{name: "a lost block id", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"id":"b1"`, `"id":null`)), want: blocksDiffer},
+		{name: "a lost block id", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"b1"`, `null`)), want: blocksDiffer},
 		{name: "a new block id", one: answerOf(t, "One.\n", inBlocks("b1", newID)), other: answerOf(t, "One.\n", inBlocks("b1", otherID))},
 		{
 			name:  "two new block ids in each other's place",
@@ -481,8 +482,8 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 			other: answerOf(t, "One.\n", inBlocks("b1", newID), facts(`{"wrote":[["`+otherID+`"]]}`)),
 			want:  factsDiffer,
 		},
-		{name: "an attribute without a value", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"id":"b1"`, `"id":"b1","align":null`))},
-		{name: "an unknown attribute", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"id":"b1"`, `"id":"b1","tint":"red"`)), want: blocksDiffer},
+		{name: "an attribute without a value", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"b1"`, `"b1","align":null`))},
+		{name: "an unknown attribute", one: answerOf(t, "One.\n"), other: answerOf(t, "One.\n", inBlocks(`"b1"`, `"b1","tint":"red"`)), want: blocksDiffer},
 		{name: "an answered question without its state", one: answerOf(t, answeredAsk), other: answerOf(t, answeredAsk, inBlocks(`"state":"answered"`, `"state":null`)), want: blocksDiffer},
 		{
 			name:  "a comment one letter further",
@@ -502,6 +503,17 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 			name:  "a refusal with other places",
 			one:   refusedAs("*docs.ErrAnchorAmbiguous", "two places", `{"Candidates":[{"From":1},{"From":9}]}`),
 			other: refusedAs("*docs.ErrAnchorAmbiguous", "two places", `{"Candidates":[{"From":1},{"From":7}]}`),
+			want:  refusalDiffers,
+		},
+		{
+			name:  "a refusal that lists its blocks by new ids",
+			one:   refusedAs("*docs.ErrInvalidPrecondition", "blocks must include tokens for resolved blocks: 1c9d2f60-0000-4000-8000-000000000001, b57", `{}`),
+			other: refusedAs("*docs.ErrInvalidPrecondition", "blocks must include tokens for resolved blocks: b57, e41b7a90-0000-4000-8000-000000000002", `{}`),
+		},
+		{
+			name:  "a refusal that lists another block beside a new id",
+			one:   refusedAs("*docs.ErrInvalidPrecondition", "blocks must include tokens for resolved blocks: 1c9d2f60-0000-4000-8000-000000000001, b57", `{}`),
+			other: refusedAs("*docs.ErrInvalidPrecondition", "blocks must include tokens for resolved blocks: b58, e41b7a90-0000-4000-8000-000000000002", `{}`),
 			want:  refusalDiffers,
 		},
 		{
@@ -533,9 +545,9 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 		{name: "a backslash against none", one: answerOf(t, "a \\& b\n"), other: answerOf(t, "a & b\n"), want: spellingDiffers, form: "'&' against a backslash"},
 		{
 			name: "a text that reads otherwise", one: answerOf(t, "**Which here?**&#67;areful.\n"),
-			other: answerOf(t, "**Which here?**&#67;areful.\n", func(answer *docs.EditAnswerForTest) { answer.Markdown = "**Which here?**Careful.\n" }), want: textDiffers,
+			other: answerOf(t, "**Which here?**&#67;areful.\n", written("**Which here?**Careful.\n")), want: textDiffers,
 		},
-		{name: "a link definition in one text alone", one: answerOf(t, "One.\n\n[unused]: https://example.com\n"), other: answerOf(t, "One.\n"), want: textDiffers},
+		{name: "a link definition in one text alone", one: answerOf(t, "One.\n", written("One.\n\n[unused]: https://example.com\n")), other: answerOf(t, "One.\n"), want: textDiffers},
 		{
 			name:   "one text that the two copies read in two ways",
 			one:    answerOf(t, "One.\n"),

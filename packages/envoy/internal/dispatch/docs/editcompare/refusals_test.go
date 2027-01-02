@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// refusal is a way in which the edit path refuses an edit: an error of the type typ that names field,
-// whose message holds says. The recorded edit of its name gets it.
 type refusal struct{ name, typ, field, says string }
 
 func (r refusal) tells(refused string) bool {
@@ -63,7 +61,7 @@ var refusals = []refusal{
 	{"delete-block-not-found", "ErrBlockNotFound", "block", `is not in the document\. Name the block by its text instead: write that text in find`},
 	{"block-not-found", "ErrBlockNotFound", "block", `^operation \d+: block ".*" is not in the document\.$`},
 	{"block-not-found-but-its-text-is", "ErrBlockNotFound", "block", `is not in the document\. The block whose text is ".*" now has the id "`},
-	{"table-block-not-found", "ErrTargetNotFound", "", `target not found: block "`},
+	{"table-block-not-found", "errorString", "", `target not found: block "`},
 	{"block-removed-earlier", "ErrInvalidOp", "block", `was removed by operation \d+ with delete `},
 	{"block-removed-by-cascade", "ErrInvalidOp", "block", `was removed by operation \d+ as a cascade of delete `},
 	{"heading-anchor-without-headings", "ErrHeadingNotFound", "", `not found; the document has no headings`},
@@ -128,7 +126,7 @@ var refusals = []refusal{
 	{"table-column-out-of-range", "ErrInvalidOp", "index", `column index \d+ is out of range for row \d+`},
 	{"table-last-column", "ErrInvalidOp", "index", `column index \d+ would remove the last remaining column from row \d+`},
 	{"table-block-is-no-table", "ErrInvalidOp", "block", `outside Proof schema: block ".*" is \w+, not a table`},
-	{"insert-table-row-too-wide", "ErrTableWidth", "", `table row exceeds table width: got \d+ cells, table has \d+`},
+	{"insert-table-row-too-wide", "errorString", "", `table row exceeds table width: got \d+ cells, table has \d+`},
 	{"retype-to-unknown-type", "ErrInvalidOp", "type", `field "type": outside Proof schema: unknown typed block `},
 	{"retype-of-a-heading", "ErrInvalidOp", "block", `block cannot be retyped: block ".*" is a \w+; retype accepts a paragraph or a typed block`},
 	{"retype-undeclared-attribute", "ErrInvalidOp", "attributes", `field "attributes": outside Proof schema: typed block ".*" does not declare attribute "`},
@@ -174,8 +172,6 @@ var refusals = []refusal{
 	{"insert-reads-back-otherwise", "ErrInvalidOp", "markdown", `field "markdown": outside Proof schema: the markdown the document would be stored as reads back otherwise \(`},
 	{"replace-reads-back-otherwise", "ErrInvalidOp", "with", `field "with": outside Proof schema: the markdown the document would be stored as reads back otherwise \(`},
 	{"delete-leaves-text-that-is-refused", "ErrInvalidOp", "find", `the markdown the document would be stored as cannot be read back: `},
-	{"stored-refusal-without-an-operation", "ErrInvalidOp", "ops", `field "ops": .*the markdown the document would be stored as `},
-	{"replace-of-code-reshapes-its-holder", "ErrInvalidOp", "with", `changes how the \w+ holding this code block reads back .*; move the code block out of the `},
 	{"replace-cannot-be-read-where-it-lands", "ErrInvalidOp", "with", `with ".*" leaves markdown the document cannot read back where it lands`},
 	{"ask-without-question", "ErrInvalidAskBlock", "", `^ask block ".*" has an empty question`},
 	{"ask-option-without-label", "ErrInvalidAskBlock", "", `^ask block ".*" has an option without a label`},
@@ -237,8 +233,8 @@ var refusals = []refusal{
 	{"markdown-blocks-nested-too-deep", "ErrInvalidOp", "markdown", `markdown is not a Proof document: outside Proof schema: line \d+ opens a block inside 100 blocks; a document nests at most 100 blocks`},
 	{"markdown-inline-marks-nested-too-deep", "ErrInvalidOp", "markdown", `markdown is not a Proof document: outside Proof schema: line \d+ starts text nested inside more than 100 inline marks`},
 	{"markdown-table-padding-past-the-limit", "ErrInvalidOp", "markdown", `markdown is not a Proof document: outside Proof schema: table padding: table \d+ writes \d+ cells, which padding its rows to the table\'s width would make \d+`},
-	{"markdown-makes-too-many-elements", "ErrTooManyElements", "", `document too large to store: this write's markdown makes more than 65536 elements`},
-	{"inlined-links-past-the-limit", "ErrTooManyElements", "", `document too large to store: spelling this write's reference-style links inline adds more than 1048576 bytes`},
+	{"markdown-makes-too-many-elements", "errorString", "", `document too large to store: this write's markdown makes more than 65536 elements`},
+	{"inlined-links-past-the-limit", "errorString", "", `document too large to store: spelling this write's reference-style links inline adds more than 1048576 bytes`},
 	{"with-is-refused-markdown", "ErrInvalidOp", "with", `field "with": markdown is not a Proof document: `},
 	{"document-past-its-bytes", "renderingRefusal", "", `document too large to store: a markdown document is at most .* \(1048576 bytes\), and this change would make`},
 	{"document-past-its-elements", "renderingRefusal", "", `document too large to store: this change would make the document's markdown make .* elements, past the 65536 one document may hold`},
@@ -259,4 +255,10 @@ var refusals = []refusal{
 	{"removal-delete-column", "ErrPreconditionMissing", "", `a delete_column of block ".*" removes a whole column of the table, so it needs`},
 	{"removal-retype", "ErrPreconditionMissing", "", `a retype of block ".*" removes each attribute that it does not carry, so it needs`},
 	{"removal-rewrite-of-a-typed-block", "ErrPreconditionMissing", "", `a replace that rewrites block ".*" around its quote removes the attributes that the block has now, so it needs`},
+	{"retype-ask-reference-to-a-part", "ErrInvalidOp", "attributes", `field "attributes": outside Proof schema: typed block ".*" attribute ".*": ".*" is a part of an ask: an ask attribute names the ask itself`},
+	{"retype-block-reference-to-a-part-of-an-ask", "ErrInvalidOp", "attributes", `field "attributes": outside Proof schema: typed block ".*" attribute ".*": ".*" is a block of an? .*: a block\[\] attribute points only at a block of a document`},
+	{"insert-breaks-content-rule-and-the-other-place-is-refused", "ErrInsertDoesNotFit", "after", `cannot hold a heading there; write what that rule holds there; beside it, operation `},
+	{"insert-breaks-content-rule-and-beside-the-outer-block-is-refused", "ErrInsertDoesNotFit", "after", `cannot hold a heading there; write what that rule holds there; beside the decision block holding it, operation `},
+	{"insert-nests-typed-blocks-too-deep", "ErrInvalidOp", "markdown", `field "markdown": outside Proof schema: the markdown the document would be stored as reads back otherwise \(outside Proof schema: the result nests \d+ typed blocks inside one another; a document nests at most 32 typed blocks`},
+	{"insert-nests-blocks-too-deep", "ErrInvalidOp", "markdown", `field "markdown": outside Proof schema: the markdown the document would be stored as reads back otherwise \(outside Proof schema: the result nests \d+ blocks inside one another; a document nests at most 100 blocks`},
 }

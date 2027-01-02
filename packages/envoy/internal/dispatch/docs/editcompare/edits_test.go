@@ -1,5 +1,15 @@
 //go:build testhooks
 
+// Package editcompare answers agents' edits two times and judges whether the two answers are one.
+//
+// A line of testdata/answers.jsonl, and of the files below, is one edit: its document as JSON, its
+// changes, its guard, and the answer to it. The last block of the document stands `times` times, and
+// `many` stands for each @MANY@ of the changes. Where EDITS_RECORD is 1, TestTheRecordedEdits writes
+// that file again, and takes a line that gives `markdown` in place of a document.
+//
+// TestEachEditGetsOneAnswer reads EDITS_COUNT and EDITS_SEED; EDITS_KINDS, a list of operations and of
+// shapes such as insert:block; EDITS_WRITE, a file for its edits and their answers; and EDITS_AGAINST,
+// such a file, whose edits it then answers again in place of new ones.
 package editcompare
 
 import (
@@ -10,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"runtime"
@@ -28,9 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// edit is one line of testdata/answers.jsonl, and of the files that EDITS_WRITE and EDITS_AGAINST name.
-// The last block of Document stands Times times where that is not 0, and Many stands for each @MANY@ of
-// Ops. A line without a Document gives its Markdown.
 type edit struct {
 	Name     string                 `json:"name,omitempty"`
 	Markdown string                 `json:"markdown,omitempty"`
@@ -43,13 +51,11 @@ type edit struct {
 	Answer   docs.EditAnswerForTest `json:"answer,omitzero"`
 }
 
-// many is Text, Times times.
 type many struct {
 	Text  string `json:"text"`
 	Times int    `json:"times"`
 }
 
-// guard is a model.EditPrecondition whose every field has a name in JSON.
 type guard struct {
 	Document    string                        `json:"document,omitempty"`
 	Blocks      []model.EditBlockPrecondition `json:"blocks,omitempty"`
@@ -204,7 +210,6 @@ func record(t *testing.T, edits []edit) {
 	}
 }
 
-// run is what the environment asks of TestEachEditGetsOneAnswer.
 type run struct {
 	count          int
 	seed           uint64
@@ -214,7 +219,7 @@ type run struct {
 
 func runOfEnvironment(t *testing.T) run {
 	t.Helper()
-	asked := run{count: 400, seed: 1, write: os.Getenv("EDITS_WRITE"), against: os.Getenv("EDITS_AGAINST")}
+	asked := run{count: 800, seed: 1, write: os.Getenv("EDITS_WRITE"), against: os.Getenv("EDITS_AGAINST")}
 	var err error
 	if count := os.Getenv("EDITS_COUNT"); count != "" {
 		if asked.count, err = strconv.Atoi(count); err != nil {
@@ -230,6 +235,11 @@ func runOfEnvironment(t *testing.T) run {
 		asked.kinds = strings.Split(kinds, ",")
 	}
 	return asked
+}
+
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	m.Run()
 }
 
 func (r run) wants(shape string) bool {
@@ -269,8 +279,6 @@ func (r run) generated(texts []string, index int) (edit, error) {
 	return edit{}, fmt.Errorf("no generated document takes a change of the kinds %q", r.kinds)
 }
 
-// changed gives made its changes, each to the document that the changes before it leave. Most changes
-// that are refused are left out, and one that stays is the last.
 func (r run) changed(gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error) {
 	most := [...]int{1, 1, 1, 1, 2, 2, 2, 3, 3, 6}[gen.IntN(10)]
 	for tries := 0; tries < 60 && len(made.Ops) < most; tries++ {
@@ -306,8 +314,6 @@ type judged struct {
 	err      error
 }
 
-// answeredTwice judges the answer of asked against a second one. The first is the one that it was
-// recorded with, where it was.
 func answeredTwice(asked edit, recorded bool) (made judged) {
 	timed := func(at int) (answer docs.EditAnswerForTest) {
 		if made.err != nil {
@@ -330,7 +336,6 @@ func answeredTwice(asked edit, recorded bool) (made judged) {
 	return made
 }
 
-// tally counts edits by operation and by the kind of their difference.
 type tally struct {
 	edits, accepted map[string]int
 	kinds           map[string]map[kind]int
@@ -398,7 +403,6 @@ func (c *tally) table() string {
 	return out.String()
 }
 
-// smaller leaves out the guard, changes and blocks of asked while holds stays true of it.
 func smaller(asked edit, holds func(edit) bool) edit {
 	tries := 200
 	shrunk := true
@@ -463,7 +467,11 @@ func TestEachEditGetsOneAnswer(t *testing.T) {
 		}()
 		written = file
 	}
-	t.Logf("%d edits from seed %d", asked.count, asked.seed)
+	source := fmt.Sprintf("seed %d", asked.seed)
+	if recorded {
+		source = asked.against
+	}
+	t.Logf("%d edits from %s", asked.count, source)
 	counted := tally{
 		edits: map[string]int{}, accepted: map[string]int{}, kinds: map[string]map[kind]int{}, forms: map[string]int{}, shapes: map[string]int{}, shortest: map[kind]judged{},
 	}
@@ -536,7 +544,6 @@ func inParallel(count int, do func(index int)) {
 	working.Wait()
 }
 
-// editorTexts are texts that the fuzzer of the document editor makes.
 func editorTexts(t *testing.T, asked run) []string {
 	t.Helper()
 	request := fmt.Sprintf(`{"texts":{"from":%d,"count":%d}}`, 1+asked.seed%1_000_000, asked.count/4+cmp.Compare(asked.count%4, 0))
