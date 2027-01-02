@@ -914,6 +914,7 @@ func TestAQueuedNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
 	leftover := []notice{
 		{record.OutboxKindNotice, "pr-merged", `{"kind":"pr-merged","role":"architect","reason":"pull request #42 merged at c0de"}`},
 		{record.OutboxKindNotice, "checks-red", `{"kind":"checks-red","role":"architect","phase":"testing","reason":"the head conflicts with main"}`},
+		{record.OutboxKindNotice, "held", `{"kind":"held","role":"architect","reason":"escalated","escalation":"the bucket is missing"}`},
 		{record.OutboxKindControllerNotice, "held", `{"kind":"held","role":"planner","phase":"planning"}`},
 	}
 	for _, kind := range []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",

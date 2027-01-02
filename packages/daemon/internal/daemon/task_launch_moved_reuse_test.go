@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -13,11 +15,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -38,6 +42,9 @@ import (
 // launch that finds its worker ended stays the task's first and starts at a later pass. A child that moves before
 // Dispatch confirms anything, while the daemon saves the launch, takes the launch along: the worker starts in the
 // child's new tree in that same pass.
+// A worker that gets its task by command gets neither the text nor a notice of a launch that the move refused. Where the
+// move comes as the launch saves its text, the daemon still tells the worker of no task. Where the move's end comes after
+// the launch has read the child's tree, the next passes end that launch and start the next one in the new tree.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -51,6 +58,9 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		stopWithin bool
 		back       bool
 		endWithin  bool
+		byCommand  bool
+		unnamed    bool
+		late       bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
@@ -59,7 +69,11 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
 		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
+		{name: "a kept worker, the move's end after the launch read the child's tree", kept: true, moveAt: 1, stopWithin: true, late: true, launch: 2},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
+		{name: "a kept worker that gets its task by command, the child moved during the confirmation", kept: true, moveAt: 1, byCommand: true, launch: 1},
+		{name: "a kept worker that gets its task by command, the child moved as the launch saves its text", kept: true, moveAt: 2, byCommand: true, launch: 2},
+		{name: "a kept worker that gets its task by command and has named no session, the child moved during the confirmation", kept: true, unnamed: true, moveAt: 1, byCommand: true, launch: 1},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 		{name: "a new worker, the child moved while the daemon saved its launch", atSave: true},
 	} {
@@ -103,11 +117,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
 					t.Fatal(err)
 				}
-				r.sayReady(worker, m)
-				if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
-					t.Fatal(err)
+				if !row.unnamed {
+					r.sayReady(worker, m)
+					if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
+						t.Fatal(err)
+					}
+					snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, m.Claim(), prior, &place))
 				}
-				snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, m.Claim(), prior, &place))
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 				values ($1, 'LEGION', $1, 'Root', 'implementing', 1, 'in_progress', 'AZ', 1)`, moved); err != nil {
@@ -138,9 +154,28 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.moveAt > 0 {
 				client.moveAt, client.moveTo = row.moveAt, moved
 			}
+			if row.late {
+				client.moveTo = ""
+			}
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
+			var texts *movedTaskTexts
+			var notices *taskwayNotices
+			var told []notify.Message
+			if row.byCommand {
+				registry := taskway.NewRegistry()
+				registry.Ordered(worker, taskway.Run{Generation: m.Claim().Generation, PodUID: "pod-by-command"})
+				runs := newTaskwayRuns()
+				runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+				texts = &movedTaskTexts{movedTaskClient: client, saved: map[uint64]*report.SavedTaskText{}}
+				w.agentRuns, w.dispatch = runs, texts
+				notices = newTaskwayNotices(registry, st, texts, w.taskWorkHold, nobodyWaits,
+					func(_ context.Context, msg notify.Message) error {
+						told = append(told, msg)
+						return nil
+					}, "LEGION", time.Now, quietLogger())
+			}
 			home := moved
 			if row.back {
 				home = custodyTestIssue
@@ -180,7 +215,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
-			prompts, earlier := len(conn.Prompts()), movedTaskMark(r.rt)
+			held, prompts, earlier := m.Claim(), len(conn.Prompts()), movedTaskMark(r.rt)
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the first launch to settle", m.Wait)
@@ -209,6 +244,21 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.kept && row.moveAt == 1 && len(conn.Prompts()) != prompts {
 				t.Errorf("with the child moved during the confirmation the kept worker got %d prompts in the tree the child left, want none", len(conn.Prompts())-prompts)
 			}
+			if row.byCommand {
+				saved, _, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+				notices.pass(ctx)
+				c := m.Claim()
+				t.Logf("after the launch that the move refused, the worker in tree %s with session %q is at generation %d; launch %d is at process generation %d with session %q (%v); Dispatch holds task texts %+v and the daemon sent %+v",
+					c.Tree, c.Session, c.Generation, saved.Launch, saved.ProcessGeneration, saved.Session, readErr, texts.held(), told)
+				want := "no notice"
+				if row.moveAt == 1 {
+					want = "no text and no notice"
+				}
+				if readErr != nil || row.moveAt == 1 && len(texts.held()) != 0 || len(told) != 0 {
+					t.Errorf("after the launch that the move refused, Dispatch holds task texts for launches %v and the daemon told the worker in the tree the child left %d times that its task waits, want %s",
+						texts.held(), len(told), want)
+				}
+			}
 			if row.moveAt == 2 && (len(first) != 0 || m.Claim().Budgets.LaunchFailures != 0) {
 				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
 					movedTaskTrees(first), m.Claim().Budgets.LaunchFailures)
@@ -217,6 +267,21 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				if within.err != nil || within.stops != 1 || !supervise.RunsNothingState(within.state) {
 					t.Errorf("the end that came while Dispatch confirmed the kept worker's session answered %v, stopped %d processes and left the worker %s, want <nil>, one stop and a worker that runs nothing",
 						within.err, within.stops, within.state)
+				}
+			}
+			if row.late {
+				saved, found, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+				c := m.Claim()
+				t.Logf("after the hand-over the worker is %s with locator %v and session %q, holding %+v; launch %d is at process generation %d with session %q (found %t, %v)",
+					c.State, c.Locator, c.Session, c.Pending, saved.Launch, saved.ProcessGeneration, saved.Session, found, readErr)
+				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation ||
+					saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil || c.Pending == nil ||
+					c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != saved.TaskLaunch {
+					t.Fatalf("the launch whose worker a move ended after it read the tree answered %v and started workers in trees %v; want <nil>, no start, the task held by the ended worker and launch 1 bound to generation %d and session %q",
+						err, movedTaskTrees(first), held.Generation, held.Session)
+				}
+				if _, err := st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, custodyTestIssue, moved); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if len(first) > 0 {
@@ -253,8 +318,15 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					launches[0].Retired != (row.launch == 2) || launches[len(launches)-1].Retired {
 					t.Errorf("the worker started for launch %d (%v) with Dispatch's launches %+v, want launch %d, with launch 1 retired only when launch 2 starts", saved.Launch, readErr, launches, row.launch)
 				}
+				if row.byCommand && row.launch == 1 && (saved.Session != held.Session || starts[0].Spec.ResumeSessionID != held.Session) {
+					t.Errorf("launch 1, which Dispatch confirmed in session %q before the move, is saved with session %q and its worker starts with session %q, want the confirmed session",
+						held.Session, saved.Session, starts[0].Spec.ResumeSessionID)
+				}
 				if m.Claim().Budgets.LaunchFailures != 0 {
 					t.Errorf("the claim has %d launch failures, want none", m.Claim().Budgets.LaunchFailures)
+				}
+				if p := m.Claim().Pending; row.late && p != nil && (p.TaskLaunch == nil || *p.TaskLaunch != saved.TaskLaunch) {
+					t.Errorf("the worker started for launch %d holds the task %+v of another launch, want none but that launch's", saved.Launch, p.TaskLaunch)
 				}
 				return
 			}
@@ -567,7 +639,9 @@ type movedTaskClient struct {
 	during        func(context.Context)
 	mu            sync.Mutex
 	confirmations int
+	loseAt        int
 	numbers       []uint64
+	bindings      map[uint64]string
 	sessions      map[uint64]string
 	retired       map[uint64]bool
 }
@@ -576,11 +650,11 @@ func (*movedTaskClient) WorkflowSnapshot(context.Context, string) (dispatch.Work
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
-// ConfirmTaskLaunch moves the child at the confirmation numbered moveAt, and then runs during, if set, before
-// that confirmation returns.
+// ConfirmTaskLaunch moves the child at the confirmation numbered moveAt, where moveTo names a tree, and then runs
+// during, if set, before that confirmation returns.
 func (c *movedTaskClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
-	confirmed, moved, err := c.confirm(ctx, issue, attempt, number, binding)
-	if err == nil && moved && c.during != nil {
+	confirmed, at, err := c.confirm(ctx, issue, attempt, number, binding)
+	if err == nil && at && c.during != nil {
 		c.during(ctx)
 	}
 	return confirmed, err
@@ -605,15 +679,22 @@ func (c *movedTaskClient) confirm(ctx context.Context, issue, attempt string, nu
 	if binding.Session != "" {
 		c.sessions[number] = binding.Session
 	}
+	if c.bindings == nil {
+		c.bindings = map[uint64]string{}
+	}
+	c.bindings[number] = binding.BindingID
 	c.confirmations++
-	moved := c.moveTo != "" && c.confirmations == c.moveAt
-	if moved {
+	if c.confirmations == c.loseAt {
+		return report.Confirmation{}, false, io.ErrUnexpectedEOF
+	}
+	at := c.confirmations == c.moveAt
+	if at && c.moveTo != "" {
 		if _, err := c.st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, issue, c.moveTo); err != nil {
 			return report.Confirmation{}, false, err
 		}
 	}
 	return report.Confirmation{ReportWriteRoute: "reports", Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
-		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, moved, nil
+		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, at, nil
 }
 
 func (c *movedTaskClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
@@ -637,8 +718,47 @@ func (c *movedTaskClient) launches(agent string, place *report.Placement) []disp
 	defer c.mu.Unlock()
 	launches := make([]dispatch.WorkflowLaunch, 0, len(c.numbers))
 	for _, number := range c.numbers {
-		launches = append(launches, dispatch.WorkflowLaunch{Number: number, Session: c.sessions[number], Agent: agent, Placement: place,
-			Retired: c.retired[number]})
+		launches = append(launches, dispatch.WorkflowLaunch{Number: number, BindingID: c.bindings[number], Session: c.sessions[number], Agent: agent,
+			Placement: place, Retired: c.retired[number]})
 	}
 	return launches
+}
+
+type movedTaskTexts struct {
+	*movedTaskClient
+	saved map[uint64]*report.SavedTaskText
+}
+
+// ConfirmTaskLaunch confirms as movedTaskClient does, and saves the task text that the binding carries, as Dispatch
+// does: a launch that has a text keeps it, and each answer gives it.
+func (c *movedTaskTexts) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := c.movedTaskClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err != nil {
+		return confirmed, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if binding.TaskText != nil && c.saved[number] == nil {
+		bound := time.Now()
+		c.saved[number] = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: &bound}
+	}
+	confirmed.TaskText = c.saved[number]
+	return confirmed, nil
+}
+
+// TaskLaunchText answers as Dispatch does: a launch that it confirmed in the session may receive work until it is
+// retired, with the text it saved.
+func (c *movedTaskTexts) TaskLaunchText(_ context.Context, launch claim.TaskLaunch, session string, _ claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if launch.Issue != custodyTestIssue || launch.Attempt != custodyTestAttempt || session == "" || c.sessions[launch.Launch] != session {
+		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusForbidden}
+	}
+	return dispatch.TaskLaunchWord{Eligible: !c.retired[launch.Launch], TaskText: c.saved[launch.Launch]}, nil
+}
+
+func (c *movedTaskTexts) held() []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(maps.Keys(c.saved))
 }
