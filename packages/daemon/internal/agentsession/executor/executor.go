@@ -645,6 +645,8 @@ func (e *Executor) BindRegistration(incarnation uuid.UUID) {
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r command.Run) error {
+	diagRun := time.Now()
+	defer diagPhase("run.total", diagRun)
 	ctx, done, err := e.begin(ctx)
 	if err != nil {
 		return err
@@ -654,8 +656,11 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
+	diagT := time.Now()
 	s := e.session(r.Session)
 	defer s.unlock()
+	diagPhase("run.sessionlock", diagT)
+	diagT = time.Now()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -665,6 +670,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return err
 	}
+	diagPhase("run.identity+observe", diagT)
 	path := recordPath(e.cfg.Dir, r.Session, r.Call)
 	if rec, err := toolwrap.ReadRecord(path); err != nil {
 		return err
@@ -699,6 +705,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			return fmt.Errorf("executor: %w", err)
 		}
 	}
+	diagT = time.Now()
 	if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateStarting, Session: r.Session, Call: r.Call, Epoch: r.Epoch, Output: spec.Output}); err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
@@ -714,6 +721,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			return err
 		}
 	}
+	diagPhase("run.record+keep1", diagT)
 	// A workspace directory that does not exist is refused here, before the log is asked for
 	// anything and before the reaper clones the helper, which enters the directory itself. The
 	// refusal then carries its proof: nothing was cloned. Anything short of a definite absence —
@@ -727,7 +735,9 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	// refusal here is definitive: the fork happens only after a granted consume, so a call
 	// refused before that demonstrably never ran. It ends as a durable not_started, which is the
 	// half a driver cannot author for itself.
+	diagT = time.Now()
 	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
+	diagPhase("run.opengen", diagT)
 	if err != nil {
 		return e.refuseStart(ctx, r, spec.Output, nil, err)
 	}
@@ -740,7 +750,10 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if gen.launcher == nil {
 		return e.refuseStart(ctx, r, spec.Output, nil, ErrNoReaperLaunch)
 	}
+	diagT = time.Now()
 	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, r.Dir, gen)
+	diagPhase("run.admit", diagT)
+	diagT = time.Now()
 	if err == nil && (kept.Attempt != attempt || kept.Proof != "") {
 		// The attempt is kept before anything can fork for it, so whatever ends it, here or
 		// after a restart, names it. A right the log just granted was never consumed before, so
@@ -752,6 +765,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			return e.refuseUnkept(ctx, r, spec.Output, gen, attempt, launcher, keepErr)
 		}
 	}
+	diagPhase("run.keep2", diagT)
 	if err != nil {
 		if attempt == uuid.Nil {
 			if proven := kept.proven(); proven != nil && errors.Is(err, sessionlog.ErrAttemptOpen) {
@@ -776,7 +790,9 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
 			Proof: "the log refused the fork right before the reaper was asked to fork: " + err.Error()}, err)
 	}
+	diagT = time.Now()
 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt, launcher)
+	diagPhase("run.starttoolwrap", diagT)
 	if err != nil {
 		// Two shapes, told apart by proof rather than by where the failure happened. A failure
 		// carrying ErrNoFork cloned nothing, so there is nothing to release and the call ends as
@@ -800,7 +816,9 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	})
 	if err == nil {
 		started.Epoch = r.Epoch
+		diagT = time.Now()
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+		diagPhase("run.toolstarted", diagT)
 	}
 	exited = sup.exited
 	if err != nil {
@@ -850,6 +868,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		// replacement's, settle it under its own lease.
 		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
+	diagT = time.Now()
 	if err := sup.release(); err != nil {
 		if closed := e.closed(); closed != nil {
 			return fmt.Errorf("%w: release %s: %w", closed, r.Call, err)
@@ -864,6 +883,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		}
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
+	diagPhase("run.release", diagT)
 	e.follow(r.Session, r.Call, sup.exited)
 	return nil
 }
@@ -978,7 +998,9 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	// The helper is launched with no working directory of its own: it enters the workspace
 	// itself, after reading its spec, so a workspace it cannot enter is reported as that rather
 	// than as the reaper failing to exec its own binary.
+	diagT := time.Now()
 	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
+	diagPhase("tw.launch", diagT)
 	_ = outW.Close()
 	if err != nil {
 		// The reaper refused before anything could be cloned, or it did not: only its own named
@@ -1048,7 +1070,9 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		sup.abort(e.cfg.Grace)
 		return nil, fmt.Errorf("executor: hand toolwrap its spec: %w", err)
 	}
+	diagT = time.Now()
 	r, err := sup.answer(ctx)
+	diagPhase("tw.answer", diagT)
 	if err == nil && (r.Error != "" || r.PID <= 0) {
 		err = fmt.Errorf("executor: toolwrap: %s", r.Error)
 	}

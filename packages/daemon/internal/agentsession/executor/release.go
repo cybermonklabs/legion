@@ -389,31 +389,45 @@ func (e *Executor) idleCheck(work idleWork) {
 }
 
 func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bool) error {
+	diagAll := time.Now()
 	reason := lossRetried
 	if !owed {
 		if gen.reaper == nil {
 			return fmt.Errorf("%w: this executor did not start its reaper", errGenerationBusy)
 		}
+		diagT := time.Now()
 		live, err := gen.launcher.Live()
+		diagPhase("rel.live", diagT)
 		if err == nil && live {
+			diagCount("rel.busy.live", 1)
 			return fmt.Errorf("%w: its reaper has a live child", errGenerationBusy)
 		}
 		if err != nil && toolwrap.Alive(gen.forker.PID, uint64(gen.forker.StartTicks)) {
 			return fmt.Errorf("%w: ask its reaper for a live child: %w", errGenerationBusy, err)
 		}
+		diagT = time.Now()
 		if err := e.idleByLog(session, gen); err != nil {
+			diagPhase("rel.idlebylog.busy", diagT)
 			return err
 		}
+		diagPhase("rel.idlebylog", diagT)
 		reason = lossEnded
+		diagT = time.Now()
 		if err := endReaper(gen); err != nil {
 			e.cfg.Logf("executor: end session %s's idle reaper of generation %d: %v", session, gen.number, err)
 			reason = fmt.Sprintf("%s, but the reaper's exit was not confirmed: %v", lossEnded, err)
 		}
+		diagPhase("rel.endreaper", diagT)
 	}
+	diagT := time.Now()
 	if err := e.recordLoss(e.ctx, session, gen.number, reason); err != nil {
 		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
+	diagPhase("rel.recordloss", diagT)
+	diagT = time.Now()
 	e.removeReaperState(session, gen)
+	diagPhase("rel.removestate", diagT)
+	diagPhase("rel.total", diagAll)
 	return nil
 }
 

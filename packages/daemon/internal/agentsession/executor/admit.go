@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -168,15 +169,19 @@ func (e *Executor) incarnationID() string {
 // tool is started and before the reaper is told anything: on that refusal no process of the
 // generation exists and none ever did.
 func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session uuid.UUID, epoch int64) (*generation, error) {
+	diagL := time.Now()
 	s, err := e.lockState(ctx, s, session, true)
+	diagPhase("gen.lock", diagL)
 	if err != nil {
 		return nil, err
 	}
 	defer s.mu.Unlock()
 	if s.owed {
+		diagO := time.Now()
 		if err := e.settleOwed(ctx, session, s); err != nil {
 			return nil, err
 		}
+		diagPhase("gen.settleowed", diagO)
 	}
 	if s.gen != nil {
 		e.takeUse(session, s)
@@ -193,7 +198,10 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	}
 	// Generation numbering is the log's rule, not ours: the first on an incarnation is 1 and each
 	// later one is the next consecutive. We never guess a higher number to get past a refusal.
+	diagT := time.Now()
 	number, err := e.nextGeneration(ctx, session, reporter)
+	diagPhase("gen.next", diagT)
+	diagT = time.Now()
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +209,8 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	if err != nil {
 		return nil, err
 	}
+	diagPhase("gen.pin", diagT)
+	diagT = time.Now()
 	launch := launchScope{
 		session: session, incarnation: reporter.Incarnation, generation: number,
 		kind: "reaper", instance: cgroupID,
@@ -221,6 +231,8 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, err
 	}
+	diagPhase("gen.reserve", diagT)
+	diagT = time.Now()
 	// The executor is the process that will clone the reaper, so it consumes the reaper's own
 	// right with its own identity. That right is outside: the reaper does not exist yet.
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, e.forker())
@@ -233,6 +245,8 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, errors.New("executor: the log did not grant the right to start this session's reaper")
 	}
+	diagPhase("gen.consume", diagT)
+	diagT = time.Now()
 	// The reaper is given the cgroup to pin only when it is the session's own. A shared scope is
 	// the cgroup this executor itself sits in: the reaper must not make call leaves under it,
 	// and must never treat it as a group to end. Such an executor launches without leaves, which
@@ -247,6 +261,8 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, err
 	}
+	diagPhase("gen.startreaper", diagT)
+	diagT = time.Now()
 	identity, err := launcher.Identity()
 	if err == nil {
 		err = e.cfg.Log.HandoffLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID,
@@ -263,6 +279,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, fmt.Errorf("executor: hand this generation's fork right to its reaper: %w", err)
 	}
+	diagPhase("gen.identity+handoff", diagT)
 	s.gen = &generation{
 		number: number, cgroupID: cgroupID, instance: instance, scope: scope,
 		launcher: launcher, reaper: cmd, forker: forkerOf(identity),
@@ -311,22 +328,28 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 		LauncherID:   launcher,
 		WorkspaceDir: dir,
 	}
+	diagT := time.Now()
 	if _, err := e.cfg.Log.ReserveToolAttempt(ctx, session, reporter, epoch, request); err != nil {
 		if errors.Is(err, sessionlog.ErrStaleGeneration) {
 			return uuid.Nil, uuid.Nil, fmt.Errorf("%w: %w", command.ErrStaleGeneration, err)
 		}
 		return uuid.Nil, uuid.Nil, err
 	}
+	diagPhase("admit.reserve", diagT)
+	diagT = time.Now()
 	// A claim already held is this attempt's own, taken by an earlier Run of it.
 	if err := gen.launcher.Claim(attempt); err != nil && !errors.Is(err, reaper.ErrClaimed) {
 		// The right stands reserved and unconsumed, so the caller names the attempt in whatever
 		// it writes for the call, and nothing of it was cloned.
 		return attempt, launcher, fmt.Errorf("executor: the reaper did not claim the fork right for %s: %w", call, err)
 	}
+	diagPhase("admit.claim", diagT)
+	diagT = time.Now()
 	// The reaper is the process that will fork this tool, so the right is consumed with the
 	// reaper's identity. Passing this executor's own would be refused, and rightly: it is not
 	// the process the record would then be describing.
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
+	diagPhase("admit.consume", diagT)
 	if err != nil {
 		// The consume may have committed with its answer lost, so the right is closed here
 		// against the claim, which nothing launched: the reaper aborts it and proves no clone.

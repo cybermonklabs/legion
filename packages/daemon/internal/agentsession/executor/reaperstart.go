@@ -88,22 +88,38 @@ func (e *Executor) startReaper(session, incarnation uuid.UUID, generation int64,
 	cmd := exec.Command(path, args...)
 	cmd.Env = []string{}
 	cmd.Dir = dir
+	diagT := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, nil, fmt.Errorf("executor: start %s: %w", ReaperName, err)
 	}
+	diagPhase("reaper.exec", diagT)
+	diagT = time.Now()
 	client, err := dialReaper(socket, generation, 5*time.Second)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 		return nil, nil, err
 	}
+	diagPhase("reaper.dial", diagT)
+	diagT = time.Now()
 	if err := client.Bind(instance, cgroup); err != nil {
 		_ = client.Close()
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 		return nil, nil, err
 	}
+	diagPhase("reaper.bind", diagT)
 	return cmd, client, nil
+}
+
+// diagPhase writes one timing sample for the e2e preload diagnosis. DIAGNOSTIC ONLY, never merge.
+func diagPhase(name string, began time.Time) {
+	_, _ = fmt.Fprintf(os.Stderr, "DIAGT %s %d\n", name, time.Since(began).Microseconds())
+}
+
+// diagCount writes one count sample for the e2e preload diagnosis. DIAGNOSTIC ONLY, never merge.
+func diagCount(name string, n int) {
+	_, _ = fmt.Fprintf(os.Stderr, "DIAGN %s %d\n", name, n)
 }
 
 // dialReaper waits for the reaper to answer on its socket, and gives up rather than waiting for
@@ -111,9 +127,12 @@ func (e *Executor) startReaper(session, incarnation uuid.UUID, generation int64,
 func dialReaper(socket string, generation int64, within time.Duration) (*reaper.Client, error) {
 	deadline := time.Now().Add(within)
 	var last error
+	tries := 0
 	for {
+		tries++
 		client, err := reaper.Dial(socket, generation)
 		if err == nil {
+			diagCount("reaper.dialtries", tries)
 			return client, nil
 		}
 		last = err
