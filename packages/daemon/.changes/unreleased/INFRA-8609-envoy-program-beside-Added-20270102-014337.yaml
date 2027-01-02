@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An Oh My Pi agent that the launcher runs over ACP gets its Envoy messages from Envoy's own program, `envoy-agent`, which starts beside it.
+  The worker image has the program. This holds for a role that has its own login at Envoy and no server of the native path, in a pod whose launcher says that it can run the program; every other agent gets its messages as before.
+time: 2027-01-02T01:43:37Z
+custom:
+  Issue: INFRA-8609
