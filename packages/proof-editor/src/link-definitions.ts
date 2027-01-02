@@ -127,9 +127,6 @@ function asParagraph(definition: Definition): MdastNode {
   return paragraph;
 }
 
-const holdsDefinition = (node: MdastNode): boolean =>
-  isDefinition(node) || node.children?.some(holdsDefinition) === true;
-
 function dropDefinitions(node: MdastNode, used: ReadonlySet<MdastNode>): void {
   if (node.children === undefined) return;
   node.children = node.children.flatMap((child) => {
@@ -149,8 +146,9 @@ export function remarkLinkDefinitions(this: Processor) {
     if (definitions.size === 0) return;
     const used = new Set<MdastNode>();
     inlineReferences(tree, markdownSource(file), definitions, used);
-    const spaced = (tree.children ?? []).filter(holdsDefinition);
     dropDefinitions(tree, used);
-    for (const block of spaced) settleItemSpacing(block, (text) => this.parse(text));
+    for (const block of tree.children ?? []) {
+      settleItemSpacing(block, (text) => this.parse(text));
+    }
   };
 }
