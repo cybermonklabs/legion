@@ -119,14 +119,17 @@ func (r *standingWaitRig) wantRefusalLogged(token claim.Token, failure api.Failu
 
 // TestStandingWaitsLiveSequence runs the standing waits of one issue through their whole life: a native
 // wait on each of two task attempts and a retained step run wait, with one reason and their own identifiers
-// and deadlines, a refused declaration, ends by news, a retry, a daemon restart and a deadline.
+// and deadlines, a refused declaration, the end by news of one native wait while the retained wait of the
+// same claim stands, then the end of that retained wait, a retry, a daemon restart and a deadline. Each
+// expected deadline is the one the test declared, and the fake clock moves past that deadline.
 func TestStandingWaitsLiveSequence(t *testing.T) {
 	t.Parallel()
 	r := newStandingWaitRig(t)
 	a, b := r.startWork("a"), r.startWork("b")
 	runs := r.seedLegacyRuns(a, b)
 	now := time.Now().UTC().Truncate(time.Second)
-	nativeA := r.declareNative(a, now.Add(20*time.Minute))
+	wakeA := now.Add(20 * time.Minute)
+	nativeA := r.declareNative(a, wakeA)
 	nativeB := r.declareNative(b, now.Add(30*time.Minute))
 	retainedB := r.declareRetained(b, runs["b"], "retained-live-b", now.Add(50*time.Minute))
 	r.stageReceipt()
@@ -159,12 +162,14 @@ func TestStandingWaitsLiveSequence(t *testing.T) {
 		t.Fatalf("the news for %s did not end it", nativeB.ID)
 	}
 	r.wantNativeEnded(nativeB, b, report.WaitEndInterrupted)
+	standing := []standingNative{{wait: nativeA, worker: a}}
+	r.wantStanding("after the news ended "+nativeB.ID+" alone", store.SavedTaskLaunch{}, standing, []standingRetained{retainedB}, nativeB.ID)
+	r.wantOlderClient(r.readRecordAsOlderClient(), []standingRetained{retainedB}, nativeA, nativeB)
 	if !r.waitNews(b, retainedB.id) {
 		t.Fatalf("the news for %s did not end it; stored %s", retainedB.id, r.storedWait(retainedB.id))
 	}
 	r.wantRetainedEndedByNews(retainedB)
 	unchanged("after the news ended two waits,")
-	standing := []standingNative{{wait: nativeA, worker: a}}
 	r.wantStanding("after the news", store.SavedTaskLaunch{}, standing, nil, nativeB.ID, retainedB.id)
 
 	successor := r.work(r.retry(b))
@@ -178,7 +183,7 @@ func TestStandingWaitsLiveSequence(t *testing.T) {
 	r.wantStanding("after the daemon restarted", successor.launch, standing, nil, nativeB.ID, retainedB.id)
 	unchanged("after the daemon restarted,")
 
-	r.clock.passBeyond(nativeA.WakeAt)
+	r.clock.passBeyond(wakeA)
 	r.wantNativeEnded(nativeA, a, report.WaitEndDeadline)
 	r.wantNativeEnded(nativeB, b, report.WaitEndInterrupted)
 	r.wantStanding("after the deadline of "+nativeA.ID, successor.launch, nil, nil, nativeA.ID, nativeB.ID, retainedB.id)

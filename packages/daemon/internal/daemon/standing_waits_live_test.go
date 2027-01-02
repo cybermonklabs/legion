@@ -243,18 +243,38 @@ func (r *standingWaitRig) endTurn(w standingWorker) {
 
 func (r *standingWaitRig) declareNative(w standingWorker, wakeAt time.Time) api.WaitView {
 	r.t.Helper()
+	due := wakeAt.UTC().Truncate(time.Second)
 	request := w.request
-	request.WaitingOn, request.WakeAt = standingWaitReason, wakeAt.UTC().Format(time.RFC3339)
+	request.WaitingOn, request.WakeAt = standingWaitReason, due.Format(time.RFC3339)
+	sent := time.Now().UTC().Truncate(time.Microsecond)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", request, false)
+	answered := time.Now().UTC()
 	var declared api.WaitResponse
 	if err := json.Unmarshal(body, &declared); status != http.StatusOK || err != nil || declared.Wait == nil {
 		r.t.Fatalf("declare the native wait of task %s = %d %s (%v), want 200 with the wait", w.task, status, body, err)
 	}
-	if declared.Wait.TaskAttempt != w.launch.Attempt || declared.Wait.TaskLaunch != w.launch.Launch || declared.Wait.Claim != w.request.ClaimToken {
-		r.t.Fatalf("the native wait of task %s names %+v, want attempt %s launch %d of %s", w.task, declared.Wait, w.launch.Attempt,
-			w.launch.Launch, w.request.ClaimToken)
+	var stored report.TaskWait
+	for _, wait := range r.taskWaits() {
+		if wait.ID == declared.Wait.ID {
+			stored = wait
+		}
 	}
-	return *declared.Wait
+	if stored.ID == "" || !stored.Current || stored.EndedAt != nil || stored.Task != w.launch.Task || stored.Attempt != w.launch.Attempt ||
+		stored.Launch != w.launch.Launch || stored.Session != w.request.SessionID || stored.WaitingOn != standingWaitReason ||
+		!stored.WakeAt.Equal(due) || stored.DeclaredAt.Before(sent) || stored.DeclaredAt.After(answered) {
+		r.t.Fatalf("Dispatch stores the native wait %s of task %s as %+v, want it standing on launch %d of attempt %s of task %s by session %s "+
+			"with reason %q, declared between %s and %s and due %s, the deadline the declaration asked for", declared.Wait.ID, w.task, stored,
+			w.launch.Launch, w.launch.Attempt, w.launch.Task, w.request.SessionID, standingWaitReason, sent.Format(time.RFC3339Nano),
+			answered.Format(time.RFC3339Nano), due.Format(time.RFC3339))
+	}
+	want := api.WaitView{ID: stored.ID, Issue: r.issue, Claim: w.request.ClaimToken, Kind: "task", Task: w.launch.Task,
+		TaskAttempt: w.launch.Attempt, TaskLaunch: w.launch.Launch, WaitingOn: standingWaitReason, WakeAt: due, DeclaredAt: stored.DeclaredAt.UTC()}
+	if got := declared.Wait; got.Issue != want.Issue || got.Claim != want.Claim || got.Kind != want.Kind || got.Task != want.Task ||
+		got.TaskAttempt != want.TaskAttempt || got.TaskLaunch != want.TaskLaunch || got.WaitingOn != want.WaitingOn ||
+		!got.WakeAt.Equal(want.WakeAt) || !got.DeclaredAt.Equal(want.DeclaredAt) {
+		r.t.Fatalf("the declaration of the native wait of task %s answers %+v, want %+v", w.task, *got, want)
+	}
+	return want
 }
 
 func (r *standingWaitRig) seedLegacyRuns(workers ...standingWorker) map[string]record.Run {
@@ -301,14 +321,20 @@ func (r *standingWaitRig) seedLegacyRuns(workers ...standingWorker) map[string]r
 func (r *standingWaitRig) declareRetained(w standingWorker, run record.Run, id string, wakeAt time.Time) standingRetained {
 	r.t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
+	due := wakeAt.UTC().Truncate(time.Microsecond)
 	result, err := r.apply(r.ctx, "api", "wait-declared:"+id, intake.WaitDeclared{
 		Run: run.Ref, Claim: w.request.ClaimToken, Session: w.request.SessionID, ID: id,
-		WaitingOn: standingWaitReason, WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: at, TakenEntry: run.Entry.Entry,
+		WaitingOn: standingWaitReason, WakeAt: due, At: at, TakenEntry: run.Entry.Entry,
 	})
 	if err != nil || result.Refusal != nil || result.Wait == nil {
 		r.t.Fatalf("declare the retained wait %s of task %s: result %+v, error %v", id, w.task, result, err)
 	}
-	return standingRetained{id: id, claim: w.request.ClaimToken, task: w.task, run: run, wakeAt: wakeAt.UTC().Truncate(time.Microsecond), at: at}
+	if stored := r.storedDeclaration(id); stored.ID != id || stored.EndedAt != nil || stored.WaitingOn != standingWaitReason ||
+		!stored.WakeAt.Equal(due) || !stored.DeclaredAt.Equal(at) {
+		r.t.Fatalf("the run of task %s stores the declaration %+v, want %s standing with reason %q, declared %s and due %s, as the test declared it",
+			w.task, stored, id, standingWaitReason, at.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
+	}
+	return standingRetained{id: id, claim: w.request.ClaimToken, task: w.task, run: run, wakeAt: due, at: at}
 }
 
 // stageReceipt records the import receipt the daemon keeps once Dispatch accepted the import of the
