@@ -206,6 +206,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
   const childrenOf = (parent: string | null): string[] =>
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
   const read: Draft[] = [];
+  const places = new Map<string, string>();
   const answers: Draft[] = [];
   for (const given of nodes) {
     const node = readNode(given);
@@ -213,6 +214,8 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);
     read.push(draft);
+    const plain = rowIdOf(node.kind, node.id);
+    if (plain !== draft.id && !places.has(plain)) places.set(plain, draft.id);
     if (draft.kind === "question" && node.answer !== undefined) {
       const answer: Draft = {
         ...draftOf(node),
@@ -231,7 +234,8 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
       node.parent === null || node.parent.kind === "issue"
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
-    let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
+    const held = above === null || drafts.has(above) ? above : (places.get(above) ?? null);
+    let parent = held !== null && drafts.has(held) && held !== draft.id ? held : null;
     const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
     if (parent !== null && answer !== undefined && standsUnderAnswer(draft, answer)) {
       parent = answerRowId(parent);
@@ -255,11 +259,15 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
       const row = finish(draft, depth);
       rows.set(id, row);
       order.push(id);
-      if (row.address !== undefined && !byAddress.has(row.address)) byAddress.set(row.address, id);
+      if (row.address !== undefined) byAddress.set(row.address, id);
       walk(draft.children, depth + 1);
     }
   };
   walk(roots, 0);
+  for (const place of places.values()) {
+    const address = rows.get(place)?.address;
+    if (address !== undefined) byAddress.set(address, place);
+  }
   return { byAddress, order, roots, rows };
 }
 

@@ -169,6 +169,30 @@ test("the check's address lands on its first place", () => {
   expect(tree.byAddress.get(CHILD_CHECK)).toBe(first ?? "");
 });
 
+test("a node under the check, as a result or a lens is, stands under the place its address lands on, once", () => {
+  const under = treeNode({
+    id: nodeId(402),
+    kind: "comment",
+    parent: { first_line: "", id: nodeId(400), kind: "check", supertag: "check" },
+    text: "A result of the child issue's check.",
+  });
+  for (const nodes of [
+    [...both(), under],
+    [under, ...both()],
+    [...both()].reverse().concat(under),
+  ]) {
+    const tree = drawn(nodes);
+    const landing = tree.byAddress.get(CHILD_CHECK);
+    const others = placed(tree).filter((id) => id !== landing);
+    const row = rowOf(tree, rowIdOf("comment", nodeId(402)));
+    expect(row.parent).toBe(landing ?? "");
+    expect(rowOf(tree, landing).children).toContain(row.id);
+    expect(others).toHaveLength(1);
+    expect(others.flatMap((id) => rowOf(tree, id).children)).toEqual([]);
+    expect(tree.roots).not.toContain(row.id);
+  }
+});
+
 test("rejecting a statement takes no child issue's check with it", () => {
   const tree = drawn(nodesWith({ r3: [servingCheck([R3])] }));
   expect(placed(tree)).toHaveLength(1);
