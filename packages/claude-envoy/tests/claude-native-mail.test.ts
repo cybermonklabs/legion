@@ -15,7 +15,8 @@ import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
-import { hostRecord } from "@legion/envoy-client/host/records"
+import { type HostRecord, hostRecord } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
@@ -1905,6 +1906,81 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
     await listed(first.envoy, issueTopicsOf(first))
     expect(issueTopicsOf(await restarted(first, route, Date.now() + MINUTE))).toEqual([])
+  })
+
+  const savedLines = async ({ machine }: NativeRun): Promise<readonly string[]> => {
+    const file = await readFile(claudeHostRecordsFile(machine.configDir, SESSION), "utf8")
+    return file.split("\n").filter((line) => line !== "")
+  }
+  const followedTwice = async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    const between = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    const before = (await savedLines(first)).length
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await until("the line of the repeat", async () => (await savedLines(first)).length > before)
+    return { first, topics, between, after: Date.now() + MINUTE }
+  }
+
+  test.each(ROUTES)("leaves what the agent followed once more after it, %s", async (route) => {
+    const { first, topics, between } = await followedTwice()
+    expect(issueTopicsOf(await restarted(first, route, between))).toEqual(topics)
+  })
+
+  test.each(ROUTES)("ends what the agent had followed twice before it, %s", async (route) => {
+    const { first, after } = await followedTwice()
+    expect(issueTopicsOf(await restarted(first, route, after))).toEqual([])
+  })
+
+  test.each([
+    { asked: "between the two follows", offset: -MINUTE, isKept: true },
+    { asked: "after both", offset: MINUTE, isKept: false },
+  ])("counts the later of two follows on the relay too, where the person asked $asked", async (row) => {
+    const path = CARD_PATHS.find(({ path }) => path === "the relay")
+    if (path === undefined) throw new Error("no such path")
+    const first = await path.start(await new Machine().create())
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    const before = (await savedLines(first)).length
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await until("the line of the repeat", async () => (await savedLines(first)).length > before)
+    const askedAt = Date.now() + row.offset
+    await first.process.kill()
+    setSystemTime(new Date(Date.now() + 10 * MINUTE))
+    const back = await path.start(first.machine)
+    expect(await path.give(back, removalNotice([ISSUE_TOPIC], askedAt))()).toBe(path.shown)
+    expect(issueTopicsOf(back)).toEqual(row.isKept ? topics : [])
+  })
+
+  test("leaves the answer to a repeated follow as it is, where the records refuse its line", async () => {
+    const { first } = await followedTwice()
+    const repeat = () => tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const usual = await repeat()
+    first.process.refuses("saves")
+    expect(await repeat()).toEqual(usual)
+  })
+
+  test("finds no time of a repeated follow whose line comes after the agent has left the topic", async () => {
+    const { first } = await followedTwice()
+    const { free } = await first.process.lockRecords()
+    const named = { topics: [ISSUE_TOPIC] }
+    const answers = [
+      tool(first, "envoy_subscribe", named),
+      tool(first, "envoy_unsubscribe", named),
+    ]
+    await free()
+    await Promise.all(answers)
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    const records = (await savedLines(first)).map((raw) => ({
+      raw,
+      record: JSON.parse(raw) as HostRecord,
+    }))
+    const { asked, lastAskAt } = savedFollows({ records })
+    expect([asked, lastAskAt.get(ISSUE_TOPIC)]).toEqual([[TEAM_TOPIC], undefined])
   })
 
   test.each([

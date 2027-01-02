@@ -410,12 +410,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop during that save leaves none of them out.
   The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
   A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
-  At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
-  Three orders with a wrong clock still end wrongly.
-  On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
-  On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
-  On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
-  An ask for a name that the agent has asked for already saves no line on that path, so after a start only the first ask counts.
+  An ask for names that the session was asked for before saves one more such line for the call (`saveRepeatedAsk`, and `followAlways` on Oh My Pi's relay).
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and the line is written only while the saved list still holds the names.
+  No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
   A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
   On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
   A topic that only Envoy's list brought has no ask, so an older request ends it, in a running process as after a start.
@@ -431,6 +428,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A saved ask that lies ahead of the clock counts as made when this process began, since every new request would be older than it.
   Where Envoy's list leaves a topic out, the time of its ask stays, since nobody here ended the topic, and the list can bring it back.
   An unfollow of the agent and a person's removal forget it, also while the list lacks the topic.
+
+- At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
+  Three orders with a wrong clock still end wrongly.
+  On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
+  On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
+  On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
 
 - Some orders are still judged wrongly, and each keeps a topic too long or ends it where no time is known.
   An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
