@@ -1,6 +1,7 @@
 """bazel/casecap/prune_stale.py, run as its stale Go row error prints it, in a repository of fixtures."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -170,6 +171,45 @@ class PruneStaleTests(unittest.TestCase):
                     + f"removed {len(removed_lines)} stale Go rows of {len(removed_lines)} targets\n",
                 )
 
+    def test_a_bare_T_is_a_case_only_where_it_names_testing_T(self):
+        # go test takes a parameter *T with no qualifier, then fails to build the package unless T is
+        # testing.T: under a dot import of testing, or by a type alias of the package.
+        kept, removed = [], ['//a:test go ["TestGone"]']
+        for name, tests, gone in (
+            ("a struct of the file", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T struct{}\n\nfunc TestGone(t *T) {}\n")}, removed),
+            ("a defined type, not an alias", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T testing.T\n\nfunc TestGone(t *T) {}\n")}, removed),
+            ("an alias in a file of the package that is no test file", {
+                "a/a.go": 'package a\n\nimport "testing"\n\ntype T = testing.T\n',
+                "a/a_test.go": go_file("a", ["TestKept"], "\nfunc TestGone(t *T) {}\n"),
+            }, kept),
+            ("an alias in another test file of the package", {
+                "a/alias_test.go": 'package a\n\nimport tt "testing"\n\ntype T = tt.T\n',
+                "a/a_test.go": go_file("a", ["TestKept"], "\nfunc TestGone(t *T) {}\n"),
+            }, kept),
+            ("an alias of an alias", {
+                "a/a_test.go": go_file("a", ["TestKept"], "\ntype T = U\n\ntype U = testing.T\n\nfunc TestGone(t *T) {}\n"),
+            }, kept),
+            ("a dot import", {
+                "a/a_test.go": 'package a\n\nimport . "testing"\n\nfunc TestKept(t *T) {}\n\nfunc TestGone(t *T) {}\n',
+            }, kept),
+            ("an alias of the package under test, not of the external test package", {
+                "a/a.go": 'package a\n\nimport "testing"\n\ntype T = testing.T\n',
+                "a/a_test.go": go_file("a", ["TestKept"]),
+                "a/x_test.go": "package a_test\n\nfunc TestGone(t *T) {}\n",
+            }, removed),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, tests=tests)
+                result = prune(root)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                removed_lines = [*gone, '//b:test go ["TestBGone"]']
+                self.assertEqual(
+                    result.stdout,
+                    "".join(f"removed {line}\n" for line in removed_lines)
+                    + f"removed {len(removed_lines)} stale Go rows of {len(removed_lines)} targets\n",
+                )
+
     def test_keeps_a_bun_row_whose_title_holds_a_line_break_other_than_a_line_feed(self):
         # The inventory splits the table at line feeds alone, and its JSON leaves U+0085 as it is.
         title = '["a/x.test.ts","Gone\u0085next"]'
@@ -304,6 +344,59 @@ class PruneStaleTests(unittest.TestCase):
                 self.assertEqual(
                     sorted(path.name for path in (root / "bazel/casecap/fragments" / directory).iterdir()), names,
                 )
+
+    def test_keeps_and_names_each_old_text_that_cannot_go_back(self):
+        # The table's replacement fails after both fragments were replaced, and so does the first
+        # fragment's restoration; the second fragment still goes back.
+        hook = (
+            "import os\n_replace = os.replace\n_calls = {}\n\n\n"
+            "def replace(source, target, *args, **kwargs):\n"
+            "    name = str(target)\n"
+            "    _calls[name] = _calls.get(name, 0) + 1\n"
+            "    if name.endswith('bazel/test-case-exceptions.tsv') or (\n"
+            "        name.endswith('fragments/a/test.tsv') and _calls[name] == 2\n"
+            "    ):\n"
+            "        raise PermissionError(13, 'injected fault', name)\n"
+            "    return _replace(source, target, *args, **kwargs)\n\n\n"
+            "os.replace = replace\n"
+        )
+        with TemporaryDirectory() as temp, TemporaryDirectory() as hooks:
+            Path(hooks, "sitecustomize.py").write_text(hook)
+            root = Path(temp)
+            fixture(root)
+            before = snapshot(root)
+            result = prune(root, env={**os.environ, "PYTHONPATH": hooks})
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            for needle in (f"{TABLE}: cannot replace it", "injected fault", "run python3 bazel/casecap/prune_stale.py again"):
+                self.assertIn(needle, result.stderr)
+            kept = re.search(r"bazel/casecap/fragments/a/test\.tsv[^;]*?kept as (\S+?)[;,]", result.stderr)
+            self.assertIsNotNone(kept, result.stderr)
+            self.assertEqual((root / kept[1]).read_bytes(), before["bazel/casecap/fragments/a/test.tsv"])
+            self.assertEqual((root / TABLE).read_bytes(), before[TABLE])
+            self.assertEqual(
+                (root / "bazel/casecap/fragments/b/test.tsv").read_bytes(), before["bazel/casecap/fragments/b/test.tsv"],
+            )
+            self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), '["TestKept"]\t300\n')
+            # Without the fault, the next run finishes.
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / "bazel/casecap/fragments/b/test.tsv").read_text(), '["TestB"]\t900\n')
+
+    def test_prunes_the_fragment_of_a_target_whose_name_is_long(self):
+        # A fragment's name can take up to 255 bytes; the names written beside it must still fit.
+        name = "t" * 250
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(
+                root,
+                rows=f'//a:{name}\tgo\t["TestGone"]\t300\t-\n//a:{name}\tgo\t["TestKept"]\t300\t-\n',
+                fragments={f"bazel/casecap/fragments/a/{name}.tsv": '["TestGone"]\t300\n["TestKept"]\t300\n'},
+            )
+            result = prune(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / f"bazel/casecap/fragments/a/{name}.tsv").read_text(), '["TestKept"]\t300\n')
+            self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
+                             sorted([f"{name}.tsv", "test.tsv", "web.tsv"]))
 
     def test_refuses_when_a_tracked_test_file_is_outside_the_sparse_checkout(self):
         with TemporaryDirectory() as temp:

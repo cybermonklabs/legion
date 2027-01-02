@@ -38,17 +38,17 @@ NEW = '["TestNew"]'
 INNER = "$(rootpath :test_inner)"
 
 
-def wrapped(*args, gotags=()):
+def wrapped(*args, gotags=(), srcs=("//a:a_test.go",)):
     """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
-    gotags a flattened query prints as given."""
+    gotags a flattened query prints as given, and which compiles srcs."""
     inner = json.dumps({
         "type": "RULE",
         "rule": {
             "name": "//a:test_inner",
             "ruleClass": "go_test",
-            "ruleInput": ["//a:a_test.go"],
+            "ruleInput": list(srcs),
             "attribute": [
-                {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
+                {"name": "srcs", "stringListValue": list(srcs)},
                 {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
                 {"name": "gotags", "stringListValue": list(gotags)},
                 {"name": "args", "stringListValue": []},
@@ -537,6 +537,93 @@ class CaseGraphTests(unittest.TestCase):
                     {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
                 )
         self.assertEqual((problems, warnings), ([stale_error("TestGone")], []))
+
+    def test_the_change_base_is_read_as_the_base_graph_builds_the_target(self):
+        # The base's own sources and filters say which cases ran there, not the head's.
+        retained = rows(row(case='["TestKept"]', limit=300), row(case='["TestReused"]', limit=300))
+        both = go_file(["TestKept", "TestReused"])
+        for name, base_args, head_args, head_srcs, changes, want in (
+            (
+                "a renamed source keeps its cases' caps", (INNER,), (INNER,), ("//a:new_test.go",),
+                {"a/a_test.go": "D", "a/new_test.go": "A"}, [],
+            ),
+            (
+                "a filter that the change widens gives the new case no cap",
+                (INNER, "-test.run", "^TestKept$$"), (INNER, "-test.run", "^Test(Kept|Reused)$$"), ("//a:a_test.go",),
+                {"a/a_test.go": "M"}, ["TestReused"],
+            ),
+            (
+                "the same filter at both keeps the caps",
+                (INNER, "-test.run", "^Test(Kept|Reused)$$"), (INNER, "-test.run", "^Test(Kept|Reused)$$"),
+                ("//a:a_test.go",), {"a/a_test.go": "M"}, [],
+            ),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {"a/a_test.go": both})
+                with_census(root)
+                if head_srcs != ("//a:a_test.go",):
+                    (root / "a/a_test.go").rename(root / "a/new_test.go")
+                problems, warnings = [], []
+                with mock.patch.object(
+                    stale.subprocess, "check_output",
+                    lambda argv, *, input, **kwargs: (
+                        json.dumps({"Label": A, "Names": ["TestKept", "TestReused"]}) + "\n"
+                    ) * len(input.splitlines()),
+                ):
+                    stale.check_go(
+                        wrapped(*head_args, srcs=head_srcs), root, retained, changes, {A}, {}, problems, warnings,
+                        base=base, before=retained, base_graph=wrapped(*base_args),
+                    )
+                self.assertEqual(warnings, [])
+                self.assertEqual(
+                    [problem.partition(";")[0] for problem in problems],
+                    [f"{A} go {json.dumps([case])}: no case at the change base for cap 300" for case in want],
+                )
+
+    def test_a_custom_rig_cannot_give_a_stale_rows_cap_to_a_case_it_adds_back(self):
+        # A rig that builds its own binary has no census, but the base graph names the test files it
+        # holds, here another package's: a case that none of them declared there had no cap to keep.
+        rig = "//r:rig"
+        rules = [
+            json.dumps({"type": "RULE", "rule": {
+                "name": rig,
+                "ruleClass": "sh_test",
+                "ruleInput": ["//r:rig.sh", "//a:test_go_srcs"],
+                "attribute": [
+                    {"name": "srcs", "stringListValue": ["//r:rig.sh"]},
+                    {"name": "data", "stringListValue": ["//a:test_go_srcs"]},
+                    {"name": "tags", "stringListValue": []},
+                    {"name": "args", "stringListValue": []},
+                ],
+            }}),
+            json.dumps({"type": "RULE", "rule": {
+                "name": "//a:test_go_srcs",
+                "ruleClass": "filegroup",
+                "ruleInput": ["//a:a_test.go"],
+                "attribute": [{"name": "srcs", "stringListValue": ["//a:a_test.go"]}],
+            }}),
+        ]
+        retained = rows(row(rig, '["TestKept"]', 300), row(rig, '["TestReused"]', 300))
+        for name, base_names, want in (
+            ("the case is new", ["TestKept"], ["TestReused"]),
+            ("the case is at the base", ["TestKept", "TestReused"], []),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {"a/a_test.go": go_file(base_names)})
+                with_census(root)
+                (root / "a/a_test.go").write_text(go_file(["TestKept", "TestReused"]))
+                problems, warnings = [], []
+                stale.check_go(
+                    RuleGraph(rules), root, retained, {"a/a_test.go": "M"}, {rig}, {}, problems, warnings,
+                    base=base, before=retained, base_graph=RuleGraph(rules),
+                )
+                self.assertEqual(warnings, [])
+                self.assertEqual(
+                    [problem.partition(";")[0] for problem in problems],
+                    [f"{rig} go {json.dumps([case])}: no case at the change base for cap 300" for case in want],
+                )
 
     def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
         exported = "b/" + "exported" * 25 + "_test.go"
