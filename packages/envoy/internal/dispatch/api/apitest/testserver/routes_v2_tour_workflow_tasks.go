@@ -22,10 +22,13 @@ func taskWorkflowTourSteps() []TourStep {
 	const issue = "/issues/{key}"
 	const task = issue + "/tasks/{task}"
 	const launch = issue + "/runs/{run}/launches/{number}"
-	steps := []TourStep{{Method: http.MethodGet, Pattern: issue + "/workflow", Status: http.StatusOK,
+	workflow := TourStep{Method: http.MethodGet, Pattern: issue + "/workflow", Status: http.StatusOK,
 		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 			return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, As: TourPerson("alice")}
-		}}}
+		}}
+	internalWorkflow := workflow
+	internalWorkflow.Internal = true
+	steps := []TourStep{workflow, internalWorkflow}
 	steps = append(steps, TourStep{Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Status: http.StatusOK,
 		Missing: []TourMissing{{
 			Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound,
