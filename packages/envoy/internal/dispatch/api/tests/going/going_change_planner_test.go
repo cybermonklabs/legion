@@ -462,7 +462,7 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	}{
 		{"on its second try", pgerrcode.RaiseException, 1, 2},
 		{"on its third try", pgerrcode.RaiseException, 2, 3},
-		{"after its write met another at each attempt", pgerrcode.SerializationFailure, 3, 4},
+		{"after its write met another at its first two tries", pgerrcode.SerializationFailure, 2, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -49,7 +49,6 @@ go_library(
         "session_tuples.go",
         "sight.go",
         "v2_issues.go",
-        "write_attempts.go",
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/usecases",

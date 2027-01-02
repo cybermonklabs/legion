@@ -232,6 +232,8 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 
 const reversalMetAnother = "another write was in the way of this reversal; the same request goes on with the rest"
 
+const goingTriesEndedInConflict = "dispatch: a command-bar write's tries ended in a conflict"
+
 type reversalConflict struct {
 	refusal *apicode.Refused
 	ended   error
@@ -247,6 +249,22 @@ func conflictAfterARow(ctx context.Context, err error) error {
 		return err
 	}
 	return &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother), ended: err}
+}
+
+func (s *Server) undoInTries(ctx context.Context, run string, row int, undo func() (goingplan.UndoLine, bool, error)) (goingplan.UndoLine, bool, error) {
+	client := core.RequestClientOf(ctx)
+	for try := 1; ; try++ {
+		line, visible, err := undo()
+		if _, met := errors.AsType[*reversalConflict](err); !met {
+			return line, visible, err
+		}
+		if try == core.MaxWriteAttempts || !s.AwaitNextWriteAttempt(ctx, client, s.Clock().Now().Add(GoingCallTime), store.AttemptFrom(ctx)) {
+			if client.Err() == nil {
+				s.Log().Error(goingTriesEndedInConflict, "run", run, "row", row)
+			}
+			return line, visible, err
+		}
+	}
 }
 
 func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +322,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 			continue
 		}
 		if goingCallEffect(l.Effect) {
-			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l, atCommit)
+			line, visible, err := s.undoInTries(ctx, id, l.Row, func() (goingplan.UndoLine, bool, error) { return s.undoGoingCall(ctx, id, person, signIn, l, atCommit) })
 			if err != nil {
 				return out, s.nameReversedIssues(ctx, conflictAfterARow(ctx, err), person, signIn, found)
 			}
@@ -313,7 +331,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 			}
 			continue
 		}
-		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
+		line, visible, err := s.undoInTries(ctx, id, l.Row, func() (goingplan.UndoLine, bool, error) { return s.undoGoingEffect(ctx, id, person, signIn, l) })
 		if err != nil {
 			return out, s.nameReversedIssues(ctx, conflictAfterARow(ctx, err), person, signIn, found)
 		}
