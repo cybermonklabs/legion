@@ -515,6 +515,12 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		}]("/a")), "Notify"},
 		"a raw body":         {refusal(declares[struct{ RawBody []byte }]("/a")), "no reader fills"},
 		"a body of any type": {refusal(declares[struct{ Body any }]("/a")), "no arms"},
+		"an arm with a default": {refusal(declaresArm[struct {
+			Rows []struct {
+				Notify bool `json:"notify" default:"true"`
+			} `json:"rows"`
+		}]), "Notify"},
+		"an arm with a Resolve": {refusal(declaresArm[struct{ Filters []ExclusiveFilters }]), "ExclusiveFilters"},
 	} {
 		if !strings.Contains(test.said, test.want) || !strings.Contains(test.said, "POST /a") || !strings.Contains(test.said, "scratch") {
 			t.Errorf("%s: the declaration said %q, want a refusal that names %q, the operation and its module", name, test.said, test.want)
@@ -543,6 +549,12 @@ func declares[I any](path string) func() {
 		Declare(set, Operation[I, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: path}})
 		set.Operations()
 	}
+}
+
+func declaresArm[A any]() {
+	Declare(NewSet("scratch", Policy{}), Operation[struct{ Body any }, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/a"}, Body: BodyForm{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[A]()}},
+	})
 }
 
 func TestAnInputsChainIsNotReadBeforeItsHandler(t *testing.T) {
@@ -639,5 +651,32 @@ func TestTheKeysOfAQueryThatHumaReads(t *testing.T) {
 	}
 	if _, declared := keys.Field("unstated"); declared {
 		t.Error("a key that the query does not hold is declared")
+	}
+}
+
+func TestHumaHoldsAPageWhoseRowsAreRenderedToItsOwnBound(t *testing.T) {
+	type input struct {
+		Chain
+		Limit   int      `query:"limit" minimum:"1" maximum:"200" default:"50"`
+		Include []string `query:"include" enum:"body,text" renders:"body"`
+	}
+	heard := 0
+	server := serveRead(t, false, Bind(Operation[input, struct{}]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/rendered"},
+		Policy: Policy{Versions: OnlyV2, List: ListBounds{Default: 50, Max: 200}},
+	}, func(_ context.Context, in *input) (*struct{}, error) { heard = in.Limit; return nil, nil }, Hooks{}))
+	for query, want := range map[string]int{
+		"": 50, "?include=text": 50, "?include=text&limit=21": 21,
+		"?include=body": IncludedPageMax, "?include=text,body": IncludedPageMax, "?include=body&limit=20": 20, "?include=body&limit=3": 3,
+		"?include=body&limit=21": 0, "?include=text,body&limit=200": 0,
+	} {
+		heard = 0
+		answer := sendRead(server, "/api/v2/rendered"+query, "", nil)
+		if heard != want {
+			t.Errorf("%q: the handler heard a limit of %d, want %d; the answer is %d %s", query, heard, want, answer.Code, answer.Body)
+		}
+		if refused := want == 0; refused && (answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "from 1 to 20 with include=body")) {
+			t.Errorf("%q: the answer is %d %s, want a refusal that says the bound", query, answer.Code, answer.Body)
+		}
 	}
 }
