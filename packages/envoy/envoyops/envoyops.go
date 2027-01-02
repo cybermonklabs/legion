@@ -58,7 +58,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket"
-	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/clikit/problem"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
@@ -124,20 +123,21 @@ func (o *Ops) resolve(ctx context.Context) (resolved, error) {
 	if o.socket == nil {
 		return resolved{detection: o.detection}, nil
 	}
-	var held agentsocket.Session
-	read := func(ctx context.Context, _ string) (agentsession.SocketSession, error) {
-		session, err := o.socket.Session(ctx)
-		if err != nil {
-			return agentsession.SocketSession{}, err
-		}
-		held = session
-		return session.SocketSession(), nil
-	}
-	detection, err := agentsession.Resolve(ctx, o.config.Lookup, o.config.Ancestry, read)
+	session, err := o.socket.Session(ctx)
 	if err != nil {
 		return resolved{}, o.socketSessionError(err)
 	}
-	return resolved{detection: detection, socket: &held}, nil
+	return o.detectionOf(ctx, session)
+}
+
+func (o *Ops) detectionOf(ctx context.Context, session agentsocket.Session) (resolved, error) {
+	detection, err := agentsession.Resolve(ctx, o.config.Lookup, o.config.Ancestry, func(context.Context, string) (agentsession.SocketSession, error) {
+		return session.SocketSession(), nil
+	})
+	if err != nil {
+		return resolved{}, o.socketSessionError(err)
+	}
+	return resolved{detection: detection, socket: &session}, nil
 }
 
 func (o *Ops) socketSessionError(err error) error {
@@ -159,14 +159,9 @@ func (o *Ops) checkedSocket(ctx context.Context) (*agentsocket.Client, *checked)
 	got := &checked{}
 	view := o.socket.WithCheck(func(session agentsocket.Session) error {
 		got.ran = true
-		detection, err := agentsession.Resolve(ctx, o.config.Lookup, o.config.Ancestry, func(context.Context, string) (agentsession.SocketSession, error) {
-			return session.SocketSession(), nil
-		})
-		if err != nil {
-			return o.socketSessionError(err)
-		}
-		got.resolved = resolved{detection: detection, socket: &session}
-		return nil
+		r, err := o.detectionOf(ctx, session)
+		got.resolved = r
+		return err
 	})
 	return view, got
 }
@@ -211,23 +206,11 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Calle
 	if err != nil {
 		return nil, err
 	}
-	bearer, err := bearerOf(ctx, settings)
-	if err != nil {
+	options := o.callerOptions(settings, owner)
+	if err := o.callCredential(ctx, settings, &options); err != nil {
 		return nil, err
 	}
-	if bearer == "" && o.unknownIdentity() {
-		return nil, o.identityRefusal()
-	}
-	lookup := o.config.Lookup
-	client, err := listenerclient.NewCaller(ctx, listenerclient.Options{
-		BaseURL:      settings.URL,
-		UserAgent:    o.config.UserAgent,
-		Bearer:       bearer,
-		Lookup:       func(name string) string { value, _ := lookup(name); return value },
-		OwnerSession: owner,
-		Managed:      o.detection.Socket != "",
-		Transport:    o.config.Transport,
-	})
+	client, err := listenerclient.NewCaller(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -240,16 +223,35 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Calle
 	return client, nil
 }
 
-func bearerOf(ctx context.Context, settings envoysettings.Settings) (string, error) {
+func (o *Ops) callerOptions(settings envoysettings.Settings, owner string) listenerclient.Options {
+	lookup := o.config.Lookup
+	return listenerclient.Options{
+		BaseURL:      settings.URL,
+		UserAgent:    o.config.UserAgent,
+		Lookup:       func(name string) string { value, _ := lookup(name); return value },
+		OwnerSession: owner,
+		Managed:      o.detection.Socket != "",
+		Transport:    o.config.Transport,
+	}
+}
+
+func (o *Ops) callCredential(ctx context.Context, settings envoysettings.Settings, options *listenerclient.Options) error {
+	if options.Managed {
+		return nil
+	}
 	bearer, err := settings.Bearer(ctx)
 	switch {
 	case err == nil:
-		return bearer, nil
 	case ctx.Err() != nil:
-		return "", ctx.Err()
+		return ctx.Err()
 	default:
-		return "", &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+		return &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
 	}
+	if bearer == "" && o.unknownIdentity() {
+		return o.identityRefusal()
+	}
+	options.Bearer = bearer
+	return nil
 }
 
 func messageBody(m Message, key, source string) listenerwire.MessageBody {
@@ -266,40 +268,11 @@ func invalid(detail string) *Error {
 func (o *Ops) unknownIdentity() bool { return o.socket == nil && o.detection.UnknownIdentity }
 
 func (o *Ops) identityRefusal() error {
-	return &Error{Code: CodeUnknownIdentity, Detail: "this agent session's identity cannot be read (" + o.detection.Reason + "), and envoy sends nothing as a process with no session. Run it where " + agentsession.SocketVar + " names the session's agent socket, which names the session", Applied: listenerclient.AppliedNo}
+	return &Error{Code: CodeUnknownIdentity, Detail: "this agent session's identity cannot be read (" + o.detection.Reason + "), and envoy sends nothing as a process with no session. Run it where " + agentsession.SocketVar + " names the session's agent socket, which names the session, or set " + strings.Join(agentsession.SessionVariables(o.detection.Harness), " or ") + " to the session's id", Applied: listenerclient.AppliedNo}
 }
 
 func (o *Ops) noSocket(what string) error {
 	return &Error{Code: CodeNoSocket, Detail: what + " belongs to the session's local program, and " + agentsession.SocketVar + " names no agent socket, so nothing was sent: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
-}
-
-func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, key string) (*listenerclient.Caller, string, error) {
-	if o.unknownIdentity() {
-		return nil, "", o.identityRefusal()
-	}
-	if err := registrationRefusal(r); err != nil {
-		return nil, "", err
-	}
-	if r.socket != nil && o.detection.GoHarness {
-		if _, err := agentsocket.CheckWrite(*r.socket, agentsocket.Write{Route: route, Destination: destination, Key: key}); err != nil {
-			return nil, "", err
-		}
-	}
-	if r.socket != nil {
-		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
-		if errors.Is(err, agentsession.ErrInvalidSocketSession) {
-			return nil, "", o.socketSessionError(err)
-		}
-		if err != nil {
-			return nil, "", err
-		}
-		key = prepared.Key
-	}
-	client, err := o.listener(ctx, r.detection.Session)
-	if err != nil {
-		return nil, "", err
-	}
-	return client, key, nil
 }
 
 // Detection is what the session predicate decided at New. With a socket, its Session and
@@ -334,15 +307,18 @@ func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[lis
 	if strings.TrimSpace(in.Session) == "" {
 		return none, invalid("a direct message needs a target session")
 	}
-	r, err := o.resolve(ctx)
+	p, err := o.writePermit(ctx)
 	if err != nil {
 		return none, err
 	}
-	client, key, err := o.prepareWrite(ctx, r, "envoy.send", in.Session, in.Message.IdempotencyKey)
+	write := agentsocket.Write{Route: "envoy.send", Destination: in.Session, Key: in.Message.IdempotencyKey}
+	ready, err := p.clear(ctx, write)
 	if err != nil {
 		return none, err
 	}
-	return client.Send(ctx, listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, r.detection.ReplyAddress), TargetSession: in.Session})
+	write.Key = ready.key
+	result, err := p.client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, ready.key, ready.resolved.detection.ReplyAddress), TargetSession: in.Session})
+	return result, failure(err, "envoy session send", in.Session, ready)
 }
 
 // PublishInput is one publication to Topic. A nil Keep sends no keep member; Payload is the
@@ -362,17 +338,20 @@ func (o *Ops) Publish(ctx context.Context, in PublishInput) (listenerclient.Resu
 	if strings.TrimSpace(in.Topic) == "" {
 		return none, invalid("a publication needs a topic")
 	}
-	r, err := o.resolve(ctx)
+	p, err := o.writePermit(ctx)
 	if err != nil {
 		return none, err
 	}
-	client, key, err := o.prepareWrite(ctx, r, "envoy.publish", in.Topic, in.Message.IdempotencyKey)
+	write := agentsocket.Write{Route: "envoy.publish", Destination: in.Topic, Key: in.Message.IdempotencyKey}
+	ready, err := p.clear(ctx, write)
 	if err != nil {
 		return none, err
 	}
-	body := messageBody(in.Message, key, r.detection.Session)
+	write.Key = ready.key
+	body := messageBody(in.Message, ready.key, ready.resolved.detection.Session)
 	body.Payload = in.Payload
-	return client.Publish(ctx, listenerwire.PublishRequest{MessageBody: body, Topic: in.Topic, Keep: in.Keep})
+	result, err := p.client.Publish(p.at(ctx, write), listenerwire.PublishRequest{MessageBody: body, Topic: in.Topic, Keep: in.Keep})
+	return result, failure(err, "envoy topic publish", in.Topic, ready)
 }
 
 func (f SessionFilter) query() listenerwire.SessionsQuery {
@@ -511,7 +490,7 @@ func (o *Ops) ViewSession(ctx context.Context, session string) (SessionRecord, e
 }
 
 func (o *Ops) noSession() error {
-	return &Error{Code: CodeNoSession, Detail: "this process names no Envoy session: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
+	return &Error{Code: CodeNoSession, Detail: "this process names no Envoy session: " + o.detection.Reason + ". Run it in an agent session (omp, claude or codex), or where " + agentsession.SocketVar + " names an agent session's socket", Applied: listenerclient.AppliedNo}
 }
 
 // Self is the calling session: the owner session, the reply address (empty: none) and what
@@ -628,6 +607,7 @@ func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (Broadcas
 	if err != nil {
 		return BroadcastPreview{Query: query}, err
 	}
+	list = (&permit{o: o, pinned: r, client: client}).previewed(list)
 	return BroadcastPreview{Query: query, Sessions: &list}, nil
 }
 
@@ -640,6 +620,7 @@ type BroadcastStep struct {
 	Key     string
 	Answer  *listenerclient.Result[listenerwire.SendResponse]
 	Err     error
+	grant   bool
 }
 
 // MarshalJSON encodes the step as its type's comment says.
@@ -733,22 +714,15 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	if o.unknownIdentity() {
 		return result, o.identityRefusal()
 	}
-	r, err := o.resolve(ctx)
+	p, err := o.writePermit(ctx)
 	if err != nil {
 		return result, err
 	}
-	if err := registrationRefusal(r); err != nil {
-		return result, err
-	}
-	client, err := o.listener(ctx, r.detection.Session)
+	query, err := o.broadcastQuery(p.pinned, in)
 	if err != nil {
 		return result, err
 	}
-	query, err := o.broadcastQuery(r, in)
-	if err != nil {
-		return result, err
-	}
-	list, err := client.AllSessions(ctx, query)
+	list, err := p.client.AllSessions(ctx, query)
 	if err != nil {
 		return result, err
 	}
@@ -756,23 +730,20 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	for _, recipient := range list.Items {
 		key, _ := listenerclient.BroadcastKey(invocation, recipient.SessionID)
 		step := BroadcastStep{Session: recipient.SessionID, Key: key}
-		if r.socket != nil {
-			prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID})
-			if errors.Is(err, agentsession.ErrInvalidSocketSession) {
-				err = o.socketSessionError(err)
-			}
-			if err != nil {
-				step.Err = err
-				result.Failed = append(result.Failed, step)
-				continue
-			}
-			if prepared.Key != "" {
-				key, step.Key = prepared.Key, prepared.Key
-			}
-		}
-		answer, err := client.Send(ctx, listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, r.detection.ReplyAddress), TargetSession: recipient.SessionID})
+		write := agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID}
+		ready, err := p.clear(ctx, write)
 		if err != nil {
 			step.Err = err
+			result.Failed = append(result.Failed, step)
+			continue
+		}
+		if ready.key != "" {
+			key, step.Key = ready.key, ready.key
+		}
+		write.Key, step.grant = key, ready.grant
+		answer, err := p.client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, ready.resolved.detection.ReplyAddress), TargetSession: recipient.SessionID})
+		if err != nil {
+			step.Err = failure(err, "envoy session send", recipient.SessionID, ready)
 			result.Failed = append(result.Failed, step)
 			continue
 		}
@@ -800,6 +771,9 @@ func (o *Ops) Follow(ctx context.Context, topics []string) (FollowResult, error)
 	}
 	if o.socket == nil {
 		return FollowResult{}, o.noSocket("a topic subscription")
+	}
+	if _, err := o.resolve(ctx); err != nil {
+		return FollowResult{}, err
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Subscribe(ctx, topics)
@@ -830,6 +804,9 @@ func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, e
 	}
 	if o.socket == nil {
 		return UnfollowResult{}, o.noSocket("a topic subscription")
+	}
+	if _, err := o.resolve(ctx); err != nil {
+		return UnfollowResult{}, err
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Unsubscribe(ctx, topics)
@@ -884,7 +861,7 @@ func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLoo
 		return lookup, err
 	}
 	if lookup.NoHolder != nil {
-		return lookup, &Error{Code: CodeRoleNotHeld, Detail: "the role " + role + " has no live holder (" + string(lookup.NoHolder.Reason) + ")", Applied: listenerclient.AppliedNo}
+		return lookup, &Error{Code: CodeRoleNotHeld, Detail: "the role " + role + " has no live holder (" + string(lookup.NoHolder.Reason) + ")", Applied: listenerclient.AppliedNo, Status: lookup.Status, RequestID: lookup.RequestID}
 	}
 	return lookup, nil
 }
@@ -905,6 +882,9 @@ func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	}
 	if o.socket == nil {
 		return ClaimResult{}, o.noSocket("a role claim")
+	}
+	if _, err := o.resolve(ctx); err != nil {
+		return ClaimResult{}, err
 	}
 	socket, got := o.checkedSocket(ctx)
 	answer, err := socket.Role(ctx, role)
@@ -937,19 +917,15 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	noCredential := &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
-	if o.detection.Socket != "" {
-		return nil, noCredential
-	}
-	bearer, ok := settings.CompletionBearer()
+	options := o.callerOptions(settings, "")
+	var ready bool
+	options.Bearer, ready = settings.CompletionBearer()
+	bearer, ok := listenerclient.CompletionCredential(options, ready)
 	if !ok {
-		return nil, noCredential
+		return nil, &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
 	}
 	if bearer == "" && o.unknownIdentity() {
 		return nil, o.identityRefusal()
-	}
-	if route, _ := o.config.Lookup(cipherclient.BrokerURLVar); bearer == "" && route != "" {
-		return nil, noCredential
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {
@@ -965,13 +941,16 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 }
 
 // Error is a refusal of this package: Code says what, Detail says it in words with no secret,
-// Applied is a listenerclient.Applied* value, and Key is the idempotency key or invocation id
-// the caller sends again, when there is one.
+// Applied is a listenerclient.Applied* value, Key is the idempotency key or invocation id the
+// caller sends again, when there is one, and Status and RequestID are those of the listener's
+// answer that the refusal reports, when there is one.
 type Error struct {
-	Code    string
-	Detail  string
-	Applied string
-	Key     string
+	Code      string
+	Detail    string
+	Applied   string
+	Key       string
+	Status    int
+	RequestID string
 }
 
 func (e *Error) Error() string { return "envoy: " + e.Code + ": " + e.Detail }
@@ -1002,19 +981,28 @@ func Problem(err error) problem.Problem {
 	var socket *agentsocket.Error
 	var slack *slackpost.Error
 	var broadcast *BroadcastError
+	var write *writeFailure
 	var p problem.Problem
 	switch {
 	case errors.As(err, &broadcast):
 		return broadcastProblem(broadcast.Result)
 	case errors.As(err, &own):
-		p = problem.Problem{Code: own.Code, Detail: sentence(own.Detail), Applied: problem.Applied(own.Applied), IdempotencyKey: own.Key}
+		p = problem.Problem{Code: own.Code, Detail: sentence(own.Detail), Status: own.Status, Applied: problem.Applied(own.Applied), IdempotencyKey: own.Key, RequestID: own.RequestID}
 	case errors.As(err, &listener):
 		p = problem.Problem{Code: listener.Code, Detail: sentence(listener.Detail), Status: listener.Status, Applied: problem.Applied(listener.Applied), IdempotencyKey: listener.IdempotencyKey, RequestID: listener.RequestID}
 		if listener.Retryable {
 			retryable := true
 			p.Retryable = &retryable
 		}
+		granted := errors.As(err, &write) && write.grant
+		if granted {
+			p.IdempotencyKey = ""
+		}
 		switch {
+		case listener.Applied == listenerclient.AppliedUnknown && granted:
+			p.Hint = "The message may have landed. It went with the reply grant's key, which only the Go harness may send again: send nothing again for this turn."
+		case listener.Applied == listenerclient.AppliedUnknown && write != nil && p.IdempotencyKey != "":
+			p.Hint = "The message may have landed. A rerun is safe only with the same message, the same target and the same key, while the listener still holds the key: " + write.command + " " + write.target + " --idempotency-key " + p.IdempotencyKey + ". The listener does not deliver one key twice."
 		case listener.Applied == listenerclient.AppliedUnknown:
 			p.Hint = "The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."
 		case len(listener.Expected) > 0:
@@ -1047,24 +1035,39 @@ func Problem(err error) problem.Problem {
 
 func broadcastProblem(result BroadcastResult) problem.Problem {
 	p := problem.Problem{Code: "BROADCAST_INCOMPLETE", InvocationID: result.InvocationID}
-	var failures, reruns []string
+	var outcomes, reruns []string
 	resent := map[problem.Applied]bool{}
+	keyOf := func(step BroadcastStep) string {
+		if step.grant {
+			return ""
+		}
+		return step.Key
+	}
 	for _, step := range result.Sent {
-		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: step.Key})
+		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: keyOf(step)})
+		outcomes = append(outcomes, step.Session+": sent")
 	}
 	for _, step := range result.Failed {
 		applied := problem.Applied(step.Applied())
-		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: applied, Key: step.Key})
-		failures = append(failures, step.Session+": "+Problem(step.Err).Code)
+		code := Problem(step.Err).Code
+		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: applied, Key: keyOf(step)})
+		switch {
+		case applied == problem.AppliedYes:
+			outcomes = append(outcomes, step.Session+": stored, not delivered yet ("+code+")")
+		case applied == problem.AppliedUnknown || applied == problem.AppliedAnswerLost:
+			outcomes = append(outcomes, step.Session+": unknown ("+code+")")
+		default:
+			outcomes = append(outcomes, step.Session+": failed ("+code+")")
+		}
 		if applied == problem.AppliedUnknown {
 			p.Applied = problem.AppliedUnknown
 		}
-		if applied == problem.AppliedUnknown || applied == problem.AppliedAnswerLost {
+		if (applied == problem.AppliedUnknown || applied == problem.AppliedAnswerLost) && keyOf(step) != "" {
 			resent[applied] = true
 			reruns = append(reruns, "envoy session send "+step.Session+" --idempotency-key "+step.Key)
 		}
 	}
-	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions; these failed: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(failures, "; "))
+	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(outcomes, "; "))
 	if len(reruns) > 0 {
 		var whose []string
 		for _, applied := range []problem.Applied{problem.AppliedUnknown, problem.AppliedAnswerLost} {
@@ -1072,7 +1075,7 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 				whose = append(whose, string(applied))
 			}
 		}
-		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is " + strings.Join(whose, " or ") + ", with that step's key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
+		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is " + strings.Join(whose, " or ") + ", with that step's key, while the listener still holds the key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
 	}
 	return p
 }
