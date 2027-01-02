@@ -808,8 +808,10 @@ th:has(> [data-markdown-table-header]) {
   user-select: none;
 }
 
-:is([data-markdown-table-resize], .dispatch-table-resize-edge):hover {
-  background-color: var(--color-resize-hover);
+@media (hover: hover) {
+  :is([data-markdown-table-resize], .dispatch-table-resize-edge):hover {
+    background-color: var(--color-resize-hover);
+  }
 }
 
 :is([data-markdown-table-resize], .dispatch-table-resize-edge)[data-resizing] {
