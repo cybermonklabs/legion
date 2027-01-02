@@ -97,8 +97,8 @@ Review A.
 	branch := s.branchOf(a)
 	h1 := r.repo.Commit(t, branch, map[string]string{"a.txt": "broken A\n"}, "Implement A")
 	s.openPull(branch, h1)
-	produced := s.produce(a, h1)
 	s.ci(h1, branch, "success")
+	produced := s.produce(a, h1)
 	tester := s.take("t", claim.RoleTester, h1, 0, s.pull)
 	reviewer := s.take("r", claim.RoleReviewer, h1, 0, s.pull)
 	confirmed := readTypedPlan(t, client, r.key)
@@ -159,8 +159,8 @@ Review A.
 	}
 	h2 := r.repo.Commit(t, branch, map[string]string{"a.txt": "corrected A\n"}, "Correct A from both findings")
 	moveAttestationPull(r, s.provider, s.pull, h1, h2)
-	corrected := s.produce(fix, h2)
 	s.ci(h2, branch, "success")
+	corrected := s.produce(fix, h2)
 	tester2 := s.take("t", claim.RoleTester, h2, 0, s.pull)
 	reviewer2 := s.take("r", claim.RoleReviewer, h2, 0, s.pull)
 	rechecked := readTypedPlan(t, client, r.key)
@@ -218,8 +218,8 @@ Review the work on the reviewed base.
 		h0 = mergeAttestationInput(r, workBranch, baseBranch)
 	}
 	s.openPull(workBranch, h0)
-	a0 := s.produce(work0, h0)
 	s.ci(h0, workBranch, "success")
+	a0 := s.produce(work0, h0)
 	old := s.take("old", claim.RoleReviewer, h0, 0, s.pull)
 	s.requirePinned(readTypedPlan(t, client, r.key), old.start.Run, h0, a0.Run)
 
@@ -245,11 +245,9 @@ Review the work on the reviewed base.
 	if !oneHead {
 		h1 = mergeAttestationInput(r, workBranch, baseBranch)
 		moveAttestationPull(r, s.provider, s.pull, h0, h1)
-	}
-	a1 := s.produce(work1, h1)
-	if !oneHead {
 		s.ci(h1, workBranch, "success")
 	}
+	a1 := s.produce(work1, h1)
 	baseReview1 := s.take("base-review", claim.RoleReviewer, "", 0)
 	s.pass(baseReview1, hb1)
 
@@ -288,11 +286,9 @@ Review the work on the reviewed base.
 	if !oneHead {
 		h2 = r.repo.Commit(t, workBranch, map[string]string{"work.txt": "corrected work\n"}, "Correct the work from its check")
 		moveAttestationPull(r, s.provider, s.pull, h1, h2)
-	}
-	a2 := s.produce(work2, h2)
-	if !oneHead {
 		s.ci(h2, workBranch, "success")
 	}
+	a2 := s.produce(work2, h2)
 
 	var check2 attestationTask
 	var queued string
@@ -458,8 +454,8 @@ Check the join itself.
 		task.worker.endTurn()
 	}
 	join := s.take("j", "joiner", h1, s.pull)
-	joined := s.produce(join, h1)
 	s.ci(h1, joinBranch, "success")
+	joined := s.produce(join, h1)
 	s.requireBuildPasses(h1, "")
 	attests := map[string][]string{"t": {"a"}, "w": {"a", "b"}, "r": {"b", "c"}, "s": {"c"}}
 	runs := func(ids ...string) []string {
@@ -564,8 +560,8 @@ Check the join itself.
 	if join2.start.Run == join.start.Run {
 		t.Fatalf("the joiner reused its attempt %s for the corrected inputs", join.start.Run)
 	}
-	rejoined := s.produce(join2, h2)
 	s.ci(h2, joinBranch, "success")
+	rejoined := s.produce(join2, h2)
 	fresh := make(map[string]attestationTask)
 	for _, id := range []string{"t", "w", "r", "s"} {
 		fresh[id] = s.take(id, claim.RoleReviewer, "", 0, s.pull)
@@ -679,10 +675,15 @@ type returnsScenario struct {
 	base     string
 	pull     int
 	runs     int
+	began    time.Time
+	keys     map[string]string
 }
+
+const returnsOutboxSweep = 100 * time.Millisecond
 
 func newReturnsScenario(t *testing.T) *returnsScenario {
 	t.Helper()
+	began := time.Now()
 	var listener *idleRigListener
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "returns-together", "ENVOY_WEBHOOKS=github",
@@ -694,8 +695,11 @@ func newReturnsScenario(t *testing.T) *returnsScenario {
 		r.githubMu.Lock()
 		r.commitPulls = true
 		r.githubMu.Unlock()
+		r.tune = func(o *overrides) { o.outboxSweep = returnsOutboxSweep }
 	})
-	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), listener: listener, base: r.repo.Head(t, "main")}
+	t.Logf("the rig of the case stood up in %s", time.Since(began).Round(time.Millisecond))
+	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), listener: listener, base: r.repo.Head(t, "main"),
+		began: began, keys: make(map[string]string)}
 	if _, err := s.provider.Exec(t.Context(), `insert into ci_lane_controls
 		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
 		values (1, 'activate', 'event-fixture', 'event-fixture', now() - interval '1 hour', 0, 0, 'lane-control:1:event-fixture', '{}', true, now())`); err != nil {
@@ -751,8 +755,8 @@ func (s *returnsScenario) take(id string, role claim.Role, head string, pulls ..
 		t.Fatalf("the runtime did not start task %s's attempt %s launch %d once at %s: starts %+v, saved launch %+v, placement %+v, brief %q",
 			id, task.start.Run, task.start.Launch, head, started, task.saved, task.placement, task.message)
 	}
-	t.Logf("task %s: attempt %s launch %d at %s on claim %s process %d, started at %s", id, task.start.Run, task.start.Launch, revision,
-		task.saved.Claim, task.saved.ProcessGeneration, started[0].ReviewHead)
+	t.Logf("task %s: attempt %s launch %d at %s on claim %s process %d, started at %s, %s into the case", id, task.start.Run, task.start.Launch, revision,
+		task.saved.Claim, task.saved.ProcessGeneration, started[0].ReviewHead, time.Since(s.began).Round(time.Millisecond))
 	return task
 }
 
@@ -790,7 +794,11 @@ func (s *returnsScenario) settled(task attestationTask) {
 func (s *returnsScenario) returns(task string) int {
 	t := s.r.t
 	t.Helper()
-	key := typedPlanSlot(t, readTypedPlan(t, s.client, s.r.key), task).Key
+	key, known := s.keys[task]
+	if !known {
+		key = typedPlanSlot(t, readTypedPlan(t, s.client, s.r.key), task).Key
+		s.keys[task] = key
+	}
 	var n int
 	if err := s.provider.QueryRow(t.Context(), `select count(*) from workflow_task_take_requests
 		where issue_key = $1 and task_key = $2 and return_digest is not null`, s.r.key, key).Scan(&n); err != nil {
@@ -1038,11 +1046,8 @@ func (s *returnsScenario) deliver(task, branch, head string) {
 			return p.Number == s.pull && p.State == "merged" && p.Protected && p.Merge == merged
 		})
 	})
-	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s", task, s.pull, head, merged, merger.start.Run)
-	var closing, checks any
-	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &closing)
-	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/checks", nil, http.StatusOK, &checks)
-	t.Logf("after the delivery, the close %s and the checks %s", returnsJSON(closing), returnsJSON(checks))
+	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s, %s into the case", task, s.pull, head, merged,
+		merger.start.Run, time.Since(s.began).Round(time.Millisecond))
 	s.closeVerified(merged)
 }
 
@@ -1087,8 +1092,8 @@ func (s *returnsScenario) closeVerified(merged string) {
 		t.Fatalf("Dispatch did not record %s closed and verified after merge %s: close %+v, request %+v, asked %q answered %+v",
 			s.r.key, merged, state, state.Request, asked, record)
 	}
-	t.Logf("Dispatch closed %s as verified at revision %d after merge %s: request %+v (asked by the test: %t), verification %+v",
-		s.r.key, state.Revision, merged, state.Request, asked != "", state.Verification)
+	t.Logf("Dispatch closed %s as verified at revision %d after merge %s: request %+v (asked by the test: %t), verification %+v, %s into the case",
+		s.r.key, state.Revision, merged, state.Request, asked != "", state.Verification, time.Since(s.began).Round(time.Millisecond))
 }
 
 func (s *returnsScenario) awaitPlan(what string, ready func(dispatch.WorkflowSnapshot) bool) {
