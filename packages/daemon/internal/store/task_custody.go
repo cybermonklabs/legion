@@ -588,6 +588,18 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
+const taskLaunchWriterReceipt = `(coalesce(l.scope_end->>'generation' = l.process_generation::text, false)
+	or exists (select from processed_events e where e.source = 'task-start-refusal'
+	  and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`
+
+const sameIssueTmuxWriterEnd = `exists (select from execution_scopes s
+	where s.claim_token = l.claim_token and s.generation = l.process_generation and s.issue = l.issue
+	  and s.ended_at is not null and s.end_kind in ('local-ended', 'scope-ended')
+	  and s.locator->>'runtime' = 'tmux' and l.process_locator->>'runtime' = 'tmux'
+	  and s.locator->>'claim' = l.process_locator->>'claim'
+	  and s.locator->>'incarnation' = l.process_locator->>'incarnation'
+	  and s.locator->'tmux' = l.process_locator->'tmux')`
+
 func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent, requireWriterScope bool, absentPods map[string]*runtime.Locator) (bool, error) {
 	var cleared bool
 	var held error
@@ -632,15 +644,13 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		var bound string
 		err = tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
 			where l.claim_token = $1 and l.process_generation = $2
-			  and not coalesce(l.scope_end->>'generation' = l.process_generation::text, false)
-			  and not exists (select from processed_events e where e.source = 'task-start-refusal'
-			    and e.event_id = l.binding_id::text || ':' || l.process_generation::text)
+			  and not (`+taskLaunchWriterReceipt+` or ($3 and `+sameIssueTmuxWriterEnd+`))
 			  and ($3 or l.execution_ended_at is null and l.scope_end is null) limit 1`, token, generation, requireWriterScope).Scan(&bound)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if cleared {
 				return recordUnlocatedTaskScopeEnd(ctx, tx, token, generation)
 			}
-			cleared, err = hasUnlocatedTaskScopeEnd(ctx, tx, token, generation)
+			cleared, err = hasUnlocatedTaskScopeEnd(ctx, tx, token, generation, requireWriterScope)
 			return err
 		}
 		if err != nil {
@@ -700,9 +710,7 @@ func retainHistoricalTaskScope(ctx context.Context, tx pgx.Tx, scope runtime.Exe
 	err := tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
 		where l.claim_token = $1 and l.process_generation = $2
 		  and l.process_locator is null and l.prepared_pod is null
-		  and not coalesce(l.scope_end->>'generation' = l.process_generation::text, false)
-		  and not exists (select from processed_events e where e.source = 'task-start-refusal'
-		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text)
+		  and not `+taskLaunchWriterReceipt+`
 		order by l.binding_id limit 1`, scope.Claim, scope.Generation).Scan(&binding)
 	if err == nil {
 		return binding, OpenExecutionScope(ctx, tx, scope)
@@ -712,7 +720,7 @@ func retainHistoricalTaskScope(ctx context.Context, tx pgx.Tx, scope runtime.Exe
 	}
 	_, err = tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
 		where s.claim_token = $1 and s.generation = $2 and s.start_binding = ''
-		  and s.issued_at is null and s.locator is null and s.ended_at is null
+		  and s.locator is null and s.ended_at is null
 		  and coalesce((select bool_and(exists (select from processed_events e where e.source = 'task-start-refusal'
 		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text))
 		    from task_agent_launches l where l.claim_token = s.claim_token and l.process_generation = s.generation), false)`,
@@ -736,17 +744,15 @@ func recordUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return err
 }
 
-func hasUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error) {
+func hasUnlocatedTaskScopeEnd(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, requireWriterScope bool) (bool, error) {
 	var ended bool
 	err := tx.QueryRow(ctx, `select exists (
 		select from processed_events e where e.source = 'task-process-scope-settled'
 		  and e.event_id = $1 || ':' || $2::bigint::text
 	) or coalesce((
-		select bool_and(coalesce(l.scope_end->>'generation' = l.process_generation::text, false) or exists (
-			select from processed_events e where e.source = 'task-start-refusal'
-			  and e.event_id = l.binding_id::text || ':' || l.process_generation::text
-		)) from task_agent_launches l where l.claim_token = $1 and l.process_generation = $2
-	), false)`, token, generation).Scan(&ended)
+		select bool_and(`+taskLaunchWriterReceipt+` or ($3 and `+sameIssueTmuxWriterEnd+`))
+		from task_agent_launches l where l.claim_token = $1 and l.process_generation = $2
+	), false)`, token, generation, requireWriterScope).Scan(&ended)
 	return ended, err
 }
 
@@ -1394,7 +1400,7 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 func sealRefusedUnboundTaskStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
 		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
-		  and s.ended_at is null and s.issued_at is null and s.locator is null and s.start_binding = ''
+		  and s.ended_at is null and s.locator is null and s.start_binding = ''
 		  and exists (select from claims c where c.token = s.claim_token and c.generation = s.generation
 		    and c.issue = s.issue and c.locator is null)
 		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token

@@ -75,7 +75,7 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20270102055553,
 	path:       daemon + "/internal/store/migrations/20270102055553_historical_task_scope.up.sql",
-	fileSHA256: "b406aa1a10a9884ea533c158ed3becaaeb99e53ac7de47d23e90308dac664a38",
+	fileSHA256: "1d296057e80e47f8a2815543e25d222d4fcb4de3e33303a1cb631844755c3011",
 	previous: []string{
 		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
 		"7619cffb7ccfd258874ec5cdca616029a103a19e", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab",
@@ -84,12 +84,12 @@ var acceptedMigrations = []acceptedMigration{{
 		"eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c",
 	},
 	findings: []string{
-		"CREATE FUNCTION sha256:80fd6394d254b65f714b5298229b1736c5bffcbb1cc56411663389ed50f07322",
+		"CREATE FUNCTION sha256:cb1e5c8fbf32da09b993de81c455a4d6e2568e9f48c4effea2d790b367234870",
 		"CREATE TRIGGER historical_task_scope_holds_generation ON public.task_agent_launches",
 	},
 	reason: "The installed Legion 59.4.0 daemon can reset a bound generation to zero after a tmux finder miss while that generation's detached writer keeps running. " +
 		"Legion 61.0.0 through 61.4.1 use the same settlement statement. " +
-		"The trigger refuses that write only for a matching open historical scope with no locator, permit, exact refusal or recorded end. " +
+		"The trigger refuses that write only for a matching open historical scope with no locator, start binding, exact refusal or recorded end. " +
 		"A different generation, a matching scope end or pre-start refusal, and the release's separate checkout mismatch update can proceed. " +
 		"The function reads only the daemon's application tables, changes no setting or data, and adds no defaults, constraints or new insert requirements.",
 }, {

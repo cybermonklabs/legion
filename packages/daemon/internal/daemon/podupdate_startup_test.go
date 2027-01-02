@@ -178,13 +178,13 @@ func TestControllerReplacesOnlyTheRecordedPodThatFailedBeforeRegistration(t *tes
 func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 	for _, tc := range []struct {
 		name, waitedIn, registered string
-		recovered, foreign, issued bool
+		recovered, foreign         bool
 	}{
 		{name: "no UID was waited in"},
 		{name: "same name new UID", waitedIn: podUpdatePod},
 		{name: "launcher is merely disconnected", waitedIn: podUpdatePreviousPod, recovered: true},
 		{name: "different issue", waitedIn: podUpdatePreviousPod, foreign: true},
-		{name: "unlocated issued start", waitedIn: podUpdatePreviousPod, issued: true},
+		{name: "unlocated start with an unresolved binding", waitedIn: podUpdatePreviousPod},
 		{name: "registered in this pod", waitedIn: podUpdatePreviousPod, registered: runtime.SandboxIncarnation(podUpdatePreviousPod, 1)},
 		{name: "prepared scope", waitedIn: podUpdatePreviousPod},
 		{name: "different unresolved pod", waitedIn: podUpdatePreviousPod},
@@ -205,6 +205,13 @@ func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 				meta["labels"].(map[string]any)["legion.dev/issue"] = podUpdateIssue
 			}
 			switch tc.name {
+			case "unlocated start with an unresolved binding":
+				if err := rig.st.OpenExecutionScope(rig.ctx, runtime.ExecutionScope{
+					Claim: token, Generation: 1, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue,
+					StartBinding: "unresolved",
+				}); err != nil {
+					t.Fatal(err)
+				}
 			case "prepared scope", "different unresolved pod", "unlocated reservation":
 				scope := runtime.ExecutionScope{Claim: token, Generation: 1, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue}
 				if tc.name != "unlocated reservation" {
@@ -225,21 +232,6 @@ func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 					last["reason"] = "Error"
 				} else {
 					last["exitCode"] = 1
-				}
-			}
-			if tc.issued {
-				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-					scope := runtime.ExecutionScope{Claim: token, Generation: 1, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue, StartBinding: "unresolved"}
-					if err := store.OpenExecutionScope(ctx, tx, scope); err != nil {
-						return err
-					}
-					issued, err := store.MarkExecutionScopeIssued(ctx, tx, token, 1, scope.StartBinding)
-					if err == nil && !issued {
-						return fmt.Errorf("the start permit was not consumed")
-					}
-					return err
-				}); err != nil {
-					t.Fatal(err)
 				}
 			}
 			rig.s.runtime = issueSandboxRuntime(t, cluster, rig.st)
