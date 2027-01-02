@@ -6,7 +6,7 @@ import {
   ruleDeclarations,
   topLevelBlocks,
   withoutComments,
-} from "@legion/design/checks";
+} from "@legion/design/checks/css-source";
 
 export function wordsScrollSheet(): HTMLStyleElement {
   const css = withoutComments(

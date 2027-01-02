@@ -1,6 +1,6 @@
 import type { Agent, Artifact, ArtifactApproval, Ask, AskRead } from "@legion/contracts";
 import type { ArchitectureTree, Definition, PriorityRow } from "@legion/contracts/dispatch-api-v2";
-import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
+import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";

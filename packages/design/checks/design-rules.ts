@@ -1,5 +1,4 @@
-import { readdirSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, resolve } from "node:path";
 import { compile } from "@tailwindcss/node";
 import { Scanner } from "@tailwindcss/oxide";
 import ts from "typescript";
@@ -16,6 +15,28 @@ import {
 import { isDesignValue } from "./design-value";
 import { inertRanges, within } from "./inert-text";
 import type { DesignRule, RuleDeclaration } from "./rule";
+import apply from "./rules/apply";
+import classBuilt from "./rules/classBuilt";
+import dialog from "./rules/dialog";
+import focus from "./rules/focus";
+import freeElement from "./rules/freeElement";
+import handHeader from "./rules/handHeader";
+import height from "./rules/height";
+import layer from "./rules/layer";
+import nativeControl from "./rules/nativeControl";
+import outside from "./rules/outside";
+import radius from "./rules/radius";
+import raw from "./rules/raw";
+import round from "./rules/round";
+import size from "./rules/size";
+import spacing from "./rules/spacing";
+import style from "./rules/style";
+import styleName from "./rules/styleName";
+import styleProp from "./rules/styleProp";
+import styleTag from "./rules/styleTag";
+import styleText from "./rules/styleText";
+import token from "./rules/token";
+import typeScale from "./rules/type";
 import { ScriptIndex } from "./script-index";
 import type { SourceFile } from "./source";
 import { styleAliases, styleWrites } from "./style-writes";
@@ -31,32 +52,35 @@ export interface DesignViolation {
   readonly says: string;
 }
 
-const RULES_DIRECTORY = join(import.meta.dir, "rules");
+const RULES: ReadonlyMap<string, DesignRule> = new Map(
+  Object.entries({
+    apply,
+    classBuilt,
+    dialog,
+    focus,
+    freeElement,
+    handHeader,
+    height,
+    layer,
+    nativeControl,
+    outside,
+    radius,
+    raw,
+    round,
+    size,
+    spacing,
+    style,
+    styleName,
+    styleProp,
+    styleTag,
+    styleText,
+    token,
+    type: typeScale,
+  })
+);
 
-let loading: Promise<ReadonlyMap<string, DesignRule>> | undefined;
-
-function rules(): Promise<ReadonlyMap<string, DesignRule>> {
-  loading ??= (async () => {
-    const names = readdirSync(RULES_DIRECTORY)
-      .filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"))
-      .sort()
-      .map((file) => basename(file, ".ts"));
-    const loaded = await Promise.all(
-      names.map(async (name) => {
-        const module: { default?: DesignRule } = await import(join(RULES_DIRECTORY, `${name}.ts`));
-        if (typeof module.default?.says !== "string") {
-          throw new Error(`rules/${name}.ts exports no design rule`);
-        }
-        return [name, module.default] as const;
-      })
-    );
-    return new Map(loaded);
-  })();
-  return loading;
-}
-
-export async function designRuleNames(): Promise<string[]> {
-  return [...(await rules()).keys()];
+export function designRuleNames(): string[] {
+  return [...RULES.keys()];
 }
 
 const MARK = "design-allow";
@@ -295,22 +319,21 @@ export async function designViolations(
   themeFiles: readonly string[] = [],
   sourceRoot = dirname(resolve(stylesheet))
 ): Promise<DesignViolation[]> {
-  const loaded = await rules();
   const found = new Map<string, DesignViolation>();
   const push: Push = (violation) => {
     const text = violation.text.replace(/\s+/g, " ").trim();
     const key = JSON.stringify([violation.file, violation.line, text, violation.rule]);
-    const says = loaded.get(violation.rule)?.says ?? MARK_SAYS;
+    const says = RULES.get(violation.rule)?.says ?? MARK_SAYS;
     if (!found.has(key)) found.set(key, { ...violation, text, says });
   };
   const scripts = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file.path));
   const index = new ScriptIndex(scripts);
-  await checkClasses(scripts, index, stylesheet, theme, loaded, push);
+  await checkClasses(scripts, index, stylesheet, theme, RULES, push);
   for (const file of files.filter((each) => each.path.endsWith(".css"))) {
-    checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
+    checkStylesheet(file, themeFiles.includes(file.path), theme, RULES, push);
   }
-  for (const file of scripts) checkScript(file, index, loaded, push);
-  checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push);
+  for (const file of scripts) checkScript(file, index, RULES, push);
+  checkTypedScripts(scripts, index, resolve(sourceRoot), RULES, push);
 
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
   for (const [file, byLine] of marks) {
