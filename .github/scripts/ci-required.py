@@ -1243,15 +1243,14 @@ def dependent_packages(packages, touched, base, head):
     """The packages other than packages that depend on the change by one step of Bazel's rule inputs, for Full CI's
     larger selection. touched holds each changed path with its status and its packages, the base's then the head's.
 
-    A rule has changed when its package is seeded or one of its inputs is a seeded file. The change seeds the package of
-    each BUILD file that it edits, adds or deletes where the head holds that package; for a deleted file, the package
-    that holds it in both trees, since no input can name it at the head, and nothing where another package holds it at
-    the head; and for another changed file, its label at the head. Where a package appears or goes (a rename of BUILD to
-    BUILD.bazel moves no boundary), it seeds the new package and each tracked file that another package holds at the
-    head, by its label there; a deeper package with its own BUILD file keeps its files. A package of both trees that lost
-    files that the head still holds, as a parent does when a package appears below it, no longer names them in the
-    head's graph, so Bazel's query of it in the comparison base shows which of its rules read them, and each of those
-    has changed.
+    A rule changes when its package is seeded, it reads a changed file label, or it still reads a label in a removed
+    package. A changed BUILD file seeds its package where it still exists and the BUILD file's label. A deleted file
+    seeds its old label and seeds its package where the same package owns its path in both trees. Other changed files
+    seed their labels at the head.
+
+    A new package is seeded. Where a package appears or goes, a file that moves to a different owner seeds its label
+    there if it survives. If its old package also survives, Bazel's query of that package at the comparison base
+    finds the rules that used to read that file and marks those rules as changed.
 
     A package depends on the change when one of its rules has changed or reads a changed rule. The walk follows rule
     inputs alone: a load() of a .bzl file adds no package, and a rule that names only an output of a changed rule is not
@@ -1262,15 +1261,17 @@ def dependent_packages(packages, touched, base, head):
     seeded, files, lost = set(), set(), set()
     for status, path, path_owners in touched:
         directory, _, name = path.rpartition('/')
-        if name in BUILD_FILES:
-            seeded.update({directory} & after.keys())
+        if name in BUILD_FILES and directory in after:
+            seeded.add(directory)
+            files.add(file_label(directory, path))
         elif status == 'D':
+            files.add(file_label(path_owners[0], path))
             if path_owners[0] == path_owners[-1]:
                 seeded.add(path_owners[0])
         else:
             files.add(file_label(path_owners[-1], path))
+    removed = before.keys() - after.keys()
     moved = after.keys() ^ before.keys()
-    seeded |= after.keys() - before.keys()
     for path in paths.keys() & old_paths.keys() if moved else ():
         if paths[path] in FILE_MODES and old_paths[path] in FILE_MODES and moved.intersection(path_parents(path)):
             old, new = nearest_package(path, before), nearest_package(path, after)
@@ -1278,7 +1279,7 @@ def dependent_packages(packages, touched, base, head):
                 files.add(file_label(new, path))
             if old != new and old in after:
                 lost.add(file_label(old, path))
-    if not (seeded or files or lost):
+    if not (seeded or files or lost or removed):
         return set()
     rules, built = graph_rules(query_rows(DEPENDENTS_QUERY, rule_inputs=True), DEPENDENTS_QUERY)
     if not rules:
@@ -1291,11 +1292,12 @@ def dependent_packages(packages, touched, base, head):
         sys.exit(f'Bazel did not enumerate packages of the tested tree for {DEPENDENTS_QUERY}: {missing}')
     readers = set()
     if lost:
-        query = f'set({" ".join(sorted({f"//{label_package(label)}:all" for label in lost}))})'
+        query = f'set({" ".join(sorted({f"//{label_package(label)}:*" for label in lost}))})'
         old_rules, _ = graph_rules(query_rows(query, cwd=comparison_workspace(base), rule_inputs=True), query)
         readers = {name for name, (_, inputs) in old_rules.items() if inputs & lost}
     changed = {name for name, (package, inputs) in rules.items()
-               if package in seeded or name in readers or inputs & files}
+               if (package in seeded or name in readers or inputs & files or
+                   (removed and any(label.startswith('//') and label_package(label) in removed for label in inputs)))}
     return {package for name, (package, inputs) in rules.items() if name in changed or inputs & changed} - packages
 
 

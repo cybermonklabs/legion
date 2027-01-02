@@ -19,10 +19,9 @@ here = Path(__file__).parent
 graph = json.loads((here / 'graph.json').read_text())
 args, query = sys.argv[1:], sys.argv[-1]
 with (here / 'calls').open('a') as calls:
-    calls.write(json.dumps(args) + '\n')
+    calls.write(json.dumps({'cwd': os.getcwd(), 'args': args}) + '\n')
 inputs = '--noproto:rule_inputs_and_outputs' not in args
 attrs = next((arg.partition('=')[2] for arg in args if arg.startswith('--proto:output_rule_attrs=')), '').split(',')
-# As Bazel does, a package is a directory with a BUILD file; another checkout below this one is not part of it.
 builds = {}
 for directory, names, files in os.walk(here):
     names[:] = [name for name in names if name != '.git' and not Path(directory, name, '.git').exists()]
@@ -73,11 +72,14 @@ if query.startswith('//... '):
         emit(row)
     sys.exit(0)
 if query.startswith('set('):
-    wanted = {word[2:].rpartition(':')[0] for word in query[4:-1].split()}
-    if wanted - set(builds):
-        sys.exit(f'ERROR: no such package: {sorted(wanted - set(builds))}')
+    wanted = query[4:-1].split()
+    missing = {package_of(pattern) for pattern in wanted} - set(builds)
+    if missing:
+        sys.exit(f'ERROR: no such package: {sorted(missing)}')
+    packages = {package_of(pattern) for pattern in wanted if pattern.endswith(':*') or
+                (pattern.endswith(':all') and pattern not in rules)}
     for label, (kind, size, tags, reads) in sorted(rules.items()):
-        if package_of(label) in wanted:
+        if label in wanted or package_of(label) in packages:
             emit(rule_row(label, kind, size, tags, reads))
     sys.exit(0)
 pool = re.search(r'set\(([^)]*)\)', query)[1].split()
@@ -103,28 +105,27 @@ PROCGROUP, LAUNCHER, LEAKGUARD, OTHER, SECOND = (f'{D}/{name}' for name in (
 PARENT, KEPT_READER, MOVING_READER = f'{D}/parent', f'{D}/kept_reader', f'{D}/moving_reader'
 GONE_READER = f'{D}/gone_reader'
 EMPTY = f'{D}/empty'
-# Directories with a BUILD file that //... leaves out: one below node_modules (REPO.bazel) and one in .bazelignore.
 EXCLUDED = ('web/node_modules/dep', 'ignored')
 SHARDS = [f'//{LAUNCHER}:launcher_test_shard_{part}' for part in (1, 2)] + [f'//{LEAKGUARD}:leakguard_test_shard_1']
 OWN = [f'//{PROCGROUP}:procgroup_alone_test', f'//{PROCGROUP}:procgroup_medium_test']
 ALONE = f'//{LEAKGUARD}:leakguard_alone_test'
 LARGER = sorted(SHARDS + OWN)
 DEPENDS = [f'Depends on the change: //{LAUNCHER}', f'Depends on the change: //{LEAKGUARD}']
-# What main 5ef09af0's selector, which has no dependent_packages, gives for the planted change in the required and the
-# medium modes: its exit status, stdout and stderr, and the query of each Bazel call in the tested checkout and then in
-# the comparison checkout. Case b compares the selector with these values rather than with a copy of itself without the
-# walk, so that a fault that the two copies share cannot pass.
 BUILD_FILTER = r'union filter(":BUILD(\.bazel)?$", $pool)'
+QUERY_FLAGS = ['query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
+               '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags', '--noproto:rule_inputs_and_outputs']
+REQUIRED_QUERY = (f'let pool = set(//{PROCGROUP}:* //:gazelle_test) in attr(size, "^small$", '
+                  f'kind(".*_test rule$", $pool)) {BUILD_FILTER}')
+MEDIUM_QUERY = (f'let pool = set(//{PROCGROUP}:*) in attr(size, "^medium$", kind(".*_test rule$", $pool)) '
+                f'{BUILD_FILTER}')
 WITHOUT_THE_WALK = {
     'required': (0, f'//:gazelle_test\n//{PROCGROUP}:procgroup_test\n//packages/daemon:go_vet_darwin\n'
                     '//packages/daemon:go_vet_e2e\n',
                  f'Changed package: //{PROCGROUP}\nChanged module: //packages/daemon\nRequired: 4 targets\n',
-                 2 * [f'let pool = set(//{PROCGROUP}:* //:gazelle_test) in attr(size, "^small$", '
-                      f'kind(".*_test rule$", $pool)) {BUILD_FILTER}']),
+                 [(checkout, [*QUERY_FLAGS, REQUIRED_QUERY]) for checkout in ('tested', 'base')]),
     'medium': (0, f'//{PROCGROUP}:procgroup_alone_test\n//{PROCGROUP}:procgroup_medium_test\n',
                f'Changed package: //{PROCGROUP}\nMedium: 2 targets\n',
-               [f'let pool = set(//{PROCGROUP}:*) in attr(size, "^medium$", kind(".*_test rule$", $pool)) '
-                f'{BUILD_FILTER}']),
+               [('tested', [*QUERY_FLAGS, '--lockfile_mode=error', MEDIUM_QUERY])]),
 }
 
 
@@ -155,17 +156,13 @@ def graph(files, nested=False):
             label(LEAKGUARD, 'leakguard.go'), label(PROCGROUP, 'procgroup')]],
         SHARDS[2]: ['go_test', 'medium', [], [label(LEAKGUARD, 'leakguard')]],
         ALONE: ['go_test', 'medium', ['exclusive-if-local'], [label(LEAKGUARD, 'leakguard')]],
-        # Reads the unchanged sibling rule of procgroup only.
         label(OTHER, 'other'): ['go_library', None, [], [label(OTHER, 'other.go'), label(PROCGROUP, 'sibling')]],
         label(OTHER, 'other_test'): ['go_test', 'medium', [], [label(OTHER, 'other')]],
-        # Reads the first reader's rule, one step further from the change.
         label(SECOND, 'second'): ['go_library', None, [], [label(SECOND, 'second.go'), label(LAUNCHER, 'launcher')]],
         label(SECOND, 'second_test'): ['go_test', 'medium', [], [label(SECOND, 'second')]],
         label(PARENT, 'kept'): ['filegroup', None, [], [label(PARENT, 'kept.go')]],
-        # glob(["nested/*.txt"]), which finds nothing while nested is a package of its own.
         label(PARENT, 'moving'): ['filegroup', None, [], [] if nested else [
             label(PARENT, f'nested/{name}') for name in ('asset.txt', 'gone.txt') if f'{PARENT}/nested/{name}' in files]],
-        # glob(["nested/gone.txt"]): a file that one case adds to the base and deletes as nested becomes a package.
         label(PARENT, 'going'): ['filegroup', None, [], [label(PARENT, 'nested/gone.txt')] if not nested and
                                  f'{PARENT}/nested/gone.txt' in files else []],
         label(KEPT_READER, 'reader'): ['filegroup', None, [], [label(PARENT, 'kept')]],
@@ -230,9 +227,14 @@ class DependentsTest(RequiredFixture):
         self.checkout(head, **graphs)
         return self.select(head, mode=('larger',), fails=fails)
 
+    def invocations(self):
+        checkouts = {str(self.root): 'tested', str(self.root / 'base'): 'base'}
+        return [(checkouts.get(call['cwd'], call['cwd']), call['args'])
+                for tree in (self.root, self.root / 'base') if (tree / 'calls').exists()
+                for call in map(json.loads, (tree / 'calls').read_text().splitlines())]
+
     def calls(self):
-        return [json.loads(line)[-1] for tree in (self.root, self.root / 'base') if (tree / 'calls').exists()
-                for line in (tree / 'calls').read_text().splitlines()]
+        return [args[-1] for _, args in self.invocations()]
 
     def planted(self):
         return self.head({f'{PROCGROUP}/procgroup.go': 'package procgroup\n\n// planted\n'})
@@ -258,7 +260,7 @@ class DependentsTest(RequiredFixture):
                 result = subprocess.run([sys.executable, '-I', str(workspace / '.github/scripts/ci-required.py'),
                                          self.base, head, mode], env=self.env, cwd=self.root, capture_output=True,
                                         text=True)
-                self.assertEqual(expected, (result.returncode, result.stdout, result.stderr, self.calls()))
+                self.assertEqual(expected, (result.returncode, result.stdout, result.stderr, self.invocations()))
 
     def test_c_a_build_edit_seeds_its_package(self):
         result = self.larger(self.head({f'{PROCGROUP}/BUILD.bazel': '# rules, edited\n'}))
@@ -268,12 +270,14 @@ class DependentsTest(RequiredFixture):
 
     def test_c_a_split_seeds_the_parent_rules_that_lost_a_moved_file(self):
         head = self.head({f'{PARENT}/nested/BUILD.bazel': '# rules\n'})
-        result = self.larger(head, graph_of_head=graph(self.files(head), nested=True))
+        base_graph = graph(self.files(self.base))
+        base_graph['rules'][label(PARENT, 'all')] = ['filegroup', None, [], []]
+        result = self.larger(head, graph_of_head=graph(self.files(head), nested=True), base_graph=base_graph)
         labels, lines = self.selected(result)
         self.assertIn(label(MOVING_READER, 'moving_reader_test'), labels, result.stderr)
         self.assertNotIn(label(KEPT_READER, 'kept_reader_test'), labels, result.stderr)
         self.assertEqual([f'Depends on the change: //{MOVING_READER}'], lines)
-        self.assertIn(f'set(//{PARENT}:all)', self.calls())
+        self.assertIn(f'set(//{PARENT}:*)', self.calls())
 
     def test_c_a_merge_seeds_the_moved_files_by_their_labels_in_the_parent(self):
         self.base = self.head({f'{PARENT}/nested/BUILD.bazel': '# rules\n'})
@@ -293,27 +297,56 @@ class DependentsTest(RequiredFixture):
             'asset.txt', 'gone.txt')]), (going, moving))
         result = self.larger(head, graph_of_head=graph(self.files(head), nested=True), base_graph=base_graph)
         labels, lines = self.selected(result)
-        # moving also read nested/asset.txt, which the head still holds; going read only the deleted file.
         self.assertIn(label(MOVING_READER, 'moving_reader_test'), labels, result.stderr)
         self.assertNotIn(label(GONE_READER, 'gone_reader_test'), labels, result.stderr)
         self.assertEqual([f'Depends on the change: //{MOVING_READER}'], lines)
-        self.assertIn(f'set(//{PARENT}:all)', self.calls())
+        self.assertIn(f'set(//{PARENT}:*)', self.calls())
 
     def test_d_a_deleted_file_seeds_its_package(self):
         head = self.head({f'{PROCGROUP}/old.go': None})
         self.assertNotIn(label(PROCGROUP, 'old.go'), json.dumps(graph(self.files(head))))
         result = self.larger(head)
         labels, _ = self.selected(result)
-        self.assertLessEqual(set(SHARDS), set(labels), result.stderr)
+        self.assertLessEqual({*SHARDS, label(OTHER, 'other_test')}, set(labels), result.stderr)
+
+    def test_d_a_cross_package_reader_is_selected_when_its_file_is_deleted(self):
+        self.base = self.head({f'{PROCGROUP}/example.txt': 'example\n'})
+        head = self.head({f'{PROCGROUP}/example.txt': None})
+        head_graph = graph(self.files(head))
+        head_graph['rules'][label(SECOND, 'second')][3] = [label(PROCGROUP, 'example.txt')]
+        result = self.larger(head, graph_of_head=head_graph)
+        labels, _ = self.selected(result)
+        self.assertIn(label(SECOND, 'second_test'), labels, result.stderr)
+
+    def test_d_a_rule_that_reads_a_changed_build_file_is_selected(self):
+        head = self.head({f'{PROCGROUP}/BUILD.bazel': '# rules, edited\n'})
+        head_graph = graph(self.files(head))
+        head_graph['rules'][label(SECOND, 'second')][3] = [label(PROCGROUP, 'BUILD.bazel')]
+        result = self.larger(head, graph_of_head=head_graph)
+        labels, _ = self.selected(result)
+        self.assertIn(label(SECOND, 'second_test'), labels, result.stderr)
+
+    def test_d_a_reader_of_a_removed_package_is_selected(self):
+        package = f'{D}/removed'
+        self.base = self.head({f'{package}/BUILD.bazel': 'filegroup(name = "lib", srcs = ["asset.txt"])\n',
+                               f'{package}/asset.txt': 'example\n'})
+        head = self.head({f'{package}/BUILD.bazel': None, f'{package}/asset.txt': None})
+        head_graph = graph(self.files(head))
+        head_graph['rules'][label(SECOND, 'second')][3] = [label(package, 'lib')]
+        head_graph['rules'][label(OTHER, 'other')][3] = [f'@external{label(package, "lib")}']
+        result = self.larger(head, graph_of_head=head_graph)
+        labels, _ = self.selected(result)
+        self.assertIn(label(SECOND, 'second_test'), labels, result.stderr)
+        self.assertNotIn(label(OTHER, 'other_test'), labels, result.stderr)
 
     def test_e_a_load_only_bzl_edit_adds_no_package(self):
+        self.base = self.head({f'{LAUNCHER}/BUILD.bazel': f'load("//{PROCGROUP}:defs.bzl", "macro")\nmacro()\n'})
         result = self.larger(self.head({f'{PROCGROUP}/defs.bzl': 'def macro():\n    return 1\n'}))
         self.assertEqual((sorted(OWN), []), self.selected(result), result.stderr)
 
     def test_e_a_bzl_file_that_a_rule_reads_seeds_its_label(self):
         result = self.larger(self.head({f'{PROCGROUP}/stamp.bzl': 'STAMP = 2\n'}))
         labels, lines = self.selected(result)
-        # launcher's rule reads the file, and second's rule reads launcher's.
         self.assertEqual([f'Depends on the change: //{LAUNCHER}', f'Depends on the change: //{SECOND}'], lines,
                          result.stderr)
         self.assertEqual(sorted(OWN + SHARDS[:2] + [label(SECOND, 'second_test')]), labels)
@@ -367,7 +400,6 @@ class DependentsTest(RequiredFixture):
                     self.assertTrue(case != 'a nonzero exit' or 'ERROR: planted failure' in result.stderr, result.stderr)
                 else:
                     self.assertEqual(LARGER, sorted(result.stdout.split()), result.stderr)
-        # A package with no rule, and BUILD directories that //... leaves out, do not fail it.
         result = self.larger(head)
         self.assertNotIn(EMPTY, json.dumps(graph(self.files(head))['rules']))
         self.assertEqual(LARGER, sorted(result.stdout.split()), result.stderr)
