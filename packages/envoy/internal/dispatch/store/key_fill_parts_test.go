@@ -446,12 +446,24 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 	var trace longRowLimitTrace
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = &trace
+		config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
 	})
 	fill := installCrowdedBlock(t, database)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	fill.rowLimit = 2 * deadlock
 	usual := strconv.FormatInt((deadlock / 2).Milliseconds(), 10)
 	long := strconv.FormatInt(fill.rowLimit.Milliseconds(), 10)
+	changeRow(t, database, fmt.Sprintf(`create sequence crowded_catalog_attempt;
+		create function public.pg_relation_size(relation_id regclass) returns bigint language plpgsql as $$
+		begin
+			if relation_id = 'public.crowded_block'::regclass
+				and current_setting('transaction_timeout')::interval = make_interval(secs => %f) then
+				if nextval('crowded_catalog_attempt') = 1 then
+					perform pg_sleep(%f);
+				end if;
+			end if;
+			return pg_catalog.pg_relation_size(relation_id);
+		end $$`, fill.rowLimit.Seconds(), (2*fill.rowLimit).Seconds()))
 	changeRow(t, database, `create function endless_crowded_row() returns trigger language plpgsql as $$
 		begin
 			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled',
