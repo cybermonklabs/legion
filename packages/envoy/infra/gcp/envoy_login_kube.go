@@ -63,7 +63,7 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 			err = s.checkOwnCut(settings["BROKER_NATS_SERVICES"])
 		}
 		if err == nil {
-			err = refuseEnvExpansion(env)
+			err = s.refuseEnvExpansion(env)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", envoyLoginType, name, err)
@@ -91,10 +91,12 @@ func (s envoyLoginSettings) checkOwnCut(services string) error {
 	return core.InputErrorf("settings", "settings.BROKER_NATS_SERVICES has the entry %q and none for %s: the login ends connections with this account, and only such an entry gives it that right", other, s.account())
 }
 
-func refuseEnvExpansion(env []core.EnvoyLoginSetting) error {
+func (s envoyLoginSettings) refuseEnvExpansion(env []core.EnvoyLoginSetting) error {
 	for _, setting := range env {
 		if strings.Contains(setting.Value, "$(") || strings.Contains(setting.Value, "$$") {
-			return core.InputErrorf("settings", "the value of %s holds $( or $$ (not echoed), which Kubernetes replaces in the settings of a pod", setting.Name)
+			name := s.Input(setting.Name)
+			input, _, _ := strings.Cut(name, ".")
+			return core.InputErrorf(input, "%s holds $( or $$ (not echoed), which Kubernetes replaces in the settings of a pod", name)
 		}
 	}
 	return nil

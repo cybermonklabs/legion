@@ -221,7 +221,8 @@ func TestTheLoginRefusesAWrongValueBeforeItDeploys(t *testing.T) {
 		}, `settings.BROKER_NATS_SERVICES has the entry "connection-cut/-/*=system:serviceaccount:envoy:example-cipher" and none for system:serviceaccount:envoy:example-login`},
 		{"a setting in which Kubernetes would put the database's address", func(a *gcp.EnvoyLoginArgs) {
 			a.Settings["BROKER_NATS_LEGION_PROJECTS"] = pulumi.String("$(BROKER_NATS_LOGIN_DATABASE_URL)")
-		}, "the value of BROKER_NATS_LEGION_PROJECTS holds $( or $$ (not echoed)"},
+		}, "settings.BROKER_NATS_LEGION_PROJECTS holds $( or $$ (not echoed)"},
+		{"an audience that Kubernetes would change", func(a *gcp.EnvoyLoginArgs) { a.NatsAudience = "example$$nats" }, "natsAudience holds $( or $$ (not echoed)"},
 		{"a seed as a setting", func(a *gcp.EnvoyLoginArgs) { a.Settings["BROKER_NATS_SERVICES"] = pulumi.String(seed) }, "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -280,6 +281,20 @@ func TestConstructTakesTheLoginsServersAndSettingsFromAnotherResource(t *testing
 	require.NoError(t, err)
 	require.Len(t, engine.warnings, 1, "the preview warns of a login that ends no connection")
 	require.Contains(t, engine.warnings[0], "settings.BROKER_NATS_SERVER_NAMES is not given")
+
+	inputs["settings"] = object(map[string]property.Value{
+		"BROKER_K8S_OIDC_AUDIENCE": unknown, "BROKER_K8S_OIDC_ISSUER": unknown, "BROKER_NATS_LEGION_PROJECTS": unknown, "BROKER_NATS_LISTENER_MACHINE_IDS": unknown,
+		"BROKER_NATS_SERVER_NAMES": unknown, "BROKER_NATS_SERVICES": unknown,
+	})
+	engine.warnings = nil
+	_, _, err = build(inputs, true)
+	require.NoError(t, err)
+	require.Empty(t, engine.warnings, "the servers of the one list have their names")
+	inputs["nativeNatsUrls"] = unknown
+	_, _, err = build(inputs, true)
+	require.NoError(t, err)
+	require.Len(t, engine.warnings, 1, "the preview warns of a login that ends no connection at the new servers")
+	require.Contains(t, engine.warnings[0], "settings.BROKER_NATIVE_NATS_SERVER_NAMES is not given")
 
 	inputs["settings"] = object(map[string]property.Value{"BROKER_DATABASE_URL": unknown})
 	_, _, err = build(inputs, true)
