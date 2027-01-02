@@ -31,6 +31,9 @@ The wait is the reconciliation period, not a promise that the index finishes by 
 For `REQUEST_BODIES_BUSY`, wait for `Retry-After` and send the same request again, a keyed write under the same key: the refused write did not run.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
+For `428 PRECONDITION_REQUIRED` on a document edit, read the document again, check the block that the edit removes or rewrites, and send the token of that read in `precondition`.
+`GET /api/v2/artifacts/{id}?include=text,blocks` gives the text and the token of each block in one read; `include=blocks` alone does not show the text that a block token guards.
+A token that you did not read yourself, such as one that a refusal shows, does not prove that you saw the text.
 
 ## Document repair
 
