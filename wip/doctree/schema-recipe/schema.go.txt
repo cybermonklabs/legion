@@ -1,0 +1,9 @@
+package schema
+
+import _ "embed"
+
+//go:embed blocks.json
+var Blocks []byte
+
+//go:embed block-node-types.json
+var BlockNodeTypes []byte

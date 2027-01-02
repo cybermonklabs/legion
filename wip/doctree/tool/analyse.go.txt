@@ -1,0 +1,511 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+const pmdoc = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+
+type decl struct {
+	id, kind, file string
+	test, moved    bool
+	node           ast.Node
+	pkg            *packages.Package
+}
+
+type use struct{ from, to, via string }
+
+var (
+	dest    = map[string]string{}
+	decls   = map[string]*decl{}
+	up      = map[use]bool{}
+	down    = map[use]bool{}
+	writes  = map[use]bool{}
+	edges   = map[string]map[string]bool{}
+	extern  = map[string]map[string]bool{}
+	strange = map[string]bool{}
+)
+
+func recvName(e ast.Expr) string {
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return "?"
+		}
+	}
+}
+
+func base(f *token.FileSet, p token.Pos) string { return filepath.Base(f.Position(p).Filename) }
+
+func namedOf(t types.Type) *types.Named {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, _ := types.Unalias(t).(*types.Named)
+	return n
+}
+
+func main() {
+	rows, err := os.ReadFile(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	for _, l := range strings.Split(string(rows), "\n") {
+		c := strings.Split(l, "\t")
+		if len(c) >= 4 {
+			dest[c[2]] = c[0]
+		}
+	}
+	out := os.Args[2]
+	if len(os.Args) > 3 {
+		var cfg struct{ Moved map[string]string }
+		b, err := os.ReadFile(os.Args[3])
+		if err != nil {
+			panic(err)
+		}
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			panic(err)
+		}
+		for id, to := range dest {
+			if _, ok := cfg.Moved[id]; to == "doctree" && !ok {
+				delete(dest, id)
+			}
+		}
+		for id := range cfg.Moved {
+			dest[id] = "doctree"
+		}
+	}
+	for _, tags := range []string{"testhooks", ""} {
+		load(tags)
+	}
+	report(out)
+}
+
+func load(tags string) {
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedForTest,
+		Tests: true,
+	}
+	if tags != "" {
+		cfg.BuildFlags = []string{"-tags=" + tags}
+	}
+	pkgs, err := packages.Load(cfg, pmdoc)
+	if err != nil {
+		panic(err)
+	}
+	for _, p := range pkgs {
+		for _, e := range p.Errors {
+			fmt.Fprintln(os.Stderr, "LOAD", tags, p.ID, e)
+		}
+		if strings.HasSuffix(p.ID, ".test") {
+			continue
+		}
+		fmt.Fprintln(os.Stderr, "package", tags, p.ID, len(p.Syntax), "files")
+		one(p)
+	}
+}
+
+func one(p *packages.Package) {
+	owner := map[types.Object]string{}
+	type span struct {
+		from, to token.Pos
+		id       string
+	}
+	var spans []span
+	xtest := strings.HasSuffix(p.Name, "_test")
+	add := func(id, kind string, n ast.Node, o types.Object) {
+		f := base(p.Fset, n.Pos())
+		test := strings.HasSuffix(f, "_test.go")
+		if test {
+			id = "test:" + id
+		}
+		if xtest {
+			id = "x" + id
+		}
+		if id == "_" || strings.HasPrefix(id, "init") && kind == "func" {
+			id = fmt.Sprintf("%s@%s", id, f)
+		}
+		if decls[id] == nil {
+			decls[id] = &decl{id: id, kind: kind, file: f, test: test, moved: !test && dest[id] == "doctree", node: n, pkg: p}
+		}
+		spans = append(spans, span{n.Pos(), n.End(), id})
+		if o != nil {
+			owner[o] = id
+		}
+	}
+	for _, a := range p.Syntax {
+		for _, dd := range a.Decls {
+			switch d := dd.(type) {
+			case *ast.FuncDecl:
+				id := d.Name.Name
+				if d.Recv != nil && len(d.Recv.List) > 0 {
+					id = recvName(d.Recv.List[0].Type) + "." + id
+				}
+				add(id, "func", d, p.TypesInfo.Defs[d.Name])
+			case *ast.GenDecl:
+				if d.Tok == token.IMPORT {
+					continue
+				}
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.TypeSpec:
+						add(s.Name.Name, "type", s, p.TypesInfo.Defs[s.Name])
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							add(n.Name, d.Tok.String(), s, p.TypesInfo.Defs[n])
+						}
+					}
+				}
+			}
+		}
+	}
+	fieldOf := map[types.Object]string{}
+	for o, id := range owner {
+		t, ok := o.(*types.TypeName)
+		if !ok {
+			continue
+		}
+		var walk func(types.Type)
+		walk = func(u types.Type) {
+			switch u := u.(type) {
+			case *types.Struct:
+				for i := 0; i < u.NumFields(); i++ {
+					f := u.Field(i)
+					if _, had := fieldOf[f]; !had {
+						fieldOf[f] = id
+						walk(f.Type())
+					}
+				}
+			case *types.Interface:
+				for i := 0; i < u.NumExplicitMethods(); i++ {
+					fieldOf[u.ExplicitMethod(i)] = id
+				}
+			case *types.Slice:
+				walk(u.Elem())
+			case *types.Map:
+				walk(u.Elem())
+			case *types.Array:
+				walk(u.Elem())
+			}
+		}
+		walk(t.Type().Underlying())
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].from < spans[j].from })
+	at := func(pos token.Pos) string {
+		k := sort.Search(len(spans), func(i int) bool { return spans[i].from > pos }) - 1
+		if k < 0 || pos > spans[k].to {
+			return ""
+		}
+		return spans[k].id
+	}
+	origin := func(o types.Object) types.Object {
+		switch o := o.(type) {
+		case *types.Func:
+			return o.Origin()
+		case *types.Var:
+			return o.Origin()
+		}
+		return o
+	}
+	link := func(from, to, via string) {
+		if from == "" || to == "" || from == to {
+			return
+		}
+		if edges[from] == nil {
+			edges[from] = map[string]bool{}
+		}
+		edges[from][to] = true
+		f, t := decls[from], decls[to]
+		if t == nil {
+			strange[from+" -> "+to] = true
+			return
+		}
+		switch {
+		case f.moved && !t.moved:
+			up[use{from, to, via}] = true
+		case !f.moved && t.moved:
+			down[use{from, to, via}] = true
+		}
+	}
+	for id, o := range p.TypesInfo.Uses {
+		from := at(id.Pos())
+		if from == "" {
+			continue
+		}
+		o = origin(o)
+		if o.Pkg() == nil {
+			continue
+		}
+		if o.Pkg() != p.Types {
+			if o.Pkg().Path() == pmdoc && xtest {
+				to := o.Name()
+				if fn, ok := o.(*types.Func); ok {
+					if r := fn.Type().(*types.Signature).Recv(); r != nil {
+						if n := namedOf(r.Type()); n != nil {
+							to = n.Obj().Name() + "." + to
+						}
+					}
+				}
+				if decls[to] == nil && decls["test:"+to] != nil {
+					to = "test:" + to
+				}
+				if decls[to] != nil {
+					link(from, to, "")
+				}
+				continue
+			}
+			if extern[from] == nil {
+				extern[from] = map[string]bool{}
+			}
+			extern[from][o.Pkg().Path()+"."+o.Name()] = true
+			continue
+		}
+		if to, ok := owner[o]; ok {
+			link(from, to, "")
+			continue
+		}
+		if to, ok := fieldOf[o]; ok {
+			link(from, to, "."+o.Name())
+			continue
+		}
+	}
+	for _, a := range p.Syntax {
+		ast.Inspect(a, func(n ast.Node) bool {
+			mark := func(e ast.Expr) {
+				for {
+					switch x := e.(type) {
+					case *ast.IndexExpr:
+						e = x.X
+						continue
+					case *ast.SelectorExpr:
+						if v, ok := p.TypesInfo.Uses[x.Sel].(*types.Var); ok && !v.IsField() {
+							break
+						}
+						e = x.X
+						continue
+					case *ast.ParenExpr:
+						e = x.X
+						continue
+					case *ast.Ident:
+						if v, ok := p.TypesInfo.Uses[x].(*types.Var); ok && v.Parent() == p.Types.Scope() {
+							from := at(x.Pos())
+							if to := owner[v]; to != "" && from != "" {
+								writes[use{from, to, ""}] = true
+							}
+						}
+					}
+					return
+				}
+			}
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if n.Tok != token.DEFINE {
+					for _, l := range n.Lhs {
+						mark(l)
+					}
+				}
+			case *ast.IncDecStmt:
+				mark(n.X)
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					mark(n.X)
+				}
+			case *ast.SelectorExpr:
+				if s := p.TypesInfo.Selections[n]; s != nil && s.Kind() == types.MethodVal {
+					if f, ok := s.Obj().(*types.Func); ok {
+						if r := f.Type().(*types.Signature).Recv(); r != nil {
+							if _, ptr := types.Unalias(r.Type()).(*types.Pointer); ptr {
+								mark(n.X)
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+func lines(m map[use]bool, f func(use) string) []string {
+	set := map[string]bool{}
+	for u := range m {
+		if l := f(u); l != "" {
+			set[l] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for l := range set {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func write(path string, ls []string) {
+	if err := os.WriteFile(path, []byte(strings.Join(ls, "\n")+"\n"), 0o644); err != nil {
+		panic(err)
+	}
+	fmt.Println(filepath.Base(path), len(ls))
+}
+
+func report(out string) {
+	where := func(id string) string {
+		d := decls[id]
+		to := dest[id]
+		if d.test {
+			to = "test"
+		} else if to == "" {
+			to = "-"
+		}
+		return fmt.Sprintf("%s\t%s\t%s\t%s", to, d.file, id, d.kind)
+	}
+	write(out+"/up.txt", lines(up, func(u use) string { return where(u.from) + "\t->\t" + where(u.to) + "\t" + u.via }))
+	type seen struct{ prod, test map[string]bool }
+	need := map[string]*seen{}
+	for u := range down {
+		t := decls[u.to]
+		name := u.to
+		kind := t.kind
+		if u.via != "" {
+			name += u.via
+			kind = "field"
+		} else if strings.Contains(u.to, ".") {
+			kind = "method"
+		}
+		k := kind + "\t" + t.file + "\t" + name
+		if need[k] == nil {
+			need[k] = &seen{map[string]bool{}, map[string]bool{}}
+		}
+		if f := decls[u.from]; f.test {
+			need[k].test[f.file+":"+u.from] = true
+		} else {
+			need[k].prod[f.file+":"+u.from] = true
+		}
+	}
+	some := func(m map[string]bool) string {
+		l := make([]string, 0, len(m))
+		for k := range m {
+			l = append(l, k)
+		}
+		sort.Strings(l)
+		return fmt.Sprintf("%d\t%s", len(l), strings.Join(l, " "))
+	}
+	var caps []string
+	for k, s := range need {
+		caps = append(caps, k+"\t"+some(s.prod)+"\t"+some(s.test))
+	}
+	sort.Strings(caps)
+	write(out+"/names.txt", caps)
+	write(out+"/writes.txt", lines(writes, func(u use) string {
+		if f, t := decls[u.from], decls[u.to]; f.moved != t.moved {
+			return where(u.from) + "\twrites\t" + where(u.to)
+		}
+		return ""
+	}))
+	var own []string
+	for id, d := range decls {
+		if i := strings.IndexByte(id, '.'); i > 0 && d.kind == "func" {
+			typ := strings.TrimPrefix(strings.TrimPrefix(id[:i], "x"), "test:")
+			if t := decls[typ]; t != nil && t.moved && !d.moved {
+				own = append(own, where(id))
+			}
+		}
+	}
+	sort.Strings(own)
+	write(out+"/methods-left.txt", own)
+	var missing []string
+	for id, to := range dest {
+		if to == "doctree" && decls[id] == nil {
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	write(out+"/missing.txt", missing)
+	var norow []string
+	for id, d := range decls {
+		if !d.test && dest[id] == "" {
+			norow = append(norow, where(id))
+		}
+	}
+	sort.Strings(norow)
+	write(out+"/no-row.txt", norow)
+	var ext []string
+	for id, m := range extern {
+		if d := decls[id]; d.moved {
+			for k := range m {
+				if strings.Contains(strings.SplitN(k, "/", 2)[0], ".") {
+					ext = append(ext, where(id)+"\t"+k)
+				}
+			}
+		}
+	}
+	sort.Strings(ext)
+	write(out+"/extern.txt", ext)
+	var tests []string
+	for id, d := range decls {
+		name := strings.TrimPrefix(strings.TrimPrefix(id, "x"), "test:")
+		if !d.test || d.kind != "func" || !strings.HasPrefix(name, "Test") && !strings.HasPrefix(name, "Fuzz") && !strings.HasPrefix(name, "Benchmark") {
+			continue
+		}
+		done := map[string]bool{}
+		blocks := map[string]bool{}
+		helpers := map[string]bool{}
+		var walk func(string)
+		walk = func(at string) {
+			if done[at] {
+				return
+			}
+			done[at] = true
+			for k := range extern[at] {
+				if strings.Contains(k, "/pmdoc/") || strings.Contains(k, "ygo/") || strings.Contains(k, "goldmark") {
+					blocks[k] = true
+				}
+			}
+			for to := range edges[at] {
+				t := decls[to]
+				switch {
+				case t == nil:
+				case t.test:
+					helpers[t.file+":"+to] = true
+					walk(to)
+				case !t.moved:
+					blocks[to] = true
+				}
+			}
+		}
+		walk(id)
+		state := "goes along"
+		if len(blocks) > 0 {
+			state = "stays"
+		}
+		tests = append(tests, state+"\t"+d.file+"\t"+id+"\t"+some(blocks)+"\t"+some(helpers))
+	}
+	sort.Strings(tests)
+	write(out+"/tests.txt", tests)
+	var odd []string
+	for s := range strange {
+		odd = append(odd, s)
+	}
+	sort.Strings(odd)
+	write(out+"/strange.txt", odd)
+}

@@ -1,0 +1,48 @@
+{
+ "Moved": {
+  "definitionLabels": "footnote_labels.go",
+  "definitionLabel": "footnote_labels.go",
+  "keptReach": "block_run.go",
+  "keptInOrder": "block_run.go",
+  "nextKept": "block_run.go",
+  "Node.RendersAs": "shown_marks.go",
+  "countWork": "count_work_testhooks.go",
+  "servedManifest": ""
+ },
+ "Direct": [
+  "embedded",
+  "displayNodes"
+ ],
+ "Keep": {
+  "active": true,
+  "blockIDGenerator": true,
+  "treeWork": true,
+  "tokensMade": true,
+  "createStaged": true,
+  "onSchemaRun": true
+ },
+ "Tests": [
+  "BenchmarkWalk",
+  "FuzzYattrToMarkName",
+  "TestAWaitingTypeAcceptsAChoiceANewerReleaseAdds",
+  "TestAWaitingTypeMustBeShapedAsAnAsk",
+  "TestAWaitingTypeRequiresChoicesAsOfTheStoreVersion",
+  "TestAnEnumsChoiceIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds",
+  "TestAskContentErrorNamesTheBlockThatBreaksTheRule",
+  "TestEachBlockAdmitsItsContentAlphabet",
+  "TestEffectiveSchemaIdentityPreservesSpellingOrderAndDefaults",
+  "TestMarkSortingUsesCanonicalAttributesWhenIDsTie",
+  "TestSchemaSupportsTypedBlockContentRules",
+  "TestSortMarksOrdersTwoMarksOfOneType",
+  "TestTheEffectiveSchemaDigestIgnoresJSONFormatting",
+  "TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt",
+  "TestTypedBlockContentRulesValidateTheirChildSequences",
+  "TestValidateRejectsInlineAtomAsDocumentChild",
+  "TestValidateRejectsUnknownNodeType",
+  "TestValidateRequiresParagraphInTableCell",
+  "TestValidateTellsAnUnknownElementFromABrokenShape",
+  "TestWaitingTypeRefusalListsRequiredAndReadableChoices",
+  "TestYattrToMarkNameDropsARecordMarksDigest",
+  "yattrMarkSuffixOracle"
+ ]
+}

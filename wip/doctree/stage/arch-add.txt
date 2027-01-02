@@ -1,0 +1,3 @@
+  `internal/dispatch/doctree` holds the tree of a document: its block type, the facts of the editor's schema and the limits of a tree.
+  It may import only `text`, `blockwire` and the schema's own files, so no rule in it reads Markdown or Yjs, and `pmdoc` and the packages that stand on `pmdoc` can share it.
+  `pmdoc` keeps the names that its callers use as aliases (`pmdoc/doctree_names.go`), and a variable that an install or a test writes has no alias: it stands in `doctree` alone, behind a function.

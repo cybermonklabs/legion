@@ -1,0 +1,218 @@
+// Command prove compares each declaration of a package before and after a move, token by token.
+// usage: prove <old pmdoc> <new pmdoc> <new doctree> <renamed.json> <report dir>
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+type decl struct {
+	key, pkg, file string
+	tokens         []string
+	comments       []string
+}
+
+func check(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}
+
+func tokens(src []byte) (out, comments []string) {
+	fset := token.NewFileSet()
+	var s scanner.Scanner
+	s.Init(fset.AddFile("", -1, len(src)), src, nil, scanner.ScanComments)
+	for {
+		_, tok, lit := s.Scan()
+		switch {
+		case tok == token.EOF:
+			return out, comments
+		case tok == token.COMMENT:
+			comments = append(comments, lit)
+		case tok == token.SEMICOLON && lit == "\n":
+		case lit != "":
+			out = append(out, lit)
+		default:
+			out = append(out, tok.String())
+		}
+	}
+}
+
+func recv(t ast.Expr) string {
+	switch t := t.(type) {
+	case *ast.StarExpr:
+		return recv(t.X)
+	case *ast.IndexExpr:
+		return recv(t.X)
+	case *ast.Ident:
+		return t.Name
+	}
+	return "?"
+}
+
+func read(dir, pkg string) map[string][]*decl {
+	out := map[string][]*decl{}
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	check(err)
+	for _, path := range files {
+		src, err := os.ReadFile(path)
+		check(err)
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+		check(err)
+		add := func(key string, doc *ast.CommentGroup, n ast.Node) {
+			from := n.Pos()
+			if doc != nil {
+				from = doc.Pos()
+			}
+			t, c := tokens(src[fset.Position(from).Offset:fset.Position(n.End()).Offset])
+			base := filepath.Base(path)
+			if strings.HasPrefix(key, "_") || key == "init" {
+				key += "@" + base
+			}
+			out[key] = append(out[key], &decl{key, pkg, base, t, c})
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				key := d.Name.Name
+				if d.Recv != nil {
+					key = recv(d.Recv.List[0].Type) + "." + key
+				}
+				add(key, d.Doc, d)
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.TypeSpec:
+						doc := s.Doc
+						if doc == nil && len(d.Specs) == 1 {
+							doc = d.Doc
+						}
+						add(s.Name.Name, doc, s)
+					case *ast.ValueSpec:
+						doc := s.Doc
+						if doc == nil && len(d.Specs) == 1 {
+							doc = d.Doc
+						}
+						add(s.Names[0].Name, doc, s)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func main() {
+	old, kept, moved := read(os.Args[1], "pmdoc"), read(os.Args[2], "pmdoc"), read(os.Args[3], "doctree")
+	raw, err := os.ReadFile(os.Args[4])
+	check(err)
+	renamed := map[string]string{}
+	check(json.Unmarshal(raw, &renamed))
+	pairs := map[[2]string]bool{}
+	for k, v := range renamed {
+		pairs[[2]string{k[strings.LastIndexByte(k, '.')+1:], v}] = true
+	}
+	newKey := func(k string) string {
+		parts := strings.SplitN(k, ".", 2)
+		if v := renamed[parts[0]]; v != "" {
+			parts[0] = v
+		}
+		if v := renamed[k]; v != "" {
+			if len(parts) == 2 {
+				parts[1] = v
+			} else {
+				parts[0] = v
+			}
+		}
+		return strings.Join(parts, ".")
+	}
+	same := func(a, b *decl) (bool, string) {
+		i, j := 0, 0
+		for i < len(a.tokens) || j < len(b.tokens) {
+			if j+1 < len(b.tokens) && (b.tokens[j] == "doctree" || b.tokens[j] == "pmdoc") && b.tokens[j+1] == "." && (i >= len(a.tokens) || a.tokens[i] != b.tokens[j]) {
+				j += 2
+				continue
+			}
+			if i < len(a.tokens) && j < len(b.tokens) && (a.tokens[i] == b.tokens[j] || pairs[[2]string{a.tokens[i], b.tokens[j]}]) {
+				i, j = i+1, j+1
+				continue
+			}
+			at := func(t []string, n int) string { return strings.Join(t[max(0, n-4):min(len(t), n+14)], " ") }
+			return false, "  old: " + at(a.tokens, i) + "\n  new: " + at(b.tokens, j)
+		}
+		return true, ""
+	}
+	used := map[*decl]bool{}
+	var changed, comments, lost []string
+	counts := map[string]int{}
+	keys := make([]string, 0, len(old))
+	for k := range old {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		for _, was := range old[k] {
+			var found *decl
+			var why string
+			place := ""
+			for _, c := range []struct {
+				place string
+				in    []*decl
+			}{{"moved", moved[newKey(k)]}, {"moved", moved[k]}, {"kept", kept[k]}, {"kept", kept[newKey(k)]}} {
+				for _, now := range c.in {
+					if used[now] || found != nil {
+						continue
+					}
+					ok, diff := same(was, now)
+					if ok {
+						found, place = now, c.place
+					} else if why == "" && strings.HasSuffix(now.file, "_test.go") == strings.HasSuffix(was.file, "_test.go") {
+						why = fmt.Sprintf("%s (%s -> %s/%s)\n%s", k, was.file, now.pkg, now.file, diff)
+					}
+				}
+			}
+			switch {
+			case found != nil:
+				used[found] = true
+				counts[place+" unchanged"]++
+				if place == "kept" && !slices.Equal(was.comments, found.comments) || place == "moved" && len(was.comments) != len(found.comments) {
+					comments = append(comments, k+" ("+was.file+")")
+				}
+			case why != "":
+				changed = append(changed, why)
+			default:
+				lost = append(lost, k+" ("+was.file+")")
+			}
+		}
+	}
+	var fresh []string
+	for _, in := range []map[string][]*decl{kept, moved} {
+		for k, ds := range in {
+			for _, d := range ds {
+				if !used[d] {
+					fresh = append(fresh, fmt.Sprintf("%s/%s\t%s\t%s", d.pkg, d.file, k, strings.Join(d.tokens[:min(len(d.tokens), 24)], " ")))
+				}
+			}
+		}
+	}
+	slices.Sort(fresh)
+	write := func(name string, lines []string) {
+		check(os.WriteFile(filepath.Join(os.Args[5], name), []byte(strings.Join(lines, "\n")+"\n"), 0o644))
+	}
+	write("prove-changed.txt", changed)
+	write("prove-lost.txt", lost)
+	write("prove-new.txt", fresh)
+	write("prove-comments.txt", comments)
+	fmt.Println("declarations:", counts, "changed:", len(changed), "lost:", len(lost), "new:", len(fresh), "comments differ:", len(comments))
+}

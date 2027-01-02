@@ -1,0 +1,470 @@
+[
+ [
+  "goes along",
+  "block_ids_test.go",
+  "test:TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence",
+  "0",
+  "",
+  "5",
+  "block_ids_test.go:test:blockIDs block_ids_test.go:test:counterBlockIDs block_ids_test.go:test:equalStrings block_ids_test.go:test:installCounterBlockIDs nohooks_test.go:test:SetBlockIDGenerator"
+ ],
+ [
+  "goes along",
+  "block_ids_test.go",
+  "test:TestEnsureBlockIDsStampsMissingBlocksInPreorder",
+  "0",
+  "",
+  "5",
+  "block_ids_test.go:test:blockIDs block_ids_test.go:test:counterBlockIDs block_ids_test.go:test:equalStrings block_ids_test.go:test:installCounterBlockIDs nohooks_test.go:test:SetBlockIDGenerator"
+ ],
+ [
+  "goes along",
+  "block_ids_test.go",
+  "test:TestEnsureBlockIDsStampsNestedStructuralBlocks",
+  "0",
+  "",
+  "5",
+  "block_ids_test.go:test:blockIDs block_ids_test.go:test:counterBlockIDs block_ids_test.go:test:equalStrings block_ids_test.go:test:installCounterBlockIDs nohooks_test.go:test:SetBlockIDGenerator"
+ ],
+ [
+  "goes along",
+  "block_ids_test.go",
+  "test:TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator",
+  "0",
+  "",
+  "4",
+  "block_ids_test.go:test:blockIDs block_ids_test.go:test:counterBlockIDs block_ids_test.go:test:equalStrings nohooks_test.go:test:SetBlockIDGenerator"
+ ],
+ [
+  "goes along",
+  "block_ids_test.go",
+  "test:TestStampMissingBlockIDsPreservesExistingIDsAndReservesTheWholeTree",
+  "0",
+  "",
+  "3",
+  "block_ids_test.go:test:blockIDs block_ids_test.go:test:equalStrings nohooks_test.go:test:SetBlockIDGenerator"
+ ],
+ [
+  "goes along",
+  "carried_attributes_test.go",
+  "test:TestEveryAttributeHasTheEditorsNameAndItsOwnField",
+  "0",
+  "",
+  "5",
+  "attribute_encodings_test.go:test:readAttributeCaptureJSON carried_attributes_test.go:test:checkAttributeCodecs carried_attributes_test.go:test:editorAttributes carried_attributes_test.go:test:presentAttributes carried_attributes_test.go:test:readEditorAttributes"
+ ],
+ [
+  "goes along",
+  "carried_attributes_test.go",
+  "test:TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack",
+  "0",
+  "",
+  "4",
+  "attribute_encodings_test.go:test:attributeJSON attribute_encodings_test.go:test:readAttributeCaptureJSON carried_attributes_test.go:test:editorAttributes carried_attributes_test.go:test:readEditorAttributes"
+ ],
+ [
+  "goes along",
+  "display_schema_install_test.go",
+  "test:TestEffectiveSchemaIdentityPreservesSpellingOrderAndDefaults",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "display_schema_install_test.go",
+  "test:TestTheEffectiveSchemaDigestIgnoresJSONFormatting",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "elements_test.go",
+  "test:BenchmarkWalk",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "footnotes_test.go",
+  "test:BenchmarkATypedBlockCallingEightThousandLabels",
+  "0",
+  "",
+  "2",
+  "layout_test.go:test:footnoteDefinition layout_test.go:test:paragraph"
+ ],
+ [
+  "goes along",
+  "footnotes_test.go",
+  "test:TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall",
+  "0",
+  "",
+  "2",
+  "layout_test.go:test:footnoteDefinition layout_test.go:test:paragraph"
+ ],
+ [
+  "goes along",
+  "footnotes_test.go",
+  "test:TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine",
+  "0",
+  "",
+  "4",
+  "layout_test.go:test:bulletList layout_test.go:test:footnoteDefinition layout_test.go:test:listItem layout_test.go:test:paragraph"
+ ],
+ [
+  "goes along",
+  "helper_contracts_test.go",
+  "test:TestAttributeJSONCallerContracts",
+  "0",
+  "",
+  "4",
+  "helper_contracts_test.go:test:assertCallerNaN node_json_test.go:test:Node.JSON node_json_test.go:test:Node.toJSON token_test.go:test:tokenValueTrees"
+ ],
+ [
+  "goes along",
+  "helper_contracts_test.go",
+  "test:TestMarkSortingUsesCanonicalAttributesWhenIDsTie",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "helper_contracts_test.go",
+  "test:TestWaitingTypeRefusalListsRequiredAndReadableChoices",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "manifest_hooks_test.go",
+  "test:TestAStoreBelowThisBuildInstallsTheNodeAttributesOfItsVersion",
+  "0",
+  "",
+  "3",
+  "manifest_hooks_test.go:test:manifestAsOf manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone"
+ ],
+ [
+  "goes along",
+  "manifest_hooks_test.go",
+  "test:TestSetOutsideBoundReportsTheCountsNoWriteSetsASizeTo",
+  "0",
+  "",
+  "2",
+  "manifest_hooks_test.go:test:manifestAsOf manifest_test.go:test:planTaskSizeCreatableSince"
+ ],
+ [
+  "goes along",
+  "manifest_hooks_test.go",
+  "test:TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions",
+  "0",
+  "",
+  "1",
+  "manifest_hooks_test.go:test:manifestAsOf"
+ ],
+ [
+  "goes along",
+  "manifest_test.go",
+  "test:TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds",
+  "0",
+  "",
+  "2",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:runsAlone"
+ ],
+ [
+  "goes along",
+  "manifest_test.go",
+  "test:TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled",
+  "0",
+  "",
+  "3",
+  "manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone manifest_test.go:test:storeManifestAhead"
+ ],
+ [
+  "goes along",
+  "mark_name_test.go",
+  "test:FuzzYattrToMarkName",
+  "0",
+  "",
+  "1",
+  "mark_name_test.go:test:yattrMarkSuffixOracle"
+ ],
+ [
+  "goes along",
+  "mark_name_test.go",
+  "test:TestYattrToMarkNameDropsARecordMarksDigest",
+  "0",
+  "",
+  "1",
+  "mark_name_test.go:test:yattrMarkSuffixOracle"
+ ],
+ [
+  "goes along",
+  "membership_test.go",
+  "test:TestEachBlockAdmitsItsContentAlphabet",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestJSONRoundTrip",
+  "0",
+  "",
+  "3",
+  "fixtures_test.go:test:FromJSON node_json_test.go:test:Node.JSON node_json_test.go:test:Node.toJSON"
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestSortMarksOrdersTwoMarksOfOneType",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestValidateRejectsInlineAtomAsDocumentChild",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestValidateRejectsUnknownNodeType",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestValidateRequiresParagraphInTableCell",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "node_test.go",
+  "test:TestValidateTellsAnUnknownElementFromABrokenShape",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "pointers_hooks_test.go",
+  "test:TestABlockPointerSchemaDeclaresANameAndTargets",
+  "0",
+  "",
+  "4",
+  "manifest_test.go:test:runsAlone pointers_hooks_test.go:test:useTestBlockSchema pointers_test.go:test:blockPointerTestSchema pointers_test.go:test:oneAttribute"
+ ],
+ [
+  "goes along",
+  "pointers_test.go",
+  "test:TestABlockPointerAttributeDecidesTheSharedCorpus",
+  "0",
+  "",
+  "2",
+  "pointers_test.go:test:sharedPointerRow pointers_test.go:test:sharedPointerRows"
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestASchemasDigestNamesItsContent",
+  "0",
+  "",
+  "4",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone served_schema_test.go:test:servedValueWithCalloutKindCreatableSince"
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestAnEnumsChoiceIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestAnInstallServesANewSchemaUnlessItsContentIsTheServedOnes",
+  "0",
+  "",
+  "4",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone served_schema_test.go:test:servedValueWithCalloutKindCreatableSince"
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestDocumentSinceCountsTheDefaultThatTheWriterWrites",
+  "0",
+  "",
+  "3",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone"
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestUnderOneSchemaEndsAnOvertakenRunWithItsCaller",
+  "0",
+  "",
+  "4",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone served_schema_test.go:test:servedValueWithCalloutKindCreatableSince"
+ ],
+ [
+  "goes along",
+  "served_schema_test.go",
+  "test:TestUnderOneSchemaRunsWorkUntilNoInstallOvertakesIt",
+  "0",
+  "",
+  "4",
+  "manifest_test.go:test:changeManifestAttribute manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone served_schema_test.go:test:servedValueWithCalloutKindCreatableSince"
+ ],
+ [
+  "goes along",
+  "staged_test.go",
+  "test:TestTheProductionBuildRefusesToCreateAStagedElement",
+  "0",
+  "",
+  "2",
+  "manifest_test.go:test:installStoreManifest manifest_test.go:test:runsAlone"
+ ],
+ [
+  "goes along",
+  "token_stream_test.go",
+  "test:TestATokenWrittenInPiecesIsTheEncodedToken",
+  "0",
+  "",
+  "3",
+  "token_stream_test.go:test:tokenOfText token_stream_test.go:test:writtenTokenOf token_test.go:test:EncodeTokenJSON"
+ ],
+ [
+  "goes along",
+  "token_stream_test.go",
+  "test:TestSameTokenAnswersAsTheEncodedTokensDo",
+  "0",
+  "",
+  "15",
+  "fixtures_test.go:test:FromJSON fixtures_test.go:test:fixture fixtures_test.go:test:loadFixtureFile fixtures_test.go:test:loadFixtures layout_test.go:test:changeAttribute layout_test.go:test:collect layout_test.go:test:insertions layout_test.go:test:insertionsFor layout_test.go:test:mutate layout_test.go:test:mutationKinds layout_test.go:test:randomInlineText layout_test.go:test:replaceBlocks layout_test.go:test:runeBoundary layout_test.go:test:toggleMarkOnPart token_test.go:test:EncodeTokenJSON"
+ ],
+ [
+  "goes along",
+  "token_stream_test.go",
+  "test:TestSameTokenLeavesOutWhatNoTokenHolds",
+  "0",
+  "",
+  "1",
+  "token_stream_test.go:test:writtenTokenOf"
+ ],
+ [
+  "goes along",
+  "token_test.go",
+  "test:TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks",
+  "0",
+  "",
+  "7",
+  "node_token_test.go:test:tokenRepresentation node_token_test.go:test:tokenRepresentationNode token_test.go:test:EncodeTokenJSON token_test.go:test:assertTokenJSONAsEncodingJSON token_test.go:test:assertTokenSpans token_test.go:test:tokenErrorClass token_test.go:test:wantTokenJSON"
+ ],
+ [
+  "goes along",
+  "token_test.go",
+  "test:TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings",
+  "0",
+  "",
+  "7",
+  "node_token_test.go:test:tokenRepresentation node_token_test.go:test:tokenRepresentationNode token_test.go:test:EncodeTokenJSON token_test.go:test:assertTokenJSONAsEncodingJSON token_test.go:test:assertTokenSpans token_test.go:test:tokenErrorClass token_test.go:test:wantTokenJSON"
+ ],
+ [
+  "goes along",
+  "typed_blocks_test.go",
+  "test:TestABlockSchemaRefusesAnAttributeNamingTheBlockID",
+  "0",
+  "",
+  "1",
+  "pointers_test.go:test:oneAttribute"
+ ],
+ [
+  "goes along",
+  "typed_blocks_test.go",
+  "test:TestAskContentErrorNamesTheBlockThatBreaksTheRule",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "typed_blocks_test.go",
+  "test:TestSchemaSupportsTypedBlockContentRules",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "typed_blocks_test.go",
+  "test:TestTypedBlockContentRulesValidateTheirChildSequences",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "waiting_type_choices_test.go",
+  "test:TestAWaitingTypeRequiresChoicesAsOfTheStoreVersion",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "waiting_type_install_test.go",
+  "test:TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "waiting_type_newer_store_test.go",
+  "test:TestAWaitingTypeAcceptsAChoiceANewerReleaseAdds",
+  "0",
+  "",
+  "0",
+  ""
+ ],
+ [
+  "goes along",
+  "waiting_type_test.go",
+  "test:TestAWaitingTypeMustBeShapedAsAnAsk",
+  "0",
+  "",
+  "0",
+  ""
+ ]
+]

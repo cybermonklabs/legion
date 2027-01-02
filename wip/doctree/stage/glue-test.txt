@@ -1,0 +1,67 @@
+const BLOCK_ID_DECLARATIONS = {
+  Attrs: "type Attrs struct {\n\tid string\n}",
+  "Node.ID": "func (n *Node) ID() string { return n.Attrs.id }",
+  "Node.SetID": "func (n *Node) SetID(id string) { n.Attrs.id = id }",
+} as const;
+
+const BLOCK_ID_PACKAGES = {
+  map: {
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      'const BlockIDAttr = "blockId"',
+      "type Attrs map[string]any",
+      "type Node struct{ Attrs Attrs }",
+      "func sample() *Node { return &Node{Attrs: Attrs{}} }",
+    ],
+  },
+  struct: {
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      "type Node struct{ Attrs Attrs }",
+      "func sample() *Node { return &Node{} }",
+      ...Object.values(BLOCK_ID_DECLARATIONS),
+    ],
+  },
+  aliased: {
+    "internal/dispatch/doctree/doctree.go": [
+      "package doctree",
+      "type Node struct{ Attrs Attrs }",
+      ...Object.values(BLOCK_ID_DECLARATIONS),
+    ],
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      `import "${DISPATCH}/doctree"`,
+      "type (\n\tAttrs = doctree.Attrs\n\tNode = doctree.Node\n)",
+      "func sample() *Node { return &Node{} }",
+    ],
+  },
+} as const;
+
+test("the block-id glue reads and sets an id on each form of the block type, and refuses a struct without its methods", () => {
+  const commit = "c".repeat(40);
+  const probe = {
+    "internal/dispatch/pmdoc/probe.go": [
+      "package pmdoc",
+      "func Probe() string {",
+      "\tnode := sample()",
+      '\tSkillScenariosSetBlockID(node, "b-one")',
+      "\treturn SkillScenariosBlockID(node)",
+      "}",
+    ],
+  };
+  for (const form of ["map", "struct", "aliased"] as const) {
+    const module = plantedModule({ ...BLOCK_ID_PACKAGES[form], ...probe });
+    const source = blockIdGlue(module, commit);
+    expect(source).toBe(BLOCK_ID_GLUE.forms[form].source);
+    const called = runProbe(probedModule(module, [[BLOCK_ID_GLUE.placed, source]], "pmdoc"));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe("b-one");
+  }
+  const without = plantedModule({
+    "internal/dispatch/pmdoc/pmdoc.go": ["package pmdoc", BLOCK_ID_DECLARATIONS.Attrs],
+  });
+  expect(() => blockIdGlue(without, commit)).toThrow(
+    "no one form of its block-id glue matches what"
+  );
+});
+

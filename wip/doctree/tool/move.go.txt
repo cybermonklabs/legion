@@ -1,0 +1,1160 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/tools/go/packages"
+)
+
+const pmdoc = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+
+type config struct {
+	Package   string            // the new package's name
+	Import    string            // its import path
+	Moved     map[string]string // declaration -> new file ("" keeps the old file's name)
+	Names     map[string]string // declaration, or Type.member -> its name in the new package, where a capital letter alone does not do
+	Accessors map[string]string // Type.member that only tests read -> the function of the new package that reads it
+	Functions map[string]string // Type.method that a test file declares on a moved type -> the function that takes its place
+	Tests     []string          // test functions that go along
+	Direct    []string          // moved functions that staying code calls in the new package itself
+	Hooks     map[string]string // names of hook files: declaration -> file of aliases
+	Keep      map[string]bool   // moved names that get no alias though staying code names them
+}
+
+type edit struct {
+	from, to int
+	text     string
+}
+
+type chunk struct {
+	id       string
+	from, to int
+	moved    bool
+	target   string
+	tok      token.Token
+}
+
+type file struct {
+	path, name string
+	src        []byte
+	ast        *ast.File
+	fset       *token.FileSet
+	test, x    bool
+	edits      map[int]edit
+}
+
+type mover struct {
+	cfg     config
+	files   map[string]*file
+	defs    map[string]string          // position of a definition -> its key: a declaration, or Type.member
+	moved   map[string]bool            // key of a moved declaration
+	rename  map[string]string          // key -> new name
+	kind    map[string]string          // key -> func, type, const, var, field, method
+	home    map[string]string          // key -> file that declares it
+	aliases map[string]map[string]bool // key -> files that read the old name: "prod", "hooks", "test"
+	problem map[string]bool
+	without map[string]bool              // names that the build without the tag testhooks declares too
+	reads   map[string]map[string]string // new file -> the imports its declarations read: local name -> path
+}
+
+func main() {
+	var cfg config
+	b, err := os.ReadFile(os.Args[1])
+	check(err)
+	check(json.Unmarshal(b, &cfg))
+	m := &mover{cfg: cfg, files: map[string]*file{}, defs: map[string]string{}, moved: map[string]bool{}, rename: map[string]string{}, kind: map[string]string{}, home: map[string]string{}, aliases: map[string]map[string]bool{}, problem: map[string]bool{}, without: map[string]bool{}, reads: map[string]map[string]string{}}
+	var all []*packages.Package
+	for _, tags := range []string{"testhooks", ""} {
+		pc := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedForTest, Tests: true}
+		if tags != "" {
+			pc.BuildFlags = []string{"-tags=" + tags}
+		}
+		pkgs, err := packages.Load(pc, pmdoc)
+		check(err)
+		for _, p := range pkgs {
+			if strings.HasSuffix(p.ID, ".test") {
+				continue
+			}
+			for _, e := range p.Errors {
+				m.trouble("load %s: %v", p.ID, e)
+			}
+			all = append(all, p)
+		}
+	}
+	for _, p := range all {
+		m.declare(p)
+	}
+	for _, p := range all {
+		m.need(p)
+	}
+	m.name()
+	for _, p := range all {
+		m.rewrite(p)
+	}
+	m.write()
+	m.finish()
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func (m *mover) trouble(f string, a ...any) { m.problem[fmt.Sprintf(f, a...)] = true }
+
+func (m *mover) finish() {
+	names := map[string]string{}
+	for k, n := range m.rename {
+		names[k] = n
+	}
+	b, _ := json.MarshalIndent(names, "", " ")
+	check(os.WriteFile(filepath.Join(os.Args[2], "renamed.json"), b, 0o644))
+	var ps []string
+	for p := range m.problem {
+		ps = append(ps, p)
+	}
+	sort.Strings(ps)
+	check(os.WriteFile(filepath.Join(os.Args[2], "problems.txt"), []byte(strings.Join(ps, "\n")+"\n"), 0o644))
+	fmt.Println("problems:", len(ps))
+	for i, p := range ps {
+		if i < 40 {
+			fmt.Println("  ", p)
+		}
+	}
+}
+
+func recvName(e ast.Expr) string {
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return "?"
+		}
+	}
+}
+
+func origin(o types.Object) types.Object {
+	switch o := o.(type) {
+	case *types.Func:
+		return o.Origin()
+	case *types.Var:
+		return o.Origin()
+	}
+	return o
+}
+
+func place(p *packages.Package, pos token.Pos) string {
+	at := p.Fset.Position(pos)
+	return fmt.Sprintf("%s:%d:%d", filepath.Base(at.Filename), at.Line, at.Column)
+}
+
+func (m *mover) declare(p *packages.Package) {
+	for _, a := range p.Syntax {
+		path := p.Fset.Position(a.Pos()).Filename
+		name := filepath.Base(path)
+		test := strings.HasSuffix(name, "_test.go")
+		if m.files[name] == nil {
+			src, err := os.ReadFile(path)
+			check(err)
+			m.files[name] = &file{path: path, name: name, src: src, ast: a, fset: p.Fset, test: test, x: strings.HasSuffix(p.Name, "_test"), edits: map[int]edit{}}
+		}
+		set := func(n *ast.Ident, key, kind string) {
+			if n.Name == "_" || n.Name == "init" && kind == "func" {
+				key = n.Name + "@" + name
+			}
+			m.defs[place(p, n.Pos())] = key
+			m.kind[key] = kind
+			if m.home[key] == "" {
+				m.home[key] = name
+			}
+			if side(m.files[name]) == "prod" {
+				m.without[key] = true
+			}
+			if _, ok := m.cfg.Moved[key]; ok && !test {
+				m.moved[key] = true
+			}
+			if test && slices.Contains(m.cfg.Tests, key) {
+				m.moved[key] = true
+			}
+		}
+		var members func(key string, t ast.Expr)
+		members = func(key string, t ast.Expr) {
+			switch t := t.(type) {
+			case *ast.StructType:
+				for _, f := range t.Fields.List {
+					for _, n := range f.Names {
+						k := key + "." + n.Name
+						m.defs[place(p, n.Pos())], m.kind[k], m.home[k] = k, "field", name
+						if m.moved[key] {
+							m.moved[k] = true
+						}
+					}
+					if len(f.Names) == 0 {
+						id := recvName(f.Type)
+						if s, ok := f.Type.(*ast.SelectorExpr); ok {
+							id = s.Sel.Name
+						}
+						k := key + "." + id
+						m.kind[k], m.home[k] = "embedded", name
+						if m.moved[key] {
+							m.moved[k] = true
+						}
+					}
+					members(key, f.Type)
+				}
+			case *ast.InterfaceType:
+				for _, f := range t.Methods.List {
+					for _, n := range f.Names {
+						k := key + "." + n.Name
+						m.defs[place(p, n.Pos())], m.kind[k], m.home[k] = k, "method", name
+						if m.moved[key] {
+							m.moved[k] = true
+						}
+					}
+				}
+			case *ast.ArrayType:
+				members(key, t.Elt)
+			case *ast.MapType:
+				members(key, t.Value)
+			case *ast.StarExpr:
+				members(key, t.X)
+			}
+		}
+		for _, dd := range a.Decls {
+			switch d := dd.(type) {
+			case *ast.FuncDecl:
+				if d.Recv != nil && len(d.Recv.List) > 0 {
+					set(d.Name, recvName(d.Recv.List[0].Type)+"."+d.Name.Name, "method")
+				} else {
+					set(d.Name, d.Name.Name, "func")
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.TypeSpec:
+						set(s.Name, s.Name.Name, "type")
+						members(s.Name.Name, s.Type)
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							set(n, n.Name, d.Tok.String())
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func (m *mover) key(p *packages.Package, o types.Object) string {
+	if o == nil || o.Pkg() == nil || !o.Pos().IsValid() {
+		return ""
+	}
+	o = origin(o)
+	if v, ok := o.(*types.Var); ok && v.Embedded() {
+		if k := m.defs[place(p, v.Pos())]; k != "" && m.kind[k] == "type" {
+			return "embedded:" + k
+		}
+	}
+	return m.defs[place(p, o.Pos())]
+}
+
+// spans gives each top-level declaration of a file with its doc comment.
+func (m *mover) chunks(f *file) []chunk {
+	off := func(pos token.Pos) int { return f.fset.Position(pos).Offset }
+	var out []chunk
+	for _, dd := range f.ast.Decls {
+		switch d := dd.(type) {
+		case *ast.FuncDecl:
+			from := d.Pos()
+			if d.Doc != nil {
+				from = d.Doc.Pos()
+			}
+			id := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				id = recvName(d.Recv.List[0].Type) + "." + id
+			}
+			if id == "init" || id == "_" {
+				id += "@" + f.name
+			}
+			out = append(out, chunk{id: id, from: off(from), to: m.end(f, off(d.End())), tok: token.FUNC})
+		case *ast.GenDecl:
+			if d.Tok == token.IMPORT {
+				continue
+			}
+			from := d.Pos()
+			if d.Doc != nil {
+				from = d.Doc.Pos()
+			}
+			ids := []string{}
+			for _, s := range d.Specs {
+				ids = append(ids, specID(f, s))
+			}
+			moved := 0
+			targets := map[string]bool{}
+			for _, id := range ids {
+				if m.moved[id] {
+					moved++
+					targets[m.target(id, f)] = true
+				}
+			}
+			if moved == 0 || moved == len(ids) && len(targets) == 1 {
+				out = append(out, chunk{id: ids[0], from: off(from), to: m.end(f, off(d.End())), tok: d.Tok})
+				continue
+			}
+			if d.Doc != nil {
+				m.trouble("%s: the group at line %d is split and has a comment of its own", f.name, f.fset.Position(d.Pos()).Line)
+			}
+			for i, s := range d.Specs {
+				sf := s.Pos()
+				switch s := s.(type) {
+				case *ast.TypeSpec:
+					if s.Doc != nil {
+						sf = s.Doc.Pos()
+					}
+				case *ast.ValueSpec:
+					if s.Doc != nil {
+						sf = s.Doc.Pos()
+					}
+					if d.Tok == token.CONST && len(s.Values) == 0 {
+						m.trouble("%s: a split group of constants repeats a value: %s", f.name, ids[i])
+					}
+					if usesIota(s) {
+						m.trouble("%s: a split group of constants counts: %s", f.name, ids[i])
+					}
+				}
+				if m.moved[ids[i]] {
+					out = append(out, chunk{id: "spec:" + ids[i], from: off(sf), to: m.end(f, off(s.End())), tok: d.Tok})
+				}
+			}
+		}
+	}
+	for i := range out {
+		id := strings.TrimPrefix(out[i].id, "spec:")
+		out[i].moved = m.moved[id]
+		out[i].target = m.target(id, f)
+	}
+	return out
+}
+
+func usesIota(s *ast.ValueSpec) bool {
+	found := false
+	for _, v := range s.Values {
+		ast.Inspect(v, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "iota" {
+				found = true
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func specID(f *file, s ast.Spec) string {
+	switch s := s.(type) {
+	case *ast.TypeSpec:
+		return s.Name.Name
+	case *ast.ValueSpec:
+		if s.Names[0].Name == "_" {
+			return "_@" + f.name
+		}
+		return s.Names[0].Name
+	}
+	return "?"
+}
+
+// end runs past a comment that stands behind a declaration on its last line.
+func (m *mover) end(f *file, at int) int {
+	for at < len(f.src) && f.src[at] != '\n' {
+		at++
+	}
+	if at < len(f.src) {
+		at++
+	}
+	return at
+}
+
+func (m *mover) target(id string, f *file) string {
+	if t := m.cfg.Moved[id]; t != "" {
+		return t
+	}
+	return f.name
+}
+
+func (m *mover) at(f *file, chunks []chunk, off int) *chunk {
+	for i := range chunks {
+		if chunks[i].from <= off && off < chunks[i].to {
+			return &chunks[i]
+		}
+	}
+	return nil
+}
+
+func side(f *file) string {
+	switch {
+	case f.test:
+		return "test"
+	case strings.Contains(string(f.src[:min(len(f.src), 200)]), "//go:build testhooks"):
+		return "hooks"
+	}
+	return "prod"
+}
+
+// need finds which names of the moved code the staying code reads.
+func (m *mover) need(p *packages.Package) {
+	for _, a := range p.Syntax {
+		f := m.files[filepath.Base(p.Fset.Position(a.Pos()).Filename)]
+		chunks := m.chunks(f)
+		ast.Inspect(a, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			o := p.TypesInfo.Uses[id]
+			if imported, ok := o.(*types.PkgName); ok {
+				if c := m.at(f, chunks, p.Fset.Position(id.Pos()).Offset); c != nil && c.moved {
+					if m.reads[c.target] == nil {
+						m.reads[c.target] = map[string]string{}
+					}
+					path := imported.Imported().Path()
+					if had := m.reads[c.target][id.Name]; had != "" && had != path {
+						m.trouble("%s: the import %s is both %s and %s", c.target, id.Name, had, path)
+					}
+					m.reads[c.target][id.Name] = path
+				}
+				return true
+			}
+			k := m.key(p, o)
+			if k == "" {
+				return true
+			}
+			c := m.at(f, chunks, p.Fset.Position(id.Pos()).Offset)
+			from := c != nil && c.moved
+			k = strings.TrimPrefix(k, "embedded:")
+			switch {
+			case from && !m.moved[k] && f.test:
+				m.trouble("the test %s goes along and reads %s, which stays", c.id, k)
+			case from && !m.moved[k]:
+				m.trouble("%s %s moves and reads %s (%s), which stays", f.name, c.id, k, m.home[k])
+			case !from && m.moved[k]:
+				if m.aliases[k] == nil {
+					m.aliases[k] = map[string]bool{}
+				}
+				m.aliases[k][side(f)] = true
+			}
+			return true
+		})
+	}
+}
+
+func capital(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	for _, short := range []string{"id", "html", "json", "url", "cr", "lf"} {
+		if s == short || strings.HasPrefix(s, short) && len(s) > len(short) && unicode.IsUpper(rune(s[len(short)])) {
+			return strings.ToUpper(short) + s[len(short):]
+		}
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
+}
+
+func last(k string) string { return k[strings.LastIndexByte(k, '.')+1:] }
+
+// name gives each private name that staying code reads its capital letter. A method's name goes to
+// every moved type that has it, since an interface can ask for it.
+func (m *mover) name() {
+	methods := map[string]bool{}
+	for k, by := range m.aliases {
+		n := last(k)
+		if m.cfg.Names[k] != "" {
+			m.rename[k] = m.cfg.Names[k]
+			continue
+		}
+		if ast.IsExported(n) {
+			continue
+		}
+		if m.cfg.Accessors[k] != "" {
+			if by["prod"] || by["hooks"] {
+				m.trouble("%s has a function for tests, and staying code reads it", k)
+			}
+			continue
+		}
+		if m.kind[k] == "method" {
+			methods[n] = true
+		}
+		m.rename[k] = capital(n)
+	}
+	for k := range m.moved {
+		if m.kind[k] == "method" && methods[last(k)] && m.rename[k] == "" {
+			m.rename[k] = capital(last(k))
+		}
+	}
+	for k, n := range m.rename {
+		old := k[:len(k)-len(last(k))] + n
+		if old != k && m.moved[old] {
+			m.trouble("%s becomes %s, which exists", k, n)
+		}
+	}
+}
+
+func (f *file) put(from, to int, text string) {
+	if e, ok := f.edits[from]; ok && (e.to != to || e.text != text) {
+		panic(fmt.Sprintf("%s: two edits at %d: %q and %q", f.name, from, e.text, text))
+	}
+	f.edits[from] = edit{from, to, text}
+}
+
+func (m *mover) rewrite(p *packages.Package) {
+	for _, a := range p.Syntax {
+		f := m.files[filepath.Base(p.Fset.Position(a.Pos()).Filename)]
+		if f.edits == nil {
+			continue
+		}
+		chunks := m.chunks(f)
+		off := func(pos token.Pos) int { return p.Fset.Position(pos).Offset }
+		skip := map[*ast.Ident]bool{}
+		for _, dd := range a.Decls {
+			d, ok := dd.(*ast.FuncDecl)
+			if !ok || d.Recv == nil || !f.test {
+				continue
+			}
+			fn := m.cfg.Functions[recvName(d.Recv.List[0].Type)+"."+d.Name.Name]
+			if fn == "" {
+				continue
+			}
+			sep := ""
+			if len(d.Type.Params.List) > 0 {
+				sep = ", "
+			}
+			recv := string(f.src[off(d.Recv.Opening)+1 : off(d.Recv.Closing)])
+			f.put(off(d.Recv.Opening), off(d.Type.Params.Opening)+1, fn+"("+recv+sep)
+		}
+		ast.Inspect(a, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					k := m.key(p, p.TypesInfo.Uses[sel.Sel])
+					if fn := m.cfg.Functions[k]; fn != "" && m.home[k] != "" {
+						skip[sel.Sel] = true
+						open := fn + "("
+						if f.x {
+							open = "pmdoc." + fn + "("
+						}
+						f.put(off(sel.X.Pos()), off(sel.X.Pos()), open)
+						sep := ""
+						if len(call.Args) > 0 {
+							sep = ", "
+						}
+						f.put(off(sel.X.End()), off(call.Lparen)+1, sep)
+					}
+				}
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok && !skip[sel.Sel] {
+				k := m.key(p, p.TypesInfo.Uses[sel.Sel])
+				if fn := m.cfg.Functions[k]; fn != "" && m.home[k] != "" {
+					skip[sel.Sel] = true
+					if f.x {
+						fn = "pmdoc." + fn
+					}
+					if taken := p.TypesInfo.Selections[sel]; taken != nil && taken.Kind() == types.MethodExpr {
+						f.put(off(sel.Pos()), off(sel.End()), fn)
+					} else {
+						f.put(off(sel.X.Pos()), off(sel.X.Pos()), "func() ([]byte, error) { return "+fn+"(")
+						f.put(off(sel.X.End()), off(sel.End()), ") }")
+					}
+				}
+				if fn := m.cfg.Accessors[k]; fn != "" {
+					c := m.at(f, chunks, off(sel.Pos()))
+					if c == nil || !c.moved {
+						skip[sel.Sel] = true
+						f.put(off(sel.X.Pos()), off(sel.X.Pos()), m.cfg.Package+"."+fn+"(")
+						f.put(off(sel.X.End()), off(sel.End()), ")")
+					}
+				}
+			}
+			return true
+		})
+		ast.Inspect(a, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok || skip[id] {
+				return true
+			}
+			o := p.TypesInfo.Uses[id]
+			if o == nil {
+				o = p.TypesInfo.Defs[id]
+			}
+			k := m.key(p, o)
+			if k == "" {
+				return true
+			}
+			embedded := strings.HasPrefix(k, "embedded:")
+			k = strings.TrimPrefix(k, "embedded:")
+			to, ok := m.rename[k]
+			if !ok {
+				return true
+			}
+			at := off(id.Pos())
+			c := m.at(f, chunks, at)
+			inMoved := c != nil && c.moved
+			member := m.kind[k] == "field" || m.kind[k] == "method"
+			if embedded {
+				member = inMoved || p.TypesInfo.Uses[id] != nil && m.ownerMoved(p, o)
+			}
+			if inMoved || member {
+				f.put(at, at+len(id.Name), to)
+			} else if slices.Contains(m.cfg.Direct, k) {
+				f.put(at, at+len(id.Name), m.cfg.Package+"."+to)
+			}
+			return true
+		})
+		if p.TypesInfo != nil {
+			m.comments(f, chunks)
+		}
+	}
+}
+
+func (m *mover) ownerMoved(p *packages.Package, o types.Object) bool {
+	at := p.Fset.Position(o.Pos())
+	f := m.files[filepath.Base(at.Filename)]
+	if f == nil {
+		return false
+	}
+	c := m.at(f, m.chunks(f), at.Offset)
+	return c != nil && c.moved
+}
+
+var word = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// comments renames what a moved declaration's comment names: its own name where the comment opens
+// with it, and every name that can be no English word.
+func (m *mover) comments(f *file, chunks []chunk) {
+	plain := map[string]string{}
+	for k, n := range m.rename {
+		old := last(k)
+		if strings.IndexFunc(old, unicode.IsUpper) > 0 {
+			if had := plain[old]; had != "" && had != n {
+				m.trouble("the name %s becomes both %s and %s, and a comment may name it", old, had, n)
+			}
+			plain[old] = n
+		}
+	}
+	for _, g := range f.ast.Comments {
+		for _, c := range g.List {
+			from := f.fset.Position(c.Pos()).Offset
+			ch := m.at(f, chunks, from)
+			if ch == nil || !ch.moved {
+				continue
+			}
+			id := strings.TrimPrefix(ch.id, "spec:")
+			opens := c == g.List[0]
+			for i, w := range word.FindAllStringIndex(c.Text, -1) {
+				old := c.Text[w[0]:w[1]]
+				to := plain[old]
+				if i == 0 && opens && old == last(id) && m.rename[id] != "" {
+					to = m.rename[id]
+				}
+				if to != "" && to != old {
+					f.put(from+w[0], from+w[1], to)
+				}
+			}
+		}
+	}
+}
+
+func (f *file) cut(from, to int) string {
+	var es []edit
+	for _, e := range f.edits {
+		if e.from >= from && e.to <= to {
+			es = append(es, e)
+		}
+	}
+	sort.Slice(es, func(i, j int) bool { return es[i].from < es[j].from })
+	var out strings.Builder
+	at := from
+	for _, e := range es {
+		out.Write(f.src[at:e.from])
+		out.WriteString(e.text)
+		at = e.to
+	}
+	out.Write(f.src[at:to])
+	return out.String()
+}
+
+type piece struct {
+	from string
+	at   int
+	tok  token.Token
+	spec bool
+	text string
+}
+
+func (m *mover) write() {
+	dir := ""
+	for _, f := range m.files {
+		dir = filepath.Dir(f.path)
+		break
+	}
+	to := filepath.Join(filepath.Dir(dir), m.cfg.Package)
+	check(os.MkdirAll(to, 0o755))
+	pieces := map[string][]piece{}
+	tags := map[string]string{}
+	whole := map[string]bool{}
+	origins := map[string]map[string]bool{}
+	for _, f := range m.files {
+		for _, c := range m.chunks(f) {
+			if !c.moved {
+				continue
+			}
+			if origins[c.target] == nil {
+				origins[c.target] = map[string]bool{}
+			}
+			origins[c.target][f.name] = true
+		}
+	}
+	names := make([]string, 0, len(m.files))
+	for n := range m.files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		f := m.files[n]
+		chunks := m.chunks(f)
+		moved := 0
+		own := true
+		for _, c := range chunks {
+			if c.moved {
+				moved++
+				own = own && c.target == f.name && !strings.HasPrefix(c.id, "spec:")
+			}
+		}
+		switch {
+		case moved == 0 && len(f.edits) == 0:
+			continue
+		case moved == len(chunks) && own && moved > 0 && len(origins[f.name]) == 1:
+			text := f.cut(0, len(f.src))
+			old := "package " + f.ast.Name.Name + "\n"
+			if !strings.Contains(text, old) {
+				m.trouble("%s has no package line", f.name)
+			}
+			text = strings.Replace(text, old, "package "+m.cfg.Package+"\n", 1)
+			whole[f.name] = true
+			check(os.WriteFile(filepath.Join(to, f.name), m.tidy(f.name, text), 0o644))
+			check(os.Remove(f.path))
+			continue
+		}
+		var rest strings.Builder
+		at := 0
+		for _, c := range chunks {
+			if !c.moved {
+				continue
+			}
+			if c.from < at {
+				continue
+			}
+			rest.WriteString(f.cut(at, c.from))
+			at = c.to
+			if at < len(f.src) && f.src[at] == '\n' && strings.HasSuffix(rest.String(), "\n\n") {
+				at++
+			}
+			tag := buildTag(f)
+			if had, ok := tags[c.target]; ok && had != tag {
+				m.trouble("%s would hold code of two build tags: %q and %q", c.target, had, tag)
+			}
+			tags[c.target] = tag
+			pieces[c.target] = append(pieces[c.target], piece{f.name, c.from, c.tok, strings.HasPrefix(c.id, "spec:"), f.cut(c.from, c.to)})
+		}
+		rest.WriteString(f.cut(at, len(f.src)))
+		text := rest.String()
+		if moved == len(chunks) && moved > 0 {
+			check(os.Remove(f.path))
+			continue
+		}
+		if strings.Contains(text, m.cfg.Package+".") {
+			text = addImport(text, m.cfg.Import)
+		}
+		check(os.WriteFile(f.path, m.tidy(f.name, text), 0o644))
+	}
+	for target, ps := range pieces {
+		if whole[target] {
+			m.trouble("%s is both a whole file and a target", target)
+		}
+		var b strings.Builder
+		if tags[target] != "" {
+			b.WriteString(tags[target] + "\n\n")
+		}
+		fmt.Fprintf(&b, "package %s\n\nimport (\n", m.cfg.Package)
+		keys := make([]string, 0, len(m.reads[target]))
+		for k := range m.reads[target] {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return m.reads[target][keys[i]] < m.reads[target][keys[j]] })
+		for pass := range 2 {
+			for _, k := range keys {
+				path := m.reads[target][k]
+				std := !strings.Contains(strings.SplitN(path, "/", 2)[0], ".")
+				if std != (pass == 0) {
+					continue
+				}
+				if path[strings.LastIndexByte(path, '/')+1:] != k {
+					fmt.Fprintf(&b, "\t%s %q\n", k, path)
+				} else {
+					fmt.Fprintf(&b, "\t%q\n", path)
+				}
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString(")\n")
+		for i, p := range ps {
+			if !p.spec {
+				b.WriteString("\n" + p.text)
+				continue
+			}
+			first := i == 0 || !ps[i-1].spec || ps[i-1].tok != p.tok || ps[i-1].from != p.from
+			final := i == len(ps)-1 || !ps[i+1].spec || ps[i+1].tok != p.tok || ps[i+1].from != p.from
+			if first {
+				b.WriteString("\n" + p.tok.String() + " (\n")
+			}
+			b.WriteString(p.text)
+			if final {
+				b.WriteString(")\n")
+			}
+		}
+		if _, err := os.Stat(filepath.Join(to, target)); err == nil {
+			m.trouble("%s exists already", target)
+		}
+		check(os.WriteFile(filepath.Join(to, target), m.tidy(target, b.String()), 0o644))
+	}
+	m.writeNames(dir)
+}
+
+func buildTag(f *file) string {
+	for _, l := range strings.SplitN(string(f.src), "\n", 20) {
+		if strings.HasPrefix(l, "//go:build ") {
+			return l
+		}
+	}
+	return ""
+}
+
+// outside gives the names of pmdoc that code of another package reads.
+func (m *mover) outside(root string) map[string]bool {
+	found := map[string]bool{}
+	read := regexp.MustCompile(`\bpmdoc\.([A-Z]\w*)`)
+	check(filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		if filepath.Base(filepath.Dir(path)) == "pmdoc" && !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, n := range read.FindAllSubmatch(b, -1) {
+			found[string(n[1])] = true
+		}
+		return nil
+	}))
+	return found
+}
+
+func addImport(text, path string) string {
+	line := "\t" + strconv.Quote(path) + "\n"
+	if strings.Contains(text, line) {
+		return text
+	}
+	if i := strings.Index(text, "import (\n"); i >= 0 {
+		end := i + strings.Index(text[i:], "\n)")
+		return text[:end+1] + line + text[end+1:]
+	}
+	if m := regexp.MustCompile(`(?m)^import ("[^"]+"|\w+ "[^"]+")\n`).FindStringSubmatchIndex(text); m != nil {
+		return text[:m[0]] + "import (\n\t" + text[m[2]:m[3]] + "\n" + line + ")\n" + text[m[1]:]
+	}
+	i := strings.Index(text, "\n\n")
+	p := regexp.MustCompile(`(?m)^package \w+\n`).FindStringIndex(text)
+	_ = i
+	return text[:p[1]] + "\nimport " + strconv.Quote(path) + "\n" + text[p[1]:]
+}
+
+// tidy takes out each import that nothing reads, sorts each block of imports, and formats.
+func (m *mover) tidy(name, text string) []byte {
+	fset := token.NewFileSet()
+	a, err := parser.ParseFile(fset, name, text, parser.ParseComments)
+	if err != nil {
+		m.trouble("%s does not parse: %v", name, err)
+		return []byte(text)
+	}
+	used := map[string]bool{}
+	ast.Inspect(a, func(n ast.Node) bool {
+		if s, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := s.X.(*ast.Ident); ok && id.Obj == nil {
+				used[id.Name] = true
+			}
+		}
+		return true
+	})
+	type gone struct{ from, to int }
+	var cuts []gone
+	for _, dd := range a.Decls {
+		d, ok := dd.(*ast.GenDecl)
+		if !ok || d.Tok != token.IMPORT {
+			continue
+		}
+		left := 0
+		var mine []gone
+		for _, s := range d.Specs {
+			s := s.(*ast.ImportSpec)
+			path, _ := strconv.Unquote(s.Path.Value)
+			local := path[strings.LastIndexByte(path, '/')+1:]
+			if regexp.MustCompile(`^v\d+$`).MatchString(local) {
+				parts := strings.Split(path, "/")
+				local = parts[len(parts)-2]
+			}
+			if s.Name != nil {
+				local = s.Name.Name
+			}
+			if local == "_" || used[local] {
+				left++
+				continue
+			}
+			from, to := fset.Position(s.Pos()).Offset, fset.Position(s.End()).Offset
+			for from > 0 && text[from-1] != '\n' {
+				from--
+			}
+			for to < len(text) && text[to] != '\n' {
+				to++
+			}
+			mine = append(mine, gone{from, min(to+1, len(text))})
+		}
+		if left == 0 {
+			from, to := fset.Position(d.Pos()).Offset, fset.Position(d.End()).Offset
+			mine = []gone{{from, min(to+1, len(text))}}
+		}
+		cuts = append(cuts, mine...)
+	}
+	for i := len(cuts) - 1; i >= 0; i-- {
+		text = text[:cuts[i].from] + text[cuts[i].to:]
+	}
+	text = regexp.MustCompile(`import \(\n\n+`).ReplaceAllString(text, "import (\n")
+	text = regexp.MustCompile(`(?s)(import \([^)]*?)\n\n+\)`).ReplaceAllString(text, "$1\n)")
+	text = regexp.MustCompile(`\n\n\n+`).ReplaceAllString(text, "\n\n")
+	out, err := format.Source([]byte(text))
+	if err != nil {
+		m.trouble("%s does not format: %v", name, err)
+		return []byte(text)
+	}
+	return out
+}
+
+// writeNames writes pmdoc's old names: types, constants, error values, and functions of one line.
+func (m *mover) writeNames(dir string) {
+	out := map[string]map[string][]string{}
+	add := func(file, kind, text string) {
+		if out[file] == nil {
+			out[file] = map[string][]string{}
+		}
+		out[file][kind] = append(out[file][kind], text)
+	}
+	pkg := m.cfg.Package
+	keys := make([]string, 0, len(m.aliases))
+	for k := range m.aliases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	exported := map[string]bool{}
+	outside := m.outside(".")
+	for k := range m.moved {
+		if !strings.Contains(k, ".") && ast.IsExported(k) && !m.files[m.home[k]].test && outside[k] {
+			if m.aliases[k] == nil {
+				keys = append(keys, k)
+			}
+			exported[k] = true
+		}
+	}
+	sort.Strings(keys)
+	imports := map[string]map[string]string{}
+	for _, k := range keys {
+		if strings.Contains(k, ".") || strings.Contains(k, "@") || m.cfg.Keep[k] || slices.Contains(m.cfg.Direct, k) {
+			continue
+		}
+		file := pkg + "_names.go"
+		by := m.aliases[k]
+		if !exported[k] && !by["prod"] {
+			file = pkg + "_names_test.go"
+			if by["hooks"] {
+				file = pkg + "_names_testhooks.go"
+			}
+		}
+		if side(m.files[m.home[k]]) == "hooks" && !m.without[k] {
+			file = pkg + "_names_testhooks.go"
+		}
+		if h := m.cfg.Hooks[k]; h != "" {
+			file = h
+		}
+		to := k
+		if n := m.rename[k]; n != "" {
+			to = n
+		}
+		home := m.files[m.home[k]]
+		switch m.kind[k] {
+		case "type":
+			params, args := typeParams(home, k)
+			add(file, "type", fmt.Sprintf("\t%s%s = %s.%s%s\n", k, params, pkg, to, args))
+		case "const", "var":
+			add(file, m.kind[k], fmt.Sprintf("\t%s = %s.%s\n", k, pkg, to))
+		case "func":
+			text, used := oneLine(home, k, pkg, to)
+			if imports[file] == nil {
+				imports[file] = map[string]string{}
+			}
+			for a, b := range used {
+				imports[file][a] = b
+			}
+			add(file, "func", text)
+		}
+	}
+	for file, kinds := range out {
+		var b strings.Builder
+		if strings.HasSuffix(file, "_testhooks.go") {
+			b.WriteString("//go:build testhooks\n\n")
+		}
+		b.WriteString("package pmdoc\n\nimport (\n")
+		for a, p := range imports[file] {
+			if p[strings.LastIndexByte(p, '/')+1:] != a {
+				fmt.Fprintf(&b, "\t%s %q\n", a, p)
+			} else {
+				fmt.Fprintf(&b, "\t%q\n", p)
+			}
+		}
+		fmt.Fprintf(&b, "\t%q\n)\n", m.cfg.Import)
+		for _, kind := range []string{"type", "const", "var"} {
+			if ls := kinds[kind]; len(ls) > 0 {
+				b.WriteString("\n" + kind + " (\n" + strings.Join(ls, "") + ")\n")
+			}
+		}
+		for _, l := range kinds["func"] {
+			b.WriteString("\n" + l)
+		}
+		check(os.WriteFile(filepath.Join(dir, file), m.tidy(file, b.String()), 0o644))
+	}
+}
+
+func typeParams(f *file, name string) (params, args string) {
+	for _, dd := range f.ast.Decls {
+		if d, ok := dd.(*ast.GenDecl); ok {
+			for _, s := range d.Specs {
+				if t, ok := s.(*ast.TypeSpec); ok && t.Name.Name == name && t.TypeParams != nil {
+					return fieldText(f, t.TypeParams)
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+func fieldText(f *file, l *ast.FieldList) (params, args string) {
+	var names []string
+	for _, p := range l.List {
+		for _, n := range p.Names {
+			names = append(names, n.Name)
+		}
+	}
+	off := func(pos token.Pos) int { return f.fset.Position(pos).Offset }
+	return string(f.src[off(l.Pos()):off(l.End())]), "[" + strings.Join(names, ", ") + "]"
+}
+
+func oneLine(f *file, name, pkg, to string) (string, map[string]string) {
+	off := func(pos token.Pos) int { return f.fset.Position(pos).Offset }
+	used := map[string]string{}
+	for _, dd := range f.ast.Decls {
+		d, ok := dd.(*ast.FuncDecl)
+		if !ok || d.Recv != nil || d.Name.Name != name {
+			continue
+		}
+		ast.Inspect(d.Type, func(n ast.Node) bool {
+			if s, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := s.X.(*ast.Ident); ok {
+					for _, i := range f.ast.Imports {
+						path, _ := strconv.Unquote(i.Path.Value)
+						local := path[strings.LastIndexByte(path, '/')+1:]
+						if i.Name != nil {
+							local = i.Name.Name
+						}
+						if local == id.Name {
+							used[local] = path
+						}
+					}
+				}
+			}
+			return true
+		})
+		var args []string
+		n := 0
+		sig := string(f.src[off(d.Type.Params.Pos()):off(d.Type.End())])
+		shift := off(d.Type.Params.Pos())
+		named := func(at int, name string) {
+			sig = sig[:at-shift] + name + " " + sig[at-shift:]
+			shift -= len(name) + 1
+		}
+		for _, p := range d.Type.Params.List {
+			_, more := p.Type.(*ast.Ellipsis)
+			for _, a := range p.Names {
+				x := a.Name
+				if x == "_" {
+					n++
+					x = "value" + strconv.Itoa(n)
+					at := off(a.Pos()) - shift
+					sig = sig[:at] + x + sig[at+1:]
+					shift -= len(x) - 1
+				}
+				if more {
+					x += "..."
+				}
+				args = append(args, x)
+			}
+			if len(p.Names) == 0 {
+				n++
+				x := "value" + strconv.Itoa(n)
+				named(off(p.Type.Pos()), x)
+				if more {
+					x += "..."
+				}
+				args = append(args, x)
+			}
+		}
+		params, given := "", ""
+		if d.Type.TypeParams != nil {
+			params, given = fieldText(f, d.Type.TypeParams)
+		}
+		call := pkg + "." + to + given + "(" + strings.Join(args, ", ") + ")"
+		if d.Type.Results != nil && len(d.Type.Results.List) > 0 {
+			call = "return " + call
+		}
+		return fmt.Sprintf("func %s%s%s { %s }\n", name, params, sig, call), used
+	}
+	return "// no function " + name + "\n", used
+}
