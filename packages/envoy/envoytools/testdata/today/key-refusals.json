@@ -1,5 +1,5 @@
 {
-  "source": "today's refusal of an idempotency_key that is not a lower-case UUID, at ae66beb1fd56: packages/envoy-client/src/tool-contract.ts:563-565 (parseEnvoyToolArguments) throws ToolInputError(spec.name, ['idempotency_key must be the key an unconfirmed send named, a lower-case UUID; got ' + JSON.stringify(key)]), and tool-input-errors.ts:26-27 gives '<tool> was not called: N problem(s)' then '- <problem>'; decision 104 (r5/rulings-nc.md lines 25-35) item 2 keeps those words in a turn with no grant",
+  "source": "today's refusal of an idempotency_key that is not a lower-case UUID, at ae66beb1fd56: packages/envoy-client/src/tool-contract.ts:563-565 (parseEnvoyToolArguments) throws ToolInputError(spec.name, ['idempotency_key must be the key an unconfirmed send named, a lower-case UUID; got ' + JSON.stringify(key)]), and tool-input-errors.ts:26-27 gives '<tool> was not called: N problem(s)' then '- <problem>'; decision 104 (r5/rulings-nc.md lines 25-35) item 2 keeps those words in a turn with no grant; at the pin of ruling 111j, fc89d94ba3581dc8e21ed20d194fd38efba77490, the same words are at tool-contract.ts:593-595 and tool-input-errors.ts:26-27",
   "cases": [
     {
       "key": "ABC",

@@ -1,5 +1,5 @@
 {
-  "source": "today-captures-r5/01-catalogue.json, member envoy_tool_specs.specs[].inputSchema: the input schema of each tool of envoyToolSpecs at ae66beb1fd56f905c70bc89a7ddfbaaa1c8cc452 as z.toJSONSchema (zod 4.3.6) builds it; the channel_api and envoy_client_api builders and the capture's tools/list answer agree for each tool. Row C-12: each served inputSchema equals it, property descriptions included (verification c-mcp (2)).",
+  "source": "The input schema of each tool of envoyToolSpecs in packages/envoy-client/src/tool-contract.ts at fc89d94ba3581dc8e21ed20d194fd38efba77490 (blob a8f0e9896894460e16a6994304c6773305e7b4bd), the merge base of this branch with main and the pin of ruling 111j (verification c-mcp (2)), as z.toJSONSchema (zod 4.3.6) builds it from the spec's arguments over realZodSchemaApi in a bun run of /work/infra-3469/envoy-mcp-server/r5/merge6-logs/scripts/render.ts; /work/infra-3469/envoy-mcp-server/r5/merge6-logs/scripts/today_fixtures.py wrote this file from that run. The same run at ae66beb1fd56f905c70bc89a7ddfbaaa1c8cc452 gives the input schemas of today-captures-r5/01-catalogue.json. Row C-12: each served inputSchema equals it, property descriptions included (verification c-mcp (2)).",
   "schemas": {
     "envoy_subscribe": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

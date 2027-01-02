@@ -1,5 +1,5 @@
 {
- "source": "today-captures-r5/01-catalogue.json, member initialize.response.result: the initialize answer of today's server, build ae66beb1fd56f905c70bc89a7ddfbaaa1c8cc452, run 2027-01-01T08:30:27.464444Z. Rows A-M6 and NC-6 (r5/rulings-nc.md item 2): instructions stay these 229 characters byte for byte, and serverInfo.name stays envoy; serverInfo.version is the build version, not this capture's 1.0.0.",
+ "source": "today-captures-r5/01-catalogue.json, member initialize.response.result: the initialize answer of today's server, build ae66beb1fd56f905c70bc89a7ddfbaaa1c8cc452, run 2027-01-01T08:30:27.464444Z. Rows A-M6 and NC-6 (r5/rulings-nc.md item 2): instructions stay these 229 characters byte for byte, and serverInfo.name stays envoy; serverInfo.version is the build version, not this capture's 1.0.0. At the pin of ruling 111j, fc89d94ba3581dc8e21ed20d194fd38efba77490, packages/claude-envoy/src/envoy-channel-server.ts:421-424 builds the same instructions.",
  "result": {
   "protocolVersion": "2025-06-18",
   "capabilities": {

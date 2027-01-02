@@ -1,5 +1,5 @@
 {
-  "source": "verification v56 verification.md line 125, check c-mcp part (1): tools/list holds the eleven short names of envoyToolSpecs at ae66beb1fd56 and envoy_broadcast, twelve tools, and no other tool",
+  "source": "verification v56 verification.md line 125, check c-mcp part (1): tools/list holds the eleven short names of envoyToolSpecs at fc89d94ba358, the pin of ruling 111j (the same eleven names as at ae66beb1fd56), and envoy_broadcast, twelve tools, and no other tool",
   "cases": [
     {
       "name": "with a socket",

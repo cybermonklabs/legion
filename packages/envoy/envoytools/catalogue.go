@@ -22,7 +22,9 @@ func storedDelivery(stored string, kinds []string) string {
 
 var sessionStateGuide = "By default, a session is `live` for 5 minutes after `last_seen`, its last registration. " +
 	"It is then `unresponsive` through one hour after `last_seen`. " +
-	"It is `gone` after more than an hour or if it has no registration. " + unresponsiveRule
+	"It is `gone` after more than an hour or if it has no registration. " +
+	"The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
+	"Use the session status the listener returns, not your own age calculation from `last_seen`. " + unresponsiveRule
 
 const deliveryContract = "Use `at` for freshness, not to order deliveries across topics."
 
@@ -31,10 +33,11 @@ const publishCounts = "`recipients` counts other subscribed sessions, including 
 
 var publishedDelivery = "Use `envoy_send` to message a session directly. " +
 	"Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-	"It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-	"It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-	"`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
-	"It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
+	"It refuses `notifications.team.program.`, which is kept for programs. " +
+	"It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+	"and `notifications.legion.<project>.input.v1.`. " +
+	"It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
+	"It refuses a topic in which a part between two dots is empty or holds `*`, `>`, white space or a control character. " +
 	storedDelivery("Envoy stores messages on the other topics it captures", publishableKinds)
 
 const notSentGuide = "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
@@ -47,7 +50,7 @@ var topicGuide = "\n\nTopic guide\n" +
 	"A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
 	"- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
 	"Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
-	"- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
+	"- GitHub: in owner, repository, branch, tag and workflow file names, write `_` for each dot, `*`, `>`, white space and control character. " +
 	"For example, use `github.acme.site_io` for `acme/site.io`.\n" +
 	"- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
 	"The base topic carries lifecycle events, such as `opened`, `synchronize`, `closed` and `dequeued`. " +
@@ -56,7 +59,12 @@ var topicGuide = "\n\nTopic guide\n" +
 	"The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
 	"- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
 	"`superseded_settlement: \"true\"` updates an earlier settlement. " +
-	"Read failing check names and URLs in the event and each latest run in `check_runs`. " +
+	"Read each run by its own ID in `check_run_details`, same-named runs included, with its `group` and `disposition`. " +
+	"`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
+	"Report all passed only if that list is readable, not empty and holds only `current` runs in the `passed` group. " +
+	"If the list is missing, empty or unreadable, the result is unknown. An `unresolved` run makes it incomplete. " +
+	"Keep a run you hold for that commit until a settlement lists its ID or names it in `superseded_run_ids`. " +
+	"`check_runs` and the status groups hold one run per name and can hide a failure. " +
 	"A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
 	"Keep a context when the next settlement omits it. " +
 	"Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
@@ -64,13 +72,17 @@ var topicGuide = "\n\nTopic guide\n" +
 	"Read `head_sha` and `base_ref` to identify the conflict.\n" +
 	"- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
 	"`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
-	"`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
-	"If the listener publishes raw CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
-	"The last token is the action, or the state for a `status` event. A repository-wide wildcard alone does not receive raw CI copies.\n" +
+	"To wait for one workflow run of a pull request, subscribe to `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` " +
+	"and read `run_id`, `run_attempt`, `head_sha` and `conclusion`. " +
+	"Only a topic that names `pr_workflow` receives these runs: the pull request family above and a repository-wide wildcard do not. " +
+	"If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
+	"The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
+	"A repository-wide wildcard alone does not receive CI copies.\n" +
 	"- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
 	"for document events and `dispatch.project.<PROJECT>.>` for project events. " +
-	"`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
-	"Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state.\n" +
+	"`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded`, `step.recorded`, and `milestone.recorded`. " +
+	"Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state " +
+	"and `GET /api/v2/issues/<KEY>?include=milestones` for milestones.\n" +
 	"- Other topics: `slack.<team>.<channel>.message|mention`, " +
 	"`slack.<team>.<channel>.thread.<ts>.message|mention`, `ghostwispr.<session>.<kind>`, " +
 	"`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +
@@ -108,8 +120,10 @@ func filterFields() []field {
 var catalogue = []spec{
 	{
 		name: "envoy_subscribe", command: []string{"topic", "follow"}, local: true,
-		description: "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
-			"On a returned `registrationError`, the session retries registration for topics it still follows. " +
+		description: "Subscribe this session to Envoy topics. " +
+			"The result lists the topics as `added`, `already` followed, or `refused` with a reason. Read the refusals and `warnings`. " +
+			"A registered topic receives nothing until a stream captures it. " +
+			"On a returned `registration_error`, the session retries registration for topics it still follows. " +
 			"A project refusal removes only the refused topics. " +
 			"A thrown error does not confirm a follow. " +
 			"A local follow is not proof of registration. " +
@@ -120,7 +134,10 @@ var catalogue = []spec{
 	{
 		name: "envoy_unsubscribe", command: []string{"topic", "unfollow"}, local: true,
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
-			"Omit `topics` to remove all subscriptions you can remove. `kept` is the socket's list of what must stay: the session's own inbox and the topics of its role." + noSocketRefusal,
+			"Removing `<subject>.>` also removes `<subject>`, unless you subscribed to `<subject>` by its own name. " +
+			"Omit `topics` to remove all subscriptions you can remove. " +
+			"The result lists the topics as `removed` or `kept`. The session's own inbox and the topics of its role are `kept`. " +
+			"On a returned `registration_error`, the removal is saved and the session retries it." + noSocketRefusal,
 		fields: []field{{name: "topics", kind: texts}},
 		call:   callUnsubscribe,
 	},
@@ -175,6 +192,7 @@ var catalogue = []spec{
 	{
 		name: "envoy_role_set", command: []string{"role", "claim"}, local: true,
 		description: "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
+			"A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
 			"The socket's refusals `role_fixed`, `refused` and `not_connected` each give a tool error." + noSocketRefusal,
 		fields: []field{{name: "role", kind: text, required: true}},
 		call:   callRoleSet,
