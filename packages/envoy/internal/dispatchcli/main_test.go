@@ -275,3 +275,30 @@ func TestProgramVariadicOperand(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramByteOutputRemainsWholeOnAgentHosts(t *testing.T) {
+	body := strings.Repeat("raw payload\n", 11000)
+	const session = "0183e845-86cc-7faa-83b9-e504d7fc995c"
+	group := func(r Registrar) {
+		r.Add(r.Root(), &cobra.Command{Use: "api", Short: "Read a raw fixture"}, Command{
+			Declaration: clikit.Declaration{Kind: clikit.Bytes, Right: clikit.NoRight},
+			Run: func(_ context.Context, x Exec, _ []string) error {
+				return x.Print(clikit.Bytes, []byte(body), body)
+			},
+		})
+	}
+	for _, host := range []string{"claude", "codex"} {
+		t.Run(host, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_HOST": host, "DISPATCH_STATE_DIR": t.TempDir(),
+				"ENVOY_SESSION_ID": session, "AGENT_SESSION_OMP_ID": session,
+			}
+			var stdout, stderr bytes.Buffer
+			code := Main([]string{"api"}, func(name string) string { return env[name] },
+				Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+			if code != 0 || stdout.String() != body || stderr.Len() != 0 {
+				t.Errorf("Raw API exit %d, wrote %d of %d bytes, stderr %q", code, stdout.Len(), len(body), stderr.String())
+			}
+		})
+	}
+}
