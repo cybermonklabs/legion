@@ -1240,7 +1240,7 @@ func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
 	}{
 		{"no read of the claim succeeds", passHolder, "listener kept role drain left the lane to the role's next claim",
 			func(t *testing.T, rig *passRig, _ natsgo.KeyValue) { failRoleClaimReads(t, rig.deps.registry) }},
-		{"each read of the claim names another holder than the last, also where a read is given up", passOther, "listener kept role drain left the lane: the role's claim no longer names its holder",
+		{"each read of the claim names another holder than the last", passOther, "listener kept role drain left the lane: the role's claim no longer names its holder",
 			func(t *testing.T, rig *passRig, bucket natsgo.KeyValue) {
 				claims, holder := []natsgo.KeyValueEntry{storedClaim(t, bucket)}, passHolder
 				for _, next := range []string{"ses_pass_second", "ses_pass_third", passOther} {
