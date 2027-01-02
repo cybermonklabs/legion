@@ -4,6 +4,7 @@ package waya
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -34,18 +35,22 @@ type heldWrite struct {
 	condition uint64
 	row       native.FanoutRow
 	place     native.FanoutPlace
+	// end is the last number of the mailboxes as a copy came to the gate. Until the copy has an answer, no place passes it.
+	end uint64
 
-	// unheard takes the store's answer away from the slice.
-	unheard bool
+	// unheard, where it is set, takes the store's answer away from the slice, whose request ends without one as it closes.
+	unheard chan struct{}
 	land    chan struct{}
 	done    chan stored
 }
 
 // stored is the store's answer to a write, also where the slice does not hear it.
 type stored struct {
-	stands bool
-	err    error
+	outcome state.Outcome
+	err     error
 }
+
+var outcomes = [...]string{state.Unknown: "does not answer", state.Stored: "keeps", state.Refused: "refuses"}
 
 func (w *heldWrite) String() string {
 	switch w.kind {
@@ -72,7 +77,7 @@ type gate struct {
 
 func newGate(over <-chan struct{}) *gate { return &gate{over: over, changed: make(chan struct{})} }
 
-func (g *gate) pass(w *heldWrite, store func() (bool, error)) error {
+func (g *gate) pass(w *heldWrite, store func() (state.Outcome, error)) error {
 	w.land, w.done = make(chan struct{}), make(chan stored, 1)
 	g.mu.Lock()
 	g.held = append(g.held, w)
@@ -84,9 +89,13 @@ func (g *gate) pass(w *heldWrite, store func() (bool, error)) error {
 	case <-g.over:
 		return context.Canceled
 	}
-	stands, err := store()
-	w.done <- stored{stands: stands, err: err}
-	if w.unheard {
+	outcome, err := store()
+	w.done <- stored{outcome: outcome, err: err}
+	if w.unheard != nil {
+		select {
+		case <-w.unheard:
+		case <-g.over:
+		}
 		return nats.ErrTimeout
 	}
 	return err
@@ -129,24 +138,20 @@ func (g *gate) next(ctx context.Context, kind writeKind, session string) (*heldW
 	return w, nil
 }
 
-// covering gives a held row of the session, or a held place, that counts the log number through as stored.
-func (g *gate) covering(session string, through uint64) *heldWrite {
-	w, _ := g.find(func(w *heldWrite) bool {
-		return w.kind == placeWrite && w.place.LogSeq >= through || w.kind == rowWrite && w.session == session && w.row.LogSeq >= through
-	})
-	return w
-}
-
 // land gives w to its store, and wants the store to keep it or to refuse it.
-func (g *gate) land(ctx context.Context, w *heldWrite, want bool) error {
+func (g *gate) land(ctx context.Context, w *heldWrite, keeps bool) error {
+	want := state.Refused
+	if keeps {
+		want = state.Stored
+	}
 	g.mu.Lock()
 	g.held = slices.DeleteFunc(g.held, func(held *heldWrite) bool { return held == w })
 	g.mu.Unlock()
 	close(w.land)
 	select {
 	case answer := <-w.done:
-		if answer.stands != want {
-			return fmt.Errorf("the store keeps %s: %t (%v), and in the model: %t", w, answer.stands, answer.err, want)
+		if answer.outcome != want {
+			return fmt.Errorf("the store %s %s (%v), and in the model it %s it", outcomes[answer.outcome], w, answer.err, outcomes[want])
 		}
 		return nil
 	case <-ctx.Done():
@@ -177,9 +182,9 @@ func (s *gatedState) WriteRow(ctx context.Context, slice int, session string, ro
 	if stored, _, err := s.State.ReadRow(ctx, slice, session); err == nil && numbersOf(stored) == numbersOf(row) {
 		return s.State.WriteRow(ctx, slice, session, row, revision)
 	}
-	gateErr := s.gate.pass(&heldWrite{kind: rowWrite, session: session, row: row}, func() (bool, error) {
+	gateErr := s.gate.pass(&heldWrite{kind: rowWrite, session: session, row: row}, func() (state.Outcome, error) {
 		answer, err = s.State.WriteRow(context.WithoutCancel(ctx), slice, session, row, revision)
-		return answer.Outcome == state.Stored, err
+		return answer.Outcome, err
 	})
 	return answer, gateErr
 }
@@ -188,11 +193,11 @@ func (s *gatedState) WritePlace(ctx context.Context, slice int, place native.Fan
 	if place.LogSeq == s.placed.LogSeq && place.MailboxSeq == s.placed.MailboxSeq {
 		return s.State.WritePlace(ctx, slice, place, owner)
 	}
-	gateErr := s.gate.pass(&heldWrite{kind: placeWrite, place: place}, func() (bool, error) {
+	gateErr := s.gate.pass(&heldWrite{kind: placeWrite, place: place}, func() (state.Outcome, error) {
 		if answer, err = s.State.WritePlace(context.WithoutCancel(ctx), slice, place, owner); answer.Outcome == state.Stored {
 			s.placed = place
 		}
-		return answer.Outcome == state.Stored, err
+		return answer.Outcome, err
 	})
 	return answer, gateErr
 }
@@ -200,7 +205,18 @@ func (s *gatedState) WritePlace(ctx context.Context, slice int, place native.Fan
 type gatedMail struct {
 	jetstream.JetStream
 	gate *gate
-	of   func(subject string) string
+	rig  *fanoutRig
+}
+
+func outcomeOf(err error) state.Outcome {
+	var answer *jetstream.APIError
+	switch {
+	case err == nil:
+		return state.Stored
+	case errors.As(err, &answer) && (answer.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || answer.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
+		return state.Refused
+	}
+	return state.Unknown
 }
 
 func (m gatedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (ack *jetstream.PubAck, err error) {
@@ -212,15 +228,19 @@ func (m gatedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstr
 	if err != nil {
 		return nil, err
 	}
-	w := &heldWrite{kind: copyWrite, session: m.of(msg.Subject), copy: header, condition: condition}
+	end, err := m.rig.mailboxEnd(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := &heldWrite{kind: copyWrite, session: m.rig.sessionOf(msg.Subject), copy: header, condition: condition, end: end}
 	if header.Kind == native.SessionLiveGap {
 		if w.gap, err = native.DecodeFanoutGap(msg.Data); err != nil {
 			return nil, err
 		}
 	}
-	gateErr := m.gate.pass(w, func() (bool, error) {
+	gateErr := m.gate.pass(w, func() (state.Outcome, error) {
 		ack, err = m.JetStream.PublishMsg(context.WithoutCancel(ctx), msg, opts...)
-		return err == nil, err
+		return outcomeOf(err), err
 	})
 	if gateErr != nil {
 		return nil, gateErr
