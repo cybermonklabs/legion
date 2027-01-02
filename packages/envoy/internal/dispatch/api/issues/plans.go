@@ -210,7 +210,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		archives = gitHub.archives
-		if err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
+		if _, err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -327,7 +327,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var reasons map[string]string
-	var passesOver bool
+	var passesOver, graphMatches bool
 	if taskForm {
 		ownerPlan := previous != nil && previous.Source == workflowstore.PlanSourceOwner ||
 			input.Source != nil && *input.Source == workflowstore.PlanSourceOwner
@@ -370,7 +370,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-		} else if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
+			graphMatches = true
+		} else if graphMatches, err = s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -506,7 +507,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	receipt := planRecordedWrite{PlanRecordedEventPayload: model.PlanRecordedEventPayload{
 		PlanRecord: record, Changed: workflowstore.RecordFields(set),
 	}}
-	if selected != nil && selected.ID == written.ID && selected.Source == workflowstore.PlanSourceOwner &&
+	if graphMatches && selected != nil && selected.ID == written.ID && selected.Source == workflowstore.PlanSourceOwner &&
 		selected.Document != nil && (previous == nil || previous.ID != selected.ID || !reflect.DeepEqual(previous.Document, selected.Document)) {
 		receipt.selector = selector
 	}

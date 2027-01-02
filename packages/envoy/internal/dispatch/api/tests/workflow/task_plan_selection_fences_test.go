@@ -124,7 +124,7 @@ func TestSuppliedPlanSelectionRecordsTheVerifiedArchitect(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t)
 			const architectID = "session-architect"
-			const authored = ":::plan_task{#work role=\"implementer\"}\nBuild the widget.\n:::\n\n" +
+			const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
 				":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
 			artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", authored)
 			if mode == "relay before custody" {
@@ -142,7 +142,7 @@ func TestSuppliedPlanSelectionRecordsTheVerifiedArchitect(t *testing.T) {
 			id := uuid.NewString()
 			path := "/plans/" + id
 			body := map[string]any{"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
-				"tasks": []map[string]any{apitest.GraphTask("work"), apitest.GraphTester("check", "work")}}
+				"tasks": []map[string]any{apitest.GraphTask("work"), apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}})}}
 			caller, writer := architect, architectID
 			if mode != "direct" {
 				caller, writer = f.Daemon, core.LegionDaemonSessionOfForTest(f.Issue.Key)
@@ -226,7 +226,7 @@ func TestSuppliedPlanLogHidesTheSameProjectArchitectFromAnUnauthorizedReader(t *
 	makeSightProjectPrivate(t, rig.RouteTour, selectorPrivate)
 	makeSightProjectPrivate(t, rig.RouteTour, writerPrivate)
 	const architect = "session-architect"
-	const text = ":::plan_task{#work role=\"implementer\"}\nBuild the widget.\n:::\n"
+	const text = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
 	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", text)
 	testserver.ActivateTaskTeamIssue(t, rig)
 	apitest.SeedExec(t, rig.Database, "place the local architect also in a private project", `
@@ -307,7 +307,7 @@ func requirePlanSelector(t *testing.T, payload json.RawMessage, want string) {
 func TestSuppliedPlanLegacyRelayDoesNotInventASelector(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	const authored = ":::plan_task{#work role=\"implementer\"}\nBuild the widget.\n:::\n"
+	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
 	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored,
 		authored+"\nKeep the change small.\n", authored+"\nPreserve the output.\n")
 	planID := uuid.NewString()
