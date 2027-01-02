@@ -1134,7 +1134,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A replacement evicts the pod through the Eviction API with the pod's UID as a precondition.
   Both the sweep and a launch suspend the Sandbox after Kubernetes accepts the eviction, then wait for the pod to disappear.
   Between eviction and suspension, Agent Sandbox can create a successor from the old template if the original pod has already disappeared.
-  The suspension targets the Sandbox, so it can remove that successor too. The capacity check leaves this race open.
+  The suspension targets the Sandbox, so it can remove that successor too.
+  The capacity check leaves this race open.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
   An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
   The replacement asks once more, under the pod's own launch turn and immediately before it acts, whether it is still due.
