@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,6 +94,81 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 		}
 		if want := storetest.Login(t, rig.Database); ask(stays, request()).Role != want {
 			t.Errorf("%s works as %s on a route without OnRequestPool, want %s", caller.name, ask(stays, request()).Role, want)
+		}
+	}
+}
+
+// TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait serves a route on the request pool whose handler reads an issue,
+// waits, has its caller read again and reads the issue once more. During the wait the caller loses the issue's project. The
+// handler hides nothing itself, so only the row policies can refuse the second read.
+func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
+	t.Parallel()
+	var roles storetest.RequestRoles
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest),
+	})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
+	rig.MakePrivate(t)
+	type sight struct {
+		Found  bool
+		HeldTo string
+	}
+	type answer struct{ Before, After sight }
+	serve := func(wait func(context.Context) (context.Context, error)) http.Handler {
+		at := slices.IndexFunc(api.ServerRoutesForTest(rig.Served), func(route core.ApiRouteForTest) bool {
+			return route.Method+" "+route.Pattern == "GET /api/v2/projects"
+		})
+		route := api.ServerRoutesForTest(rig.Served)[at]
+		route.OnRequestPool = true
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			read := func(ctx context.Context) (seen sight) {
+				if err := rig.Served.StoreOf(ctx).Pool.QueryRow(ctx, `select exists (select from issues where key = $1),
+					coalesce(current_setting('dispatch.viewer_project', true), '')`, issue).Scan(&seen.Found, &seen.HeldTo); err != nil {
+					t.Errorf("read the issue: %v", err)
+				}
+				return seen
+			}
+			ctx := r.Context()
+			answered := answer{Before: read(ctx)}
+			ctx, err := wait(ctx)
+			if err != nil {
+				t.Errorf("read the caller again: %v", err)
+			}
+			answered.After = read(ctx)
+			routing.WriteJSON(w, http.StatusOK, answered)
+		}
+		return api.ServerRouteHandlerForTest(rig.Served, route)
+	}
+	loseTheProject := func() {
+		apitest.SeedExec(t, rig.Database, "the member loses the project", `delete from project_access where project_key = $1 and principal = $2`,
+			apitest.PrivateTestProject, apitest.BrokerTestPerson)
+	}
+	member := sight{Found: true, HeldTo: apitest.PrivateTestProject}
+	for _, row := range []struct {
+		name, token string
+		wait        func(context.Context) (context.Context, error)
+		want        answer
+	}{
+		{"CallerAfterWait", apitest.NamingToken, func(ctx context.Context) (context.Context, error) {
+			loseTheProject()
+			return rig.Served.CallerAfterWait(ctx)
+		}, answer{Before: member, After: sight{HeldTo: apitest.PrivateTestProject}}},
+		{"ViewerAfterWait", apitest.NamingToken, func(ctx context.Context) (context.Context, error) {
+			loseTheProject()
+			ctx, _, err := rig.Served.ViewerAfterWait(ctx)
+			return ctx, err
+		}, answer{Before: member, After: sight{HeldTo: apitest.PrivateTestProject}}},
+		{"a wait that takes nothing away", apitest.NamingToken, rig.Served.CallerAfterWait, answer{Before: member, After: member}},
+		{"a viewer that the server gave itself", apitest.ScopedToken, func(ctx context.Context) (context.Context, error) {
+			return rig.Served.CallerAfterWait(core.WithHeldViewer(ctx, *model.ServerViewer))
+		}, answer{Before: sight{HeldTo: apitest.BrokerTestProject}, After: sight{HeldTo: apitest.BrokerTestProject}}},
+	} {
+		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", apitest.PrivateTestProject)
+		recorder := httptest.NewRecorder()
+		serve(row.wait).ServeHTTP(recorder, rig.Caller.Presenting(t, http.MethodGet, "/api/v2/projects", row.token, nil))
+		apitest.RequireTaken(t, row.name, recorder, http.StatusOK)
+		if got := apitest.DecodeBody[answer](t, recorder); got != row.want {
+			t.Errorf("%s: the handler reads %+v, want %+v", row.name, got, row.want)
 		}
 	}
 }
