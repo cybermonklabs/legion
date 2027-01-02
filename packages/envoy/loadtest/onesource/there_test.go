@@ -320,7 +320,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	list := filepath.Join(c.Dir, "public-projects.json")
 	want := []string{
 		"down --run a-lost-run", "up " + string(object.Data.Address) + " a-clone first-clone image-a", "start " + list, "scale dispatch dispatch-worker",
-		"start " + list, "scale dispatch-worker", "replay-mix one 10m0s 1h0m0s", "start " + list, "rollout fff image-f " + list, "down",
+		"start " + list, "scale dispatch-worker", "replay-mix one 600s 3600s", "start " + list, "rollout fff image-f " + list, "down",
 	}
 	if got := strings.Split(strings.TrimSpace(c.read(t, "verbs")), "\n"); !slices.Equal(got, want) {
 		t.Errorf("the commands are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -877,7 +877,7 @@ func TestEachBuildIsLearntOnceWhileNoServerOfItRuns(t *testing.T) {
 	}
 	list := "start " + filepath.Join(c.Dir, "public-projects.json")
 	verbs := strings.Split(strings.TrimSpace(c.read(t, "verbs")), "\n")
-	if want := []string{list, "scale dispatch dispatch-worker", list, "replay-mix one 0s 0s", list, "replay-mix two 0s 0s"}; !slices.Equal(verbs[2:], want) {
+	if want := []string{list, "scale dispatch dispatch-worker", list, "replay-mix one 0 0", list, "replay-mix two 0 0"}; !slices.Equal(verbs[2:], want) {
 		t.Errorf("the commands are\n%s\nwant\n%s", strings.Join(verbs[2:], "\n"), strings.Join(want, "\n"))
 	}
 }
