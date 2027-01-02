@@ -652,6 +652,7 @@ export function SearchPalette({
   const toSide = useRef(false);
   useEffect(() => {
     if (openedAt !== undefined) {
+      toSide.current = false;
       return;
     }
     const run = pendingAction.current;
