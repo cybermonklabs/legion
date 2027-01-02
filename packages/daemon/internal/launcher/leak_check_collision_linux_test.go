@@ -211,19 +211,19 @@ func TestALeakCheckInstallRunThatGVisorRefusesAGroupIsStartedAgainFromAFreshChil
 					a, reply, started, retries := aim(t, arg, "once")
 					switch {
 					case reply.Run != arg:
-						t.Errorf("an install that starts each run once, aimed at %s's planted number %d, ended before that run's own start, which the stage positions; it returned %q\n%s", arg, a, reply.Started, reply.Log)
+						t.Fatalf("an install that starts each run once, aimed at %s's planted number %d, ended before that run's own start, which the stage positions; it returned %q\n%s", arg, a, reply.Started, reply.Log)
 					case strings.Contains(reply.Refused, syscall.EPERM.Error()):
-						onceReached = true
 						if reply.At != a-1 || reply.Started == "" || len(retries) != 0 || len(started[arg]) != 0 || len(reply.Kept) != 0 {
-							t.Errorf("an install that starts each run once, whose %s start after the PID number %d was refused (%s), returned %q, logged the retries %q, started %v and left the guard %v; want that start right after %d, the planted number's predecessor, and the install to end at its refusal with no retry, no child and an empty guard\n%s",
+							t.Fatalf("an install that starts each run once, whose %s start after the PID number %d was refused (%s), returned %q, logged the retries %q, started %v and left the guard %v; want that start right after %d, the planted number's predecessor, and the install to end at its refusal with no retry, no child and an empty guard\n%s",
 								arg, reply.At, reply.Refused, reply.Started, retries, started, reply.Kept, a-1, reply.Log)
-						} else {
-							t.Logf("control: an install that starts each run once had its %s start refused at the planted number %d (%s): %s", arg, a, reply.Refused, reply.Started)
 						}
+						t.Logf("control: an install that starts each run once had its %s start refused at the planted number %d (%s): %s", arg, a, reply.Refused, reply.Started)
+						onceReached = true
 					case reply.Refused == "" && reply.Started == "" && len(retries) == 0:
 						t.Logf("the once-only install's %s child started as %v after the PID number %d, not the planted number %d: a process the case did not start took a number in between", arg, started[arg], reply.At, a)
+						continue
 					default:
-						t.Errorf("an install that starts each run once, aimed at %s's planted number %d, had that run's start return %q and returned %q with the retries %q\n%s", arg, a, reply.Refused, reply.Started, retries, reply.Log)
+						t.Fatalf("an install that starts each run once, aimed at %s's planted number %d, had that run's start return %q and returned %q with the retries %q\n%s", arg, a, reply.Refused, reply.Started, retries, reply.Log)
 					}
 				}
 				if !freshReached {
