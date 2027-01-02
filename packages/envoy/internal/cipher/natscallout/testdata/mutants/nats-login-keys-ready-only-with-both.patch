@@ -3,10 +3,10 @@
 # must fail: TestReadyWithEitherKey
 --- a/packages/envoy/internal/cipher/natscallout/login.go
 +++ b/packages/envoy/internal/cipher/natscallout/login.go
-@@ -268,14 +268,12 @@
- 	now, answer := s.clock.Now(), ErrLoginRefused
+@@ -286,14 +286,12 @@
+ 	}
  	for _, login := range s.logins {
- 		err := login.status.ready(now, login.hub.refusedKey())
+ 		err := login.status.ready(silent, login.hub.refusedKey())
 -		if err == nil {
 -			return nil
 -		}

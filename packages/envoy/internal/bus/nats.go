@@ -90,6 +90,7 @@ type connectOpts struct {
 	streamMessageReads          bool
 	maxPayloadCap               int64
 	publishRefusalsUnlogged     bool
+	credentialRefusalsUnlogged  bool
 	lossAtOnce                  bool
 	logger                      *slog.Logger
 	keeperStepGuard             time.Duration
@@ -324,6 +325,13 @@ func WithPublishRefusalsUnlogged() DialOption {
 	return func(o *connectOpts) { o.publishRefusalsUnlogged = true }
 }
 
+// WithCredentialRefusalsUnlogged leaves each refusal of the connection's credential to the caller, who hears
+// it by WithConnectionChanges and knows whether it is a fault. It is for a connection made under
+// WithConnectInBackground. Every other failed try is logged as before.
+func WithCredentialRefusalsUnlogged() DialOption {
+	return func(o *connectOpts) { o.credentialRefusalsUnlogged = true }
+}
+
 func withLossAtOnce() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.lossAtOnce = true })
 }
@@ -545,7 +553,8 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
-// WithConnectionChanges, First and After of a StartTries, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithConnectionChanges, WithCredentialRefusalsUnlogged, First and After of a StartTries, and, for a test, WithClock,
+// WithDialClock and WithReconnectWait.
 // WithConnectInBackground implies WithPromptReconnect, whose connection stays open
 // however often a server refuses it.
 //
@@ -611,6 +620,7 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
 	}
 	lines := newCallbackLines(opts.logger, name)
+	lines.credentialRefusalsUnlogged = opts.credentialRefusalsUnlogged
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
@@ -792,6 +802,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
+	lines.credentialRefusalsUnlogged = opts.credentialRefusalsUnlogged
 	callbacks := c.callbacks()
 	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {

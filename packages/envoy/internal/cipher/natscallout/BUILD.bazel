@@ -176,6 +176,7 @@ LOGIN_KEYS = [
     "TestTheAnswerIsSignedByTheSetThatOpened",
     "TestTheKeysChangeServerByServer",
     "TestTheNameSaysWhichKeysACopyHolds",
+    "TestTwoSetsWithOneSealingKeyDoNotStart",
 ]
 
 # keep

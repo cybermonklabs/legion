@@ -23,7 +23,7 @@
  	SeedFile, IssuerSeedFile, XKeySeedFile string
  	Services                               []config.NATSService
  	Protected                              *natsgrant.ProtectedConsumers
-@@ -185,6 +186,9 @@
+@@ -181,6 +182,9 @@
  		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
  	}
  	offered := OfferedLevels(settings)

@@ -22,6 +22,8 @@ type callbackLines struct {
 	logger *slog.Logger
 	name   string
 
+	credentialRefusalsUnlogged bool
+
 	mu      sync.Mutex
 	held    []callbackLine
 	writing bool

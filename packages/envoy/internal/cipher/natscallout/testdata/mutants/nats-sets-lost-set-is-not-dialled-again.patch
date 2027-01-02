@@ -4,14 +4,14 @@
 # must fail: TestOneSetAwayStopsNothingOnTheOther/todays_servers_later
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -192,9 +192,7 @@
- 	for i, set := range sets {
- 		login := &hubLogin{next: i > 0, keys: shown[i], hub: newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk), status: newLoginStatus(clk.Now())}
- 		options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(login.hub.hear)}
+@@ -194,9 +194,7 @@
+ 		if len(keys) > 1 {
+ 			options = append(options, bus.WithCredentialRefusalsUnlogged())
+ 		}
 -		if rs.redialWait != nil {
 -			options = append(options, bus.WithRedialWait(rs.redialWait))
 -		}
 +		options = append(options, bus.WithRedialWait(func(int, time.Duration) time.Duration { return time.Hour }))
- 		if dials[i], err = bus.PrepareDial(loginName(shown, offered), settings.URLs, set.lookup, options...); err != nil {
+ 		dial, err := bus.PrepareDial(loginName(keys, offered), settings.URLs, set.files.lookup, options...)
+ 		if err != nil {
  			return nil, connectError(settings, err)
- 		}

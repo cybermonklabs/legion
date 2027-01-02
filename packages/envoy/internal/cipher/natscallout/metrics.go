@@ -205,10 +205,17 @@ func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {
 	if m == nil {
 		return
 	}
+	m.count(kind, refused)
+	m.seconds.Observe(took.Seconds())
+}
+
+func (m *Metrics) count(kind string, refused *Refusal) {
+	if m == nil {
+		return
+	}
 	outcome, reason := "admitted", ""
 	if refused != nil {
 		outcome, reason = "refused", refused.Label
 	}
 	m.decisions.Inc(m.labelled([2]string{"kind", kind}, [2]string{"outcome", outcome}, [2]string{"reason", reason})...)
-	m.seconds.Observe(took.Seconds())
 }

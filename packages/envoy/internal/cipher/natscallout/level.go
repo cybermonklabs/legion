@@ -85,6 +85,10 @@ func levelsLabel(levels []answerableLevel) (string, error) {
 	return string(text), err
 }
 
-func loginName(keys []string, levels []int) string {
-	return natslevel.OfferName(connectionName+" keys="+strings.Join(keys, ","), slices.Min(levels), slices.Max(levels))
+func loginName(keys []loginKeys, levels []int) string {
+	shown := make([]string, len(keys))
+	for i, set := range keys {
+		shown[i] = set.shown()
+	}
+	return natslevel.OfferName(connectionName+" keys="+strings.Join(shown, ","), slices.Min(levels), slices.Max(levels))
 }
