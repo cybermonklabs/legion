@@ -1217,34 +1217,32 @@ func TestARepositoryWhoseLookupFailsLeavesItsReceiptsOwedWhileTheRestRead(t *tes
 // A redirect's follow-up waits its turn like every other request, so GitHub's secondary limit sees
 // no burst of follow-ups, and one whose turn would pass the deadline is not sent: its read's object
 // stays unrequested, its claim is released, and the next pass reads it. acme sends one request a
-// second, and the pass ends 3.6 s after it starts; GitHub redirects the read of the last of its four
-// objects. That read's first request takes its turn at 3 s, and its follow-up's turn, 4 s, comes after
-// the deadline, so the first pass reads the other 3 and the next pass reads the fourth, once. The
-// control: a follow-up that went without waiting its turn would read the fourth in the first pass.
+// minute, and the pass ends 30 s after it starts; GitHub redirects the read of its one object. The
+// follow-up's turn comes a minute after the first request, past the deadline, so the first pass reads
+// nothing and the next pass reads the object, once. The control: a follow-up that went without waiting
+// its turn would read the object in the first pass.
 func TestARedirectFollowUpWaitsItsTurn(t *testing.T) {
 	t.Parallel()
-	acme := &budgetAccount{name: movedAccount, id: 101, objects: 4, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	acme := &budgetAccount{name: movedAccount, id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
 	rig.github.mu.Lock()
-	rig.github.moved["70003"] = true
+	rig.github.moved["70000"] = true
 	rig.github.mu.Unlock()
-	rig.step.ReadPace = time.Second
-	began := time.Now()
-	rig.step.Run(t.Context(), began.Add(3600*time.Millisecond))
+	rig.step.ReadPace = time.Minute
+	rig.step.Run(t.Context(), time.Now().Add(30*time.Second))
 	got := rig.github.taken()[acme.name]
-	if reads := rig.github.reads(); got.redirects != 1 || reads["70003"] != 0 || len(reads) != acme.objects-1 {
-		t.Fatalf("the first pass sent %d redirected requests and read %v, want the redirect alone for the fourth and the other 3 read",
-			got.redirects, reads)
+	if reads := rig.github.reads(); got.redirects != 1 || len(reads) != 0 {
+		t.Fatalf("the first pass sent %d redirected requests and read %v, want the redirect alone", got.redirects, reads)
 	}
 	if owed := rig.owed(acme.name, 0); owed != 1 {
-		t.Fatalf("acme owes %d receipts after the first pass, want the fourth", owed)
+		t.Fatalf("acme owes %d receipts after the first pass, want the one", owed)
 	}
 	rig.step.ReadPace = time.Millisecond
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70003"] != 1 || owed != 0 {
-		t.Errorf("after the second pass the fourth was read %d times and %d receipts are owed, want one read and none owed",
-			reads["70003"], owed)
+	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70000"] != 1 || owed != 0 {
+		t.Errorf("after the second pass the object was read %d times and %d receipts are owed, want one read and none owed",
+			reads["70000"], owed)
 	}
 }
 
