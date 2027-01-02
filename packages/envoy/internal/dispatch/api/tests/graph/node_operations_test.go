@@ -54,7 +54,7 @@ const nodeOperationsAgent = ""
 
 func newNodeOperationsRig(t *testing.T) nodeOperationsRig {
 	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{CriterionWrites: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n")
 	return nodeOperationsRig{t: t, handler: handler, database: database, issue: issue.Key}
 }

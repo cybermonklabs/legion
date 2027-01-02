@@ -49,10 +49,15 @@ type TestHooks struct {
 	// other hooks do (cmd/dispatch: processIDTestHook).
 	ProcessID              func() string
 	ListenerRosterUncached bool
+	CriterionWrites        bool
 }
 
 // On is Enabled, for a file of both builds: the production build's TestHooks has no field.
 func (hooks TestHooks) On() bool { return hooks.Enabled }
+
+// OpensCriterionWrites is CriterionWrites, for a file of both builds: a test server opens the
+// criterion writes that this release holds (conversationnodes.OpenCriterionWrites).
+func (hooks TestHooks) OpensCriterionWrites() bool { return hooks.CriterionWrites }
 
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`

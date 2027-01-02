@@ -91,8 +91,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_OPERATION_INPUT). Its state follows the rules above, so text, move, settle, unsettle, delete and restore act on it " +
 			"as on a requirement, and a restore brings it back only under an ask or a comment a create could name. A delete of a " +
 			"criterion leaves what stands under it in place; a requirement under a criterion that is gone is restored only " +
-			"once the criterion is. Any open issue takes a criterion: the route does not ask whether the issue keeps its spec " +
-			"in its documents or in its nodes. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
+			"once the criterion is. This release holds the writes of a criterion: a create of one, and a create or a move " +
+			"that places a node under one, or moves one, are 400 NODE_OPERATION_INPUT; a later release opens them once every " +
+			"server that reads the store lists the nodes under a criterion. Every other op on a criterion the store holds acts " +
+			"as above. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
 			"changes a node appends one node.changed event of the issue naming each requirement, check, criterion and supersession it changed and each " +
 			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
