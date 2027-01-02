@@ -200,6 +200,13 @@ func (h *nativeHub) freeze(t *testing.T) (goOn func()) {
 
 func (h *nativeHub) makeStores(t *testing.T) {
 	t.Helper()
+	h.asOwners(t, func(store nativeStore, conn *nats.Conn) { store.makeOver(t, conn) })
+}
+
+// asOwners runs the server on a file of its own for as long as it takes do for each store, over a user that may do
+// anything in the store's account.
+func (h *nativeHub) asOwners(t *testing.T, do func(store nativeStore, conn *nats.Conn)) {
+	t.Helper()
 	accounts := map[string]string{}
 	for _, store := range nativeStores() {
 		accounts[store.account] = fmt.Sprintf("  %s { jetstream: enabled, users: [ { user: %q, password: %q } ] }\n", store.account, store.account, store.account)
@@ -214,7 +221,7 @@ func (h *nativeHub) makeStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store.makeOver(t, conn)
+		do(store, conn)
 		conn.Close()
 	}
 	h.stop(t)
