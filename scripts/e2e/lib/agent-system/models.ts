@@ -70,6 +70,7 @@ export function modelSettings({ url, name, codex }: Model, configMap: string, se
           env: {
             PI_CONFIG_FILES: overlay,
             ANTHROPIC_BASE_URL: url,
+            ANTHROPIC_MODEL: name,
             LEGION_CODEX_BASE_URL: `${url.replace(/\/+$/, "")}/v1`,
             LEGION_CODEX_MODEL: codex,
           },
