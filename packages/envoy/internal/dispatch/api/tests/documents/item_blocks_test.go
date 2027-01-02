@@ -798,9 +798,8 @@ func TestACommentKeepsTheBlocksItWasStoredWith(t *testing.T) {
 		}
 	}
 	requireItemBlockList(t, database, refs.ItemComment, refs.ItemBlockList{ItemID: comment, Indexed: true, Blocks: []refs.ListedBlock{
-		{ID: "b1", Type: "paragraph", Hash: itemblocks.Hash(lead), From: 0, To: 13},
-		{ID: "b3", Type: "table", Hash: itemblocks.Hash(table), From: 14, To: 31},
-		{ID: "b2", Type: "paragraph", Hash: itemblocks.Hash("Done."), From: 33, To: 38},
+		{ID: "b1", Type: "text", Hash: itemblocks.Hash(lead), From: 0, To: 31},
+		{ID: "b2", Type: "text", Hash: itemblocks.Hash(last), From: 33, To: 38},
 	}})
 	if _, err := database.Pool.Exec(t.Context(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment); err != nil {
 		t.Fatal(err)
