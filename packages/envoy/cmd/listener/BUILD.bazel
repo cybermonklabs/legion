@@ -1634,6 +1634,7 @@ go_test(
         "retention_session_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
+        "role_behind_test.go",
         "role_claim_access_test.go",
         "role_claim_copy_behind_test.go",
         "role_claim_handback_test.go",
