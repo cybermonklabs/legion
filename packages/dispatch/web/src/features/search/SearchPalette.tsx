@@ -4,6 +4,8 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchedFileHitNotice,
+  searchedFilesNotice,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
@@ -107,6 +109,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const RECENTS_SHOWN = 5;
 const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
@@ -225,6 +228,11 @@ function ResultOption({
           />
         ) : (
           <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
+        )}
+        {result.file_bytes_searched === undefined ? null : (
+          <p className={`mt-1 text-xs ${muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface}`}>
+            {searchedFileHitNotice(result.file_bytes_searched)}
+          </p>
         )}
         {result.ask === undefined ? null : (
           <AskHitStatus
@@ -487,7 +495,7 @@ function PaletteContents({
   const [filters, setFilters] = useState<SearchBarFilters>({});
   const scope = useBarScope(query, openedAt);
   const whoAmI = useQuery(whoAmIQuery());
-  const [recents] = useState(() => readRecents(whoAmI.data?.login));
+  const [recents] = useState(() => readRecents(whoAmI.data?.login).slice(0, RECENTS_SHOWN));
   const { actions } = openedAt;
   const takeCaret = useTakeCaret(early, inputRef);
   const searchText = query.trim();
@@ -509,6 +517,7 @@ function PaletteContents({
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
+  const fileBytes = search.data?.file_bytes_searched;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
@@ -761,16 +770,18 @@ function PaletteContents({
             </p>
           }
         >
-          <GoingCard
-            input={cardInput}
-            inputRef={inputRef}
-            key={`${project}\0${login}\0${searchText}`}
-            login={login}
-            project={project}
-            started={pausedAt}
-            stopRef={stopAnswer}
-            words={searchText}
-          />
+          <div className="shrink-0 p-3" data-testid="going-answer-slot">
+            <GoingCard
+              input={cardInput}
+              inputRef={inputRef}
+              key={`${project}\0${login}\0${searchText}`}
+              login={login}
+              project={project}
+              started={pausedAt}
+              stopRef={stopAnswer}
+              words={searchText}
+            />
+          </div>
         </Suspense>
       ) : null}
       {rows.length === 0 ? null : (
@@ -932,6 +943,15 @@ function PaletteContents({
           {searchWordsLeftOutNotice(wordsLeftOut)}
         </p>
       ) : null}
+      {fileBytes === undefined ? null : (
+        <p
+          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+          data-testid="search-files-in-part"
+          role="status"
+        >
+          {searchedFilesNotice(fileBytes)}
+        </p>
+      )}
       <div
         className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
         data-testid="search-keyboard-hints"

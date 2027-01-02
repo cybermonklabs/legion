@@ -21,7 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
+
+func connectPublisher(t *testing.T, url, seed string) *envoybus.Publisher {
+	t.Helper()
+	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{url}, testnats.SeedOnly(seed), natsgrant.DispatchPublisherReplyPrefix(dispatchIdentity), envoybus.PublisherClocks{})
+	require.NoError(t, err)
+	t.Cleanup(publisher.Close)
+	return publisher
+}
 
 func publisherFixture(t *testing.T, subjects ...string) (*envoybus.Publisher, nats.JetStreamContext) {
 	t.Helper()
@@ -31,10 +40,7 @@ func publisherFixture(t *testing.T, subjects ...string) (*envoybus.Publisher, na
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: subjects, Storage: nats.MemoryStorage, Duplicates: time.Hour})
 	require.NoError(t, err)
-	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{hub.AdminURL}, testnats.SeedOnly(""), "", envoybus.PublisherClocks{})
-	require.NoError(t, err)
-	t.Cleanup(publisher.Close)
-	return publisher, js
+	return connectPublisher(t, hub.AdminURL, ""), js
 }
 
 // The listener's send route refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max
@@ -81,9 +87,7 @@ func TestAPublisherRefusesTheCopiesThatTheSendRouteRefuses(t *testing.T) {
 				if state != "connected" {
 					server.Stop(t)
 				}
-				publisher, err := envoybus.ConnectPublisher(t.Name(), []string{url}, testnats.SeedOnly(""), "", envoybus.PublisherClocks{})
-				require.NoError(t, err)
-				t.Cleanup(publisher.Close)
+				publisher := connectPublisher(t, url, "")
 				answered := make(chan error, 1)
 				go func() {
 					_, err := operation.publish(testwait.Context(t), publisher, leaving(1))
@@ -119,8 +123,12 @@ func TestAStoredSendIsStoredOnceUnderItsId(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.Sequence, repeat.Sequence)
 	require.True(t, repeat.Duplicate)
-	_, err = publisher.PublishStoredAck(ctx, item.Topic, item, "")
-	require.ErrorIs(t, err, envoybus.ErrNoPublicationID)
+	for _, id := range []string{"", " dispatch-owned-id", "dispatch-owned-id\t", "dispatch-owned\nid", "dispatch-owned\rid"} {
+		_, err = publisher.PublishStoredAck(ctx, item.Topic, item, id)
+		require.ErrorIs(t, err, envoybus.ErrPublicationID, "%q", id)
+		_, err = publisher.PublishDirectSend(ctx, item.Topic, item, id, listenerwire.DirectSend{}, "")
+		require.ErrorIs(t, err, envoybus.ErrPublicationID, "%q", id)
+	}
 	info, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), info.State.Msgs)
@@ -142,9 +150,7 @@ func TestAStoredSendIsStoredOnceUnderItsId(t *testing.T) {
 		_, err = acks.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 		require.NoError(t, err)
 		link := testnats.StartProxy(t, hub.AdminURL)
-		noAck, err := envoybus.ConnectPublisher(t.Name(), []string{link.URL()}, testnats.SeedOnly(""), "", envoybus.PublisherClocks{})
-		require.NoError(t, err)
-		t.Cleanup(noAck.Close)
+		noAck := connectPublisher(t, link.URL(), "")
 		held := link.WithholdPublishAck(bus.Stream, 1)
 		defer held.Release()
 		waiting, giveUp := context.WithCancel(ctx)
@@ -165,20 +171,68 @@ func TestAStoredSendIsStoredOnceUnderItsId(t *testing.T) {
 	t.Run("a refused right", func(t *testing.T) {
 		seed, key := testnats.User(t)
 		hub := testnats.StartGranted(t, testnats.GrantedUser{Public: key, Grant: testnats.Grant{
-			Publish: testnats.GrantRules{Allow: []string{"$JS.API.>"}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}},
+			Publish: testnats.GrantRules{Allow: []string{"$JS.API.>"}}, Subscribe: testnats.GrantRules{Allow: []string{natsgrant.DispatchPublisherReplyPrefix(dispatchIdentity) + ".>"}},
 		}})
 		admin := testnats.Connect(t, hub.AdminURL)
 		granted, err := admin.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		_, err = granted.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 		require.NoError(t, err)
-		refused, err := envoybus.ConnectPublisher(t.Name(), []string{hub.URL()}, testnats.SeedOnly(seed), "", envoybus.PublisherClocks{})
-		require.NoError(t, err)
-		t.Cleanup(refused.Close)
+		refused := connectPublisher(t, hub.URL(), seed)
 		_, err = refused.PublishStoredAck(ctx, item.Topic, item, "refused-id")
 		require.ErrorIs(t, err, envoybus.ErrPublishDenied)
 		require.NotErrorIs(t, err, envoybus.ErrStreamFull)
 	})
+}
+
+// Another machine's listener may publish under nats.go's own inboxes, and it sees the reply address of a
+// message on the notification lanes.
+func TestAnAcknowledgementFromAnotherMachineCountsForNothing(t *testing.T) {
+	t.Parallel()
+	_, err := envoybus.ConnectPublisher(t.Name(), []string{"nats://127.0.0.1:1"}, testnats.SeedOnly(""), "", envoybus.PublisherClocks{})
+	require.ErrorContains(t, err, "reply prefix")
+	seed, public := testnats.User(t)
+	host := natsgrant.Host("example-host")
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: host.Publish, Deny: host.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: host.Subscribe, Deny: host.SubscribeDeny},
+	}})
+	admin := testnats.Connect(t, hub.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	violations := make(chan error, 1)
+	stranger, err := testnats.ConnectSeed(t, hub.URL(), seed, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { violations <- err }))
+	require.NoError(t, err)
+	t.Cleanup(stranger.Close)
+	item := contracts.AgentSendEnvelope("ses_stored", "envelope-id", contracts.Message{Source: "dispatch", Text: "first"})
+	heard := make(chan *nats.Msg, 1)
+	_, err = stranger.Subscribe(item.Topic, func(m *nats.Msg) { heard <- m })
+	require.NoError(t, err)
+	require.NoError(t, stranger.FlushWithContext(testwait.Context(t)))
+	link := testnats.StartProxy(t, hub.AdminURL)
+	publisher := connectPublisher(t, link.URL(), "")
+	held := link.WithholdPublishAck(bus.Stream, 1)
+	defer held.Release()
+	waiting, giveUp := context.WithCancel(testwait.Context(t))
+	defer giveUp()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := publisher.PublishStoredAck(waiting, item.Topic, item, "acknowledged-by-nobody")
+		answered <- err
+	}()
+	testwait.Receive(t, "the stream's acknowledgement to be withheld", held.Held())
+	sent := testwait.Receive(t, "the message on the other machine", heard)
+	require.NoError(t, stranger.Publish(sent.Reply, []byte(`{"stream":"`+bus.Stream+`","seq":1}`)))
+	select {
+	case err := <-answered:
+		t.Fatalf("the publish ended with %v on the other machine's acknowledgement", err)
+	case refused := <-violations:
+		require.ErrorContains(t, refused, sent.Reply)
+	}
+	giveUp()
+	require.ErrorIs(t, testwait.Receive(t, "the publish to end without its acknowledgement", answered), envoybus.ErrUnacknowledged)
 }
 
 func TestADirectSendCarriesItsProof(t *testing.T) {

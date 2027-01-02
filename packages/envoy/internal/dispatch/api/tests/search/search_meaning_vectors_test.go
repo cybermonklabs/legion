@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type vectorArmWorld struct {
@@ -43,7 +44,7 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	return buildVectorArmWorld(t, project, options)
 }
 
@@ -67,9 +68,24 @@ func graphs(t testing.TB, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the meaning vector graphs: %v", err)
-	}
+	buildAwaitedGraphs(t, database)
+}
+
+func buildAwaitedGraphs(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "the passes to build every meaning vector graph that is awaited", func() ([]string, bool) {
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil {
+			t.Fatalf("build the meaning vector graphs: %v", err)
+		}
+		var awaited bool
+		if err := database.Pool.QueryRow(ctx, `select f.done and not f.paused and `+store.MeaningPartitionAwaitsGraphSQL+`
+			from public.meaning_vectors_fill f where f.singleton`).Scan(&awaited); err != nil {
+			t.Fatalf("read whether a meaning vector graph is awaited: %v", err)
+		}
+		return built, !awaited
+	})
 }
 
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {

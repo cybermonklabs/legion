@@ -49,6 +49,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 
 `check_runs` and the status groups hold one run per name, so a failure can hide behind a same-named success.
 Read `check_run_details` before you choose the words or counts of a notice.
+For a cut settlement card, read `check_run_details` in the whole card, as "Read a cut delivery whole" in `skill://envoy` says.
 
 1. **Read each entry by its `id`.** Each entry has `name`, `id`, `status`, `group` and `disposition` (`current` or `unresolved`).
    Use that entry's own `conclusion` and `group`, never those of another run with its name. `conclusion` is absent when the record holds none.
