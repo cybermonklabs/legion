@@ -4223,6 +4223,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 				return slot.Cancelled && slot.CancelReason != nil
 			}),
 		PlanLeftByOther: planLeftByOther(snapshot),
+		PlanHeldByOther: planHeldByOther(snapshot, team),
 		PlanTakeSaved:   local.planTakeSaved,
 	}
 	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
@@ -4545,6 +4546,11 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
 		return action.Kind == taskgraph.Launch || action.Kind == taskgraph.Return || action.Kind == taskgraph.TakePlan
 	}), nil
+}
+
+func planHeldByOther(snapshot dispatch.WorkflowSnapshot, team string) bool {
+	held := snapshot.PlanTask
+	return team != "" && held != nil && held.Attempt != "" && held.TeamRun != team
 }
 
 func planLeftByOther(snapshot dispatch.WorkflowSnapshot) bool {

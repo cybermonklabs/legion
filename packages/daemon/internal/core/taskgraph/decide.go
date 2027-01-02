@@ -38,6 +38,7 @@ type Issue struct {
 	FailureAttempts   map[string]FailureAttempt
 	CIFailures        map[string][]string
 	PlanLeftByOther   bool
+	PlanHeldByOther   bool
 	PlanTakeSaved     bool
 }
 
@@ -97,7 +98,7 @@ func Decide(issue Issue) []Action {
 				continue
 			}
 		}
-		if slot.Ready && !issue.PlanLeftByOther || own && slot.LaunchReady {
+		if slot.Ready && !issue.PlanLeftByOther && !issue.PlanHeldByOther || own && slot.LaunchReady {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}

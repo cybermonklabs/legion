@@ -78,6 +78,8 @@ func TestAPlanAnotherTeamReleasedIsTakenBeforeDefaultOrUnheldWork(t *testing.T) 
 			PlanTakeSaved: true}, want: []Action{{Kind: TakePlan}}},
 		{name: "released before admission", issue: Issue{Runnable: true, TeamRun: "ours", PlanLeftByOther: true}},
 		{name: "released on a stopped issue", issue: Issue{Stopped: true, Admitted: true, TeamRun: "ours", PlanLeftByOther: true}},
+		{name: "held by another team's run with a plan", issue: Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
+			PlanHeldByOther: true, Slots: []Slot{unheld, held}}, want: []Action{{Kind: Launch, Task: "check", Attempt: "held"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := Decide(row.issue); !reflect.DeepEqual(got, row.want) {
