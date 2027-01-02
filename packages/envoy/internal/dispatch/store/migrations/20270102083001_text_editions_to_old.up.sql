@@ -1,4 +1,4 @@
--- 20270102070001_text_editions_to_old.up.sql — the old tables follow each write of text_editions.
+-- 20270102083001_text_editions_to_old.up.sql — the old tables follow each write of text_editions.
 --
 -- This release writes the editions of a comment or a question to text_editions alone. The release before
 -- reads comment_blocks, comment_block_state, comment_block_texts, post_body_history and the three of ask_, and

@@ -245,3 +245,36 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 		t.Fatalf("the block changed at %s, want the time of the edit %s (created_at is %s)", changedAt, editedAt, createdAt)
 	}
 }
+
+// TestAReplyToABlockOfAnOpenCommentBuildsItsEditionsFirst: a save of the release before left the comment in table_copy_open
+// and without its index. The reply's plan builds the editions from the old tables, in the turn that the reply has.
+func TestAReplyToABlockOfAnOpenCommentBuildsItsEditionsFirst(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply to an open comment", "before")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the words of the block")
+	for _, statement := range []string{
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'revision')`,
+	} {
+		apitest.SeedExec(t, database, "open the comment "+message.ID, statement, message.ID)
+	}
+	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
+
+	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
+		"actor": apitest.SessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": "b1",
+	})
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply naming a block of the message: status=%d body=%s", reply.Code, reply.Body.String())
+	}
+	var editions, open int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from text_editions where comment_id::text = $1 and words_in = 'item' and number = 1 and part_ids = '{b1}'),
+		       (select count(*) from table_copy_open where id = $1)`, message.ID).Scan(&editions, &open); err != nil {
+		t.Fatalf("read the editions of the answered message: %v", err)
+	}
+	if editions != 1 || open != 0 {
+		t.Fatalf("the answered message has %d first editions with its one part and %d open texts, want 1 and 0", editions, open)
+	}
+}

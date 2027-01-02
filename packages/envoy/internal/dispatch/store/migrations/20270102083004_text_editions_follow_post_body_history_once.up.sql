@@ -1,4 +1,4 @@
--- 20270102070004_text_editions_follow_post_body_history_once.up.sql — a write of post_body_history that follows text_editions does not come back.
+-- 20270102083004_text_editions_follow_post_body_history_once.up.sql — a write of post_body_history that follows text_editions does not come back.
 --
 -- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
 -- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for
