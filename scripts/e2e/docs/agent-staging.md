@@ -73,6 +73,10 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
+- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for 30 minutes or until `do ISSUE unbar ROLE`.
+  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role, and looks again every 100 milliseconds.
+  The launcher goes on answering.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
@@ -128,6 +132,8 @@ Times are in Unix seconds.
   `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
+- `barred`: each program that `bar` ended for the role, as the time `at` and the number `start` of its start.
 
 - `controller`: the daemon's record of the project's controller, in the form of `claims`.
 

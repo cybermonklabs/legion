@@ -25,11 +25,23 @@ agent-restart.sh --program claude-code --case frozen-pod --run tool-call --spec-
 alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md
 alone agent-restart.sh --program claude-code --case frozen-pod --run cannot-start --spec-file agent-restart-texts/paused.md
 alone agent-restart.sh --program claude-code --case frozen-pod --run no-controller --spec-file agent-restart-texts/paused.md
+agent-restart.sh --program claude-code --case frozen-pod --run worker-fails --spec-file agent-restart-texts/paused.md
+agent-restart.sh --program claude-code --case frozen-pod --run architect-fails --spec-file agent-restart-texts/paused.md
+agent-restart.sh --program claude-code --case frozen-pod --run child-architect-fails --spec-file agent-restart-texts/paused.md
 agent-restart.sh --program omp --case frozen-pod --run paused --spec-file agent-restart-texts/paused-omp.md
 agent-restart.sh --program omp --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call-omp.md
 alone agent-restart.sh --program omp --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon-omp.md
 alone agent-restart.sh --program omp --case frozen-pod --run cannot-start --spec-file agent-restart-texts/paused-omp.md
 alone agent-restart.sh --program omp --case frozen-pod --run no-controller --spec-file agent-restart-texts/paused-omp.md
+agent-restart.sh --program omp --case frozen-pod --run worker-fails --spec-file agent-restart-texts/paused-omp.md
+agent-restart.sh --program omp --case frozen-pod --run architect-fails --spec-file agent-restart-texts/paused-omp.md
+agent-restart.sh --program omp --case frozen-pod --run child-architect-fails --spec-file agent-restart-texts/paused-omp.md
+agent-restart.sh --program claude-code --case save-failure --run save-fails --spec-file agent-restart-texts/save-fails.md
+agent-restart.sh --program claude-code --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail.md
+agent-restart.sh --program omp --case save-failure --run save-fails --spec-file agent-restart-texts/save-fails-omp.md
+agent-restart.sh --program omp --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail-omp.md
+agent-restart.sh --program codex --case save-failure --run save-fails --spec-file agent-restart-texts/save-fails-codex.md
+agent-restart.sh --program codex --case save-failure --run six-saves-fail --spec-file agent-restart-texts/six-saves-fail-codex.md
 kind agent-restart.sh --program omp --case frozen-pod --run sandbox --spec-file agent-restart-texts/paused-omp.md
 kind agent-restart.sh --program omp --case frozen-pod --run sandbox-paused --spec-file agent-restart-texts/paused-omp.md
 kind agent-restart.sh --program omp --case frozen-pod --run launcher-lock --spec-file agent-restart-texts/paused-omp.md

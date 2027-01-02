@@ -309,6 +309,7 @@ if [ "$case" = hung-call ]; then
 fi
 case $run in
   create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
+  six-saves-fail) sed -i 's/^\( *issue: .*memory: \)3Gi,/\16Gi,/' "$work/legion.yaml" ;;
 esac
 cp "$work/legion.yaml" "$evidence/legion.yaml"
 kind_k_within 60 -n legion create configmap legion-config --from-file=legion.yaml="$work/legion.yaml" --dry-run=client -o yaml |

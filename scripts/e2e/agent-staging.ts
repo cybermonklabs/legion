@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { Database } from "bun:sqlite";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
@@ -20,6 +20,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved|pause-pod
   agent-staging.ts do ISSUE controller delete-pod|retry|hold|go-on|pause-pod|end-pod
   agent-staging.ts do ISSUE controller exec WORD...
+  agent-staging.ts do ISSUE bar|unbar ROLE
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -1085,6 +1086,32 @@ function pausedOf({ stopped, left }: Paused): number {
   return stopped;
 }
 
+function endPrograms(role: string, seconds: number, file: string) {
+  const fs = require("node:fs") as typeof import("node:fs");
+  fs.writeFileSync(file, "");
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until && fs.existsSync(file)) {
+    for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        if (!/^(claude|omp|codex)/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8"))) continue;
+        const settings = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
+        const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
+        process.kill(Number(pid), "SIGKILL");
+        fs.appendFileSync(file, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+      } catch {}
+    Bun.sleepSync(100);
+  }
+}
+
+const barFile = (role: string) => `/tmp/agent-staging-bar-${role}`;
+
+function barring(role: string, seconds: number, file: string): string[] {
+  const code = `(${endPrograms})(${[role, seconds, file].map((each) => JSON.stringify(each)).join()})`;
+  const script = 'f=$1; shift; setsid "$@" >/dev/null 2>&1 & until [ -e "$f" ]; do sleep 0.1; done';
+  return ["sh", "-c", script, "sh", file, "bun", "-e", code];
+}
+
 function runAsController(words: string[]) {
   const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
@@ -1635,6 +1662,13 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
     case "claims":
       return (await claimsOf("--issue", issue)).map(claimSaid);
+    case "barred": {
+      const said = await inPod(await needPod(issue), "cat", barFile(role));
+      return said.split("\n").flatMap((line) => {
+        const [at, start] = line.split(" ").map(Number);
+        return line === "" ? [] : [{ at, start }];
+      });
+    }
     case "controller":
       return (await claimsOf()).filter((each) => each.role === "controller").map(claimSaid);
     case "agents": {
@@ -1846,6 +1880,13 @@ async function call(argv: string[]): Promise<unknown> {
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
       if (what === "controller") return controllerDoes(issue, who, words.slice(2));
+      if (what === "bar" || what === "unbar") {
+        if (!/^[a-z]+$/.test(who)) throw new Error(`${what} wants a role`);
+        const order =
+          what === "bar" ? barring(who, holdSeconds, barFile(who)) : ["rm", "-f", barFile(who)];
+        await inPod(await needPod(issue), ...order);
+        return;
+      }
       if (what === "daemon" && (who === "pause" || who === "resume")) {
         const reason =
           who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
@@ -2306,6 +2347,35 @@ async function selfTest() {
   ]);
   started.kill();
   secretless.kill();
+
+  const program = join(daemonFiles, "omp");
+  copyFileSync("/bin/sleep", program);
+  const barred = `selftest${process.pid}`;
+  const agentOf = (role: string, start: string) =>
+    Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
+  const spared = agentOf(`${barred}x`, "1");
+  const killed = agentOf(barred, "1");
+  const bars = join(daemonFiles, "bar");
+  await run(barring(barred, 60, bars));
+  await killed.exited;
+  const killedToo = agentOf(barred, "2");
+  await killedToo.exited;
+  same(
+    "who is barred",
+    [killed, killedToo, spared].map((each) => each.signalCode),
+    ["SIGKILL", "SIGKILL", null]
+  );
+  while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+$/gm), [" 1", " 2"]);
+  rmSync(bars);
+  await Bun.sleep(500);
+  const later = agentOf(barred, "3");
+  await Bun.sleep(500);
+  same("who starts after the bar", later.signalCode, null);
+  for (const each of [spared, later]) {
+    each.kill();
+    await each.exited;
+  }
   rmSync(daemonFiles, { recursive: true });
 
   const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
