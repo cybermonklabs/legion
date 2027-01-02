@@ -53,9 +53,9 @@ func (s *mailSession) marks(wire <-chan *natsgo.Msg, instance string) tally {
 func TestACallAsksTheIndexAgainOnlyForTheSecondLook(t *testing.T) {
 	const comes, idles = "ses_a", "ses_b"
 	h := startMailHub(t, comes, idles)
-	h.run(runsAs{})
+	r := h.run(runsAs{})
 	s, idle := h.session(comes), h.session(idles)
-	wire := h.watchStorage(t)
+	wire := h.watchStorage(t, r)
 	const transfers = "KV_" + native.TransfersBucket
 
 	asked := map[string]map[string]int{}
@@ -91,7 +91,7 @@ func TestATryBehindItsGroupReadsItsCopyAlone(t *testing.T) {
 	r := h.run(runsAs{url: network.URL()})
 	held := network.Withhold(valueRead+bus.Stream, `"seq":1000`)
 	defer held.Release()
-	s, wire := h.session(session), h.watchStorage(t)
+	s, wire := h.session(session), h.watchStorage(t, before, r)
 	for range 2 {
 		answer := s.send(again, fullScope)
 		asked := h.countsUntil(wire, "the read of the copy", func(msg *natsgo.Msg) bool { return msg.Subject == valueRead+recordsStream })
