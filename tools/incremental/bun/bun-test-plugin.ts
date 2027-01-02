@@ -29,7 +29,8 @@ import {
   aroundPackages,
   isModule,
   isTable,
-  lookAroundPackages,
+  Packages,
+  type Project,
   SETTINGS_OF_IMPORTS,
   Sources,
   type Used,
@@ -51,6 +52,8 @@ const ROOT = process.cwd();
 const HERE = import.meta.dir;
 /** How long after the end of `bun test` its output is still read. What it wrote itself is there by then. */
 const LEFT_MS = 1_000;
+/** How often this looks for test files that have ended while others run. */
+const EARLY_MS = 250;
 /** How many bytes of large modules Bun may keep for the next run. */
 const MOST_KEPT = 2 ** 29;
 
@@ -130,13 +133,17 @@ const pack = (value: unknown) => deflateRawSync(JSON.stringify(value)).toString(
 const unpack = (text: string) =>
   JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString());
 
+/** Whether somebody can tell what each project is, as of one moment after the engine started or after the last `bun test`. Nothing but these
+ *  runs is there to change a project for the engine, so what it asks between them is about that moment. */
+const looked = new Map<TestSet, boolean>();
+function isKnown(set: TestSet): boolean {
+  const is = looked.get(set) ?? set.project.look(set.files());
+  looked.set(set, is);
+  return is;
+}
+
 function answerAll(questions: Question[]): unknown[] {
-  const known = new Map<TestSet, boolean>();
-  const isKnown = (set: TestSet) => {
-    const is = known.get(set) ?? set.project.look(set.files());
-    known.set(set, is);
-    return is;
-  };
+  const around = new Packages(ROOT);
   const answers = questions.map((question) => {
     if ("units" in question) {
       if (question.units !== null) return { value: [] };
@@ -177,7 +184,7 @@ function answerAll(questions: Question[]): unknown[] {
         };
       }
       case "packages": {
-        const { answer, rests } = lookAroundPackages(ROOT, unpack(of));
+        const { answer, rests } = around.look(unpack(of));
         return { answer, rests_on: rests, complete: true };
       }
       case "flags": {
@@ -247,25 +254,35 @@ function read(report: string, dir: string): Map<string, Case[]> {
 /** What the files of one run held, for those that no marks tell of. */
 class Contents {
   readonly #began: number;
-  readonly #known = new Map<string, string | false | null>();
+  /** What the engine answers for a file if nobody changed it since the run began, else null, and when it was changed last. */
+  readonly #known = new Map<string, { content: string | false | null; changed?: number }>();
   constructor(began: number) {
     this.#began = began;
   }
 
-  /** What the engine answers for this file, if nobody changed it since the run began; else null. */
   of(path: string): string | false | null {
-    const known = this.#known.get(path);
-    if (known !== undefined) return known;
-    let content: string | false | null = null;
-    const before = lstatSync(path, { throwIfNoEntry: false });
-    if (!before) content = false;
-    else if (before.isFile() && before.ctimeMs < this.#began) {
-      const digest = new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
-      if (lstatSync(path, { throwIfNoEntry: false })?.ctimeMs === before.ctimeMs)
-        content = digest + (before.mode & 0o100 ? " x" : "");
-    }
-    this.#known.set(path, content);
-    return content;
+    const known = this.#known.get(path) ?? this.#read(path);
+    this.#known.set(path, known);
+    return known.content;
+  }
+
+  #read(path: string): { content: string | false | null; changed?: number } {
+    const is = lstatSync(path, { throwIfNoEntry: false });
+    if (!is) return { content: false };
+    if (!is.isFile() || is.ctimeMs >= this.#began) return { content: null };
+    const digest = new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
+    return { content: digest + (is.mode & 0o100 ? " x" : ""), changed: is.ctimeMs };
+  }
+
+  /** Looks once more at each file that was read here while tests ran: one that somebody changed since can have given a later test file
+   *  another content. */
+  settle() {
+    for (const [path, known] of this.#known)
+      if (
+        known.content !== null &&
+        lstatSync(path, { throwIfNoEntry: false })?.ctimeMs !== known.changed
+      )
+        known.content = null;
   }
 
   asked(path: string): unknown {
@@ -281,10 +298,8 @@ function placesOf(files: Iterable<string>): string[] {
     [...files].filter((path) => path.split("/").includes("node_modules"))
   );
 }
-function packages(dirs: string[]): unknown[] {
-  return dirs.length
-    ? [[{ own: ["packages", pack(dirs)] }, lookAroundPackages(ROOT, dirs).answer]]
-    : [];
+function packages(around: Packages, dirs: string[]): unknown[] {
+  return dirs.length ? [[{ own: ["packages", pack(dirs)] }, around.look(dirs).answer]] : [];
 }
 
 /** Where Bun looks for the settings of these modules. It keeps what it read, so the recorder sees that only for
@@ -337,6 +352,54 @@ async function say(
   return erred;
 }
 
+/** What a test file said at its end, as its text, and what that says of the files that count. */
+type Said = {
+  text: string | null;
+  said: Told | null;
+  used: Used;
+  files: Set<string>;
+  places: string[];
+};
+type Heard = Said & { counts: unknown[]; unknown: string | null };
+
+function heardIn(
+  text: string | null,
+  marked: ReturnType<Project["writeMarked"]>,
+  set: TestSet
+): Said {
+  const said: Told | null = text === null ? null : JSON.parse(text);
+  const loaded = new Set((said?.modules ?? []).filter((path) => path.startsWith("/")));
+  const ran = new Map(
+    (said?.ran ?? []).map(([module, functions]) => [
+      marked[module]!.path,
+      functions.map((at) => marked[module]!.facts.functions[at]!.name),
+    ])
+  );
+  for (const path of ran.keys()) loaded.add(join(ROOT, path));
+  // With a question mark in its name, a module was loaded once more, and no import shows that.
+  const own = [...loaded]
+    .map((path) => below(ROOT, path))
+    .filter((path) => isModule(path) || path.includes("?"))
+    .sort();
+  const used: Used = {
+    ran: own.map((path) => [path, ran.get(path) ?? null]),
+    places:
+      typeof said?.places === "object"
+        ? said.places
+            .map((path) => below(ROOT, path))
+            .filter((path) => ran.has(path))
+            .sort()
+        : "all",
+  };
+  // The marks tell what of a module counts. Of everything else, the content does.
+  const files = new Set(
+    [...loaded]
+      .filter((path) => !ran.has(below(ROOT, path)))
+      .concat(settingsAbove(loaded), set.settingsFile)
+  );
+  return { text, said, used, files, places: placesOf(files) };
+}
+
 /** Runs these test files of a set, which are named by their paths from the root. */
 async function run(id: number, set: TestSet, paths: string[]) {
   const scratch = mkdtempSync(join(tmpdir(), "bun-test-"));
@@ -346,6 +409,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
   // The clock of a file system can lag behind by one tick.
   const contents = new Contents(Date.now() - 20);
   const { project, times, workers } = set;
+  looked.clear();
   project.look(set.files());
   sources.save();
   const marked = project.writeMarked(paths, join(scratch, "marked"));
@@ -382,6 +446,38 @@ async function run(id: number, set: TestSet, paths: string[]) {
     },
   });
   running.add(child);
+  const of = project.digest();
+  const around = new Packages(ROOT);
+  const heard = new Map<string, Heard>();
+  const hear = (path: string): Heard => {
+    const at = join(scratch, "told", markName(set.unit(path)));
+    const text = existsSync(at) ? readFileSync(at, "utf8") : null;
+    const known = heard.get(path);
+    if (known && known.text === text) return known;
+    const one = heardIn(text, marked, set);
+    const { answer, unknown } = project.key(path, one.used);
+    const found = {
+      ...one,
+      counts: [{ own: ["what counts", pack([set.unit(path), one.used])] }, answer],
+      unknown,
+    };
+    heard.set(path, found);
+    return found;
+  };
+  // Most of what there is to say of a test file is made while others still run.
+  const byName = new Map(paths.map((path) => [markName(set.unit(path)), path]));
+  const early = setInterval(() => {
+    for (const name of readdirSync(join(scratch, "told"))) {
+      const path = byName.get(name);
+      if (!path) continue;
+      try {
+        for (const file of hear(path).files) contents.of(file);
+        byName.delete(name);
+      } catch {
+        // The test file is still writing it.
+      }
+    }
+  }, EARLY_MS);
   // Several sets run at a time, so each one's output waits for its end. `process.stderr.write` would leave the pipe such that it refuses
   // the engine's lines while it is full.
   const held = [`== ${set.name}: bun test in ${set.in}`];
@@ -398,41 +494,15 @@ async function run(id: number, set: TestSet, paths: string[]) {
   const results = existsSync(report)
     ? read(readFileSync(report, "utf8"), set.in)
     : new Map<string, Case[]>();
-  const all = paths.map((path) => {
-    const unit = set.unit(path);
-    const at = join(scratch, "told", markName(unit));
-    const said: Told | null = existsSync(at) ? JSON.parse(readFileSync(at, "utf8")) : null;
-    const loaded = new Set((said?.modules ?? []).filter((path) => path.startsWith("/")));
-    const ran = new Map(
-      (said?.ran ?? []).map(([module, functions]) => [
-        marked[module]!.path,
-        functions.map((at) => marked[module]!.facts.functions[at]!.name),
-      ])
-    );
-    for (const path of ran.keys()) loaded.add(join(ROOT, path));
-    // With a question mark in its name, a module was loaded once more, and no import shows that.
-    const own = [...loaded]
-      .map((path) => below(ROOT, path))
-      .filter((path) => isModule(path) || path.includes("?"))
-      .sort();
-    const used: Used = {
-      ran: own.map((path) => [path, ran.get(path) ?? null]),
-      places:
-        typeof said?.places === "object"
-          ? said.places
-              .map((path) => below(ROOT, path))
-              .filter((path) => ran.has(path))
-              .sort()
-          : "all",
-    };
-    // The marks tell what of a module counts. Of everything else, the content does.
-    const files = new Set(
-      [...loaded]
-        .filter((path) => !ran.has(below(ROOT, path)))
-        .concat(settingsAbove(loaded), set.settingsFile)
-    );
-    return { unit, path, said, cases: results.get(path), files, used };
-  });
+  clearInterval(early);
+  const all = paths.map((path) => ({
+    unit: set.unit(path),
+    path,
+    cases: results.get(path),
+    ...hear(path),
+  }));
+  for (const { files } of all) for (const file of files) contents.of(file);
+  contents.settle();
   const told = all.filter(({ said }) => said);
   const failed = new Set(
     all
@@ -459,12 +529,14 @@ async function run(id: number, set: TestSet, paths: string[]) {
     send({
       shared: {
         name: shared,
-        asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])],
+        asked: [
+          ...[...common].map((path) => contents.asked(path)),
+          ...packages(around, [...inEach]),
+        ],
       },
     });
-  for (const { unit, path, said, cases = [], files, used } of all) {
-    const { answer, unknown } = project.key(path, used);
-    const counts = [{ own: ["what counts", pack([unit, used])] }, answer];
+  const isSame = project.digest() === of;
+  for (const { unit, said, cases = [], files, places, counts, unknown } of all) {
     send({
       ran: {
         unit,
@@ -481,7 +553,10 @@ async function run(id: number, set: TestSet, paths: string[]) {
         asked: [
           counts,
           [{ own: ["flags", set.name] }, set.flagsThatCount()],
-          ...packages(placesOf(files).filter((dir) => !inEach.has(dir))),
+          ...packages(
+            around,
+            places.filter((dir) => !inEach.has(dir))
+          ),
           ...[...files].filter((path) => !common.has(path)).map((path) => contents.asked(path)),
         ],
         shared: said ? [shared] : [],
@@ -500,12 +575,17 @@ async function run(id: number, set: TestSet, paths: string[]) {
             asked: [],
           },
         ],
-        complete: said ? (unknown ?? true) : "the test file said nothing of its modules",
+        complete: !said
+          ? "the test file said nothing of its modules"
+          : isSame
+            ? (unknown ?? true)
+            : "somebody changed a module while the test files ran",
       },
     });
   }
   rmSync(scratch, { recursive: true, force: true });
   scratches.delete(scratch);
+  looked.clear();
 }
 
 /** Runs these units: one `bun test` for each set, and as many of them side by side as their workers fit on the processors. */

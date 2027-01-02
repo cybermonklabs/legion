@@ -753,6 +753,70 @@ test("test files start once the engine says that no more come now, and not befor
   project.remove();
 }, 60_000);
 
+test("what somebody changes while test files run is not taken for what an earlier one had", async () => {
+  const waits =
+    'while (!(await Bun.file(import.meta.dir + "/go").exists())) await Bun.sleep(50);';
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/src/used.ts": "export function used() { return 1; }\n",
+    "app/src/data.json": '{ "is": 1 }\n',
+    "app/test/first.test.ts": `${imports}import { used } from "../src/used";\nimport data from "../src/data.json";\ntest("first", () => expect(used() + data.is).toBe(2));\n`,
+    "app/test/second.test.ts": `${imports}import data from "../src/data.json";\ntest("second", async () => { ${waits} expect(data.is).toBe(1); }, 30_000);\n`,
+  });
+  // The files have to be older than the run by the clock of the file system.
+  await Bun.sleep(50);
+  const scratch = join(project.root, "../scratch");
+  const plugin = join(import.meta.dir, "bun-test-plugin.ts");
+  const child = Bun.spawn(["bun", plugin, "--in", "app", "--", "--parallel=2"], {
+    cwd: project.root,
+    env: { PATH: process.env.PATH, TMPDIR: scratch },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const say = (message: unknown) => {
+    child.stdin.write(`${JSON.stringify(message)}\n`);
+    child.stdin.flush();
+  };
+  const units = ["first", "second"].map((name) => ({ unit: `app/test/${name}.test.ts` }));
+  say({ answer: { questions: [{ units: null }] } });
+  say({ run: { id: 1, units } });
+  say({ all_out: null });
+  const hasFirst = () =>
+    readdirSync(scratch).some((name) =>
+      existsSync(join(scratch, name, "told/app%2Ftest%2Ffirst.test.ts"))
+    );
+  while (!hasFirst()) await Bun.sleep(50);
+  // By then the plug-in has read what the first one had.
+  await Bun.sleep(2_000);
+  project.write("app/src/data.json", '{ "is": 2 }\n');
+  project.write("app/src/used.ts", "export function used() { return 2; }\n");
+  say({ answer: { questions: [{ own: ["project", ""] }] } });
+  await Bun.sleep(500);
+  project.write("app/test/go", "");
+  let heard = "";
+  for await (const bytes of child.stdout) {
+    heard += new TextDecoder().decode(bytes);
+    if (heard.includes('{"done":1}')) child.stdin.end();
+  }
+  project.remove();
+  const lines = heard
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const ran = lines.flatMap(({ ran }) => (ran ? [ran] : []));
+  const changed = "somebody changed a module while the test files ran";
+  expect(ran.map(({ ended, complete }) => [ended, complete])).toEqual([
+    ["done", changed],
+    ["done", changed],
+  ]);
+  const asked: unknown[] = lines.flatMap(({ shared, ran }) => (shared ?? ran)?.asked ?? []);
+  const data = asked.filter((one) => JSON.stringify(one).includes("data.json"));
+  expect(data.length).toBeGreaterThan(0);
+  expect(data).toEqual(data.map(() => ({ file: "app/src/data.json" })));
+}, 90_000);
+
 test("a flag behind a bare `--parallel` counts", () => {
   const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
   const project = new Project({

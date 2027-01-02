@@ -466,28 +466,44 @@ export function aroundPackages(root: string, files: Iterable<string>): string[] 
 }
 
 /** What is at those places now, and the questions that say whether it is still so. */
-export function lookAroundPackages(
-  root: string,
-  dirs: string[]
-): { answer: string; rests: Place[] } {
-  const hash = new Bun.CryptoHasher("sha256");
-  const rests: Place[] = [];
-  const look = (dir: string, isScope: boolean) => {
-    rests.push({ dir });
-    const names = namesOf(resolve(root, dir));
-    hash.update(`${dir} ${names.join("/")}\n`);
-    if (!isScope && !dir.endsWith("node_modules")) return;
-    for (const name of names) {
+export class Packages {
+  readonly #root: string;
+  /** What stands in each directory. Many test files ask for the same ones, so this looks once: it is for one moment. */
+  readonly #seen = new Map<string, { text: string; rests: Place[] }>();
+  constructor(root: string) {
+    this.#root = root;
+  }
+
+  look(dirs: string[]): { answer: string; rests: Place[] } {
+    const all = dirs.map((dir) => this.#in(dir, false));
+    return {
+      answer: new Bun.CryptoHasher("sha256")
+        .update(all.map(({ text }) => text).join(""))
+        .digest("hex"),
+      rests: all.flatMap(({ rests }) => rests),
+    };
+  }
+
+  #in(dir: string, isScope: boolean): { text: string; rests: Place[] } {
+    const key = `${isScope} ${dir}`;
+    const known = this.#seen.get(key);
+    if (known) return known;
+    const names = namesOf(resolve(this.#root, dir));
+    const found = { text: `${dir} ${names.join("/")}\n`, rests: [{ dir }] as Place[] };
+    for (const name of isScope || dir.endsWith("node_modules") ? names : []) {
       if (name.startsWith(".")) continue;
-      if (name.startsWith("@") && !isScope) look(join(dir, name), true);
-      else {
-        rests.push({ link: join(dir, name) });
-        hash.update(`${name} ${linkOf(resolve(root, dir, name))}\n`);
+      if (name.startsWith("@") && !isScope) {
+        const { text, rests } = this.#in(join(dir, name), true);
+        found.text += text;
+        found.rests.push(...rests);
+      } else {
+        found.rests.push({ link: join(dir, name) });
+        found.text += `${name} ${linkOf(resolve(this.#root, dir, name))}\n`;
       }
     }
-  };
-  for (const dir of dirs) look(dir, false);
-  return { answer: hash.digest("hex"), rests };
+    this.#seen.set(key, found);
+    return found;
+  }
 }
 
 function linkOf(path: string): string {
