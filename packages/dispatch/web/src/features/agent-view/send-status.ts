@@ -1,3 +1,4 @@
+import type { AgentStreamSendState } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
@@ -30,11 +31,20 @@ export interface SendStatusContext {
   readonly held?: SessionHeld | undefined;
   readonly listed: boolean | undefined;
   readonly now: number;
+  readonly reportsSaved: boolean;
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
+  readonly state: AgentStreamSendState | undefined;
   readonly storedById: ReadonlyMap<string, Message>;
   readonly turnRunning?: boolean | undefined;
   readonly watched: boolean;
+}
+
+export function sendStateText(state: AgentStreamSendState): string {
+  if (state.name === "refused") return `Not sent. ${state.reason}`;
+  return state.name === "waiting"
+    ? "The agent reads this at its next turn."
+    : "A stop came before the agent read this. It goes in again with the agent's next turn.";
 }
 
 export function heldLine(count: number, reason: string | undefined): string {
@@ -93,17 +103,45 @@ function rowsReachBack(rowsSince: number | undefined, source: Message): boolean 
   );
 }
 
+function isUnsaved(source: Message, latest: MessageDelivery, sessionId: string): boolean {
+  return (
+    source.author.kind === "user" &&
+    source.target === `session:${sessionId}` &&
+    source.broadcast_id === null &&
+    latest.state === "sent" &&
+    latest.accepted_as !== "user_turn" &&
+    latest.reply_id == null &&
+    latest.delivery !== "btw"
+  );
+}
+
 export function sendStatusMarks(
   source: Message,
-  { held, listed, now, rowsSince, sessionId, storedById, turnRunning, watched }: SendStatusContext
+  {
+    held,
+    listed,
+    now,
+    reportsSaved,
+    rowsSince,
+    sessionId,
+    state,
+    storedById,
+    turnRunning,
+    watched,
+  }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
-  if (latest === undefined || latest.withdrawn_at != null) return {};
+  if (latest?.withdrawn_at != null) return {};
+  if (state !== undefined) return { sendStatus: sendStateText(state) };
+  if (latest === undefined) return {};
   if (latest.state === "failed") {
     const failed = failedSend(source, latest);
     return failed === undefined ? {} : { sendStatus: failed };
   }
   const seen = watched || rowsReachBack(rowsSince, source);
+  if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
+    return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
+  }
   const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
@@ -122,10 +160,10 @@ export function sendStatusMarks(
     if (wait === undefined || now >= wait.end) return {};
     if (attempt.state === "queued" && listed === false) return { sendStatus: words };
     if (!seen || !knownMode || wait.start === undefined) return {};
-    const state = attempt.state === "pending" ? "pending" : "sent";
+    const sent = attempt.state === "pending" ? "pending" : "sent";
     const waits = attempt.state === "sent" ? why : "";
     if (now < wait.start && waits === "") return {};
-    const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
+    const waiting = attemptParts({ ...attempt, awaitsAccept: true, state: sent }, recipient);
     return { sendStatus: `${waiting.join("")}${waits}` };
   }
   if (latest.reply_id != null) {
@@ -134,6 +172,7 @@ export function sendStatusMarks(
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
+  if (reportsSaved) return {};
   if (listed === false) {
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
