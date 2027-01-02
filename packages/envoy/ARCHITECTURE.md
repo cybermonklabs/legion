@@ -4799,13 +4799,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
   So a program's own consumer has one topic without `*`, in a root of the log that holds no mail and no project's events, and its create names the topic in the subject, where the server holds the request's filter to it.
   `streamRootReach` (`internal/bus/stream.go`) marks each root as open to such a consumer or as protected, and `internal/bus/program_roots_test.go` fails for a root without a mark, so whoever adds a root decides it in the same change.
-  Dispatch's record has the form of `dispatch-grant.json` and its machine id, and `ProgramRecords.Dispatch` puts the stack's own id in its place.
+
+- Dispatch's record in that file has the form of `dispatch-grant.json` and its machine id, and `ProgramRecords.Dispatch` puts the stack's own id in its place.
   The record can take a right away, but no deny of the code, and it can name no right that the code of the release that reads it lacks, but for a program's topics and consumers named `dispatch-`.
   A deny that the record adds keeps its words on every stack, so the validator compares it with the entries under the record's own machine id and under that of each Dispatch in the stack's services.
   It refuses a deny that leaves a part of such an entry under one of these ids, and names the entry to leave out instead, so a file for several stacks is checked with the services of each.
   So a right leaves the record before the release of the auth service that drops it from the code.
-  `envoy-broker program-records first` writes the file with which a stack starts: Dispatch has what the release gives it, and each program follows every topic that is open to it.
-  `envoy-broker program-records check` runs that function on a file.
+
+- `envoy-broker program-records first` writes the file with which a stack starts: Dispatch has what the release gives it, and each program follows every topic that is open to it.
+  `envoy-broker program-records check` judges a file as the auth service does.
   With the `dispatch-grant.json` of an earlier release it also exits 1 for each right that its own release gives Dispatch, and neither the earlier one nor Dispatch's record does.
   It writes only these to standard output, each as a JSON object on a line of its own, for a program that adds them.
   It names no right that both releases give, since somebody took that one out of the record on purpose.
