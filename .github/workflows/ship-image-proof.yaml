@@ -1,0 +1,232 @@
+name: Ship check of the candidate worker image
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      actions: read
+      contents: read
+    env:
+      RELEASE_SHA: d86b689a39ca5b35bd5e4c274995854b365bcfe9
+      CANDIDATE_RUN: '53291839770'
+      VERSION: 0.0.0-ci
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Free runner disk for the image
+        run: |
+          df -h / /mnt || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h / /mnt || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          path: .release-source
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: The source is the candidate head
+        working-directory: .release-source
+        run: |
+          head=$(git rev-parse HEAD)
+          echo "source commit: $head"
+          test "$head" = "$RELEASE_SHA"
+          for f in .github/workflows/release.yaml .github/workflows/release-legion-cli.yaml .github/workflows/worker-image.yaml .github/legion-cli.json packages/daemon/docker/worker.Dockerfile; do
+            echo "blob $(git rev-parse "HEAD:$f") $f"
+          done
+      - uses: ./.github/actions/worker-notice-sources
+        id: worker_notices
+        with:
+          source-directory: .release-source
+          save-repository-cache: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli-image
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: ./.github/actions/legion-cli-release
+        with:
+          source-directory: .release-source
+      - name: Stage the candidate assets as release.yaml's worker_image does
+        id: legion_cli
+        working-directory: .release-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/legion-cli-image"
+          ls -l
+          sha256sum -c SHA256SUMS
+          sha256sum SHA256SUMS | tee "$RUNNER_TEMP/sums-before"
+          cd "$GITHUB_WORKSPACE/.release-source"
+          export LEGION_CLI_SUMS RELEASE_PLAN LEGION_CLI_BUILD=success
+          LEGION_CLI_SUMS=$(jq -Rsc . "$RUNNER_TEMP/legion-cli-image/SHA256SUMS")
+          RELEASE_PLAN=$(jq -nc --arg v "$VERSION" '{legion_cli: {state: "reserved", resolved_version: $v}}')
+          legion-cli-release image-assets "$RUNNER_TEMP/legion-cli-image"
+          sha256sum "$RUNNER_TEMP/legion-cli-image/SHA256SUMS" | cut -d' ' -f1 | cmp - <(cut -d' ' -f1 "$RUNNER_TEMP/sums-before")
+      - name: Read the contract rank
+        id: contract_order
+        working-directory: .release-source
+        run: |
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
+          echo "contract order: $stamp"
+          printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build the candidate worker image
+        env:
+          NOTICES: ${{ steps.worker_notices.outputs.build-contexts }}
+          CLI: ${{ steps.legion_cli.outputs.build-contexts }}
+          ORDER: ${{ steps.contract_order.outputs.stamp }}
+        run: |
+          echo "notices context: $NOTICES"
+          echo "cli context: $CLI"
+          docker buildx build --progress=plain --platform linux/amd64 \
+            --file .release-source/packages/daemon/docker/worker.Dockerfile \
+            --build-context "$NOTICES" --build-context "$CLI" \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+            --build-arg "LEGION_REVISION=$RELEASE_SHA" --build-arg "LEGION_CONTRACT_ORDER=$ORDER" \
+            --build-arg PI_LEGION_VERSION= --build-arg PI_ENVOY_VERSION= --build-arg PI_DISPATCH_VERSION= \
+            --build-arg "LEGION_CLI_VERSION=$VERSION" \
+            --load --tag legion-worker:candidate .release-source 2>&1 | tee "$RUNNER_TEMP/build.log"
+          echo "== the image's own check:"
+          grep -F 'legion-cli:' "$RUNNER_TEMP/build.log"
+          docker image inspect legion-worker:candidate --format 'image id {{.Id}} env {{json .Config.Env}} user {{.Config.User}}'
+          df -h / || true
+      - name: Write the part (5) check
+        run: |
+          ship="$RUNNER_TEMP/ship"
+          mkdir -p "$ship/x"
+          printf '%s\n' "$VERSION" > "$ship/version"
+          : > "$ship/released.tsv"
+          cd "$RUNNER_TEMP/legion-cli-image"
+          for a in legion-cli-*.tar.gz; do
+            p=${a#legion-cli-}; p=${p%.tar.gz}
+            mkdir -p "$ship/x/$p"
+            tar -xzf "$a" -C "$ship/x/$p"
+            for f in "$ship/x/$p"/legion-cli/bin/*; do
+              printf '%s\t%s\t%s\t%s\t%s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}" "$p" "$(stat -c %s "$f")" "$a" >> "$ship/released.tsv"
+            done
+          done
+          for n in sjawhar-legion-cli-*.tgz; do
+            d="$ship/x/npm-${n%.tgz}"; mkdir -p "$d"; tar -xzf "$n" -C "$d"
+            for f in "$d"/package/bin/*; do
+              printf '%s\t%s\t%s\t%s\t%s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}" "npm" "$(stat -c %s "$f")" "$n" >> "$ship/released.tsv"
+            done
+          done
+          cat "$ship/released.tsv"
+          jq -r '.binaries | to_entries[] | select(.value.image == true) | .key' "$GITHUB_WORKSPACE/.release-source/.github/legion-cli.json" > "$ship/onpath.txt"
+          echo "names R35 puts on the worker PATH (image: true):"; cat "$ship/onpath.txt"
+          test -s "$ship/onpath.txt"
+          cat > "$ship/check.sh" <<'CHECK'
+          set -u
+          status=0
+          : > /tmp/allowed
+          while IFS= read -r name; do
+            path=$(command -v "$name") || { echo "part5: FAIL: $name is not on PATH"; status=1; continue; }
+            resolved=$(readlink -f "$path")
+            sum=$(sha256sum "$resolved" | cut -d' ' -f1)
+            want=$(awk -F'\t' -v n="$name" '$2 == n && $3 == "linux-amd64" {print $1}' /ship/released.tsv)
+            version=$("$resolved" --version 2>&1)
+            echo "part5: command -v $name: $path; readlink -f: $resolved; sha256 $sum; candidate linux-amd64 $name sha256 $want; $resolved --version: $version"
+            if [ -z "$want" ] || [ "$sum" != "$want" ]; then echo "part5: FAIL: $resolved does not hold the candidate asset bytes of $name"; status=1; fi
+            if [ "$version" != "$name $(cat /ship/version)" ]; then echo "part5: FAIL: $resolved --version is not '$name $(cat /ship/version)'"; status=1; fi
+            printf '%s\n' "$resolved" >> /tmp/allowed
+          done < /ship/onpath.txt
+          python3 -I - <<'PY' || status=1
+          import hashlib, os, sys
+          released, names, sizes = {}, set(), set()
+          for line in open("/ship/released.tsv"):
+              sha, name, platform, size, asset = line.rstrip("\n").split("\t")
+              released[sha] = f"{asset}:{name}"
+              names.add(name)
+              sizes.add(int(size))
+          allowed = {l.strip() for l in open("/tmp/allowed") if l.strip()}
+          dirs = [d for d in os.environ.get("PATH", "").split(":") if d]
+          seen, bad = 0, []
+          for d in dirs:
+              if not os.path.isdir(d):
+                  continue
+              for entry in sorted(os.listdir(d)):
+                  p = os.path.join(d, entry)
+                  if not os.path.isfile(p):
+                      continue
+                  seen += 1
+                  r = os.path.realpath(p)
+                  if r in allowed:
+                      continue
+                  if entry in names:
+                      bad.append(f"{p} (resolves to {r}) has the name of the released {entry}")
+                      continue
+                  if os.path.getsize(r) in sizes:
+                      h = hashlib.sha256(open(r, "rb").read()).hexdigest()
+                      if h in released:
+                          bad.append(f"{p} (resolves to {r}) holds the bytes of the released {released[h]}")
+          print(f"part5: PATH {':'.join(dirs)}; scanned {seen} files; {len(released)} released binaries known by sha256 ({len(names)} names)")
+          for b in bad:
+              print(f"part5: FAIL: another released binary on PATH: {b}")
+          if seen == 0:
+              print("part5: UNKNOWN: no file on PATH")
+              sys.exit(1)
+          sys.exit(1 if bad else 0)
+          PY
+          if [ "$status" = 0 ]; then echo "part5: PASS"; fi
+          exit "$status"
+          CHECK
+      - name: Part (5) on the candidate image
+        run: |
+          docker run --rm --entrypoint /bin/bash -v "$RUNNER_TEMP/ship:/ship:ro" legion-worker:candidate /ship/check.sh
+      - name: Control, one byte changed in the asset the image copies
+        run: |
+          cp -R "$RUNNER_TEMP/legion-cli-image" "$RUNNER_TEMP/tampered"
+          pack="$RUNNER_TEMP/tampered/sjawhar-legion-cli-linux-x64-$VERSION.tgz"
+          python3 -I -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); i=len(b)//2; b[i]^=1; open(p,"wb").write(b); print("changed byte", i, "of", p)' "$pack"
+          if docker buildx build --progress=plain --platform linux/amd64 \
+            --file .release-source/packages/daemon/docker/worker.Dockerfile --target legion-cli \
+            --build-context "legion-cli-assets=$RUNNER_TEMP/tampered" --build-arg "LEGION_CLI_VERSION=$VERSION" \
+            .release-source > "$RUNNER_TEMP/tampered.log" 2>&1; then
+            echo "::error::the legion-cli stage took a changed asset"; exit 1
+          fi
+          grep -F 'has sha256' "$RUNNER_TEMP/tampered.log"
+          echo "control: the image build refused the changed asset"
+      - name: Control, another released binary on the worker PATH
+        run: |
+          docker create --name ship-other legion-worker:candidate true
+          docker cp "$RUNNER_TEMP/ship/x/linux-arm64/legion-cli/bin/envoy" ship-other:/usr/local/bin/envoy-linux-arm64
+          docker commit ship-other legion-worker:other
+          docker rm ship-other
+          if docker run --rm --entrypoint /bin/bash -v "$RUNNER_TEMP/ship:/ship:ro" legion-worker:other /ship/check.sh; then
+            echo "::error::the check passed with another released binary on PATH"; exit 1
+          fi
+          echo "control: the check failed as it must"
+      - name: Control, a stale envoy first on the image PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/stale/bin"
+          printf '#!/bin/sh\necho "envoy %s"\n' "$VERSION" > "$RUNNER_TEMP/stale/bin/envoy"
+          chmod 755 "$RUNNER_TEMP/stale/bin/envoy"
+          path=$(docker image inspect legion-worker:candidate --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^PATH=//p')
+          echo "image PATH: $path"
+          docker create --name ship-stale legion-worker:candidate true
+          docker cp "$RUNNER_TEMP/stale" ship-stale:/opt/stale
+          docker commit --change "ENV PATH=/opt/stale/bin:$path" ship-stale legion-worker:stale
+          docker rm ship-stale
+          if docker run --rm --entrypoint /bin/bash -v "$RUNNER_TEMP/ship:/ship:ro" legion-worker:stale /ship/check.sh; then
+            echo "::error::the check passed with a stale envoy first on PATH"; exit 1
+          fi
+          echo "control: the check failed as it must"
