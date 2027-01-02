@@ -1,6 +1,6 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
-import { Button, Dialog, DialogPopup } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -37,17 +37,12 @@ import {
   timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
+import { detailOfTarget } from "../../detail/address";
+import { openDetail } from "../../detail/open";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import {
-  type Group,
-  groupParam,
-  Inspector,
-  sessionName,
-  type Target,
-  targetData,
-} from "./inspector";
+import { type Group, groupParam, sessionName, type Target, targetData } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
   ActiveEffort,
@@ -169,34 +164,16 @@ function TimelineRows({
   groups,
   selection,
   reload,
-  ask,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
-  ask: SurfaceProps["ask"];
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
-  const [inspector, setInspector] = useState<{
-    target: Target;
-    tab: "summary" | "events";
-    serial: number;
-    markerWindow?: Window;
-  }>();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const invoker = useRef<HTMLElement | null>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
-  const [phone, setPhone] = useState(() => matchMedia("(width < 860px)").matches);
-  useLayoutEffect(() => {
-    const query = matchMedia("(width < 860px)");
-    const update = () => setPhone(query.matches);
-    query.addEventListener("change", update);
-    update();
-    return () => query.removeEventListener("change", update);
-  }, []);
   const generation = first.receipt.generation;
   const membershipReason = sessionMembershipGapReason(first.receipt);
   const groupKind = groups[0]?.kind;
@@ -276,20 +253,10 @@ function TimelineRows({
   }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
   const open = useCallback(
-    (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
-      invoker.current = button;
-      setInspector((current) => ({
-        target,
-        tab,
-        markerWindow,
-        serial: (current?.serial ?? 0) + 1,
-      }));
-    },
+    (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) =>
+      openDetail(detailOfTarget(target), { opener: button, tab, markerWindow }),
     []
   );
-  useLayoutEffect(() => {
-    if (inspector && !phone) heading.current?.focus({ preventScroll: true });
-  }, [inspector, phone]);
 
   const ceiling = Math.max(1, ...first.density);
   const bucketMs = first.bucketMs;
@@ -528,7 +495,6 @@ function TimelineRows({
     return () => observer.disconnect();
   }, []);
   const items = virtualizer.getVirtualItems();
-  const selected = inspector && targetKey(inspector.target);
   const branchError =
     (role !== undefined && sessions.error) || (expandedGroup !== undefined && roles.error);
   const pending =
@@ -540,30 +506,8 @@ function TimelineRows({
       void (sessions.isFetchNextPageError ? sessions.fetchNextPage() : sessions.refetch());
     } else void (roles.isFetchNextPageError ? roles.fetchNextPage() : roles.refetch());
   };
-  const restoreFocus = () =>
-    invoker.current?.isConnected
-      ? invoker.current
-      : tree.current?.ownerDocument.querySelector<HTMLElement>("h1");
-  const panel = inspector && (
-    <Inspector
-      key={inspector.serial}
-      target={inspector.target}
-      selection={selection}
-      receipt={first.receipt}
-      reload={reload}
-      ask={ask}
-      initialTab={inspector.tab}
-      markerWindow={inspector.markerWindow}
-      headingRef={heading}
-      phone={phone}
-      close={() => {
-        setInspector(undefined);
-        restoreFocus()?.focus({ preventScroll: true });
-      }}
-    />
-  );
   return (
-    <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
+    <div className="timeline-workspace">
       <div className="timeline-grid">
         <div className="lane-order">
           <p>
@@ -674,7 +618,6 @@ function TimelineRows({
               <Row
                 key={row.id}
                 className="activity-lane"
-                selected={row.id === selected}
                 style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
               >
                 {row.getVisibleCells().map((cell) => (
@@ -719,25 +662,6 @@ function TimelineRows({
           </div>
         )}
       </div>
-      {phone ? (
-        <Dialog
-          open={inspector !== undefined}
-          onOpenChange={(visible) => {
-            if (!visible) setInspector(undefined);
-          }}
-          restoreFocusTo={restoreFocus}
-        >
-          <DialogPopup
-            placement="bottom"
-            className="activity-inspector-dialog"
-            initialFocus={heading}
-          >
-            {panel}
-          </DialogPopup>
-        </Dialog>
-      ) : (
-        panel
-      )}
     </div>
   );
 }
@@ -750,7 +674,7 @@ function windowIsClipped(requested: Selection["window"], served: Window) {
     : from > Date.parse(requested.from) || to < Date.parse(requested.to);
 }
 
-function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const experimentScope = selection.scope.kind === "experiments";
   const query = useActivityPages(
     timelinePath,
@@ -1130,7 +1054,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   groups={groups}
                   selection={selection}
                   reload={reload}
-                  ask={ask}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">
