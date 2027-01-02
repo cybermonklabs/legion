@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch stores its App's id with each run of its `merge-window` check, also where the configuration has the App's client id alone and GitHub does not answer a second read of the App. A run that an earlier release stored without the id gets it once GitHub shows that run.
-time: 2027-01-02T07:20:00Z
-custom:
-  Issue: INFRA-10507

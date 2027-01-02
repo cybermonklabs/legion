@@ -41,7 +41,7 @@ func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.P
 		return 0, time.Time{}, spent, err
 	}
 	made := []string{installation, mirroredInstallation + installation}
-	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=any($1) and attempted_at <= $2 and not unresolved`, made, now.Add(-time.Hour)); err != nil {
+	if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`installation=any($1) and attempted_at <= $2 and not unresolved`), made, now.Add(-time.Hour)); err != nil {
 		return 0, time.Time{}, spent, err
 	}
 	var hour, minute *time.Time

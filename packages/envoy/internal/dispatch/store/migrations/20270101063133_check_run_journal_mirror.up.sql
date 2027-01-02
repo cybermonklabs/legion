@@ -5,24 +5,18 @@
 -- The release before this one writes the merge_window_* pair, and this release writes the check_run_*
 -- pair. Triggers copy each write into the other pair, so each build reads what the other one wrote.
 --
---   - Order of writes: a write of an attempt, in either table, takes one advisory lock
---     (check-run-journal) before it locks a row, so two builds that write one attempt do not wait for
---     each other. The lock is one for every installation, so PostgreSQL ends a transaction that took it
---     and then sends nothing for a second. A process that stops can have two connections at the lock,
---     the merge window's and the merge bot's, and each gets its second in turn.
---   - A holder that waits: the receipt of a post holds the lock while it waits for its attempt's row, and
---     a stalled confirmation can hold that row for longer. Two seconds after its own transaction began, a
---     write therefore passes a holder that waits for a lock. The time counts from there because a
---     reservation has several statements, and waits for the one before it at its installation's budget.
---     No write passes a holder that is only slow. It could write the same attempt, and PostgreSQL would
---     end one of the two as a deadlock. If that were the recovery of a lost post, the window would post
---     again. Such a write cannot meet a receipt that waits: the confirmation is open on the session that
---     holds the window's lease, so no other process recovers or observes an attempt of the window.
---   - No lock for GitHub's answer: a write of a verdict, and one that changes only an attempt's
---     unresolved, take no lock and so get no such second. A build stores GitHub's answer with these two,
---     in one transaction. If it were ended there, the next pass could post the same verdict again. They
---     need no lock: each build writes the merge window's verdicts only on the session that holds the
---     window's lease, and until that transaction commits, no other write takes its unresolved attempt.
+--   - Order of writes: an attempt has a row in both tables. The release before this one locks the row in
+--     merge_window_post_attempts first, and a trigger then locks the one in check_run_post_attempts. So
+--     before this release changes or deletes an attempt, it locks the old row too, with
+--     check_run_attempts_in_turn, and two builds that write one attempt take turns. In the other order
+--     each could hold the row that the other one needs, and PostgreSQL would end one of them. If that were
+--     the recovery of a lost post, the window would post again.
+--   - Which rows it locks: those of the attempts that the write changes, all of them, in order of id. An
+--     attempt that is over an hour old and not unresolved is the one exception to the order: a reservation
+--     of the release before deletes it from check_run_post_attempts first. Only another reservation of the
+--     same installation deletes such an attempt, and the budget's lock keeps the two apart.
+--   - Verdicts need no such order: each build writes the merge window's only on the session that holds the
+--     window's lease, so two writes of them never meet. A write of one outside that session would need it.
 --   - Numbers: GitHub holds an attempt's id in its run's external_id, so each row keeps its id. Both
 --     tables take new ids from one sequence, which starts above the last id of either.
 --   - Budget: a build before this release adds the attempts of both tables for an installation. The
@@ -33,7 +27,8 @@
 --
 -- All of this ends in the release whose rollback floor is this release, so that no build it runs beside writes
 -- the merge_window_* pair. That release compares the two pairs once more, takes "mirrored:" off, and drops the
--- pair with the copies and the lock.
+-- pair with the copies. This release still calls check_run_attempts_in_turn then, so that migration gives it a
+-- body that only returns ids, and a later release drops it.
 set local lock_timeout = '3s';
 
 lock table public.merge_window_verdicts, public.merge_window_post_attempts,
@@ -99,25 +94,10 @@ begin
 end
 $$;
 
-create function public.check_run_journal_lock() returns trigger language plpgsql as $$
-declare
-  limit_before text := pg_catalog.current_setting('lock_timeout');
+create function public.check_run_attempts_in_turn(ids bigint[]) returns bigint[] language plpgsql as $$
 begin
-  perform pg_catalog.set_config('idle_in_transaction_session_timeout', '1s', true);
-  begin
-    perform pg_catalog.set_config('lock_timeout', greatest(10, 2000 - 1000 * extract(epoch from
-      pg_catalog.clock_timestamp() - pg_catalog.transaction_timestamp()))::integer::text, true);
-    perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
-    perform pg_catalog.set_config('lock_timeout', limit_before, true);
-  exception when lock_not_available then
-    if not exists (select from pg_catalog.pg_locks held join pg_catalog.pg_locks waits using (pid)
-      where held.locktype = 'advisory' and held.granted and not waits.granted
-        and held.classid = 1128811338 and held.objid = 1380860236 and held.objsubid = 1
-        and held.database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())) then
-      perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
-    end if;
-  end;
-  return null;
+  perform 1 from public.merge_window_post_attempts where id = any(ids) order by id for update;
+  return ids;
 end
 $$;
 
@@ -212,20 +192,9 @@ begin
 end
 $$;
 
-revoke execute on function public.check_run_journal_lock(), public.merge_window_post_attempts_number(),
+revoke execute on function public.check_run_attempts_in_turn(bigint[]), public.merge_window_post_attempts_number(),
   public.merge_window_verdicts_mirror(), public.check_run_verdicts_mirror(),
   public.merge_window_post_attempts_mirror(), public.check_run_post_attempts_mirror() from public;
-
-create trigger merge_window_post_attempts_journal_lock
-  before insert or delete or update of installation, attempted_at, repo, head_sha, creates_run, received_run_id,
-    observe_after, success_held_until
-  on public.merge_window_post_attempts
-  for each statement when (pg_trigger_depth() = 0) execute function public.check_run_journal_lock();
-create trigger check_run_post_attempts_journal_lock
-  before insert or delete or update of installation, attempted_at, repo, head_sha, check_name, creates_run,
-    received_run_id, observe_after, success_held_until
-  on public.check_run_post_attempts
-  for each statement when (pg_trigger_depth() = 0) execute function public.check_run_journal_lock();
 
 create trigger merge_window_post_attempts_number before insert on public.merge_window_post_attempts
   for each row when (pg_trigger_depth() = 0) execute function public.merge_window_post_attempts_number();

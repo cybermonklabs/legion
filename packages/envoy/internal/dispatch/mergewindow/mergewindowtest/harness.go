@@ -857,6 +857,18 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 			return s, err
 		},
 	}
+	h.Exec(`create or replace function attempt_out_of_turn() returns trigger language plpgsql as $$
+		begin
+			if exists (select from merge_window_post_attempts where id = old.id and xmax is distinct from pg_current_xact_id()::xid) then
+				raise exception 'attempt % changes before its row in merge_window_post_attempts is locked', old.id;
+			end if;
+			if tg_op = 'DELETE' then
+				return old;
+			end if;
+			return new;
+		end $$`)
+	h.Exec(`create or replace trigger attempt_out_of_turn before update or delete on check_run_post_attempts
+		for each row when (pg_trigger_depth() = 0) execute function attempt_out_of_turn()`)
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
 	h.ReadGitHubSweep()
 	return h

@@ -477,9 +477,9 @@ func (e *Evaluator) end(p *publication) time.Time {
 			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from check_run_post_attempts a where a.repo=$1 and a.check_name=$4 and a.unresolved
+		if _, err := p.lease.Exec(p.ctx, `delete from check_run_post_attempts a where `+inTurn(`a.repo=$1 and a.check_name=$4 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
-			and not exists (select 1 from check_run_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha and v.check_name=a.check_name)`,
+			and not exists (select 1 from check_run_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha and v.check_name=a.check_name)`),
 			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune closed-head publication intents", "error", err)
 		}

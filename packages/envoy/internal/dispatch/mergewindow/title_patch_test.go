@@ -161,7 +161,8 @@ func TestALostTitlePatchPatchesTheSameRunAgain(t *testing.T) {
 	x.h.Exec(`update check_run_verdicts set title = $3, summary_sha256 = $4 where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, x.held, oneHolder, fmt.Sprintf("%x", sha256.Sum256([]byte(x.run.Summary))))
 	if tag := x.h.Exec(`update check_run_post_attempts set unresolved = true, observe_after = null
-		where repo = $1 and head_sha = $2 and not creates_run`, mergewindowtest.Repo, x.held); tag.RowsAffected() != 1 {
+		where id = any((select check_run_attempts_in_turn(array(select id from check_run_post_attempts
+			where repo = $1 and head_sha = $2 and not creates_run)))::bigint[])`, mergewindowtest.Repo, x.held); tag.RowsAffected() != 1 {
 		t.Fatalf("the patch of H left %d attempts, want one", tag.RowsAffected())
 	}
 	logged := logJSON(x.h.Evaluator)

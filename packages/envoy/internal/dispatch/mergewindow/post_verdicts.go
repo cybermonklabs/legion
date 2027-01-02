@@ -183,7 +183,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	invalidate := c.update || (c.create && j.createsUnconfirm)
 	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
-		_, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation)
+		_, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`id=$1`), reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
@@ -217,7 +217,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
-		if _, releaseErr := e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation); releaseErr != nil {
+		if _, releaseErr := e.Pool.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`id=$1`), reservation); releaseErr != nil {
 			log.Error(j.logPrefix+" release an unsent attempt", "error", releaseErr)
 		}
 	}
@@ -230,7 +230,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		}
 	} else if err != nil && holdsHead {
 		if _, holdErr := lease.Exec(ctx, `update check_run_post_attempts set success_held_until=$2, observe_after=$2
-			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
+			where `+inTurn(`id=$1 and unresolved and received_run_id=0`), reservation, at.Add(createLands)); holdErr != nil {
 			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)
 		}
 	}

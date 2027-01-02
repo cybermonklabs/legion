@@ -338,7 +338,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"check_result_retractions_row_security_stamp":   {},
 	"check_result_supersessions_row_security_stamp": {},
 	"check_results_row_security_stamp":              {},
-	"check_run_journal_lock":                        {},
+	"check_run_attempts_in_turn":                    {},
 	"check_state_sets_row_security_stamp":           {},
 	"check_states_row_security_stamp":               {},
 	"comment_block_state_row_security_stamp":        {},

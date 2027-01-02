@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,10 +21,15 @@ func TestMain(m *testing.M) { storetest.SetDefaultParallel(); os.Exit(storetest.
 
 func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 	const scope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
-	for _, quota := range []string{"free", "minute", "hour"} {
+	for _, quota := range []string{"free", "minute", "hour", "unreadable"} {
 		t.Run(quota, func(t *testing.T) {
-			pool := storetest.Open(t).Pool
-			if quota != "free" {
+			database := storetest.Open(t)
+			pool, budget := database.Pool, database.Pool
+			if quota == "unreadable" {
+				budget = storetest.SecondProcess(t, database).Pool
+				budget.Close()
+			}
+			if quota == "minute" || quota == "hour" {
 				count, age := mergewindow.PostsPerMinute, "0 seconds"
 				if quota == "hour" {
 					count, age = mergewindow.PostsPerHour, "30 minutes"
@@ -44,14 +50,14 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, `{"id":501}`)
 			})
-			writer := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
+			writer := mergebotgithub.NewLandWrites(client, budget, &brokerGrants{})
 			_, err := writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 			if quota == "free" {
 				if err != nil || writes != 1 {
 					t.Fatalf("free write requests=%d error=%v", writes, err)
 				}
-			} else if err == nil || writes != 0 {
-				t.Fatalf("refused post %s quota sent %d requests with error %v", quota, writes, err)
+			} else if unsent := (*mergebot.CheckPostNotSent)(nil); !errors.As(err, &unsent) || writes != 0 {
+				t.Fatalf("refused post %s quota sent %d requests with error %v, want none and an error that says so", quota, writes, err)
 			}
 			var reservations int
 			if err := pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where installation=$1`, scope).Scan(&reservations); err != nil {
@@ -59,6 +65,8 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 			}
 			want := 1
 			switch quota {
+			case "unreadable":
+				want = 0
 			case "minute":
 				want = mergewindow.PostsPerMinute
 			case "hour":

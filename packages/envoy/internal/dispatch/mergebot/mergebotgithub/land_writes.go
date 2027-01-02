@@ -46,11 +46,11 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
-	if err != nil {
-		return 0, err
+	if err == nil && attempt == 0 {
+		err = mergebot.ErrCheckWriteBudget
 	}
-	if attempt == 0 {
-		return 0, mergebot.ErrCheckWriteBudget
+	if err != nil {
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	if beforeSend != nil {
 		if err := beforeSend(call.ctx); err != nil {

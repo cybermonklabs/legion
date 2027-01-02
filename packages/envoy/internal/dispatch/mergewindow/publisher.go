@@ -22,6 +22,11 @@ type publicationJournal struct {
 var windowJournal = publicationJournal{checkName: checknames.MergeWindowCheck, logPrefix: "dispatch: merge window:",
 	createsUnconfirm: true, wakes: true}
 
+func inTurn(condition string) string {
+	return `id = any((select check_run_attempts_in_turn(array(select a.id from check_run_post_attempts a where ` + condition +
+		`)))::bigint[]) and (` + condition + `)`
+}
+
 func (j publicationJournal) window() bool { return j.checkName == checknames.MergeWindowCheck }
 
 func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow) error {

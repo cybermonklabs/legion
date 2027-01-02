@@ -154,18 +154,20 @@ func (s *stallAfter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (s *stallAfter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if ctx.Value(stalls{}) != nil {
-		testwait.Span(s.t, 1300*time.Millisecond, "the process has to stall for longer than the second after which the journal's lock ends a transaction")
+		testwait.Span(s.t, 1300*time.Millisecond, "the process stalls inside a transaction that stores what GitHub answered")
 	}
 }
 
 // Each row stalls the window for 1.3 seconds between two statements that store what GitHub answered
-// about P. The passes after the stall post nothing that GitHub already shows at P.
+// about P. The passes after the stall post nothing that GitHub already shows at P, also where GitHub
+// refuses the first read after it.
 func TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
 		name, statement string
 		namesNoHead     bool
+		readRefused     bool
 		before          func(t *testing.T, x *pair)
 		posts           int
 	}{
@@ -182,7 +184,7 @@ func TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice(t *testing.T) {
 				x.h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
 				x.h.Settle(2, x.q, "ci-ok")
 			}},
-		{name: "the run of a lost create", statement: "update check_run_post_attempts set received_run_id=$2 where", namesNoHead: true,
+		{name: "the run of a lost create", statement: "update check_run_post_attempts set received_run_id=$2 where", namesNoHead: true, readRefused: true,
 			before: func(t *testing.T, x *pair) {
 				x.h.Settle(2, x.q, "ci-ok")
 				x.h.Pass()
@@ -212,6 +214,9 @@ func TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice(t *testing.T) {
 			h.Pass()
 			if stall.armed.Load() {
 				t.Fatalf("the pass never sent %q", row.statement)
+			}
+			if row.readRefused {
+				h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
 			}
 			h.Settle(2, x.q)
 			for range 3 {
@@ -381,42 +386,15 @@ func TestTheQueueCountsOnlyTheWindowsOwnSuccess(t *testing.T) {
 	}
 }
 
-// The journal's own lock, which its triggers take, comes after the budget's in every transaction.
-// The other order would let a reservation and a write wait for each other.
-func TestAReservationTakesTheBudgetsLockBeforeTheJournals(t *testing.T) {
+func TestTheWindowsTestsRefuseAnAttemptThatChangesOutOfTurn(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	database := storetest.Open(t)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `delete from check_run_post_attempts where false`); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.LetSitIdle(t.Context(), holder); err != nil {
-		t.Fatal(err)
-	}
-	reserved := make(chan error, 1)
-	go func() {
-		_, _, err := mergewindow.ReserveCheckWrite(testwait.Context(t), database.Pool, "installation:1")
-		reserved <- err
-	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	var budget bool
-	if err := holder.QueryRow(t.Context(), `select exists (select from pg_locks l join pg_locks w using (pid)
-		where l.locktype = 'advisory' and l.granted and l.classid::bigint = x'4d575254'::bigint and l.objsubid = 2
-			and w.locktype = 'advisory' and not w.granted)`).Scan(&budget); err != nil {
-		t.Fatal(err)
-	}
-	if !budget {
-		t.Error("the reservation waits for the journal and does not hold the budget's lock")
-	}
-	if err := holder.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-reserved; err != nil {
-		t.Fatal(err)
+	h := newPair(t).h
+	h.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:9', now(), 'merge-window')`)
+	for _, statement := range []string{`update check_run_post_attempts set observe_after = now() where installation = 'installation:9'`,
+		`delete from check_run_post_attempts where installation = 'installation:9'`} {
+		if _, err := h.Store.Pool.Exec(t.Context(), statement); err == nil || !strings.Contains(err.Error(), "changes before its row in merge_window_post_attempts is locked") {
+			t.Errorf("%s: %v, want it refused", statement, err)
+		}
 	}
 }

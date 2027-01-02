@@ -54,7 +54,8 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// R's receipt, as publicationReceipt records it, then S2's journal, as beginPublication writes it.
-	publicationSQL(t, h, fmt.Sprintf(`update check_run_post_attempts set received_run_id=%d, observe_after=null where id=%d`, run, rid))
+	publicationSQL(t, h, fmt.Sprintf(`update check_run_post_attempts set received_run_id=%d, observe_after=null
+		where id = any((select check_run_attempts_in_turn(array[%d]))::bigint[])`, run, rid))
 	if err := h.Store.Pool.QueryRow(ctx, `insert into check_run_post_attempts (installation,attempted_at,repo,head_sha,check_name,unresolved,creates_run,success_held_until,observe_after)
 		values ('installation:1',$1,$2,$3,'merge-window',true,true,$4,$4) returning id`, now.Add(-5*time.Second), mergewindowtest.Repo, x.p, now.Add(70*time.Second)).Scan(&sid); err != nil {
 		t.Fatal(err)
