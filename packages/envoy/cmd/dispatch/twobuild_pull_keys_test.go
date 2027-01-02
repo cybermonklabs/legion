@@ -28,6 +28,10 @@ func TestTwoBuildsKeepTheKeysOfTheCommits(t *testing.T) {
 		r := pullKeysRoll{newPullsRoll(t, earlier, time.Second), map[int]string{}}
 		old := r.serve(r.startPrevious(t, r.env))
 		old.createProject(t, "ACME", "Acme")
+		if _, err := r.database.Pool.Exec(t.Context(), `with held as (update projects set default_repo = $1 where key = 'ACME')
+			insert into project_repository_ids (project, repo, repository_id) values ('ACME', $1, 1)`, windowOffRepo); err != nil {
+			t.Fatalf("record the repository of the project, without which no refresh reads a list of commits: %v", err)
+		}
 		for range 9 {
 			old.createIssueIn(t, "ACME", "The work", "The work.")
 		}
