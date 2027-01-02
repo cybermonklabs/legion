@@ -207,7 +207,7 @@ func (r *treeReader) element(e *crdt.YXmlElement, was *Node, depth int) (*Node, 
 	}
 	children, err := r.children(&e.YXmlFragment, was, depth+1)
 	if err != nil {
-		return nil, err
+		return nil, faultOfBlock(n, err)
 	}
 	n.Children = children
 	if r.edited != nil {
