@@ -74,8 +74,6 @@ func (h settingsHandlers) changeNewIssue(ctx context.Context, sent *settings.New
 	return tx.Commit(ctx)
 }
 
-// repeat answers the settings as its caller sees them now. The agents of a person share the person's keys, so whoever
-// repeats a change can hold another credential than the one that made it, and may not see each part of the kept answer.
 func (h settingsHandlers) repeat(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 	seen, err := h.seenBy(ctx, request.Callers)
 	if err != nil {
@@ -93,13 +91,7 @@ func (h settingsHandlers) repeat(ctx context.Context, request *routing.Request, 
 
 func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (*settings.Answer, error) {
 	s := h.server()
-	newIssue, err := apiissues.Of(s).SeenNewIssue(ctx)
-	if err != nil {
-		return nil, err
-	}
-	seen := settings.Settings{
-		NewIssue: settings.NewIssue(newIssue), TextModel: settings.TextModel{ModelConfigured: s.Deps.Answerer != nil}, LeftOut: []string{},
-	}
+	seen := settings.Settings{TextModel: settings.TextModel{ModelConfigured: s.Deps.Answerer != nil}, LeftOut: []string{}}
 	var refused *apicode.Refused
 	if _, err := callers.Person(); errors.As(err, &refused) {
 		seen.LeftOut = append(seen.LeftOut, "credential_broker")
@@ -119,10 +111,14 @@ func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (
 	default:
 		seen.Push = &settings.Push{PublicKey: &s.Deps.PushPublicKey}
 	}
+	newIssue, err := apiissues.Of(s).SeenNewIssue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen.NewIssue = settings.NewIssue(newIssue)
 	return &settings.Answer{Body: seen}, nil
 }
 
-// brokerPatience keeps a broker that does not answer from holding back the other settings.
 const brokerPatience = time.Second
 
 func brokerOf(ctx context.Context, s *core.Server) *settings.CredentialBroker {

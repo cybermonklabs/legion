@@ -73,9 +73,6 @@ func (s *Server) storedNewIssueSettings(ctx context.Context, q store.Queryer) (c
 	return set, err
 }
 
-// withholdNewIssueSession reads as the tables' owner whether the caller sees the session: the policy of agent_sessions hides
-// from a limited member the row of an agent that also works in a project they do not see, and the rule of a session's logins
-// (access.SessionLoginClause) reads that row.
 func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, viewer model.Viewer, set core.NewIssueSettings) (core.NewIssueSettings, error) {
 	if access.SeesEveryRow(viewer) {
 		return set, nil
