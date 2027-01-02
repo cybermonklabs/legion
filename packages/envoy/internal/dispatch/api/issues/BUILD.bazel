@@ -282,6 +282,7 @@ go_test(
     srcs = [
         "server_stand_ins_test.go",
         "timeline_child_runs_test.go",
+        "timeline_done_rules_test.go",
         "timeline_outside_writes_test.go",
         "timeline_write_types_test.go",
     ],
@@ -296,6 +297,7 @@ go_test(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

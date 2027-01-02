@@ -48,3 +48,12 @@ func TestPositionalTaskDoneAt(t *testing.T) {
 		})
 	}
 }
+
+func TestARunningMergeDoesNotFinishAPositionalTask(t *testing.T) {
+	t.Parallel()
+	started := time.Unix(600, 0).UTC()
+	running := model.StepRecord{Kind: workflowstore.StepKindMerge, StartedAt: &started}
+	if pass := positionalTaskPass([]model.StepRecord{running}); pass != nil {
+		t.Errorf("a merge with no result and no end finished the task: %+v", pass)
+	}
+}
