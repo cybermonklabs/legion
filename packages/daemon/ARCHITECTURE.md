@@ -176,9 +176,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
-  When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
-  After a stopped or failed turn it can also go into a turn that runs.
-  The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
+  When a message went into a turn that ended well and left no trace there, it goes in again only as a prompt.
+  After a turn that was stopped, failed or died it can also go into a turn that runs.
+  The journal counts the turns that had the message and that the program or the launcher did not survive.
+  After the second one the message goes in only as a prompt, so that the third one can come only in a turn of its own, and after the third one it is refused, and stays so.
+  A turn that the launcher cancelled for a call that did not end counts only when it was the message's own.
+  After two other turns that were cancelled so or that failed, the message goes in only as a prompt too, so that the work can come to its end without it.
+  A turn into which the program did not take the message counts for nothing, once the program has refused the last try; when the turn ends before that, it counts, because the launcher cannot know whether the message was in.
 
 - Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
   A program that cannot say when it asks the model, such as Codex or Oh My Pi, has each of its turns counted as asking it from its start.
@@ -198,13 +202,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A message that Oh My Pi keeps when its turn ends is unread too, although the conversation does not show it: the turn that points to unread messages is the prompt that Oh My Pi gives it to the model with, so that prompt has none of its words.
   Oh My Pi 19 puts the message right behind that prompt, so the prompt names both places.
   The journal keeps that mark until the next run, because the message is only in the memory of the program.
-  For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives each such message a turn with its words, the oldest one first, also when its sender does not repeat it.
-  After a person's stop that turn starts only after the next prompt's, and a stop of that turn itself drops the message when the conversation does not show it.
+  For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives the model each such message with its words, the oldest one first, also when its sender does not repeat it.
+  The launcher sends it into the turn that goes on with the interrupted work, once that turn has asked the model (`goesAgain` in `internal/agentrun/messages.go`), and it gets a turn of its own when no turn runs or the program does not take it.
+  Five seconds after that turn has ended, the launcher waits no longer for the program's answer, and the message counts as one that may have been in the turn.
+  A program that forgets an unread message gets it again in the same way after a turn that failed or that the launcher cancelled for a call that did not end.
+  Only one of these messages goes in at a time, and the next one follows when the conversation shows it: a message that ends the program each time would otherwise count against the others.
+  Where the program is Claude Code or Codex, only the sender still has a message after a death, so the message goes in when the sender repeats it, and waits for no other one.
+  After a person's stop the message waits until the turn of the next prompt has ended, and then gets a turn of its own, or goes into another one that runs by then, such as a new try after that turn failed; a stop of its own turn drops the message when the conversation does not show it.
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has asked the model and ended, and no turn starts to tell the agent of a refused report either.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
   The launcher steers such a word only into a turn that has asked the model, since a word steered into any other turn starts work.
   When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
+  It does the same with a message of a client.
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
 
 - Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).

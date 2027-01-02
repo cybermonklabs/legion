@@ -20,8 +20,11 @@ import (
 
 const (
 	slowestLate = 10 * time.Second
+	lastAnswer  = 5 * time.Second
 	mostLost    = 3
 )
+
+var errNoAnswer = errors.New("its turn is over, and the program did not say whether it took the message")
 
 type message struct {
 	actor   string
@@ -77,61 +80,101 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
 			a.mu.Unlock()
 			return answer, nil
-		case t == nil || a.rewinding || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram,
-			!t.asked && a.journal.Message(m.ID).Dropped:
+		case !a.takes(t), !t.asked && a.journal.Message(m.ID).Dropped:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
 				return answer, refusal
 			}
 			continue
-		case a.commands[commandIn(m.Blocks)], a.journal.Message(m.ID).Alone:
+		case a.alone(m.ID, m.Blocks):
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		sent, err := a.saveSteer(m)
+		send, err := a.steersInto(t, m)
+		a.mu.Unlock()
 		if err != nil {
-			a.mu.Unlock()
 			return answer, internal(err)
 		}
-		steered := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
-		a.messages[m.ID], a.gave[sent] = steered, t
-		a.sends(sent, nil, m.Blocks)
-		a.hears(m)
-		a.steering++
-		session := a.session
-		a.mu.Unlock()
-
-		err = session.Steer(a.life, m.Blocks, map[string]any{legionacp.KeyMessageID: sent})
-		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
-		a.mu.Lock()
-		a.steering--
-		if took {
-			steered.going = false
-			a.hub.Message(m)
-			a.watchers.Go(func() { a.watchFor(t, m.ID) })
-		} else {
-			delete(a.messages, m.ID)
-		}
-		a.notify()
-		a.mu.Unlock()
-		switch {
-		case took:
+		switch err := send(a.life); {
+		case err == nil:
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
-		case !errors.Is(err, acpclient.ErrIdle) && !errors.Is(err, acpclient.ErrNoSteering) && !errors.Is(err, acpclient.ErrSteerRefused):
+		case !notTaken(err):
 			return answer, internal(err)
 		}
 	}
 }
 
-func (a asked) saveSteer(m acphub.Message) (sent string, err error) {
+func notTaken(err error) bool {
+	return errors.Is(err, acpclient.ErrIdle) || errors.Is(err, acpclient.ErrNoSteering) || errors.Is(err, acpclient.ErrSteerRefused)
+}
+
+func (r *runner) steersInto(t *turn, m acphub.Message) (send func(context.Context) error, err error) {
+	sent, err := r.saveSteer(m)
+	if err != nil {
+		return nil, err
+	}
+	before, steered := r.messages[m.ID], &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
+	r.messages[m.ID], r.gave[sent] = steered, t
+	r.sends(sent, nil, m.Blocks)
+	r.hears(m)
+	r.steering++
+	session := r.session
+	return func(ctx context.Context) error {
+		err := r.sendsInto(ctx, t, session, sent, m.Blocks)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		defer r.notify()
+		r.steering--
+		if err == nil {
+			steered.going = false
+			r.hub.Message(m)
+			r.watchers.Go(func() { r.watchFor(t, m.ID) })
+			return nil
+		}
+		if notTaken(err) {
+			if err := r.failure(r.journal.NotIn(m.ID)); err != nil {
+				r.log.Error("the journal does not say that the program did not take a message", "message", m.ID, "turn", t.id, "error", err)
+			}
+		}
+		if r.messages[m.ID] != steered {
+			return err
+		}
+		delete(r.messages, m.ID)
+		if before != nil {
+			r.messages[m.ID] = before
+			r.watchers.Go(func() { r.watchFor(before.turn, m.ID) })
+		}
+		return err
+	}, nil
+}
+
+func (r *runner) sendsInto(ctx context.Context, t *turn, session *acpclient.Session, sent string, blocks []acp.ContentBlock) error {
+	for again, wait := 0, firstLook; ; again, wait = again+1, 2*wait+firstLook {
+		err := session.Steer(ctx, blocks, map[string]any{legionacp.KeyMessageID: sent})
+		if errors.Is(err, acpclient.ErrSteerStartedTurn) {
+			return nil
+		}
+		if !errors.Is(err, acpclient.ErrIdle) || again == missedLooks || !t.lasts(r.life, wait) || !r.stillTakes(t) {
+			return err
+		}
+	}
+}
+
+func (r *runner) stillTakes(t *turn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.takesNow(t)
+}
+
+func (r *runner) saveSteer(m acphub.Message) (sent string, err error) {
 	var words json.RawMessage
-	if a.program.Keeps() {
+	if r.program.Keeps() {
 		if words, err = json.Marshal(saidWords{m.Key, m.Blocks}); err != nil {
 			return "", err
 		}
 	}
-	sent, err = a.journal.Steer(m.ID, m.Actor, a.program.Size(m.Blocks), words)
-	return sent, a.failure(err)
+	sent, err = r.journal.Steer(m.ID, m.Actor, r.program.Size(m.Blocks), words)
+	return sent, r.failure(err)
 }
 
 func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
@@ -212,6 +255,19 @@ func (r *runner) commandWaits(blocks []acp.ContentBlock) (held, known bool) {
 		}
 	}
 	return held, known || !held
+}
+
+func (r *runner) takes(t *turn) bool {
+	return t != nil && !r.rewinding && !t.stopped && t.ending == nil && (t.sent || t.kind == journal.KindProgram)
+}
+
+func (r *runner) takesNow(t *turn) bool {
+	return r.turn == t && r.takes(t) && !r.gate.closed && !r.closing
+}
+
+func (r *runner) alone(id string, blocks []acp.ContentBlock) bool {
+	saved := r.journal.Message(id)
+	return r.commands[commandIn(blocks)] || saved.Alone || saved.Lost >= mostLost-1
 }
 
 func (r *runner) stopHolds(id string) bool {
@@ -353,12 +409,11 @@ func (r *runner) newestEnd() string {
 	return end.Turn
 }
 
-// comes says whether the message waits for a turn and one runs, which can show it at any time.
 func (r *runner) comes(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m := r.messages[id]
-	return m != nil && m.waiting && r.turn != nil
+	return m != nil && (m.waiting && r.turn != nil || r.goesAgain(id, m))
 }
 
 func (r *runner) untilTurnEnds(id, newest string, within time.Duration) {
@@ -416,6 +471,8 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
 		r.notify()
 		return true
+	case read && r.goesAgain(id, m):
+		return r.sendAgain(id, m)
 	case !read || r.session == nil || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
 	}
@@ -427,6 +484,42 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	}
 	r.hears(acphub.Message{ID: id, Actor: m.actor, Key: m.key})
 	return true
+}
+
+func (r *runner) goesAgain(id string, m *message) bool {
+	t := r.turn
+	return m.steered && r.takesNow(t) && t.kind == journal.KindWork && t.asked && t.overdue == nil &&
+		r.messages[t.message] == nil && r.journal.Message(id).Turn != t.id && !r.alone(id, m.blocks) && !r.behind(id)
+}
+
+func (r *runner) sendAgain(id string, m *message) bool {
+	t := r.turn
+	send, err := r.steersInto(t, acphub.Message{ID: id, Actor: m.actor, Key: m.key, Blocks: m.blocks})
+	if err != nil {
+		r.log.Error("the journal does not say that a message goes into a turn again, so it waits", "message", id, "turn", t.id, "error", err)
+		return false
+	}
+	r.watchers.Go(func() {
+		ctx, done := t.untilItsLastAnswer(r.life)
+		defer done()
+		if err := send(ctx); err != nil {
+			r.log.Warn("a message that no turn read did not go into the one that runs", "message", id, "turn", t.id, "error", err)
+		}
+	})
+	return true
+}
+
+func (t *turn) untilItsLastAnswer(life context.Context) (ctx context.Context, done func()) {
+	ctx, end := context.WithCancelCause(life)
+	go func() {
+		select {
+		case <-t.done:
+			_ = backoff.Sleep(ctx, lastAnswer)
+		case <-ctx.Done():
+		}
+		end(errNoAnswer)
+	}()
+	return ctx, func() { end(nil) }
 }
 
 func (r *runner) waitForPrompt(id string, m *message) {
@@ -447,7 +540,7 @@ func (r *runner) forgetWords(id string) {
 func (r *runner) behind(id string) bool {
 	went := r.journal.Message(id).Went
 	for other, m := range r.messages {
-		if m.steered && !m.turn.runs() && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
+		if m.steered && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
 			return true
 		}
 	}

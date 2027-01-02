@@ -874,7 +874,15 @@ func TestTheGoodEndOfItsOwnTurnProvesAMessage(t *testing.T) {
 }
 
 func TestAMessageThatATurnDidNotTakeGoesInOnlyAsAPrompt(t *testing.T) {
-	for name, dies := range map[string]bool{"the turn ended well": false, "the program died in it": true} {
+	const onlyAsAPrompt = "promptRequired command"
+	for name, tc := range map[string]struct {
+		deaths int
+		want   string
+	}{
+		"the turn ended well":                         {0, onlyAsAPrompt},
+		"but not after the program died in it":        {1, legionacp.OutcomeInjected},
+		"the program died in it and in the next turn": {2, onlyAsAPrompt},
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := steered(t)
@@ -884,7 +892,7 @@ func TestAMessageThatATurnDidNotTakeGoesInOnlyAsAPrompt(t *testing.T) {
 					case "Do it.":
 						turn.Show()
 						<-turn.Steers()
-						if dies {
+						if tc.deaths > 0 {
 							return turn.Hold()
 						}
 					case "Use main.":
@@ -899,16 +907,24 @@ func TestAMessageThatATurnDidNotTakeGoesInOnlyAsAPrompt(t *testing.T) {
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				r.dies()
-				if !dies {
+				if tc.deaths == 0 {
 					r.turn("m-2", "Go on.")
 				}
 				pass(time.Second)
 				v = r.viewAs(ana, "write")
-				v.steer("m-81", "Use main.", "promptRequired command")
+				for range tc.deaths - 1 {
+					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+					r.dies()
+					pass(time.Second)
+					v = r.viewAs(ana, "write")
+				}
+				v.steer("m-81", "Use main.", tc.want)
 				close(finish)
 				pass(time.Minute)
-				v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
-				v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"end_turn"}`)
+				if tc.want == onlyAsAPrompt {
+					v.steer("m-81", "Use main.", free)
+					v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"end_turn"}`)
+				}
 				v = afterRestart(t, r)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				v.wantStates("m-81", "saved")

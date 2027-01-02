@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -1165,5 +1166,290 @@ func TestAWorkerIsToldOnceToStartItsTaskAgainWhenTheLauncherDiedBeforeTheTurnTha
 		}
 		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
 		wantSilent(t, r)
+	})
+}
+
+func cancelsFirst(t *testing.T, times int, texts ...string) (*rig, *viewer) {
+	t.Helper()
+	turns := 0
+	r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if turns++; turns <= times {
+			turn.Use("Bash", "make", map[string]any{"command": "make"})
+			return turn.Hold()
+		}
+		return worksOn(turn, readsIt)
+	})
+	r.agent.Steering, r.agent.Unshown = true, true
+	r.launch()
+	v := r.viewAs(ana, "write")
+	promptedTurn(r)
+	for i, text := range texts {
+		v.steer(fmt.Sprintf("m-8%d", i+1), text, legionacp.OutcomeInjected)
+		pass(time.Millisecond)
+	}
+	pass(time.Duration(times)*time.Hour + time.Minute)
+	if got := cancels(r); got != times {
+		t.Fatalf("the program got %d cancels, want %d", got, times)
+	}
+	return r, v
+}
+
+func TestAMessageOfACancelledTurnGoesIntoTheNextOneWhileItRuns(t *testing.T) {
+	t.Parallel()
+	for name, texts := range map[string][]string{"one message": {"Use main."}, "two messages": {"Use main.", "Use it now."}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, v := cancelsFirst(t, 1, texts...)
+				wantPrompts(t, r, "Do it.", wasCancelled)
+				for i, text := range texts {
+					r.wantGiven("in the turn after the cancel", text, 2)
+					wantShown(t, r, text, 1)
+					v.steer(fmt.Sprintf("m-8%d", i+1), text, legionacp.OutcomeInjected)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", wasCancelled)
+				for i, text := range texts {
+					r.wantGiven("in all", text, 2)
+					v.wantStates(fmt.Sprintf("m-8%d", i+1), "saved", "saved")
+				}
+			})
+		})
+	}
+}
+
+func TestAMessageOfTwoCancelledTurnsGetsATurnOfItsOwn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, v := cancelsFirst(t, 2, "Use main.")
+		wantPrompts(t, r, "Do it.", wasCancelled, wasCancelled)
+		r.wantGiven("in the turn after two cancels", "Use main.", 2)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", wasCancelled, wasCancelled, "Use main.")
+		r.wantGiven("in all", "Use main.", 3)
+		wantShown(t, r, "Use main.", 1)
+		v.wantStates("m-81", "saved")
+	})
+}
+
+func TestAMessageWithWhichTheProgramHangsEachTimeComesToAnEnd(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		shows bool
+		hangs int
+	}{
+		"its own turn shows it":           {true, 3},
+		"the conversation never shows it": {false, 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				hangs := func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Use("Bash", "make", nil)
+					turn.Hold()
+					time.Sleep(time.Minute)
+					return agentruntest.Outcome{}
+				}
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					own := turn.Text() == "Use main."
+					if !own || tc.shows {
+						turn.Show()
+					}
+					if own {
+						return hangs(turn)
+					}
+					select {
+					case <-turn.Steers():
+						return hangs(turn)
+					case <-time.After(longWork):
+						return agentruntest.Outcome{}
+					}
+				})
+				r.agent.Steering, r.agent.Unshown, r.agent.Keeps, r.wrap = true, true, true, keepsAll
+				r.launch()
+				promptedTurn(r)
+				r.viewAs(ana, "write").steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				for range tc.hangs {
+					pass(time.Hour + time.Second)
+					if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+						t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+					}
+					r.launch()
+				}
+				v := r.viewAs(ana, "write")
+				pass(3 * time.Hour)
+				if tc.shows {
+					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+					wantShown(t, r, "Use main.", 1)
+				} else {
+					v.wantStates("m-81", "refused")
+				}
+				r.wantGiven("in all", "Use main.", tc.hangs)
+				if got := r.prompted("Use main."); got != tc.hangs-2 {
+					t.Fatalf("the message got %d turns of its own, want %d; the prompts were %q", got, tc.hangs-2, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+func TestAMessageOfAFailedTurnGoesIntoTheNewTryWhileItRuns(t *testing.T) {
+	t.Parallel()
+	for name, texts := range map[string][]string{"one message": {"Use main."}, "two messages": {"Use main.", "Use it now."}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						for range texts {
+							<-turn.Steers()
+						}
+						return agentruntest.Overloaded()
+					}
+					return worksOn(turn, readsIt)
+				}
+				v := r.viewAs(ana, "write")
+				promptedTurn(r)
+				for i, text := range texts {
+					v.steer(fmt.Sprintf("m-8%d", i+1), text, legionacp.OutcomeInjected)
+					pass(time.Millisecond)
+				}
+				passUntil(t, time.Second, func() bool { return len(r.prompts()) == 2 })
+				pass(time.Minute)
+				for _, text := range texts {
+					r.wantGiven("in the new try", text, 2)
+					wantShown(t, r, text, 1)
+				}
+				pass(time.Hour)
+				if prompts := r.prompts(); len(prompts) != 2 {
+					t.Fatalf("the program got the prompts %q, want the turn that failed and its new try", prompts)
+				}
+				for i := range texts {
+					v.wantStates(fmt.Sprintf("m-8%d", i+1), "saved")
+				}
+			})
+		})
+	}
+}
+
+func TestTheWorkEndsWithoutAMessageThatMakesEachTurnFail(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Use main." {
+				return agentruntest.Overloaded()
+			}
+			select {
+			case <-turn.Steers():
+				return agentruntest.Overloaded()
+			case <-time.After(longWork):
+				return agentruntest.Outcome{}
+			}
+		}
+		v := r.viewAs(ana, "write")
+		promptedTurn(r)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(3 * time.Hour)
+		failed, completed := launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted
+		wantReasons(t, r, failed, failed, completed, failed, completed)
+		wantPrompts(t, r, "Do it.", newTry, newTry, "Use main.", newTry)
+		r.wantGiven("in all", "Use main.", 3)
+		wantShown(t, r, "Use main.", 1)
+	})
+}
+
+func TestFailedTurnsOfItsOwnDoNotRefuseAMessage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := onTheWay(t, keepsAll, func(*agentruntest.Turn, string) {}, "Use main.")
+		play, own := r.agent.Play, 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Use main." {
+				if own++; own <= 3 {
+					return agentruntest.Overloaded().WithoutRow()
+				}
+			}
+			return play(turn)
+		}
+		r.dies()
+		pass(time.Minute)
+		r.wantGiven("before the second death", "Use main.", 2)
+		r.dies()
+		v := r.viewAs(ana, "write")
+		pass(5 * time.Hour)
+		if got := r.prompted("Use main."); got != 4 {
+			t.Fatalf("the message got %d turns of its own, want three that failed and one more; the prompts were %q", got, r.prompts())
+		}
+		wantShown(t, r, "Use main.", 1)
+		v.wantStates("m-81", "saved")
+	})
+}
+
+func TestNoLostMessageGoesIntoATurnThatTheLauncherCancels(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		turns := 0
+		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			switch turns++; turns {
+			case 1:
+				return turn.Hold()
+			case 2:
+				turn.Use("Bash", "make", map[string]any{"command": "make"})
+				cancelled := turn.Hold()
+				time.Sleep(10 * time.Second)
+				return cancelled
+			default:
+				return worksOn(turn, readsIt)
+			}
+		})
+		r.agent.Steering, r.agent.Unshown, r.agent.Keeps, r.wrap = true, true, true, keepsAll
+		r.launch()
+		promptedTurn(r)
+		r.viewAs(ana, "write").steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		r.dies()
+		pass(100 * time.Millisecond)
+		closeAdmission(t, r)
+		pass(time.Hour)
+		openAdmission(t, r)
+		pass(5 * time.Second)
+		if cancels(r) == 0 {
+			t.Fatal("the program got no cancel")
+		}
+		r.wantGiven("in the turn that is cancelled", "Use main.", 1)
+		pass(time.Minute)
+		r.wantGiven("in the next turn", "Use main.", 2)
+		wantPrompts(t, r, "Do it.", "was interrupted", wasCancelled)
+		wantShown(t, r, "Use main.", 1)
+	})
+}
+
+func TestAStopOfTheTurnThatTookACancelledMessageDropsIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Use("Bash", "make", map[string]any{"command": "make"})
+			}
+			return turn.Hold()
+		})
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		v := r.viewAs(ana, "write")
+		promptedTurn(r)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(time.Hour + time.Minute)
+		r.wantGiven("in the turn after the cancel", "Use main.", 2)
+		v.stop(r.running())
+		pass(time.Hour)
+		v.wantStates("m-81", "dropped")
+		r.wantGiven("in all", "Use main.", 2)
+		wantPrompts(t, r, "Do it.", wasCancelled)
 	})
 }

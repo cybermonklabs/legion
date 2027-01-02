@@ -374,9 +374,11 @@ const (
 // than the end.
 //
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
-// that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
-// proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
-// its own the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
+// that had it. The other fields are only of messages of clients. Alone says that the message goes in again
+// only as a prompt: a turn that it went into ended well without a proof of it, or two of them failed or were cancelled
+// by the launcher for a call that did not end. Lost is how many turns that had the message were interrupted, except those that
+// NotIn took back and those that the launcher cancelled so and that were not the message's own. TakenBack is a started
+// message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -671,7 +673,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		}
 		if message != "" {
 			m := s.Messages[message]
-			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Missed: m.Missed, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 			if m.Cancelled != nil {
 				next.Cancelled, next.Inside, next.Pointed = m.Cancelled, true, begun.ID
 			}
@@ -719,7 +721,7 @@ func (j *Journal) Steer(message, actor string, blocks int, words json.RawMessage
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Missed: m.Missed, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
@@ -804,17 +806,18 @@ func (j *Journal) Into(turn, job, actor string, blocks int) (string, error) {
 	return sent, err
 }
 
-// NotIn records that the end of a job surely did not get into the conversation in the turn that Into has saved.
-func (j *Journal) NotIn(job string) error {
+// NotIn records that a message surely did not get into the conversation in the turn that Into or Steer has saved. The end
+// of that turn then says nothing of a client's message.
+func (j *Journal) NotIn(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
-		m := s.Messages[job]
+		m := s.Messages[message]
 		switch {
-		case !m.into():
+		case !m.Inside || m.Proof != "":
 		case m.Went.IsZero() && m.Cancelled == nil:
-			delete(s.Messages, job)
+			delete(s.Messages, message)
 		default:
 			m.Sent, m.Inside = m.Sent[:len(m.Sent)-1], false
-			s.Messages[job] = m
+			s.Messages[message] = m
 		}
 		return nil
 	})

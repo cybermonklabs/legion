@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message that Claude Code or Codex had not read when the launcher cancelled the turn for a call that did not
+  end, or when the turn failed, now goes into the next turn while that turn runs. Before, it waited until that
+  turn had ended. After two such turns the message gets a turn of its own, so that the work can go on without it.
+time: 2027-01-02T12:01:00Z
+custom:
+  Issue: INFRA-8609

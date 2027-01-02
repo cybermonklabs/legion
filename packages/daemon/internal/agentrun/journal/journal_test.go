@@ -410,7 +410,7 @@ func TestTheEndOfATurnDecidesOnTheMessagesOfClients(t *testing.T) {
 	t.Parallel()
 	for reason, want := range map[launcherwire.EndReason][3]Message{
 		launcherwire.EndReasonCompleted:   {{State: MessageStarted, Proof: launcherwire.ProofTurn}, {State: MessageOwed, Alone: true}, {State: MessageOwed}},
-		launcherwire.EndReasonInterrupted: {{State: MessageOwed, Lost: 1}, {State: MessageOwed, Alone: true}, {State: MessageOwed}},
+		launcherwire.EndReasonInterrupted: {{State: MessageOwed, Lost: 1}, {State: MessageOwed, Lost: 1}, {State: MessageOwed}},
 		launcherwire.EndReasonFailed:      {{State: MessageOwed}, {State: MessageOwed}, {State: MessageOwed}},
 		launcherwire.EndReasonStopped:     {{State: MessageStopped}, {State: MessageStopped}, {State: MessageStopped}},
 	} {
@@ -453,6 +453,50 @@ func TestTheTurnsThatAMessageLostAreCounted(t *testing.T) {
 	if got := r.Message("message-1").Lost; got != 3 {
 		t.Errorf("the message lost %d turns, want 3", got)
 	}
+}
+
+func TestTheEndOfATurnSaysNothingOfAMessageThatDidNotGetIn(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			died := r.begin("")
+			first := r.steer("message-1", "")
+			r.end(died, launcherwire.EndReasonInterrupted)
+			turn := r.begin("")
+			r.steer("message-1", "")
+			r.must(r.NotIn("message-1"))
+			r.end(turn, reason)
+			r.reopen()
+			r.wantMessage("after the end", "message-1", Message{State: MessageOwed, Turn: turn, Lost: 1})
+			if got := r.Message("message-1").Sent; !slices.Equal(got, []string{first}) {
+				t.Errorf("the message went in as %q, want only the %q of the turn that died", got, first)
+			}
+		})
+	}
+}
+
+func TestADeathCountsForEachMessageThatTheConversationDoesNotShow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("")
+	for _, message := range []string{"shown", "shown later", "absent"} {
+		r.steer(message, "")
+	}
+	r.must(r.Shown(turn, "shown"))
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	r.must(r.Shown(turn, "shown later"))
+	for _, message := range []string{"shown", "shown later"} {
+		r.wantMessage("after the death", message, Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
+	}
+	r.wantMessage("after the death", "absent", Message{State: MessageOwed, Turn: turn, Lost: 1})
+	next := r.begin("")
+	r.steer("absent", "")
+	r.end(next, launcherwire.EndReasonInterrupted)
+	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	r.reopen()
+	r.wantMessage("after two deaths with it and one without it", "absent", Message{State: MessageOwed, Turn: next, Lost: 2})
 }
 
 func (r *rig) unread(turn, message string) {
@@ -1812,6 +1856,69 @@ func TestATurnCancelledForAnOverdueCallLeavesAMessageAndNoDebt(t *testing.T) {
 				t.Error("the caller changed the journal through the answer of Cancelled")
 			}
 		})
+	}
+}
+
+func TestAMessageThatTwoTurnsDidNotReadGoesInOnlyAsAPrompt(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(r *rig, turn string){
+		"the launcher cancelled them": func(r *rig, turn string) {
+			r.must(r.Cancel(turn, overdue))
+			r.end(turn, launcherwire.EndReasonInterrupted)
+		},
+		"they failed": func(r *rig, turn string) { r.end(turn, launcherwire.EndReasonFailed) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			first := r.begin("")
+			r.steer("message-1", "")
+			ends(r, first)
+			r.reopen()
+			r.wantMessage("after the first one", "message-1", Message{State: MessageOwed, Turn: first})
+			own := r.begin("message-1")
+			r.end(own, launcherwire.EndReasonInterrupted)
+			second := r.begin("")
+			r.steer("message-1", "")
+			ends(r, second)
+			r.reopen()
+			r.wantMessage("after the second one", "message-1", Message{State: MessageOwed, Turn: second, Lost: 1, Alone: true})
+		})
+	}
+}
+
+func TestAFailedTurnOfItsOwnCountsForNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for range 3 {
+		turn := r.beginForClient("message-1")
+		r.end(turn, launcherwire.EndReasonFailed)
+		r.reopen()
+		r.wantMessage("after its own turn failed", "message-1", Message{State: MessageOwed, Turn: turn})
+	}
+	turn := r.begin("")
+	r.steer("message-1", "")
+	r.end(turn, launcherwire.EndReasonFailed)
+	r.wantMessage("after one more turn failed", "message-1", Message{State: MessageOwed, Turn: turn})
+}
+
+func TestACancelForAnOverdueCallCountsAsADeathOnlyInTheTurnOfTheMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, want := range []Message{{}, {Alone: true}, {Alone: true, Lost: 1}} {
+		own := ""
+		if want.Lost > 0 {
+			own = "message-1"
+		}
+		turn := r.begin(own)
+		if own == "" {
+			r.steer("message-1", "")
+		}
+		r.must(r.Cancel(turn, overdue))
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		r.reopen()
+		want.State, want.Turn = MessageOwed, turn
+		r.wantMessage("after the cancel", "message-1", want)
 	}
 }
 
