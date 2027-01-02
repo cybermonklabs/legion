@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -137,8 +138,8 @@ func TestAnImportedQueuedStartLeavesItsFailedClaimFailed(t *testing.T) {
 	if _, err := st.PutClaim(ctx, failed); err != nil {
 		t.Fatal(err)
 	}
-	w := &workflowRuntime{bootStore: st, dispatch: &taskConfirmationTestClient{team: take.TeamRun}, dispatchProject: "LEGION",
-		projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: &taskConfirmationTestClient{team: take.TeamRun},
+		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
