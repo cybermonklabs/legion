@@ -1345,6 +1345,35 @@ func ciFailureEventsMismatch(t *testing.T, r *busRig, sessions *idleWakeRig, wor
 	return fmt.Sprintf("session %s received the events %q, want %q, each once", worker.session, got, want)
 }
 
+func requireOneCIFailureIdentity(t *testing.T, worker *idleRigController, issue string, copies int) {
+	t.Helper()
+	summary := ciFailureSummary(reloadFailureHead)
+	worker.mu.Lock()
+	var onces []string
+	for _, frame := range worker.frames {
+		if frame.PayloadSummary != summary {
+			continue
+		}
+		var notice ciFailureNotice
+		if err := json.Unmarshal([]byte(frame.Payload), &notice); err != nil {
+			t.Errorf("the notice %s carries the payload %q, want a CI failure's identity: %v", frame.EventID, frame.Payload, err)
+		}
+		onces = append(onces, notice.Once)
+	}
+	worker.mu.Unlock()
+	prefix, suffix := "legion.ci-failure/"+issue+"/", fmt.Sprintf("/%s/%s/%s", liveRepo, reloadFailureHead, reloadFailureCheck)
+	one := len(onces) == copies && copies > 0
+	for _, once := range onces {
+		task, _ := strings.CutSuffix(strings.TrimPrefix(once, prefix), suffix)
+		one = one && once == onces[0] && strings.HasPrefix(once, prefix) && strings.HasSuffix(once, suffix) && task != "" && !strings.Contains(task, "/")
+	}
+	if !one {
+		t.Errorf("session %s got the identities %q, want %d copies of one %s<task>%s", worker.session, onces, copies, prefix, suffix)
+		return
+	}
+	t.Logf("session %s got %d stored copies of the identity %s", worker.session, copies, onces[0])
+}
+
 func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
 	t.Parallel()
 	r, issue, sessions := newCIFailureReceiptRig(t)
@@ -2576,6 +2605,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			want = append(want, first.event)
 		}
 		requireCIFailureEvents(t, r, sessions, other, want...)
+		requireOneCIFailureIdentity(t, other, issue, len(want))
 	} else {
 		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
 			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)
