@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -49,9 +50,9 @@ func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *sett
 	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
 		return telemetry.Config{}
 	}
-	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
+	config := telemetry.Config{URL: base, Schema: eventstoreaccess.Login{User: user, Password: password}}
 	if reader != "" {
-		config.Read = telemetry.Login{User: reader, Password: readPassword}
+		config.Read = eventstoreaccess.Login{User: reader, Password: readPassword}
 	}
 	return config
 }

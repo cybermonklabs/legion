@@ -17,10 +17,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 // slimBodySink takes the envelopes the listener publishes for a GitHub delivery.
@@ -106,7 +105,7 @@ func serveSlimBody(t *testing.T, event string, body []byte) []contracts.Envelope
 	req.Header.Set("X-GitHub-Delivery", uuid.NewString())
 	sink := &slimBodySink{}
 	response := httptest.NewRecorder()
-	webhook.GitHubHandler(secret, "@legion", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))(response, req)
+	webhooktest.GitHubHandler(secret, "@legion", "", sink, sink, webhooktest.WithBodies(true))(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the signed %s delivery failed: %d %s", event, response.Code, response.Body.String())
 	}
