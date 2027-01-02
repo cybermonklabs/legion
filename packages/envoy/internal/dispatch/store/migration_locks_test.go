@@ -89,13 +89,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101153000_graph_tuples_left_out_rows": {
 			"graph_tuples": {"AccessExclusiveLock"},
 		},
-		"20270102000934_comments_check_in_report": {
+		"20270102010559_comments_check_in_report": {
 			"comments": {"AccessExclusiveLock"},
 		},
-		"20270102000935_comments_check_in_report_check_in": {
+		"20270102010600_comments_check_in_report_check_in": {
 			"comments": {"ShareRowExclusiveLock"},
 		},
-		"20270102000936_comments_check_in_report_due": {
+		"20270102010601_comments_check_in_report_due": {
 			"comments": {"ShareUpdateExclusiveLock"},
 		},
 	}

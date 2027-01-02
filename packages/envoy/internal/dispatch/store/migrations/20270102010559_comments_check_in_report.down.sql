@@ -1,5 +1,5 @@
--- Drops what 20270102000934_comments_check_in_report.up.sql adds. Run the down files of
--- 20270102000936 and 20270102000935 first.
+-- Drops what 20270102010559_comments_check_in_report.up.sql adds. Run the down files of
+-- 20270102010601 and 20270102010600 first.
 set local lock_timeout = '500ms';
 
 alter table public.comments
