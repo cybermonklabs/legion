@@ -112,7 +112,7 @@ func (rig *movedAgentRig) requireSentAgain(t *testing.T, login, message string, 
 
 func (rig *movedAgentRig) requireAttempt(t *testing.T, message string, number int, agent *listenerservertest.Session, text, failure string) {
 	t.Helper()
-	try := rig.awaitTry(t, fmt.Sprintf("attempt %d of %s", number, text), messageTryAt(number), settled, message)
+	try := rig.awaitAttempt(t, fmt.Sprintf("attempt %d of %s", number, text), number, settled, message, "session:"+agent.ID)
 	state, said := "sent", ""
 	copies := 1
 	if failure != "" {

@@ -99,7 +99,8 @@ func TestTheRulesVersionCountsNoOrderOfChecksOrMergeMethods(t *testing.T) {
 // A rule that requires checks, reviews or code scanning tools, whose answer lacks the parameter
 // that says which, or lists a check or tool with no name, cannot tell what it requires:
 // BranchRulesOf refuses the rules, so the window leaves them unread and judges no pull request
-// ready by them. A rule that lists no checks, and a rule type the window does not read, still read.
+// ready by them. A rule that lists no checks, a merge queue rule with no parameters, and a rule type
+// the window does not read, still read.
 //
 // Fails where a required_status_checks rule with no parameters, or with a check of no context,
 // decodes as one that requires no check, so the window judges a pull request ready while that
@@ -128,6 +129,7 @@ func TestARuleWithoutItsRequirementIsUnread(t *testing.T) {
 		{"control: reviews with no approvals", rule("pull_request", `{"required_approving_review_count":0}`), true},
 		{"control: code scanning with a tool", rule("code_scanning", `{"code_scanning_tools":[{"tool":"CodeQL"}]}`), true},
 		{"control: a rule type the window does not read", rule("non_fast_forward", ""), true},
+		{"control: a merge queue with no parameters", rule("merge_queue", ""), true},
 	} {
 		checks := rule("required_status_checks", `{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}`)
 		result, err := BranchRulesOf([]BranchRuleEvidence{checks, row.rule})
