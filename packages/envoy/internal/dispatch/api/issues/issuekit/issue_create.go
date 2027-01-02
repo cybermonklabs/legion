@@ -440,7 +440,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		b.Queue("", store.LimitSaveLocks)
-		store.QueueNewNames(b, store.NewNames{Parent: "issues", Names: []string{key}}, store.NewNames{Parent: "artifacts", Names: []string{specRef}})
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
