@@ -13587,10 +13587,7 @@ function installEnvoyToolExecute(
           }
           const asked = topicTurns.askToUnfollow();
           const native = nativeOf(vars);
-          if (native !== undefined) {
-            await native.registry.sync();
-            await native.registry.forgetAsks(named ?? []);
-          }
+          if (native !== undefined) await native.registry.sync();
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
           const candidates =

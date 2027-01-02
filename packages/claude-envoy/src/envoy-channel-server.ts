@@ -6243,12 +6243,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         inbox: vars.directSubject,
         role: vars.heldRole,
       }
-      const forgetting = vars.native
-        ?.registry()
-        ?.forgetAsks(topics ?? [])
-        .catch((error: unknown) =>
-          sessionStderr(`envoy-channel: an unsubscribe was not saved - ${messageFor(error)}\n`),
-        )
       const removed = requested.filter((topic) => userTopics.delete(topic))
       const registryOnly = namedShortRegistryRemovals(
         topics === undefined ? undefined : requested,
@@ -6256,7 +6250,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         vars.shortRegistryKeys,
       )
       if (removed.length === 0 && registryOnly === undefined) {
-        await forgetting
         return unsubscribeAnswer({ ...answered, removed })
       }
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
