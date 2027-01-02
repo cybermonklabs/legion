@@ -724,6 +724,9 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 		values ($1, 1, 'aside', 'one', 'pending', '{"kind":"user","id":"alice"}')`, message)
 	migrateSQL(t, db, `insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
 		values ('message', $1, 'session:one', 1, 'issue:REL-1', 'one', 'direct', 'aside', 'key of the base')`, message)
+	if err := storetest.MigrateWithTheCopyOpen(ctx, db); err != nil {
+		t.Fatalf("migrate the base and leave its message uncopied: %v", err)
+	}
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin
