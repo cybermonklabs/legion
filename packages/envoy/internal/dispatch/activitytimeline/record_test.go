@@ -123,9 +123,11 @@ func TestTheRecordReadsTheTiesAndEventsOfASessionAtTheCut(t *testing.T) {
 // cut, while ses-old, whose hold ended before the window, and ses-later, whose hold began after it,
 // are not tied. Read at 200, before the change that ended it, ses-next holds the role at the cut.
 // ses-claimer claimed the issue at 300 and holds the claim at 480, and first wrote on the issue after
-// the window, so the window [60, 240) does not tie it, while [60, 360) does. The control reads the
-// first window with the change events' payloads emptied: ses-past and ses-next are then not tied, so
-// the test reads the events and not only the holders kept now.
+// the window, so the window [60, 240) does not tie it, while [60, 360) does, and so does [60, 240)
+// once its first write is not recorded. Read at 100, before its hold ended, ses-past holds the role
+// and is tied to the window [150, 240). The control reads the first window with the change events'
+// payloads emptied: ses-past and ses-next are then not tied, so the test reads the events and not
+// only the holders kept now.
 func TestTheRecordTiesThePastHoldersOfARoleToTheWindowTheyHeldItIn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,6 +208,13 @@ func TestTheRecordTiesThePastHoldersOfARoleToTheWindowTheyHeldItIn(t *testing.T)
 	}
 	if only, err := record.Ties(ctx, []string{"TL-2"}, []string{"ses-past"}, past, at(480)); err != nil || len(only) != 1 || only[0].SessionID != "ses-past" {
 		t.Errorf("ties of ses-past alone = %+v, %v; want its one tie", only, err)
+	}
+	if early, ok := read(activity.Window{From: at(150), To: at(240)}, at(100))["ses-past"]; !ok || !early.Holds || early.Role != "reviewer" {
+		t.Errorf("window [150, 240) read at 100, ses-past = %+v (tied %v), want it tied and holding the reviewer role: at the cut no change had ended its hold", early, ok)
+	}
+	exec("the claimer without a first write", `delete from issue_sessions where issue_key = 'TL-2' and session_id = 'ses-claimer'`)
+	if claim, ok := read(past, at(480))["ses-claimer"]; !ok || !claim.Holds {
+		t.Errorf("with no first write of ses-claimer recorded, ses-claimer = %+v (tied %v), want it tied by the claim it holds at the cut", claim, ok)
 	}
 	exec("the control: the changes say nothing", `update events set payload = '{}'::jsonb where issue_key = 'TL-2' and type = 'issue.role_holders_changed'`)
 	control := read(past, at(480))

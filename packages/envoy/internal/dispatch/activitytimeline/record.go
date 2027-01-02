@@ -153,8 +153,8 @@ func foldHolds(holdsRead []roleHold, window activity.Window, cut time.Time) held
 		if h.from.After(cut) {
 			continue
 		}
-		meets := h.from.Before(window.To) && (h.until == nil || h.until.After(window.From))
 		atCut := h.until == nil || h.until.After(cut)
+		meets := h.from.Before(window.To) && (atCut || h.until.After(window.From))
 		if !meets && !atCut {
 			continue
 		}
