@@ -946,7 +946,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			}
 			intent := intents[0]
 			key := "task-ci-finding:" + finding.attempt + ":" + receipt.ID + ":" + fix + ":1"
-			if intent.PostKind != model.IntentPostComment || intent.Addressee != fixer.Token || intent.Delivery != "btw" ||
+			if intent.PostKind != model.IntentPostComment || intent.Addressee != fixer.Token || intent.Delivery != "aside" ||
 				intent.DedupeID != key || intent.EventSeq == 0 {
 				t.Errorf("the finding lost its comment delivery identity or source sequence: %+v, want key %s", intent, key)
 			}
@@ -989,12 +989,12 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
 		retry := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+intent.PostID+"/deliveries",
-			map[string]any{"delivery": "aside"}, "alice")
+			map[string]any{"delivery": "btw"}, "alice")
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("UNKNOWN: the signed operator did not reach the mounted retry route: HTTP %d %s", retry.Code, retry.Body)
 		}
 		retryAttempt := apitest.DecodeBody[model.MessageDelivery](t, retry)
-		if retryAttempt.Attempt != 2 || retryAttempt.Delivery != "aside" {
+		if retryAttempt.Attempt != 2 || retryAttempt.Delivery != "btw" {
 			t.Fatalf("UNKNOWN: the retry did not create the exact new-mode attempt: %+v", retryAttempt)
 		}
 		attempts, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool,
