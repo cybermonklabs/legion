@@ -73,6 +73,9 @@ select baseline.versions, baseline.versions, clock_timestamp(), receipt_sources.
 from baseline cross join receipt_sources`
 
 func startLaunchDesign(ctx context.Context, tx pgx.Tx, issue, binding string, existingSession bool) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `update task_agent_launches l
 		set (design_versions, design_start_versions, design_versions_at, design_receipt_sources) = (`+launchDesignSnapshot+`)
 		where l.issue = $1 and l.binding_id = $2::uuid and l.ended_at is null and l.session <> '' and l.design_versions is null`,
