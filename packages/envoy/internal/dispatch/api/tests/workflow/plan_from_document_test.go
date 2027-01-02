@@ -36,6 +36,16 @@ func (rig planFromDocumentRig) architect(t *testing.T, of testserver.TaskWorkflo
 	return caller
 }
 
+func (rig planFromDocumentRig) beside(t *testing.T, title string) testserver.TaskWorkflowRig {
+	t.Helper()
+	other := rig.TaskWorkflowRig
+	other.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create "+title,
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": title, "labels": []string{"legion"}, "force": true,
+		}, "alice"), http.StatusCreated))
+	return other
+}
+
 func (rig planFromDocumentRig) starts(t *testing.T) {
 	t.Helper()
 	apitest.WantStatus(t, "start the issue", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
@@ -68,11 +78,11 @@ const oneTaskPlan = ":::plan_task{#work role=\"implementer\"}\nBuild the change.
 func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 	t.Parallel()
 	rig := newPlanFromDocumentRig(t)
-	rig.ServeTaskPullIdentity("acme/widgets", 73)
+	rig.ServeRepositoryRead("acme/widgets")
+	testserver.ServeOriginalPull(t, rig.TaskWorkflowRig, http.StatusOK, "acme/widgets")
 	rig.starts(t)
 	architect := rig.architect(t, rig.TaskWorkflowRig, "session-architect")
-	other := rig.TaskWorkflowRig
-	other.Issue = rig.RouteTour.Issue(t)
+	other := rig.beside(t, "The groundwork")
 	block := func(id string) string { return fmt.Sprintf("dispatch://%s/artifact/plan-md#b-%s", rig.Issue.Key, id) }
 	elsewhere := fmt.Sprintf("dispatch://%s/artifact/plan-md#b-groundwork", other.Issue.Key)
 	groundwork := testserver.CreateIssueDocument(t, rig.Handler, other.Issue.Key, "plan.md",
@@ -84,7 +94,7 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 		":::plan_task{#work role=\"implementer\" agent=\"builder\" model=\"fixture-b\" workspace=\"worktree\" merges=\"true\" needs=\"" + elsewhere + "\"}\nBuild the change.\n:::",
 		":::plan_task{#first-step parent=\"" + block("work") + "\"}\nRead the grammar.\n:::",
 		":::plan_task{#under-the-step parent=\"" + block("first-step") + "\"}\nRead its comments.\n:::",
-		":::plan_task{#probe role=\"prober\" needs=\"" + block("work") + "\" merges=\"false\"}\nProbe the change.\n:::",
+		":::plan_task{#probe role=\"prober\" needs=\"" + elsewhere + " " + block("work") + "\" merges=\"false\"}\nProbe the change.\n:::",
 		":::plan_task{#check attests=\"" + block("work") + "\"}\nCheck the change.\n:::",
 		":::plan_task{#audit role=\"reviewer\" pull_request=\"https://github.com/acme/widgets/pull/73\"}\nAudit the pull request.\n:::",
 		"",
@@ -106,7 +116,7 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 			task("work", "implementer", "implementation", map[string]any{
 				"agent": "builder", "model": "fixture-b", "workspace": "worktree", "merges": true, "needs": []string{elsewhere},
 			}),
-			task("probe", "prober", "testing", map[string]any{"model": probed, "needs": []string{"work"}, "merges": false}),
+			task("probe", "prober", "testing", map[string]any{"model": probed, "needs": []string{"work", elsewhere}, "merges": false}),
 			task("check", "reviewer", "review", map[string]any{"attests": []string{"work"}}),
 			task("audit", "reviewer", "review", map[string]any{"repository": "acme/widgets", "pull_request": 73}),
 		}}
@@ -184,12 +194,11 @@ func TestOnlyTheCurrentArchitectSelectsAnUntakenPlan(t *testing.T) {
 	apitest.WantStatus(t, "the current architect selects the plan", rig.register(t, current, uuid.NewString(), document, nil), http.StatusOK)
 }
 
-// The nearest architect above a child plans it before it runs. Once it runs, or has an architect of its own, it does not.
-func TestTheArchitectAbovePlansAChildBeforeItRuns(t *testing.T) {
+// The nearest architect above a child plans it until the child has an architect of its own.
+func TestTheArchitectAbovePlansAChildWithoutItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newPlanFromDocumentRig(t)
-	parent := rig.TaskWorkflowRig
-	parent.Issue = rig.RouteTour.Issue(t)
+	parent := rig.beside(t, "The parent of the work")
 	above := rig.architect(t, parent, "session-parent-architect")
 	document := rig.document(t, oneTaskPlan)
 	apitest.WantStatus(t, "an architect of another issue selects the plan",
@@ -201,8 +210,10 @@ func TestTheArchitectAbovePlansAChildBeforeItRuns(t *testing.T) {
 	apitest.WantStatus(t, "the architect above plans the child", rig.register(t, above, plan, document, nil), http.StatusOK)
 	rig.starts(t)
 	apitest.WantStatus(t, "the architect above plans the running child",
-		rig.register(t, above, plan, document, map[string]any{"generation": 2}), http.StatusForbidden)
+		rig.register(t, above, plan, document, map[string]any{"generation": 2}), http.StatusOK)
 	own := rig.architect(t, rig.TaskWorkflowRig, "session-architect")
+	apitest.WantStatus(t, "the architect above plans a child that has its own architect",
+		rig.register(t, above, plan, document, map[string]any{"generation": 3}), http.StatusForbidden)
 	apitest.WantStatus(t, "the child's own architect plans it",
-		rig.register(t, own, plan, document, map[string]any{"generation": 2}), http.StatusOK)
+		rig.register(t, own, plan, document, map[string]any{"generation": 3}), http.StatusOK)
 }

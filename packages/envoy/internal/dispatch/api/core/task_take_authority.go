@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -57,7 +56,8 @@ func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session
 }
 
 // architectSelectsUntakenPlan reports whether the request's own login may select the plan of issue, whose plan task no
-// team holds: the issue's current architect while the issue runs, or, before it runs, the nearest architect above it.
+// team holds: the issue's current architect while the issue runs, or, for an open issue without an architect of its
+// own, the nearest architect above it.
 func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWriter, issue, project string) (bool, error) {
 	architect, of, err := nearestPlanArchitect(ctx, q, issue)
 	if err != nil || architect == "" || !writer.provesArchitect(architect, project) {
@@ -66,10 +66,9 @@ func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWri
 	if of == issue {
 		return true, RequireActiveTaskIssue(ctx, q, issue)
 	}
-	var waits bool
-	err = q.QueryRow(ctx, `select closed_at is null and not status = any($2::text[]) from issues where key = $1`,
-		issue, model.IssueStatusesInFlight).Scan(&waits)
-	return waits, err
+	var open bool
+	err = q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&open)
+	return open, err
 }
 
 func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) error {

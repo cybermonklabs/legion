@@ -61,7 +61,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is a detail of it, and a task that attests others without a role goes to a reviewer. 400 PLAN_INPUT names each task that " +
 			"cannot run. " +
 			"Until a take records the issue's plan task, the proven daemon of the issue's project can select this form. So can, through " +
-			"its own proven session, the issue's current architect while the issue runs, and the nearest architect above it until then. " +
+			"its own proven session, the issue's current architect while the issue runs or, for an issue without an architect of its " +
+			"own, the nearest architect above it. " +
 			"After that, only the plan task's current holder can, through its team's proven daemon or its " +
 			"architect's own proven session. " +
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +

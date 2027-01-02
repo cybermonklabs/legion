@@ -4,8 +4,8 @@ body: |-
   `owner`, an `artifact_id` and its `version`, Dispatch reads the tasks of the plan from the
   `plan_task` blocks of that version, as Legion's daemon does today, and its refusal names each task
   that cannot run. While no team holds the plan task of an issue, the issue's current architect can
-  select its plan with their own login, and so can the nearest architect above an issue that does not
-  run yet. Before, only the daemon of the project could.
+  select its plan with their own login. For an issue without an architect of its own, the nearest
+  architect above it can. Before, only the daemon of the project could.
 time: 2027-01-02T04:25:00Z
 custom:
     Issue: INFRA-8609

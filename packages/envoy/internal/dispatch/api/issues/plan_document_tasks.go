@@ -228,15 +228,16 @@ func (d *planDocumentReading) defineRole(task *report.PlanTaskInput) {
 	}
 }
 
-// references answers each input once that value names for the task id: a task of this version by its ID and, where
-// others is true, a reference into another issue as it stands.
+// references answers each input once that value names for the task id: the tasks of this version by their IDs and then,
+// where others is true, the references into other issues as they stand. Legion's daemon writes a plan in the same order.
 func (d *planDocumentReading) references(id, attribute, value string, others bool) []string {
-	named := []string{}
+	named, outside := []string{}, []string{}
 	seen := make(map[string]bool)
 	for _, word := range strings.Fields(value) {
 		name, local := d.local(word)
+		other := !local && others && d.otherIssue(word)
 		switch {
-		case !local && others && d.otherIssue(word):
+		case other:
 			name = word
 		case !local || !d.held[name]:
 			d.refuse("task %s names %q in %s, which is no task of this version", id, word, attribute)
@@ -245,10 +246,15 @@ func (d *planDocumentReading) references(id, attribute, value string, others boo
 			d.refuse("task %s names %s in %s, which is a detail of another task", id, name, attribute)
 			continue
 		}
-		if !seen[name] {
-			seen[name] = true
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if other {
+			outside = append(outside, name)
+		} else {
 			named = append(named, name)
 		}
 	}
-	return named
+	return append(named, outside...)
 }
