@@ -40,8 +40,12 @@ import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
   answeredAsk,
+  answeringV2,
   answersPage,
+  answersV2Of,
   dismissedAskThread,
+  threadingV2,
+  threadsV2Of,
   replyEntry,
   SHIP_ANSWER,
   throughToken,
@@ -106,7 +110,7 @@ function doneReads({
   marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
+  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage(dismissed))));
   restores.push(
     marks instanceof Error
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
@@ -115,7 +119,7 @@ function doneReads({
   restores.push(
     issue === undefined ? mockIssueReads() : spyOn(api, "getIssue").mockImplementation(issue)
   );
-  const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
+  const listMyAnswers = spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answers()));
   restores.push(listMyAnswers);
   return listMyAnswers;
 }
@@ -1559,7 +1563,7 @@ test("Show more reads the next page of answers and draws it", async () => {
   const listMyAnswers = doneReads({
     answers: () => answersPage(firstPage, 51, 0),
   });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
+  listMyAnswers.mockImplementation(answeringV2(async ({ offset }) =>
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
@@ -1567,7 +1571,7 @@ test("Show more reads the next page of answers and draws it", async () => {
           51,
           50
         )
-  );
+  ));
   const { unmount } = renderInbox("/?show=done");
   try {
     const more = await waitFor(() => {
@@ -1614,7 +1618,7 @@ test("Show more pressed without a connection hands the focus on once the last pa
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
+  listMyAnswers.mockImplementation(answeringV2(async ({ offset }) =>
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
@@ -1622,7 +1626,7 @@ test("Show more pressed without a connection hands the focus on once the last pa
           51,
           50
         )
-  );
+  ));
   const { unmount } = renderInbox("/?show=done", { main: true });
   try {
     const more = await waitFor(() => {
@@ -1685,10 +1689,10 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   const user = userEvent.setup();
   let refuse = true;
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
   restores.push(mockIssueReads());
   restores.push(
-    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+    spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answersPage([answerEntry({ event_id: 101 })])))
   );
   const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
     if (refuse) throw new Error("Dispatch is down");
@@ -1724,7 +1728,7 @@ test("the answers and their Agree marks that Dispatch refuses to read stand in l
   ];
   try {
     await waitFor(() => expect(lines()).toHaveLength(1));
-    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    spyOn(api, "listMyAnswersV2").mockRejectedValue(refused);
     await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
     await waitFor(() => expect(lines()).toHaveLength(2));
     for (const line of lines()) {
@@ -1761,21 +1765,24 @@ function donePages(list: "answers" | "dismissed threads") {
   );
   restores.push(mockCommentThreadReads([]));
   const lastThread = replyRow("c-last", { dismissed_at: "2026-10-07T00:00:00Z" });
-  doneReads({ answers: () => answersPage([]) }).mockImplementation(async ({ offset }) => {
-    if (list !== "answers") return answersPage([otherAnswer]);
-    if (offset === 50) return answersPage([lastAnswer], 51, 50);
-    await firstRead();
-    return answersPage(answers, 51, 0);
-  });
-  spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-    if (input?.state !== "dismissed") return dismissedPage([]);
-    if (list === "answers") {
-      return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
-    }
-    if (input?.cursor === "next") return dismissedPage([lastThread]);
-    await firstRead();
-    return { ...dismissedPage(threads), next_cursor: "next" };
-  });
+  doneReads({ answers: () => answersPage([]) }).mockImplementation(
+    answeringV2(async ({ offset }) => {
+      if (list !== "answers") return answersPage([otherAnswer]);
+      if (offset === 50) return answersPage([lastAnswer], 51, 50);
+      await firstRead();
+      return answersPage(answers, 51, 0);
+    })
+  );
+  spyOn(api, "listMyThreadsV2").mockImplementation(
+    threadingV2(async (input) => {
+      if (list === "answers") {
+        return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
+      }
+      if (input?.before !== undefined) return dismissedPage([lastThread]);
+      await firstRead();
+      return { ...dismissedPage(threads), limit: threads.length };
+    })
+  );
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -1966,10 +1973,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     ).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
-    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state !== "dismissed") return dismissedPage([]);
-      throw new Error("Dispatch is down");
-    });
+    spyOn(api, "listMyThreadsV2").mockRejectedValue(new Error("Dispatch is down"));
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
@@ -2057,7 +2061,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
+  listMyAnswers.mockImplementation(answeringV2(async ({ offset }) =>
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
@@ -2072,7 +2076,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
           51,
           50
         )
-  );
+  ));
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
@@ -2411,13 +2415,11 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
     : [answerEntry()];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-      dismissedPage(asked.state === "dismissed" ? dismissed : [])
-    )
+    spyOn(api, "listMyThreadsV2").mockImplementation(threadingV2(async () => dismissedPage(dismissed)))
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage(answers)));
+  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answersPage(answers))));
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -2883,11 +2885,11 @@ function disappearingAnsweredRow(withThread = false) {
   let dismissed = withThread ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async () => dismissedPage(dismissed))
+    spyOn(api, "listMyThreadsV2").mockImplementation(threadingV2(async () => dismissedPage(dismissed)))
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+  restores.push(spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answersPage(answers))));
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -3005,13 +3007,11 @@ test.each([
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
     restores.push(
-      spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-        dismissedPage(asked.state === "dismissed" ? dismissed : [])
-      )
+      spyOn(api, "listMyThreadsV2").mockImplementation(threadingV2(async () => dismissedPage(dismissed)))
     );
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answersPage(answers))));
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
@@ -3106,10 +3106,10 @@ test.each([
     const user = userEvent.setup();
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-    restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+    restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answersPage(answers))));
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );

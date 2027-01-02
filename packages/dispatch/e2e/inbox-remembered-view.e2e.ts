@@ -574,7 +574,7 @@ test("a filtered Done whose answers read failed shows that failure and does not 
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/answers**", (route) =>
+    await page.route("**/api/v2/me/answers**", (route) =>
       route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
     );
     await page.goto("/?show=done&project=KEEP");
@@ -592,7 +592,7 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   try {
     const page = await context.newPage();
     let fail = true;
-    await page.route("**/api/v1/me/answers**", (route) =>
+    await page.route("**/api/v2/me/answers**", (route) =>
       fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
     );
     await page.goto("/?show=done");
@@ -601,7 +601,7 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
     await expect(retry).toBeVisible();
     fail = false;
     const reread = page.waitForResponse(
-      (response) => response.url().includes("/api/v1/me/answers") && response.ok()
+      (response) => response.url().includes("/api/v2/me/answers") && response.ok()
     );
     await retry.focus();
     await page.keyboard.press("Enter");

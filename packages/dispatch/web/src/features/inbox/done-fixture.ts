@@ -7,6 +7,7 @@ import type {
   MyReplyThreadRow,
 } from "@legion/contracts";
 import type { MyThreadsV2, PageOfMyAnswerRow } from "@legion/contracts/dispatch-api-v2";
+import type { api } from "../../api/client";
 import { rowLabelsOf } from "../../api/inbox-one-read";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
@@ -102,7 +103,9 @@ const carriedLabels = (row: object): string[] => [...(rowLabelsOf(row) ?? [])];
 export function threadsV2Of(page: MyRepliesResponse): MyThreadsV2 {
   return {
     as_of: page.as_of ?? "2026-10-12T00:00:00Z",
-    items: (page.rows ?? []).map((row) => ({ ...row, labels: carriedLabels(row) })),
+    items: (page.rows ?? []).map((row) => ({ ...row, labels: carriedLabels(row) })) as NonNullable<
+      MyThreadsV2["items"]
+    >,
     limit: page.limit,
     offset: page.offset,
     total: page.total ?? null,
@@ -115,9 +118,25 @@ export function answersV2Of(page: MyAnswersResponse): PageOfMyAnswerRow {
       ...row,
       labels: carriedLabels(row),
       ...(event_id === undefined ? {} : { answer_event_id: event_id }),
-    })),
+    })) as NonNullable<PageOfMyAnswerRow["items"]>,
     limit: page.limit,
     offset: page.offset,
     total: page.total,
   };
+}
+
+type AnswersV2Page = Parameters<typeof api.listMyAnswersV2>[0];
+
+export function answeringV2(
+  read: (page: AnswersV2Page) => MyAnswersResponse | Promise<MyAnswersResponse>
+): (page: AnswersV2Page) => Promise<PageOfMyAnswerRow> {
+  return async (page) => answersV2Of(await read(page));
+}
+
+type ThreadsV2Page = Parameters<typeof api.listMyThreadsV2>[0];
+
+export function threadingV2(
+  read: (page: ThreadsV2Page) => MyRepliesResponse | Promise<MyRepliesResponse>
+): (page: ThreadsV2Page) => Promise<MyThreadsV2> {
+  return async (page) => threadsV2Of(await read(page));
 }
