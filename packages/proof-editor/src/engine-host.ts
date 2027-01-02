@@ -5,8 +5,6 @@ import {
   type Node as ProseMirrorNode,
   Slice,
 } from "@milkdown/prose/model";
-import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
-import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
@@ -20,13 +18,11 @@ import {
   textblocksOf,
 } from "./engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
+import { LAST, type Part, type PartReading, readPart } from "./part-reading.js";
+import { serverWriting } from "./server-writing.js";
+import { BlockTrace, withNamedBlocks } from "./written-blocks.js";
 
-export interface UploadPart {
-  readonly markdown: string;
-  readonly opens: boolean;
-  readonly footnotes?: readonly string[];
-  readonly whole?: boolean;
-}
+export type UploadPart = Part;
 
 export interface Change extends Range {
   readonly with: string;
@@ -72,75 +68,10 @@ export interface WrittenBlock extends WrittenPart {
 
 export type Steps = Record<string, number>;
 
-interface MdastNode {
-  readonly type: string;
-  readonly children?: readonly MdastNode[];
-  readonly align?: readonly (string | null)[];
-}
-
-type WriterHandle = (
-  node: MdastNode,
-  parent: MdastNode | undefined,
-  state: State,
-  info: Info
-) => string;
-
 export const clock = (): number => {
   const scope = globalThis as { engineClock?: () => number; performance?: { now(): number } };
   return scope.engineClock?.() ?? scope.performance?.now() ?? 0;
 };
-
-const DELIMITERS: Record<string, string> = { left: ":---", center: ":---:", right: "---:" };
-
-const LAST = "z";
-
-function writeTable(node: MdastNode, state: State, info: Info): string {
-  const leaveTable = state.enter("table" as never);
-  const rows = (node.children ?? []).map((row) => {
-    const leaveRow = state.enter("tableRow" as never);
-    const cells = (row.children ?? []).map((cell) =>
-      (state.handle as unknown as WriterHandle)(cell, row, state, info)
-    );
-    leaveRow();
-    return cells;
-  });
-  leaveTable();
-  const width = Math.max(...rows.map((cells) => cells.length));
-  const line = (cells: readonly string[]) =>
-    `| ${Array.from({ length: width }, (_, column) => cells[column] ?? "").join(" | ")} |`;
-  const delimiters = Array.from(
-    { length: width },
-    (_, column) => DELIMITERS[node.align?.[column] ?? ""] ?? "---"
-  );
-  return [line(rows[0] ?? []), line(delimiters), ...rows.slice(1).map(line)].join("\n");
-}
-
-function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
-  const children: ProseMirrorNode[] = [];
-  node.forEach((child) => {
-    children.push(child);
-  });
-  return children;
-}
-
-function evenRows(rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
-  const headings = childrenOf(rows[0] as ProseMirrorNode);
-  return rows.map((row) => {
-    if (row.childCount >= headings.length) return row;
-    const missing = headings.slice(row.childCount).map(({ attrs: { alignment } }) => {
-      return row.type.schema.nodes.table_cell?.createAndFill({ alignment }) as ProseMirrorNode;
-    });
-    return row.copy(row.content.append(Fragment.from(missing)));
-  });
-}
-
-function withEvenRows(node: ProseMirrorNode): ProseMirrorNode {
-  if (node.isLeaf || node.isTextblock) return node;
-  const own = childrenOf(node).map(withEvenRows);
-  const children = node.type.name === "table" ? evenRows(own) : own;
-  const same = children.every((child, index) => child === node.child(index));
-  return same ? node : node.copy(Fragment.from(children));
-}
 
 function sameAttributes(left: ProseMirrorNode, right: ProseMirrorNode): boolean {
   for (const name of Object.keys(left.type.spec.attrs ?? {})) {
@@ -177,43 +108,24 @@ export class EngineHost {
   #engine: HeadlessProofEditor;
   #ids: readonly string[] = [];
   #taken = 0;
-  #lines: number[] = [];
+  readonly #trace: BlockTrace;
 
-  private constructor(engine: HeadlessProofEditor) {
+  private constructor(engine: HeadlessProofEditor, trace: BlockTrace) {
     this.#engine = engine;
+    this.#trace = trace;
   }
 
   static async create(blockSchema: BlockSchema): Promise<EngineHost> {
     let host: EngineHost | undefined;
-    const root: WriterHandle = (node, parent, state, info) => {
-      const handle = state.handle as unknown as WriterHandle;
-      const lines: number[] = [];
-      const traced: WriterHandle = (child, within, at, where) => {
-        if (within === node) lines.push((where as Info).now.line - 1);
-        return handle(child, within, at, where);
-      };
-      state.handle = Object.assign(traced, handle) as unknown as State["handle"];
-      try {
-        return (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
-      } finally {
-        state.handle = handle as unknown as State["handle"];
-        if (host !== undefined) host.#lines = lines;
-      }
-    };
+    const trace = new BlockTrace();
     const engine = await createHeadlessProof({
       blockId: (type) =>
         BLOCK_ID_NODES.some((name) => name === type.name) ? null : (host as EngineHost).#nextId(),
       blockSchema,
-      writing: {
-        bullet: "-",
-        handlers: {
-          root: root as unknown as Handle,
-          table: ((node: MdastNode, _: unknown, state: State, info: Info) =>
-            writeTable(node, state, info)) as unknown as Handle,
-        },
-      } as RemarkStringifyOptions,
+      wrapSpec: withNamedBlocks,
+      writing: serverWriting(trace),
     });
-    host = new EngineHost(engine);
+    host = new EngineHost(engine, trace);
     return host;
   }
 
@@ -232,27 +144,11 @@ export class EngineHost {
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
     const written = this.#engine.serializeMarkdown(doc);
-    return { markdown: written.replace(/\n$/, ""), lines: this.#lines };
+    return { markdown: written.replace(/\n$/, ""), lines: this.#trace.topLines() };
   }
 
-  #readPart(part: UploadPart): { blocks: ProseMirrorNode[]; open: boolean } {
-    if (part.whole) {
-      return { blocks: childrenOf(withEvenRows(this.read(part.markdown))), open: false };
-    }
-    const notes = part.footnotes ?? [];
-    const before = !part.opens && /^(?:---|\ufeff)/.test(part.markdown);
-    const after = [...notes.map((label) => `[^${label}]: ${LAST}`), LAST];
-    const all = childrenOf(
-      withEvenRows(this.read([...(before ? [LAST] : []), part.markdown, ...after].join("\n\n")))
-    );
-    const own = all.length - after.length;
-    const closed =
-      own >= (before ? 1 : 0) &&
-      all.slice(own).every((block, index) => {
-        const kind = index < notes.length ? "footnote_definition" : "paragraph";
-        return block.type.name === kind && block.textContent === LAST;
-      });
-    return { blocks: all.slice(before ? 1 : 0, own), open: !closed };
+  #readPart(part: UploadPart): PartReading {
+    return readPart((markdown) => this.read(markdown), part);
   }
 
   #docOf(blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
@@ -294,7 +190,7 @@ export class EngineHost {
     notes: readonly string[] = []
   ): ProseMirrorNode[] | undefined {
     const definitions = notes.map((label) => `[^${label}]: ${LAST}`);
-    const blocks = childrenOf(this.read([...texts, ...definitions].join("\n\n")));
+    const blocks = this.read([...texts, ...definitions].join("\n\n")).children;
     const lines = blocks.slice(0, texts.length);
     const alone =
       blocks.length === texts.length + definitions.length &&
@@ -402,7 +298,7 @@ export class EngineHost {
     );
     return this.#finish(
       { markdown: "", opens: false, footnotes },
-      childrenOf(edited),
+      edited.children,
       undefined,
       step
     );

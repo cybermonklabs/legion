@@ -31,6 +31,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
   The operations come from the modules that it lists in `MODULES`; `src/engine-host.ts` reads, writes and changes blocks.
 
+- The server's reader and writer (`src/server-text.ts`): `createServerText` builds one headless engine with the writing settings of the server (`src/server-writing.ts`) and answers in the engine's nodes.
+  `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
+  `src/engine-host.ts` takes the same writing settings and the same reading of a part (`src/part-reading.ts`).
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
@@ -51,6 +55,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The engine's file makes no block id.
   A typed block's Markdown holds its id, so a typed block that brings none takes the next of the request's `ids`, and a call whose list is too short fails.
   Every other block without an id comes back without one.
+
+- A position that the server's reader and writer answer counts the bytes of UTF-8 (`src/utf8-offsets.ts`), because Go counts bytes and JavaScript does not.
+  The writer takes each position while it writes (`src/written-blocks.ts`), so it holds where the text reads back otherwise too.
 
 - A change inside a long block costs what its piece costs, and gives what the whole block gives.
   `src/engine-piece.ts` cuts one piece for each change that stands apart from the others, at spaces that the block's stored Markdown shows as they are, and the engine reads the written pieces back.
