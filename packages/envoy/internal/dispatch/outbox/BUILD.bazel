@@ -211,6 +211,7 @@ SMALL_PARTS = {
 
 # keep
 ROLE_ONCE = {
+    "outbox_kept_answer_take_back_test": "TestATakeBackReachesTheSessionThatTookAKeptAnswer",
     "outbox_role_once_test": "TestARoleMessageArrivesOnce",
     "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
 }
@@ -380,6 +381,7 @@ go_test(
         "issue_subject_hooks_test.go",
         "issue_subject_test.go",
         "joined_wake_targets_test.go",
+        "kept_answer_take_back_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_replicated_test.go",
         "lane_batch_state_test.go",
