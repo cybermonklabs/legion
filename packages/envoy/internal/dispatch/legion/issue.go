@@ -438,15 +438,6 @@ func ControllerProject(ctx context.Context, db store.Queryer, token string) (pro
 	return *named, true, nil
 }
 
-// controllerProjectSQL is the key of the Dispatch project that the controller of the Legion project
-// token in the SQL expression part works for, or null where Dispatch holds none. It is the one rule a
-// workflow token's project part is held to (HeldRoleProjectSQL): the project whose Legion
-// daemon (legion_settings) reports that token (daemonTokenSQL), and a project that names no daemon
-// gets no project-part check, so where no daemon reports the token it is the project that names no
-// daemon and whose key the token spells. A project whose daemon has reported no token, or another
-// one, is no project of the token, whatever its key spells. Two projects of one token are a
-// misconfiguration: one whose daemon reports it comes first, then the lowest key, so each read
-// answers the same.
 func controllerProjectSQL(part string) string {
 	return `(select p.key from projects p
 		left join legion_settings s on s.project = p.key
@@ -456,18 +447,14 @@ func controllerProjectSQL(part string) string {
 		limit 1)`
 }
 
-// upperSQL upper-cases the SQL text expression text the same in every locale.
 func upperSQL(text string) string {
 	return `translate(` + text + `, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
 
-// lowerSQL lower-cases the SQL text expression text the same in every locale.
 func lowerSQL(text string) string {
 	return `translate(` + text + `, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
-// claimTokenSQL is legionclaim.CutClaimToken in SQL: the workflow token in the SQL text expression token cut into its project
-// part, its issue's project part, its issue's number and its role, as a text array, or null where token is no workflow token.
 func claimTokenSQL(token string) string {
 	return `(select cut.claim from regexp_match(` + token + `, '^legion-([a-z0-9]+)-([a-z][a-z0-9]*)-([0-9]+)-([a-z][a-z0-9-]{0,31})$') as cut(claim)
 		where (cut.claim)[4] <> 'controller')`

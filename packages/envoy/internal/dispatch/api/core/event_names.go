@@ -88,7 +88,6 @@ func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.View
 		errors.Join(unread, unasked, unplaced, uncounted, untargeted, unsighted)
 }
 
-// deliveryTargetsIn lists the targets of the deliveries whose sight the events of cuts ask (frameprojects.HideSessions).
 func deliveryTargetsIn(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {

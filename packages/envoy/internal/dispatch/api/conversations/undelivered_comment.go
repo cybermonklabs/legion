@@ -122,7 +122,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 
 // roleOfAnotherProject says whether role's name gives another project than project. A comment is stored
 // once for everybody who reads its issue or document, and some of them may not see the other project.
-// The caller gives role as core.RoleSights spells it, so a role that Dispatch holds gives its own project.
 func roleOfAnotherProject(role, project string) bool {
 	return slices.ContainsFunc(legionclaim.RoleProjects(role), func(named string) bool { return named != project })
 }
@@ -140,7 +139,7 @@ func readUndeliveredSenders(ctx context.Context, tx pgx.Tx, end rolesend.End) ([
 }
 
 // roleHiddenFromASender says whether one of senders may not see a project that the role's name gives. A comment about the
-// delivery would tell them whether anybody holds the role (access.ReadsDelivery). The caller gives role as core.RoleSights spells it.
+// delivery would tell them whether anybody holds the role (access.ReadsDelivery).
 func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, role string, senders []model.Actor) (bool, error) {
 	for _, sender := range senders {
 		if sender.Kind == "system" {

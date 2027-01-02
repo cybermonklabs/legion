@@ -288,12 +288,6 @@ type roleEventsRead struct {
 	shown               bool
 }
 
-// requireRoleEventsRead requires of reader each event after read.after that tells what became of a delivery to read.target (a
-// receipt), in the event log, in the issue's event lists (after its event sequence number read.seq, with and without the rows that
-// tell nothing) and on an open socket through read.marker. Where read.shown, reader reads each receipt as the store holds it: of its
-// type, for the target and the session that the store holds. Where not, it reads none in the log or on the socket, and a row that
-// tells nothing in its place in the issue's list. It fails where the store holds no receipt of a delivery to the target, so it
-// cannot pass on an empty set.
 func requireRoleEventsRead(t *testing.T, w *recipientWorld, server *httptest.Server, reader eventReader, read roleEventsRead) {
 	t.Helper()
 	type storedReceipt struct{ kind, session string }

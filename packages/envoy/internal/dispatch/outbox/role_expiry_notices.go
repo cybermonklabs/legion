@@ -357,8 +357,7 @@ type keptDeliveryAttempts struct {
 	owner        model.Event
 	// fail ends each attempt that the copy envelopeID carried and that has no reply: one that waits for a holder
 	// with the failure of the component that deferred it, unheld.listener or unheld.roleService, and one that was
-	// sent to a session with the failure sent. An attempt that records no keeper (an earlier build queued it) takes
-	// unheld.roleService where unheld.fromService.
+	// sent to a session with the failure sent.
 	fail       func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error)
 	deliver    func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error)
 	queuedMode func(ctx context.Context, tx pgx.Tx, envelopeID string) (string, error)
@@ -366,9 +365,7 @@ type keptDeliveryAttempts struct {
 
 type keptFailures struct {
 	listener, roleService string
-	// fromService says that the notice of the copy's end came from the role service: it names a final_reason, which
-	// the role service alone writes (bus.KeptCopyExpiry's FinalReason).
-	fromService bool
+	fromService           bool
 }
 
 type settledAttempt struct {
