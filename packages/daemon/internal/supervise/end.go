@@ -17,11 +17,21 @@ var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing w
 
 var errTreeLeft = errors.New("the claim starts in another tree than the one this end was decided in")
 
-func endFenced(c Claim, request RequestEnd) bool {
+// LastStart is the outbox number of the claim's last start, by a row of the outbox or for a task. A claim that an
+// earlier release wrote has no number of a task start.
+func (c Claim) LastStart() int64 {
+	return max(c.LastStartRow, c.TaskStartRow)
+}
+
+func (m *Machine) startedSince(c Claim, row int64) bool {
+	return row > 0 && row < max(c.LastStart(), m.orderedTaskStart())
+}
+
+func (m *Machine) endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
 	}
-	if request.StartRow > 0 && request.StartRow < c.LastStartRow {
+	if m.startedSince(c, request.StartRow) {
 		return true
 	}
 	at := request.TurnStart
@@ -51,7 +61,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	m.askEnd(askedEnd(request))
-	if endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) || m.endNamesAnotherStart(request) {
+	if m.endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) || m.endNamesAnotherStart(request) {
 		return nil
 	}
 	if request.ProjectRelease && m.launchRecordsNoProcess() {

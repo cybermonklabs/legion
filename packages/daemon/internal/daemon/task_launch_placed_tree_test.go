@@ -89,7 +89,7 @@ func TestAChildsTaskLaunchesItsWorkerInTheTreeItsIssueIsPlacedIn(t *testing.T) {
 				t.Errorf("the worker %s started in tree %s at generation %d, want its issue's tree %s at generation %d",
 					worker, started.Tree, started.Generation, row.placed, generation+1)
 			}
-			if err := starts.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: row.placed}); err != nil {
+			if err := starts.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: row.placed}, 0); err != nil {
 				t.Errorf("the next start for %s: %v", custodyTestIssue, err)
 			}
 			if stops := r.rt.CallsOf("Stop"); len(stops) != 0 || m.Claim().State != started.State {

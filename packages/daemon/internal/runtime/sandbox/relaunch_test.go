@@ -438,7 +438,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	}
 }
 
-func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+func TestAStartInATreeTheIssueLeftNeverRelabelsTheCurrentSandbox(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
 	const reviewer = claim.Token("legion-legion-legion-209-reviewer")

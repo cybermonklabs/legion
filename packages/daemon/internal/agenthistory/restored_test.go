@@ -293,7 +293,15 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	subOwner := supervise.Claim{Token: subOwnerToken, Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-13", Role: claim.RoleSubOwner,
 		Generation: 1, State: supervise.StateQueued, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
 		Abandoned: supervise.AbandonedSession{Session: "ses-sub-owner-before", SessionFile: "/sessions/ses-sub-owner-before.jsonl", Why: "a fresh session"}}
-	for _, c := range []supervise.Claim{released, controller, failed, retired, forgotten, taker} {
+	changedAgent, err := claim.AgentToken(legionProject, "LEGION-14", claim.Agent("builder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := supervise.Claim{Token: changedAgent, Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-14",
+		Role: claim.RoleReviewer, Generation: 2, State: supervise.StateQueued, SessionRun: supervise.SessionRun{ServesAs: claim.RoleReviewer},
+		Abandoned: supervise.AbandonedSession{Session: "ses-other-role", SessionFile: "/sessions/ses-other-role.jsonl",
+			Role: claim.RoleImplementer, Backend: runtime.BackendCodex, Why: "its next task has another role", At: backfillNow.Add(-11 * time.Hour)}}
+	for _, c := range []supervise.Claim{released, controller, failed, retired, forgotten, taker, changed} {
 		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
@@ -334,8 +342,8 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	}
 	claims = append(claims, subOwner)
 	recorder.Restore(ctx, legionProject, claims)
-	if counted.scans != 7 {
-		t.Fatalf("the first restore asked the store to scan %d conversations; want 7, one for each session the history lacks", counted.scans)
+	if counted.scans != 8 {
+		t.Fatalf("the first restore asked the store to scan %d conversations; want 8, one for each session the history lacks", counted.scans)
 	}
 	counted.scans = 0
 	first, err := st.AgentConversations(ctx, legionProject)
@@ -372,6 +380,8 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 			StartedAt: controllerReady.Add(-time.Millisecond)},
 		"ses-forgotten": {Token: forgotten.Token, Issue: "LEGION-8", Role: claim.RoleImplementer, Harness: runtime.BackendOmp,
 			Location: "/sessions/ses-forgotten.jsonl", StartedAt: backfillNow.Add(-7 * time.Hour)},
+		"ses-other-role": {Token: changed.Token, Issue: "LEGION-14", Role: claim.RoleImplementer, Harness: runtime.BackendCodex,
+			Location: "/sessions/ses-other-role.jsonl", StartedAt: backfillNow.Add(-11 * time.Hour)},
 		"ses-deleted": {Token: deleted, Issue: "LEGION-12", Role: claim.RoleImplementer, Harness: runtime.BackendOmp,
 			StartedAt: backfillNow.Add(-9 * time.Hour)},
 	}

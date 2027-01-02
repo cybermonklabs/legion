@@ -35,7 +35,7 @@ func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNot
 		"a claim with no launch failures": {claim: queuedClaim(), refusal: leftTree},
 		"a child's architect whose restart holds launch failures one short of the limit": {claim: childArchitect,
 			failures: testLimits().LaunchFailures - 1, refusal: leftTree},
-		"MUSTPASS: another launch error still charges one launch failure": {claim: queuedClaim(), charges: true,
+		"control: another launch error still charges one launch failure": {claim: queuedClaim(), charges: true,
 			refusal: func(c Claim) error { return fmt.Errorf("spawn %s: the runtime failed", c.Token) }},
 	} {
 		t.Run(name, func(t *testing.T) {
