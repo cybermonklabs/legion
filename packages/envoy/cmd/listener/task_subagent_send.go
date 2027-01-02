@@ -1,14 +1,12 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -34,16 +32,4 @@ func taskSubagentRegistered(ctx context.Context, registry *store.Registry, owner
 		}
 	}
 	return false, nil
-}
-
-func (d *listenerDeps) taskSubagentSends(ctx context.Context, owner, alias string) (bool, error) {
-	registered, err := taskSubagentRegistered(ctx, d.registry, owner, alias)
-	if registered {
-		return true, nil
-	}
-	parent := d.recipientOf(ctx, owner, session.SessionEntry{}, nats.ErrKeyNotFound).ofSubagent()
-	if parent.path == onNewPath {
-		return true, nil
-	}
-	return false, cmp.Or(err, parent.err)
 }
