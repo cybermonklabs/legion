@@ -6,7 +6,8 @@
     "firstBootAt": "2126-11-22T08:58:00Z",
     "startedAt": "2126-11-22T08:58:00Z",
     "stateSeq": 43,
-    "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37"
+    "stateId": "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37",
+    "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
   },
   "admission": {
     "cap": 4,
@@ -424,12 +425,41 @@
     "worker_wakes_per_minute": 0,
     "worker_wake_burst": 1,
     "envoy_url": "http://127.0.0.1:9020",
-    "nats_urls": [],
-    "projects": {},
+    "nats_urls": [
+      "nats://127.0.0.1:1"
+    ],
+    "dispatch_url": "http://127.0.0.1:1",
+    "projects": {
+      "LEGION": {
+        "memory": {
+          "config_files": []
+        },
+        "experiments": [],
+        "production_check": "tester",
+        "default_steps": [
+          "planner",
+          "implementer",
+          "tester",
+          "reviewer",
+          "acceptance:owner"
+        ],
+        "deploys": []
+      }
+    },
     "gates": {
       "design": [
         "spec"
       ]
+    },
+    "github_apps": {
+      "implement": {
+        "app_id": "1",
+        "installations": {}
+      },
+      "review": {
+        "app_id": "2",
+        "installations": {}
+      }
     },
     "linger_hours": 72,
     "production_check_hours": 336,
