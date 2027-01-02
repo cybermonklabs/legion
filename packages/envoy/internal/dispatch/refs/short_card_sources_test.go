@@ -226,9 +226,15 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker) values
-		('known-public', 'PUB', true), ('known-hidden', 'PRIV', true), ('unplaced-claimant', null, true)`); err != nil {
-		t.Fatal(err)
+	for _, statement := range []string{
+		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values
+			('known-public', 'PUB', true, '{PUB}'), ('known-hidden', 'PRIV', true, '{PRIV}'), ('unplaced-claimant', null, true, '{}'),
+			('public-and-hidden', 'PUB', true, '{PRIV,PUB}'), ('public-and-reached', 'PUB', true, '{PUB}')`,
+		`insert into session_reached_projects (session_id, project_key) values ('public-and-reached', 'PRIV')`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, source := range []struct {
 		name, kind, id    string
@@ -236,6 +242,8 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 	}{
 		{"public session", "session", "known-public", true, true},
 		{"hidden session", "session", "known-hidden", false, true},
+		{"public session with a later login for a hidden project", "session", "public-and-hidden", false, true},
+		{"public session that reached a hidden project", "session", "public-and-reached", false, true},
 		{"unplaced session", "session", "unplaced-claimant", false, false},
 		{"unknown session", "session", "unknown-claimant", false, false},
 		{"public project", "project", "PUB", true, true},
@@ -257,7 +265,8 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 				{"server", *model.ServerViewer, true},
 				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
 				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
-				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider && source.kind == "project"},
+				{"limited outsider's own agent", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}, Session: "known-public"}, source.outsider},
 			} {
 				if got, err := ShortCardSourcesReadable(ctx, tx, reader.viewer, run); err != nil || got != reader.want {
 					t.Errorf("%s replays %s: %t, %v, want %t", reader.name, source.name, got, err, reader.want)

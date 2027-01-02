@@ -16,7 +16,8 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 	session, project := `true`, `true`
 	if viewer != nil {
 		session = `exists (select 1 from agent_sessions claimant where claimant.id = source.id and claimant.project_key is not null
-				and ` + access.ProjectClause("claimant.project_key", viewer()) + ` offset 0)`
+				and ` + access.ProjectClause("claimant.project_key", viewer()) + ` offset 0)
+				and not ` + access.HiddenSessionOfRequestClause("source.id", viewer())
 		project = access.ProjectClause("source.id", viewer())
 	}
 	return `not (` + graphstore.RunRowGoneSQL(run) + `) and not exists (
