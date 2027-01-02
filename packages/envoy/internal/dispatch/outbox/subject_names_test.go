@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -351,55 +351,20 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	})
 }
 
-type sentIDs struct {
-	publishOnly
-	mu  sync.Mutex
-	ids []string
-}
-
-func (s *sentIDs) add(id string) <-chan error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ids = append(s.ids, id)
-	return answered(nil)
-}
-
-func (s *sentIDs) PublishAsync(item contracts.Envelope) <-chan error {
-	return s.add("published on " + item.Topic)
-}
-
-func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
-	return s.add(opts.MsgID)
-}
-
-func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
-	return s.add(msgID)
-}
-
-func (s *sentIDs) sent() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.ids)
-}
-
 func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 	t.Parallel()
-	const mentionID = "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e:role:steer"
+	const copyID, mentionID = "dispatch-61", "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e:role:steer"
 	holderTopic := contracts.LegacyAgentSubject(namedSession)
 	for _, role := range []string{namedLegion, namedFreeForm} {
 		old := contracts.RoleTopicPrefix + role
-		keptID := envoybustest.KeptMsgID("dispatch-61", role)
 		for _, row := range []struct {
-			name      string
-			forward   roleForward
-			mentioned bool
-			keys, ids []string
+			name, holder string
+			mentioned    bool
+			keys, ids    []string
 		}{
-			{name: "to its holder", forward: roleForward{holder: namedSession}, keys: []string{holderTopic},
-				ids: []string{envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+"dispatch-61", holderTopic)}},
-			{name: "kept for its next holder", forward: roleForward{keptFor: role}, keys: []string{old}, ids: []string{keptID}},
-			{name: "kept, with a mention of the role behind it", forward: roleForward{keptFor: role}, mentioned: true,
-				keys: []string{old, old}, ids: []string{keptID, mentionID}},
+			{name: "to its holder", holder: namedSession, keys: []string{holderTopic}, ids: []string{copyID}},
+			{name: "to nobody yet", keys: []string{old}, ids: []string{copyID}},
+			{name: "to nobody yet, with a mention of the role behind it", mentioned: true, keys: []string{old, old}, ids: []string{copyID, mentionID}},
 		} {
 			for _, topic := range []string{old, contracts.RoleSubject(contracts.RoleProject(role), role)} {
 				t.Run(topic+" "+row.name, func(t *testing.T) {
@@ -410,8 +375,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					forward := row.forward
-					forward.resolvedAt = time.Now()
+					forward := roleForward{holder: row.holder, resolvedAt: time.Now(), service: &serviceSend{role: role}}
 					batch := []*batchEvent{{pendingEvent: pendingEvent{event: event, owner: "T-1", due: true}, item: item,
 						delivered: recordedSet{}, destinationsOf: []destination{{subject: topic, role: role, forward: &forward}}}}
 					if row.mentioned {
@@ -431,13 +395,21 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 						t.Fatalf("the copies are ordered under %q on %d chains, want %q on one", keys, len(chains), row.keys)
 					}
 
-					sender := &sentIDs{}
+					sender, mentions := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}, make(chan string, 1)
 					relay := func(_ context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
-						sender.add(intent.DedupeID)
+						mentions <- intent.DedupeID
 						return model.IntentOutcome{Settled: true}, nil
 					}
-					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func([]string) {})
-					if got := sender.sent(); !slices.Equal(got, row.ids) {
+					sendChains(testwait.Context(t), Deps{Intents: relay, RoleSender: sender}, unfenced{}, uuid.Nil, publishOnly{}, chains, func([]string) {})
+					close(mentions)
+					var got []string
+					for _, request := range sender.requests() {
+						got = append(got, request.PublicationID)
+					}
+					for id := range mentions {
+						got = append(got, id)
+					}
+					if !slices.Equal(got, row.ids) {
 						t.Errorf("the copies went out under %q, want %q", got, row.ids)
 					}
 				})

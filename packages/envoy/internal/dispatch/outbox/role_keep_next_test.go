@@ -79,8 +79,6 @@ type slicedWalk struct {
 	KeptLaneReader
 	reads   *envoybustest.UnreadableReads
 	crosses int
-	after   func(slice int)
-	slices  int
 }
 
 func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
@@ -96,25 +94,7 @@ func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, after 
 	})
 	stored, crossed, err := w.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
 	w.reads.Before(nil)
-	w.slices++
-	if w.after != nil {
-		w.after(w.slices)
-	}
 	return stored, crossed, err
-}
-
-type endlessWalk struct{ KeptLaneReader }
-
-func (endlessWalk) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
-	return envoybustest.StoredKeptRoleCursor{}, nil
-}
-
-func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	<-ctx.Done()
-	searched.Through++
-	return envoybustest.StoredMessage{}, searched, ctx.Err()
 }
 
 func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {

@@ -838,7 +838,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			sides := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
 			before := storetest.LaterReleaseRows(t, db, posts, sides...)
 
-			publisher := &laterRolePublisher{lanePublisher: rig.published}
+			publisher := &laterPublisher{rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			if row.lapsed {

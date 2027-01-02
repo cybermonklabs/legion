@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,38 +16,17 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
-type laterRolePublisher struct {
-	*lanePublisher
-	kept []keptPublish
-}
+type laterPublisher struct{ *lanePublisher }
 
-func (p *laterRolePublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+func (p *laterPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	item.Topic = subject
-	return p.PublishAsync(item)
-}
-
-func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
-	p.mu.Lock()
-	p.kept = append(p.kept, keptPublish{subject: subject, item: item, msgID: msgID})
-	p.mu.Unlock()
-	return answered(nil)
-}
-
-func (p *laterRolePublisher) keeps() []keptPublish {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]keptPublish(nil), p.kept...)
-}
-
-func (p *laterRolePublisher) copies(topic string, event int64) int {
+func (p *laterPublisher) copies(topic string, event int64) int {
 	return len(p.copyKeys(topic, event))
 }
 
-func (p *laterRolePublisher) copyKeys(topic string, event int64) []string {
+func (p *laterPublisher) copyKeys(topic string, event int64) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var keys []string
@@ -86,7 +66,7 @@ func TestAnEditOfACarriedMessageReachesTheMessagesSession(t *testing.T) {
 		update comment_deliveries set state = 'failed', error = 'no session holds the role', claimed_at = null where comment_id = $1 and target like 'role:%'
 	`, post, edit)
 
-	publisher := &laterRolePublisher{lanePublisher: rig.published}
+	publisher := &laterPublisher{rig.published}
 	deps := rig.deps(t)
 	deps.Publisher = publisher
 	holding(t, deps).scan(testwait.Context(t), unfenced{})
@@ -113,20 +93,19 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		otherRoute    bool
 		seenAgo       time.Duration
 		lookupFailing bool
-		forwards      int
-		keeps         int
+		forwards      bool
 	}{
-		{name: "a carried edit, its role held", edit: true, forwards: 1},
-		{name: "a carried edit, its role unclaimed", edit: true, unclaimed: true, keeps: 1},
-		{name: "a carried edit, another route role unclaimed", edit: true, unclaimed: true, otherRoute: true, keeps: 1},
+		{name: "a carried edit, its role held", edit: true, forwards: true},
+		{name: "a carried edit, its role unclaimed", edit: true, unclaimed: true},
+		{name: "a carried edit, another route role unclaimed", edit: true, unclaimed: true, otherRoute: true},
 		{name: "a carried edit whose role lookup fails, another route role unclaimed",
-			edit: true, unclaimed: true, otherRoute: true, lookupFailing: true, keeps: 1},
-		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: 1},
-		{name: "a mirror's role attempt, its role held", forwards: 1},
-		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true, keeps: 1},
-		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * roleresolution.GoneHorizon, keeps: 1},
+			edit: true, unclaimed: true, otherRoute: true, lookupFailing: true},
+		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: true},
+		{name: "a mirror's role attempt, its role held", forwards: true},
+		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true},
+		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * roleresolution.GoneHorizon},
 		{name: "a mirror's role attempt whose role lookup fails, another route role unclaimed",
-			unclaimed: true, otherRoute: true, lookupFailing: true, keeps: 1},
+			unclaimed: true, otherRoute: true, lookupFailing: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -160,7 +139,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
 			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
 
-			publisher := &laterRolePublisher{lanePublisher: rig.published}
+			publisher := &laterPublisher{rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			if row.seenAgo != 0 {
@@ -176,17 +155,12 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 				if count := publisher.copies(claimant, event); count != 1 {
 					t.Errorf("%s, the claimant %s has %d copies of the event, want one", when, laterHeld, count)
 				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != row.forwards {
-					t.Errorf("%s, the route role's holder %s has %d copies of the event, want %d", when, laterPaired, count, row.forwards)
+				want := []standInSend{{role: routeRole, key: envelopeKey(event), answered: sendKeptPrefix + routeRole}}
+				if row.forwards {
+					want = []standInSend{{session: laterPaired, role: routeRole, key: envelopeKey(event), answered: sendStored}}
 				}
-				kept := publisher.keeps()
-				if len(kept) != row.keeps {
-					t.Errorf("%s, the route role's lane holds %d copies, want %d", when, len(kept), row.keeps)
-				}
-				for _, copy := range kept {
-					if copy.subject != envoybustest.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
-						t.Errorf("%s, the outbox kept %+v, want event %d for %s", when, copy, event, routeRole)
-					}
+				if sends := rig.listener.allSends(); !slices.Equal(sends, want) {
+					t.Errorf("%s, the role service took %+v, want %+v and no mention of the later release", when, sends, want)
 				}
 			}
 			outbox.scan(ctx, unfenced{})
@@ -203,9 +177,6 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			`, post)
 			outbox.scan(ctx, unfenced{})
 			requireCopies("once the later release's attempt failed")
-			if sends := rig.listener.allSends(); len(sends) != 0 {
-				t.Errorf("listener took relay sends %+v, want none", sends)
-			}
 		})
 	}
 }
@@ -293,7 +264,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}, nil); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
-			publisher := &laterRolePublisher{lanePublisher: rig.published}
+			publisher := &laterPublisher{rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			outbox := holding(t, deps)
@@ -343,7 +314,7 @@ func laterFailedAttemptRow(t *testing.T) {
 		post, event := seedLaterMirroredPair(t, db, rig, thread, laterPaired)
 		reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
 		before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
-		publisher := &laterRolePublisher{lanePublisher: rig.published}
+		publisher := &laterPublisher{rig.published}
 		deps := rig.deps(t)
 		deps.Publisher = publisher
 		outbox := holding(t, deps)
