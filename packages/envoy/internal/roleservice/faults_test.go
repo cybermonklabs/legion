@@ -166,6 +166,9 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 func breakCall(s *scene, row actRow, want any, nth int, call storetest.Call, fault storetest.Fault, again bool) (heard bool) {
 	s.breaks(nth, fault)
 	first := row.act(s)
+	if after := s.faults.WrittenAfterEnd(); len(after) != 0 {
+		s.fails("after a connection ended the act writes %+v", after)
+	}
 	if !s.dead() {
 		result := resultOf(first)
 		heard = result != "unavailable"
