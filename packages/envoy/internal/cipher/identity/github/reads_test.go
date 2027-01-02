@@ -9,19 +9,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 const (
-	readWorkflow  = ".github/workflows/runbook.yaml"
-	readEvent     = "workflow_dispatch"
-	readService   = "example-runbook-reader"
-	readSession   = "example-runbook-read"
-	readSetting   = "BROKER_EXCHANGE_READ_WORKFLOWS"
-	readPrincipal = "workflow:" + repository + "/" + readWorkflow + "@" + ref
+	readRepositoryID = "4242"
+	readWorkflow     = ".github/workflows/runbook.yaml"
+	readEvent        = "workflow_dispatch"
+	readService      = "example-runbook-reader"
+	readSession      = "example-runbook-read"
+	readSetting      = "BROKER_EXCHANGE_READ_WORKFLOWS"
+	readPrincipal    = "workflow:" + repository + "/" + readWorkflow + "@" + ref
 )
 
 func readEntry() github.ReadEntry {
-	return github.ReadEntry{Repository: repository, Workflow: readWorkflow, Ref: ref, Event: readEvent, Service: readService, Session: readSession}
+	return github.ReadEntry{Repository: repository, RepositoryID: readRepositoryID, Workflow: readWorkflow, Ref: ref, Event: readEvent, Service: readService, Session: readSession}
 }
 
 // reading is the provider of one read entry beside the release workflow's ordinary entry, so a
@@ -42,6 +44,7 @@ func reading(t *testing.T) *github.Provider {
 // a workflow_dispatch run on the branch.
 func readToken(change func(map[string]any)) map[string]any {
 	token := workflowToken(repository, runRef(readWorkflow), runRef(readWorkflow), ref)
+	token["repository_id"] = readRepositoryID
 	token["event_name"] = readEvent
 	if change != nil {
 		change(token)
@@ -115,6 +118,11 @@ func TestAReadEntryRefusesEveryOtherRun(t *testing.T) {
 			token["workflow_ref"] = "other-org/other-repo/" + readWorkflow + "@" + ref
 			token["job_workflow_ref"] = token["workflow_ref"]
 		})},
+		// A repository deleted and made again under the same name has another ID; GitHub signs the
+		// ID of the repository the run is in.
+		{name: "the same repository name with another ID", token: readToken(other("repository_id", "7")), want: exchange.ErrNoEntry},
+		{name: "a run that carries no repository ID", token: readToken(other("repository_id", nil)), want: exchange.ErrClaimMissing},
+		{name: "a repository ID that is not canonical", token: readToken(other("repository_id", "0"+readRepositoryID)), want: exchange.ErrClaimMissing},
 		{name: "a job written in a reusable workflow the entry's workflow calls", token: readToken(other("job_workflow_ref", runRef(".github/workflows/reused.yaml"))), want: exchange.ErrNoEntry},
 		{name: "a run naming another session", token: readToken(nil), session: "implementer-g1", want: exchange.ErrSessionMismatch},
 		{name: "a run naming a project", token: readToken(nil), projects: []string{project}, want: exchange.ErrProjectsFixed},
@@ -146,11 +154,18 @@ func TestNewRefusesAReadEntryItCannotServe(t *testing.T) {
 		config     github.Config
 	}{
 		{name: "a repository with no owner", says: "<owner>/<name>", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Repository = "example-repo" })}},
+		{name: "no repository ID", says: "repository ID must be a canonical positive decimal string", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.RepositoryID = "" })}},
+		{name: "a repository ID with a leading zero", says: "repository ID must be a canonical positive decimal string", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.RepositoryID = "0" + readRepositoryID })}},
 		{name: "a path outside .github/workflows", says: "literal .yml or .yaml file", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Workflow = "runbook.yaml" })}},
 		{name: "a ref pattern", says: "is a pattern", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Ref = "refs/heads/*" })}},
 		{name: "a tag", says: "not a branch's ref", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Ref = "refs/tags/v1" })}},
 		{name: "an event that is no event's name", says: "not the name of a GitHub event", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Event = "workflow_dispatch,push" })}},
-		{name: "no service", says: "service is required", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Service = " " })}},
+		// GitHub runs a fork's pull_request_target run with the base branch's ref and workflow file,
+		// so the entry's ref cannot tell it from a run the repository started.
+		{name: "the event pull_request_target", says: "pull_request_target", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Event = "pull_request_target" })}},
+		{name: "no service", says: "must be a service's name", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Service = " " })}},
+		{name: "a service that is no service's name", says: "must be a service's name", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Service = "Example Reader" })}},
+		{name: "the shared owner as the service", says: "must be a service's name", config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Service = policy.OwnerShared })}},
 		{name: "an unusable session", says: exchange.SessionRule, config: github.Config{Reads: with(func(e *github.ReadEntry) { e.Session = "two words" })}},
 		{name: "the workflow listed twice", says: "listed twice", config: github.Config{Reads: []github.ReadEntry{readEntry(), readEntry()}}},
 		{name: "the workflow an ordinary entry lists at another ref", says: "BROKER_EXCHANGE_WORKFLOWS lists the same workflow", config: github.Config{
@@ -231,15 +246,16 @@ func TestLoadReadsTheReadWorkflows(t *testing.T) {
 	if c.Reads != nil {
 		t.Fatalf("Reads = %v, want nil when %s is unset", c.Reads, readSetting)
 	}
-	entry := repository + "=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "="
+	head := repository + "=" + readRepositoryID + "="
+	entry := head + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "="
 	e := withGitHub()
-	e[readSetting] = entry + readSession + "\t" + repository + "=.github/workflows/other.yml=" + ref + "=schedule=other-reader=read=2"
+	e[readSetting] = entry + readSession + "\t" + head + ".github/workflows/other.yml=" + ref + "=schedule=other-reader=read=2"
 	if c, err = github.LoadConfig(getenv(e)); err != nil {
 		t.Fatal(err)
 	}
 	want := []github.ReadEntry{
 		readEntry(),
-		{Repository: repository, Workflow: ".github/workflows/other.yml", Ref: ref, Event: "schedule", Service: "other-reader", Session: "read=2"},
+		{Repository: repository, RepositoryID: readRepositoryID, Workflow: ".github/workflows/other.yml", Ref: ref, Event: "schedule", Service: "other-reader", Session: "read=2"},
 	}
 	if !reflect.DeepEqual(c.Reads, want) {
 		t.Fatalf("Reads = %+v, want %+v", c.Reads, want)
@@ -248,14 +264,20 @@ func TestLoadReadsTheReadWorkflows(t *testing.T) {
 		t.Fatalf("github.New of the loaded entries: %v", err)
 	}
 	for _, bad := range []string{
-		repository + "=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService,
+		head + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService,
 		entry,
-		repository + "=" + readWorkflow + "=" + ref + "==" + readService + "=" + readSession,
-		repository + "=" + readWorkflow + "=" + ref + "=" + readEvent + "==" + readSession,
-		repository + "=" + readWorkflow + "=refs/heads/*=" + readEvent + "=" + readService + "=" + readSession,
-		repository + "=runbook.yaml=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
-		"example-repo=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
-		repository + "=" + readWorkflow + "=" + ref + "=Push=" + readService + "=" + readSession,
+		// The entry with no repository ID, as a broker read it before the ID was part of the form.
+		repository + "=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
+		repository + "==" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
+		repository + "=0" + readRepositoryID + "=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
+		head + readWorkflow + "=" + ref + "==" + readService + "=" + readSession,
+		head + readWorkflow + "=" + ref + "=" + readEvent + "==" + readSession,
+		head + readWorkflow + "=refs/heads/*=" + readEvent + "=" + readService + "=" + readSession,
+		head + "runbook.yaml=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
+		"example-repo=" + readRepositoryID + "=" + readWorkflow + "=" + ref + "=" + readEvent + "=" + readService + "=" + readSession,
+		head + readWorkflow + "=" + ref + "=Push=" + readService + "=" + readSession,
+		head + readWorkflow + "=" + ref + "=pull_request_target=" + readService + "=" + readSession,
+		head + readWorkflow + "=" + ref + "=" + readEvent + "=Reader=" + readSession,
 	} {
 		e := withGitHub()
 		e[readSetting] = bad

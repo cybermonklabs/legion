@@ -17,6 +17,9 @@ import (
 type ReadEntry struct {
 	// Repository is <owner>/<name>, the run's signed repository claim.
 	Repository string
+	// RepositoryID is the canonical positive decimal string in the run's signed repository_id
+	// claim: a repository deleted and made again under the same name has another.
+	RepositoryID string
 	// Workflow is the workflow file's literal path in the repository. The job must be written in
 	// that file: the run's job_workflow_ref is its workflow_ref.
 	Workflow string
