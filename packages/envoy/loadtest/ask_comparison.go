@@ -64,10 +64,14 @@ more blocks must decide.`
 const askComparisonUsage = "usage: loadgen ask-comparison " + askComparisonSynopsis + "\n\n" + askComparisonHelp + "\n"
 
 func runAskComparisonCommand(args []string) error {
-	if err := flaglessHelp("ask-comparison", args); err != nil {
-		return err
+	if len(args) > 0 && slices.Contains([]string{"-h", "-help", "--h", "--help"}, args[0]) {
+		fmt.Print(askComparisonUsage)
+		return nil
 	}
-	return commandExit(runAskComparison(args, os.Stdout, os.Stderr))
+	if code := runAskComparison(args, os.Stdout, os.Stderr); code != 0 {
+		return exitStatusError{status: code, err: errors.New("ask-comparison ended without a pass")}
+	}
+	return nil
 }
 
 func runAskComparison(args []string, stdout, stderr io.Writer) int {
@@ -592,12 +596,12 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 }
 
 type askComparisonLog struct {
-	creates map[string]requestLine
-	tries   []requestLine
+	creates map[string]latencyLine
+	tries   []latencyLine
 }
 
 func readAskComparisonLog(path string, questions []askComparisonQuestion) (askComparisonLog, error) {
-	lines := askComparisonLog{creates: map[string]requestLine{}}
+	lines := askComparisonLog{creates: map[string]latencyLine{}}
 	asked := map[string]string{}
 	for _, q := range questions {
 		asked["/api/v2/issues/"+url.PathEscape(q.issue)+"/asks"] = q.issue
@@ -613,7 +617,7 @@ func readAskComparisonLog(path string, questions []askComparisonQuestion) (askCo
 		if !isRequestLine(scanner.Text()) {
 			continue
 		}
-		line, err := parseRequestLine(scanner.Text())
+		line, err := parseLatencyLine(scanner.Text())
 		if err != nil {
 			continue
 		}

@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md).
+# polls-limits.sh: the limits of Dispatch's two polls, GET /api/v1/references/questions (the
+# question map) and GET /api/v1/agents/{session_id}/answers, at a base and a head commit on one
+# seed, at ten times production's mean rates (routes-polls.txt: 641.7 and 374.1 requests a second).
 #
-#   polls-limits.sh -h | --help
-#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
+#   polls-limits.sh -h | --help
+#
+# From a checkout of the head, the seed at the base and then each commit's polls and writes steps:
+#   packages/envoy/loadtest/polls-limits.sh <base> <head> <out>
+# The negative control on that kept seed, Dispatch built from a copy of the head with its change
+# uncommitted:
+#   packages/envoy/loadtest/polls-limits.sh <base> <head> <out> --step control --control-src <copy>
 #
 # Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
 # it refuses a checkout whose HEAD is another commit. It holds LOADTEST_ROOT for its whole run
@@ -33,7 +40,7 @@
 #      start (meta.json window_start) to the log's end. For a polls step, with --routes naming both
 #      polls (<out>/routes-polls-judged.txt) and --scheduled naming the step's summary.json: each
 #      poll's p95, p99 and 5xx limits, a schedule of its own, its 200s against 95% of that schedule,
-#      no 304, and at least as many request lines as requests sent. For a writes step, every route's server
+#      no 304, and a request line for every sent request. For a writes step, every route's server
 #      time, as evidence of the revision triggers' cost beside the base's: it gates nothing.
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
@@ -55,9 +62,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-case ${1:-} in
-  -h | --help) help_text ;;
-esac
+for arg in "$@"; do
+  case $arg in -h | --help) help_text ;; esac
+done
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 

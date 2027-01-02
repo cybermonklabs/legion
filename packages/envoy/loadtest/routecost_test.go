@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -296,8 +297,9 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 
 	t.Run("command writes the report", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "report.json")
-		if err := runRouteCost([]string{"--step", step(t, meta, raw), "--out", out}); err != nil {
-			t.Fatal(err)
+		var stdout, stderr bytes.Buffer
+		if code, _ := runLoadgen([]string{"route-cost", "--step", step(t, meta, raw), "--out", out}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("route-cost exit %d, stderr %q", code, &stderr)
 		}
 		var report routeCostReport
 		if err := readJSONFile(out, &report); err != nil || len(report.Routes) != len(routeCostRoutes) {
@@ -432,6 +434,34 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 	})
 }
 
+func TestRouteCostCommandFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+		code int
+	}{
+		{"unknown flag", []string{"-not-a-route-cost-flag"}, "flag provided but not defined", 2},
+		{"missing flag value", []string{"-step"}, "flag needs an argument: -step", 2},
+		{"missing step", nil, "-step is required", 1},
+		{"positional argument", []string{"-step", filepath.Join("testdata", "route-cost"), "unexpected"}, "unexpected argument", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "report.json")
+			args := append([]string{"route-cost", "-out", out}, tc.args...)
+			var stdout, stderr bytes.Buffer
+			code, fs := runLoadgen(args, &stdout, &stderr)
+			if code != tc.code || fs != nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit %d, flag set present: %t, stdout %q, stderr %q; want exit %d naming %s", code, fs != nil, &stdout, &stderr, tc.code, tc.want)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("invalid route-cost flags wrote a report: %v", err)
+			}
+		})
+	}
+}
+
 func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
 	t.Parallel()
 	const sequence = "18446744073709551615"
@@ -493,7 +523,7 @@ func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := serverLatency([]string{"--log", logPath, "--window", windowPath, "--out", reportPath}, io.Discard, io.Discard); err != nil {
+			if err := serverLatency([]string{"--log", logPath, "--window", windowPath, "--out", reportPath}, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			report, err := readLatencyReport(reportPath)

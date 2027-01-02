@@ -1,385 +1,204 @@
-load("//bazel:go_patch.bzl", "go_patched_library")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:exports.bzl", "go_exports")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load("//packages/envoy/cmd/dispatch:test_servers.bzl", "SERVER_TAG")  # keep
+load(":cluster_part_lists.bzl", "CLUSTER_PART_LISTS")  # keep
+load(":cluster_parts.bzl", "CLUSTER_TEST_PARTS")  # keep
 
-# gazelle:build_tags bazel
-# gazelle:build_tags testhooks
-# gazelle:exclude loopseed_db_test.go
-# gazelle:exclude replay_seed_db_test.go
-# gazelle:exclude seed_db_fixture_test.go
-
-# keep
-DISPATCH_DB = [
-    "TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder",
-    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
-    "TestTheReadLimitsPreflightPassesOnARealDispatch",
-    "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
-]
-
-# keep
-LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
-
-# keep
-LOADTEST_ENV = {
-    "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-    "ENVOY_TEST_BINARIES": json.encode([
-        {
-            "command": "envoy-listener",
-            "binaries": [
-                {
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                },
-                {
-                    "flags": [
-                        "-ldflags",
-                        "-X main.identityGiveUpBuild=none",
-                    ],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                },
-            ],
-        },
-        {
-            "command": "envoy-dispatch",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-            }],
-        },
-        {
-            "command": "dispatch-seed",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-            }],
-        },
-    ]),
+_COPY_PROTOCOL_PARTS = {
+    "loadtest_copy_protocol_test": "TestH26PrivateRetroRatingEventIsScrubbed",
+    "loadtest_copy_protocol_frame_test": "TestH26GoingFrameCopyPreservesConsumerReadback",
+    "loadtest_copy_protocol_plan_test": "TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity",
+    "loadtest_copy_protocol_roles_test": "TestH26HolderCopiesKeepTheCompleteProvedSessionSet",
+    "loadtest_copy_protocol_permutation_test": "TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation",
+    "loadtest_copy_protocol_actor_origins_test": "TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity",
+    "loadtest_copy_protocol_private_test": "TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText",
 }
 
-# gazelle:exclude accept_test.go
-# gazelle:exclude recovery_test.go
-# keep
-go_test(
-    name = "loadtest_accept_recovery_test",
-    size = "small",
-    srcs = [
-        "accept_test.go",
-        "recovery_test.go",
-    ],
-    embed = [":loadtest_lib"],
-)
+_COPY_ORIGIN_CASES = [
+    "TestACopyHoldsNoActorOriginOfAPublicProject",
+]
 
-go_library(
-    name = "loadtest_lib",
-    srcs = [
-        "accept.go",
-        "accesslog.go",
-        "accesslog_issuelist.go",
-        "accesslog_v1forms.go",
-        "api.go",
-        "ask_comparison.go",
-        "ask_comparison_db.go",
-        "ask_comparison_report.go",
-        "backlog.go",
-        "cgroup.go",
-        "cgrouptables.go",
-        "cloudsqlcpu.go",
-        "codepaths.go",
-        "conditionalreads.go",
-        "continuation.go",
-        "continuation_checkpoints.go",
-        "continuation_client.go",
-        "continuation_cost.go",
-        "continuation_counters.go",
-        "continuation_db.go",
-        "continuation_filtered.go",
-        "continuation_filters.go",
-        "continuation_help.go",
-        "continuation_judge.go",
-        "continuation_quiet.go",
-        "continuation_summary.go",
-        "copymeta.go",
-        "curves.go",
-        "curvetrend.go",
-        "dashboard.go",
-        "delivery.go",
-        "durable_probe.go",
-        "editors.go",
-        "events.go",
-        "guard.go",
-        "hold_check.go",
-        "issuelist.go",
-        "listener_census.go",
-        "listread.go",
-        "live.go",
-        "lockprobe.go",
-        "locksampler.go",
-        "loopseed.go",
-        "loopseed_check.go",
-        "loopseed_export.go",
-        "loopseed_write.go",
-        "loopsessions.go",
-        "main.go",
-        "marker.go",
-        "mentions.go",
-        "metrics.go",
-        "oidcmint.go",
-        "opendocs.go",
-        "opendocs_copies.go",
-        "opendocs_day.go",
-        "opendocs_handover.go",
-        "opendocs_judge.go",
-        "opendocs_lines.go",
-        "opendocs_markers.go",
-        "opendocs_mix.go",
-        "opendocs_monitoring.go",
-        "opendocs_series.go",
-        "pacing.go",
-        "pgclock.go",
-        "pgpoll.go",
-        "pgstats.go",
-        "pgwire.go",
-        "plandocs.go",
-        "probe.go",
-        "process_cpus_linux.go",
-        "process_cpus_other.go",
-        "proxy.go",
-        "read_limits_verdict.go",
-        "readers.go",
-        "reconnect.go",
-        "recovery.go",
-        "refs.go",
-        "refs_census.go",
-        "relay.go",
-        "replay_anchor.go",
-        "replay_bundle.go",
-        "replay_check.go",
-        "replay_dump.go",
-        "replay_edit.go",
-        "replay_fetch.go",
-        "replay_get.go",
-        "replay_pack.go",
-        "replay_plan.go",
-        "replay_reconstruct.go",
-        "replay_record.go",
-        "replay_run.go",
-        "replay_seed.go",
-        "replay_seed_asks.go",
-        "replay_seed_ids.go",
-        "replay_seed_plan.go",
-        "replay_served_answers.go",
-        "restart.go",
-        "restartreport.go",
-        "rooms.go",
-        "rosterfront.go",
-        "route_seed_ids.go",
-        "routecost.go",
-        "routes.go",
-        "run.go",
-        "sample.go",
-        "schedule.go",
-        "seed.go",
-        "seed_asks.go",
-        "seed_asks_census.go",
-        "seed_asks_plan.go",
-        "seed_asks_refs.go",
-        "seed_asks_verify.go",
-        "seed_polls.go",
-        "seed_polls_check.go",
-        "seed_polls_write.go",
-        "seedfinish.go",
-        "seedissuelists.go",
-        "seedlists.go",
-        "seedtokens.go",
-        "server_latency.go",
-        "sessions.go",
-        "sse.go",
-        "stubembed.go",
-        "stubmodel.go",
-        "tables.go",
-        "tables_help.go",
-        "tokens.go",
-        "util.go",
-        "wholeread.go",
-        "xactsampler.go",
-    ],
-    embedsrcs = [
-        "commit-trigger.sql",
-        "outage-2026-10-26-buckets.csv",
-        "proposals-64796913-byid.tsv",
-        "refs-sample-2026-10-27.json",
-        "routes-2026-10-26-1719Z.txt",
-        "open-docs-2026-11-30.json",
-        "testdata/rosterfront/sessions.json",
-    ],
-    importpath = "github.com/sjawhar/envoy/loadtest",
-    visibility = ["//visibility:private"],
-    deps = [
-        "//packages/envoy/cipheroauth",
-        "//packages/envoy/clock",
-        "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchlog",
-        "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/contracts/keyshape",
-        "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/continuation",
-        "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/asks/rows",
-        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
-        "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/processor",
-        "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/meaningwork",
-        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
-        "//packages/envoy/internal/dispatch/store/storetest/listseed",
-        "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/usecases/asking",
-        "//packages/envoy/internal/dispatch/versions",
-        "//packages/envoy/internal/dispatch/versions/versionstest",
-        "//packages/envoy/internal/fold",
-        "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/listenerclient",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/natsconn",
-        "//packages/envoy/relaywire",
-        "//packages/envoy/roleresolution",
-        "//packages/envoy/testnatsstream",
-        "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_pprof//profile",
-        "@com_github_google_uuid//:uuid",
-        "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//encoding",
-        "@com_github_reearth_ygo//sync",
-        "@org_golang_x_oauth2//:oauth2",
-        "@org_golang_x_oauth2//google",
-        "@org_golang_x_sync//errgroup",
-        "@org_golang_x_time//rate",
-    ] + select({
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
-)
+_COPY_MASK_PARTS = {
+    "loadtest_copy_mask_scrub_again_test": "TestTheScrubAloneMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_multiply_test": "TestTheMultiplyMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_begun_test": "TestAMultiplyThatBeganWithoutTheMaskingEndsMasked",
+    "loadtest_copy_mask_stop_test": "TestAScrubStoppedAfterItsMaskingCountsTheSameSample",
+}
 
-# gazelle:exclude polls_mix_test.go
-# gazelle:exclude seed_polls_test.go
-# keep
-go_test(
-    name = "loadtest_poll_workload_test",
-    size = "medium",
-    srcs = [
-        "polls_mix_test.go",
-        "seed_polls_test.go",
-    ],
-    data = ["routes-polls.txt"],  # keep
-    embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/roundtrip"],
-)
+_COPY_MASK_DUMP_PARTS = {
+    "loadtest_copy_mask_dump_test": "TestTheMultiplyOfARestoredDumpScrubsNothingAgain",
+    "loadtest_copy_mask_straight_test": "TestACopyOfARestoredDumpEqualsTheStraightCopy",
+}
 
-# gazelle:exclude main_test.go
-# gazelle:exclude sse_test.go
-# keep
-go_test(
-    name = "loadtest_stream_observation_test",
-    size = "small",
-    srcs = [
-        "main_test.go",
-        "sse_test.go",
-    ],
-    embed = [":loadtest_lib"],
-)
+_COPY_FILL_PARTS = {
+    "loadtest_copy_fill_refused_test": "TestARestoreWithoutItsFillsIsRefused",
+    "loadtest_copy_fill_stopped_test": "TestAMultiplyEndsAKeyFillThatStoppedAfterTheScrub",
+}
 
-# gazelle:exclude mentions_test.go
-# gazelle:exclude metrics_acquire_test.go
-# gazelle:exclude metrics_test.go
-# gazelle:exclude schedule_test.go
-# keep
-go_test(
-    name = "loadtest_measurements_test",
-    size = "small",
-    srcs = [
-        "mentions_test.go",
-        "metrics_acquire_test.go",
-        "metrics_test.go",
-        "schedule_test.go",
-    ],
-    embed = [":loadtest_lib"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/metrics",
-    ],
-)
+_COPY_FILL_DUMP_PARTS = {
+    "loadtest_copy_fill_carried_test": "TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills",
+    "loadtest_copy_fill_equal_test": "TestACopyOfAFilledDumpEqualsOneThatFillsItself",
+}
 
-go_binary(
-    name = "loadtest",
-    embed = [":loadtest_lib"],
-    visibility = ["//visibility:public"],
-)
+_COPY_TITLE_CHECK_CASES = [
+    "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
+    "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
+    "TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample",
+    "TestTheTitleCheckSkipsOnlyASeedCopyWhoseSampleIsEmpty",
+    "TestTheTitleCountMatchesEachFormOfAValue",
+    "TestTheCopyRefusesToEndWithItsScratchSchemaLeft",
+    "TestTheCopyFlagAcceptsNamedColumnsOnly",
+]
 
-# keep
-go_patched_library(
-    name = "loadtest_without_attachment_check_lib",
-    testonly = True,
-    base = ":loadtest_lib",
-    patch = "testdata/replay-fetch-without-attachment-check.patch",
-    tags = ["manual"],
-)
+_MIX_TARGET_IDENTITY_CASES = [
+    "TestReplayResultsExcludeDetachedAncestors",
+    "TestReplayAnswerFamiliesSurviveSpentOriginals",
+    "TestReplayDismissesEachParticipantOfOneThread",
+    "TestReplayFedRetrosKeepTheirLogicalReplicaFamilies",
+    "TestReplayMissingPinnedRefusalStaysUnsent",
+    "TestReplayMissingRefusalDoesNotSpendSuccess",
+    "TestReplayMissingAuthorKindStaysUnsent",
+    "TestReplayAuthorWritesKeepTheirWireCallerKind",
+    "TestReplayReadMarksAndPlainWritesExcludeInvisibleItems",
+    "TestReplayPinnedTargetsDoNotChangeFamily",
+    "TestReplayPinnedArrivalsUseOtherUnspentFamilies",
+    "TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent",
+    "TestReplayBrokerAuthorMismatchKeepsItsWireCredential",
+    "TestReplayFedRetroFamiliesSurviveReload",
+    "TestReplayGeneratedFamilyPersistenceFailureDoesNotFeedARating",
+]
 
-# keep
-go_binary(
-    name = "loadtest_without_attachment_check",
-    testonly = True,
-    embed = [":loadtest_without_attachment_check_lib"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
+_MIX_VERSION_CASES = [
+    "TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay",
+]
 
-# keep
-exports_files(
-    [
-        "replay_fetch.go",
-        "testdata/replay-fetch-without-attachment-check.patch",
-    ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
+_MIX_TARGET_CASES = [
+    "TestAPlanOrAStepIsWrittenUnderItsOwnIssue",
+    "TestAnHourOfAnswersEditsAndResolutionsKeepsApart",
+    "TestAnHourOfClaimsAndReleasesKeepsApart",
+    "TestAnHourOfTheReplaysDaemonWritesStaysAccepted",
+    "TestSeededPlainDocumentIDsNameReadableDocuments",
+    "TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent",
+]
 
-# gazelle:exclude replay_due_date_test.go
-# gazelle:exclude replay_fetch_test.go
-# gazelle:exclude replay_plan_bundle_test.go
-# gazelle:exclude replay_plan_test.go
-# gazelle:exclude replay_reconstruction_fixture_test.go
-# keep
-go_test(
-    name = "loadtest_replay_plan_test",
-    size = "small",
-    srcs = [
-        "replay_due_date_test.go",
-        "replay_fetch_test.go",
-        "replay_plan_bundle_test.go",
-        "replay_plan_test.go",
-        "replay_reconstruction_fixture_test.go",
-    ],
-    embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
-)
+_SEARCH_CASES = [
+    "TestSearchTextFormsFollowTheProfile",
+    "TestSearchProfileFlagReadsAndPinsItsInput",
+    "TestSearchOtherWordsKeepScopedAndPooledClasses",
+    "TestSearchKeysExistAndAreFound",
+    "TestSearchMissingClassesStayUnsent",
+    "TestSearchProfileKindsReachTheServerFilter",
+    "TestSearchCountsReachThePublicReport",
+    "TestSearchReplacementIsExplicitAndStaysOnWantedClass",
+    "TestSearchReplacementCampaignFence",
+    "TestSearchPoolFileIsPrivateAndCopyBound",
+    "TestSearchProjectSizesTheCopyLacksAreNamed",
+    "TestSearchPlanWithNoCopyCountsWhatTheProfileAsks",
+    "TestSearchRecordSaysWhenItsPoolsWereMade",
+    "TestSearchPrepareReusesOnlyTheSameCopyAndProfile",
+]
+
+_SEARCH_POOL_CASES = [
+    "TestSearchKeysSpreadOverRealReplicas",
+    "TestSearchPoolsTakeWordsAndKeysFromTheWholeCopy",
+    "TestSearchPoolsCountTheItemsWhereTheKeptCountsAreNotComplete",
+    "TestSearchPoolsPreparationGrowth",
+    "TestSearchPoolsWeighEachIssueAndHoldNoProbeOrLongWord",
+]
+
+_SEED_CASES = [
+    "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
+]
+
+_EVERY_READ_CASES = [
+    "TestTheServerAnswersEveryReadThatTheReplaySends",
+]
+
+_SEED_PHASE_CASES = [
+    "TestThePhasesCopiesWriteTheReplicasOfOneItem",
+]
+
+_SEED_ROUTE_CASES = [
+    "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+    "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+]
+
+_SEED_WRITE_CASES = [
+    "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+    "TestTheMergesDriverStartsOnACopyOfTheSeed",
+]
+
+_SEED_DOCUMENT_CASES = [
+    "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
+    "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
+    "TestTheSeedSpreadsOrdinaryDocumentsInPartialOverlap",
+]
+
+_DURABLE_PROBE_CASES = [
+    "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+]
+
+_FAILOVER_CASES = [
+    "TestADatabaseThatRefusesPastItsRecoveryFailsAgain",
+    "TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad",
+    "TestAGateChangeThatNoWriteExplainsIsCounted",
+    "TestALaterFailureCountsTheOldServersAnswers",
+    "TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered",
+    "TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered",
+    "TestAScheduledFailoverNamesItsMinutesFactorAndRates",
+    "TestAScheduledFailoverRunThatIsStoppedSaysSo",
+    "TestAScheduledLoadIsReadByWhatItsMinutesOffered",
+    "TestAServerThatReturnsAfterTheTailIsHeldToTheLimit",
+    "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
+    "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",
+    "TestEachWriteTheMixCanSendHasAFailoverRule",
+    "TestTheFailoverIsNotJudgedAfterASecondStart",
+    "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
+    "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
+    "TestTheFailoverRecordReadsTheLoadsOfferedRate",
+    "TestTheFailoverReportNamesNoDatabaseAddressOrUser",
+    "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
+    "TestTheFailoverTimesAServerFromItsLastFailedProbe",
+    "TestTheFailoverVerdictAndItsExitStatus",
+    "TestTheFailoverWaitsForTheLoadsWarmup",
+    "TestTheGateMatchTellsALostWriteFromOneThatItCannotTell",
+    "TestTheMatchKeepsARepeatedRequestApartFromADoubledWrite",
+    "TestTheMatchTellsTheServersOwnVersionFromASecondEdit",
+]
+
+# Each sends the whole mix and holds a target of its own, since two do not fit one minute.
+_FAILOVER_MATCH_PARTS = {
+    "loadtest_failover_daemon_writes_test": "TestTheFailoverMatchFindsEachWriteOfTheDaemon",
+    "loadtest_failover_match_test": "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
+    "loadtest_failover_damage_even_test": "TestTheFailoverMatchFindsDamageToEachEvenRoute",
+    "loadtest_failover_damage_odd_test": "TestTheFailoverMatchFindsDamageToEachOddRoute",
+}
+
+_COPY_MARKED_SEED_CASES = [
+    "TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost",
+]
+
+DISPATCH_DB = [
+    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
+    "TestTheReadLimitsPreflightPassesOnARealDispatch",
+]
+
+LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
+
+# These run one after another and would take a tenth of the time that loadtest_test has.
+_MIX_AGENTS_CASES = [
+    "TestTheMixByAgentsScalesEachGroupByItsOwnMultiple",
+    "TestTheReplayOfAMixByAgentsPlansTheRequiredRates",
+    "TestTheWebhookSenderFollowsTheMixByAgents",
+    "TestAStepAtTheMeanRateSendsItsHoursMeanForItsWholeWindow",
+]
+
+# These two read a counted day many times over, so each has a target of its own.
+_MIX_FETCH_COUNTER_CASES = ["TestMixFetchRefusesLinesFarFromTheRequestCounter"]
+
+_MIX_FETCH_SURPLUS_CASES = ["TestMixFetchTakesTooManyLinesOnlyWhereAServerStartedOrStopped"]
 
 V2_FORMS_JUDGE = [
     "TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan",
@@ -438,6 +257,7 @@ CONTINUATION_REST = [
     "TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt",
     "TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore",
     "TestTheIssueListSeedsPlanIsRefusedWithNoDatabase",
+    "TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration",
 ]
 
 SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
@@ -448,92 +268,1108 @@ TENTH_CORPUS = [
     "TestTheV1TenfoldCountsCountWhatTheFormsList",
 ]
 
-ASK_COMPARISON = [
-    "TestAskComparisonAllowsAFewLateQuestionsAndMissingRows",
-    "TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate",
-    "TestAskComparisonFailsOnAFailedRequest",
-    "TestAskComparisonGoesOnWithoutATryThatTheServerNeverAnswers",
-    "TestAskComparisonMeasuresABlockOfEachSide",
-    "TestAskComparisonModelGivesEachVerdictAfterItsOwnTime",
-    "TestAskComparisonModelRefusesAWrongKeyAndABadFile",
-    "TestAskComparisonRefusesADatabaseThatIsNotReady",
-    "TestAskComparisonRefusesWrongArguments",
-    "TestAskComparisonReportJudgesTheSides",
-    "TestAskComparisonSaysWhatAReadyDatabaseHolds",
-]
+_PART_CASES = (
+    _COPY_PROTOCOL_PARTS.values() +
+    _COPY_ORIGIN_CASES +
+    _COPY_TITLE_CHECK_CASES +
+    _MIX_TARGET_IDENTITY_CASES +
+    _MIX_VERSION_CASES +
+    _MIX_TARGET_CASES +
+    _SEARCH_CASES +
+    _SEARCH_POOL_CASES +
+    _SEED_CASES +
+    _EVERY_READ_CASES +
+    _SEED_PHASE_CASES +
+    _SEED_ROUTE_CASES +
+    _SEED_WRITE_CASES +
+    _SEED_DOCUMENT_CASES +
+    _DURABLE_PROBE_CASES +
+    _FAILOVER_CASES +
+    _FAILOVER_MATCH_PARTS.values() +
+    _COPY_MARKED_SEED_CASES +
+    DISPATCH_DB +
+    LISTSEED_DB +
+    _MIX_AGENTS_CASES +
+    _MIX_FETCH_COUNTER_CASES +
+    _MIX_FETCH_SURPLUS_CASES +
+    V2_FORMS_JUDGE +
+    TENTH_CORPUS +
+    CONTINUATION_COST +
+    CONTINUATION_PAGES +
+    CONTINUATION_WRONG_LISTS +
+    CONTINUATION_REST +
+    SEED_PROFILE
+)
+
+# gazelle:build_tags bazel
+# gazelle:build_tags testhooks
+# gazelle:exclude loopseed_db_test.go
+# gazelle:exclude replay_seed_db_test.go
+# gazelle:exclude seed_db_fixture_test.go
+
+# gazelle:build_tags e2e
+# gazelle:exclude accept_test.go
+# gazelle:exclude lost_session_test.go
+# gazelle:exclude recovery_test.go
+# keep
+go_test(
+    name = "loadtest_accept_recovery_test",
+    size = "small",
+    srcs = [
+        "accept_test.go",
+        "api_connections_test.go",
+        "lost_session_test.go",
+        "recovery_test.go",
+        "register_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_library(
+    name = "loadtest_lib",
+    srcs = [
+        "accept.go",
+        "accesslog.go",
+        "accesslog_issuelist.go",
+        "accesslog_v1forms.go",
+        "afterhour.go",
+        "age_exception.go",
+        "answer_sizes.go",
+        "api.go",
+        "attribution_pass.go",
+        "background.go",
+        "background_held.go",
+        "background_judge.go",
+        "background_loops.go",
+        "background_phase.go",
+        "background_raise.go",
+        "background_report.go",
+        "background_segments.go",
+        "background_work.go",
+        "backlog.go",
+        "campaign.go",
+        "campaign_connection_memory.go",
+        "campaign_first.go",
+        "campaign_handover.go",
+        "campaign_job_files.go",
+        "campaign_loads.go",
+        "campaign_neighbour_hours.go",
+        "campaign_plan.go",
+        "campaign_production_flags.go",
+        "campaign_public_projects.go",
+        "campaign_recall_disposition.go",
+        "campaign_recall_launch.go",
+        "campaign_recall_prepared.go",
+        "campaign_recall_private.go",
+        "campaign_records.go",
+        "campaign_records_command.go",
+        "campaign_records_flow.go",
+        "campaign_records_kube.go",
+        "campaign_room.go",
+        "campaign_run_files.go",
+        "campaign_search_profile.go",
+        "campaign_sql_proxy.go",
+        "campaign_swap.go",
+        "campaign_table.go",
+        "campaign_title_columns.go",
+        "campaign_topup.go",
+        "campaign_warmup.go",
+        "catalog_price.go",
+        "catalog_snapshot.go",
+        "cgroup.go",
+        "cgrouptables.go",
+        "cilane_read.go",
+        "cloudsqlcpu.go",
+        "codepaths.go",
+        "conditionalreads.go",
+        "connection_memory.go",
+        "connection_memory_states.go",
+        "continuation.go",
+        "continuation_checkpoints.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_filtered.go",
+        "continuation_filters.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
+        "continuation_summary.go",
+        "copy.go",
+        "copy_builds.go",
+        "copy_census.go",
+        "copy_checkpoint.go",
+        "copy_cmd.go",
+        "copy_complete.go",
+        "copy_constraints.go",
+        "copy_dump_counts.go",
+        "copy_empty_columns.go",
+        "copy_fill_indexes.go",
+        "copy_fills.go",
+        "copy_guard.go",
+        "copy_indexes.go",
+        "copy_largest.go",
+        "copy_mask.go",
+        "copy_multiple.go",
+        "copy_multiply.go",
+        "copy_new_tables.go",
+        "copy_owed_marks.go",
+        "copy_parallel.go",
+        "copy_private_ids.go",
+        "copy_private_paths.go",
+        "copy_private_text.go",
+        "copy_probe.go",
+        "copy_public_projects.go",
+        "copy_references.go",
+        "copy_rename.go",
+        "copy_review_pins.go",
+        "copy_rule_inventory.go",
+        "copy_rules.go",
+        "copy_schema.go",
+        "copy_scrub.go",
+        "copy_scrub_only.go",
+        "copy_scrub_rules.go",
+        "copy_search_counts.go",
+        "copy_search_items.go",
+        "copy_settle.go",
+        "copy_source_fills.go",
+        "copy_statistics.go",
+        "copy_steps.go",
+        "copy_stored_keys.go",
+        "copy_stored_times.go",
+        "copy_texts.go",
+        "copy_title_check.go",
+        "copy_trigger_names.go",
+        "copy_typed_json.go",
+        "copy_version_forms.go",
+        "copy_version_text.go",
+        "copy_vocabulary.go",
+        "copy_workflow.go",
+        "copymeta.go",
+        "curves.go",
+        "curvetrend.go",
+        "dashboard.go",
+        "dbreadings.go",
+        "delivery.go",
+        "delivery_settings.go",
+        "diskstall.go",
+        "dump_write.go",
+        "durable_probe.go",
+        "editors.go",
+        "effects.go",
+        "events.go",
+        "failover.go",
+        "failover_gates.go",
+        "failover_journal.go",
+        "failover_judge.go",
+        "failover_match.go",
+        "failover_people.go",
+        "failover_probe.go",
+        "failover_report.go",
+        "failover_rules.go",
+        "families.go",
+        "fleet_peers.go",
+        "free_database.go",
+        "gitfiles.go",
+        "github_fake_window.go",
+        "graph_walkable.go",
+        "guard.go",
+        "hnsw.go",
+        "hold_check.go",
+        "intake_agents.go",
+        "intake_check.go",
+        "intake_fill.go",
+        "intake_hub.go",
+        "intake_judge.go",
+        "intake_verifier.go",
+        "issuelist.go",
+        "job_files.go",
+        "job_tree.go",
+        "judge.go",
+        "judge_calls.go",
+        "judge_changes.go",
+        "judge_closes.go",
+        "judge_command.go",
+        "judge_deploy.go",
+        "judge_hub.go",
+        "judge_input.go",
+        "judge_input_images.go",
+        "judge_input_podlogs.go",
+        "judge_load.go",
+        "judge_outbox.go",
+        "judge_parts.go",
+        "judge_plan.go",
+        "judge_pods.go",
+        "judge_production.go",
+        "judge_refused.go",
+        "judge_request_lines.go",
+        "judge_search.go",
+        "judge_sql_proxy.go",
+        "judge_standins.go",
+        "keptlines.go",
+        "legion_settings.go",
+        "link_cost.go",
+        "listener_census.go",
+        "live.go",
+        "live_deliveries.go",
+        "live_documents.go",
+        "lockprobe.go",
+        "locksampler.go",
+        "logger.go",
+        "loopseed.go",
+        "loopseed_check.go",
+        "loopseed_export.go",
+        "loopseed_write.go",
+        "loopsessions.go",
+        "main.go",
+        "marker.go",
+        "meaning_bounds.go",
+        "mentions.go",
+        "merges.go",
+        "metrics.go",
+        "minutes.go",
+        "mix.go",
+        "mix_agents.go",
+        "mix_bodies.go",
+        "mix_calls.go",
+        "mix_changes.go",
+        "mix_closes.go",
+        "mix_closes_run.go",
+        "mix_credentials.go",
+        "mix_credentials_mint.go",
+        "mix_doc_choice.go",
+        "mix_doc_coupling.go",
+        "mix_draws.go",
+        "mix_edit_steps.go",
+        "mix_edits.go",
+        "mix_fetch.go",
+        "mix_hour.go",
+        "mix_line.go",
+        "mix_lists.go",
+        "mix_logging.go",
+        "mix_one_project.go",
+        "mix_person_claims.go",
+        "mix_plan.go",
+        "mix_pools.go",
+        "mix_read_forms.go",
+        "mix_reads_more.go",
+        "mix_redact.go",
+        "mix_replay.go",
+        "mix_replay_run.go",
+        "mix_request.go",
+        "mix_routes.go",
+        "mix_schedule.go",
+        "mix_target_check.go",
+        "mix_target_pool.go",
+        "mix_targets.go",
+        "mix_top_caller.go",
+        "mix_topup.go",
+        "mix_topup_file.go",
+        "mix_week.go",
+        "mix_write_changes.go",
+        "mix_write_comments.go",
+        "mix_write_differs.go",
+        "mix_write_uploads.go",
+        "mix_write_weights.go",
+        "mix_writes_more.go",
+        "neighbour.go",
+        "neighbour_added.go",
+        "neighbour_compare.go",
+        "neighbour_cpu.go",
+        "neighbour_drive.go",
+        "neighbour_fill.go",
+        "neighbour_hours.go",
+        "neighbour_lists.go",
+        "neighbour_load.go",
+        "neighbour_params.go",
+        "neighbour_post.go",
+        "neighbour_profile.go",
+        "neighbour_schema.go",
+        "neighbour_seed.go",
+        "neighbour_series.go",
+        "neighbour_set.go",
+        "neighbour_tier.go",
+        "neighbour_trial.go",
+        "neighbour_writes.go",
+        "oidcmint.go",
+        "opendocs.go",
+        "opendocs_day.go",
+        "opendocs_judge.go",
+        "opendocs_lines.go",
+        "opendocs_lists.go",
+        "opendocs_mix.go",
+        "opendocs_monitoring.go",
+        "opendocs_series.go",
+        "pacing.go",
+        "people.go",
+        "pgclock.go",
+        "pglog.go",
+        "pgpoll.go",
+        "pgsearch.go",
+        "pgstats.go",
+        "pgwal.go",
+        "pgwire.go",
+        "pgwrites.go",
+        "phase_receipts.go",
+        "plandocs.go",
+        "podclocks.go",
+        "podclocks_collect.go",
+        "podclocks_report.go",
+        "podcpu.go",
+        "pr_subscribers.go",
+        "prewarm.go",
+        "prewarm_rate.go",
+        "prheads.go",
+        "probe.go",
+        "probe_run.go",
+        "process_cpus_linux.go",
+        "process_cpus_other.go",
+        "processes_window.go",
+        "prodlatency.go",
+        "production_flags.go",
+        "production_peak.go",
+        "proxy.go",
+        "queuesampler.go",
+        "read_limits_verdict.go",
+        "readers.go",
+        "recall_observe.go",
+        "recall_observe_backend.go",
+        "recall_observe_cluster.go",
+        "recall_observe_collect.go",
+        "recall_observe_command.go",
+        "recall_observe_intervals.go",
+        "recall_observe_protocol.go",
+        "recall_observe_run.go",
+        "reconnect.go",
+        "recovery.go",
+        "refs.go",
+        "refs_census.go",
+        "relay.go",
+        "replay_anchor.go",
+        "replay_bundle.go",
+        "replay_check.go",
+        "replay_dump.go",
+        "replay_edit.go",
+        "replay_fetch.go",
+        "replay_get.go",
+        "replay_inputs.go",
+        "replay_pack.go",
+        "replay_plan.go",
+        "replay_reconstruct.go",
+        "replay_record.go",
+        "replay_records.go",
+        "replay_run.go",
+        "replay_seed.go",
+        "replay_seed_asks.go",
+        "replay_seed_creator.go",
+        "replay_seed_ids.go",
+        "replay_seed_plan.go",
+        "replay_served_answers.go",
+        "report.go",
+        "report_copy_fill.go",
+        "report_fixture.go",
+        "report_sections.go",
+        "restart.go",
+        "restartreport.go",
+        "restore.go",
+        "restore_sealed.go",
+        "restore_sealed_archive.go",
+        "restore_sealed_objects.go",
+        "restore_seed.go",
+        "results_measures.go",
+        "rooms.go",
+        "roster_authors.go",
+        "roster_sessions.go",
+        "rosterfront.go",
+        "route_answers.go",
+        "route_seed_ids.go",
+        "routecensus.go",
+        "routecost.go",
+        "routes.go",
+        "row_text.go",
+        "run.go",
+        "sample.go",
+        "sample_filter.go",
+        "schedule.go",
+        "scrape_processes.go",
+        "search_availability.go",
+        "search_extract.go",
+        "search_pool_file.go",
+        "search_pools.go",
+        "search_profile.go",
+        "search_record.go",
+        "search_recounts.go",
+        "search_sampler.go",
+        "search_times.go",
+        "seed.go",
+        "seed_asks.go",
+        "seed_asks_census.go",
+        "seed_asks_plan.go",
+        "seed_asks_refs.go",
+        "seed_asks_verify.go",
+        "seed_polls.go",
+        "seed_polls_check.go",
+        "seed_polls_write.go",
+        "seedfinish.go",
+        "seedfinish_image.go",
+        "seedfinish_image_trees.go",
+        "seedfinish_upkeep.go",
+        "seedfinish_words.go",
+        "seedissuelists.go",
+        "seedlists.go",
+        "seedtokens.go",
+        "sender_transport.go",
+        "server_latency.go",
+        "server_log.go",
+        "server_log_linux.go",
+        "server_log_other.go",
+        "server_log_read.go",
+        "server_log_store.go",
+        "server_network.go",
+        "server_round_trip.go",
+        "server_speed.go",
+        "server_step.go",
+        "session_traffic.go",
+        "sessions.go",
+        "sessions_listed.go",
+        "shapeprice.go",
+        "shapes_connection_memory.go",
+        "shapes_disk_reads.go",
+        "shapes_neighbour_hours.go",
+        "shapes_production_flags.go",
+        "shapes_report.go",
+        "sizing.go",
+        "slot_readings.go",
+        "sql_proxy.go",
+        "sse.go",
+        "standins.go",
+        "standins_window.go",
+        "step_files.go",
+        "step_log.go",
+        "stepcheck.go",
+        "stepprobe.go",
+        "stub_request_lines.go",
+        "stubbroker.go",
+        "stubchat.go",
+        "stubembed.go",
+        "stubfilestore.go",
+        "stubidentity.go",
+        "stublegion.go",
+        "stubmergewindow.go",
+        "tables.go",
+        "tokens.go",
+        "upkeep_lines.go",
+        "util.go",
+        "vector_identity.go",
+        "vmsample.go",
+        "warm.go",
+        "webhook_rates.go",
+        "webhooks.go",
+        "webhooks_accepted.go",
+        "webhooks_bodies.go",
+        "webhooks_made.go",
+        "webhooks_slack.go",
+        "webhooks_waiting.go",
+        "wholeread.go",
+        "xactsampler.go",
+    ],
+    embedsrcs = [
+        "cluster/manifests/campaign-records-claim.yaml",
+        "cluster/manifests/campaign-records-pod.yaml",
+        "cluster/manifests/recall-collector.yaml",
+        "cluster/replay-residual.md",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
+        "commit-trigger.sql",
+        "dump-counts.sql",
+        "outage-2026-10-26-buckets.csv",
+        "proposals-64796913-byid.tsv",
+        "refs-sample-2026-10-27.json",
+        "replay-2026-10-26.json",
+        "replay-2026-12-31.json",
+        "request-roles.sql",
+        "routes-2026-10-26-1719Z.txt",
+        "vm/sample.sh",
+        "open-docs-2026-11-30.json",
+        "copy-ledger-084016198.json",
+        "copy-ledger-93d02b75b.json",
+        "copy-ledger-f86034166.json",
+        "copy_checkpoint.go",
+        "copy_empty_columns.go",
+        "copy_owed_marks.go",
+        "copy_private_ids.go",
+        "copy_private_paths.go",
+        "copy_private_text.go",
+        "copy_references.go",
+        "copy_rename.go",
+        "copy_rules.go",
+        "copy_scrub.go",
+        "copy_typed_json.go",
+        "copy_version_forms.go",
+        "copy_version_text.go",
+        "copy_vocabulary.go",
+        "copy_vocabulary.txt",
+        "copy_workflow.go",
+        "pr-subscriptions-2026-11-30.json",
+        "testdata/rosterfront/sessions.json",
+        "webhook-rates-2026-11-30.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/loadtest",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/clock",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/usecases/asking",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/gitblob",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/verify",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/signin",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/relaywire",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/scripts",
+        "//packages/envoy/testnatsstream",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+        "@org_golang_x_sync//errgroup",
+        "@org_golang_x_time//rate",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# gazelle:exclude polls_mix_test.go
+# gazelle:exclude seed_polls_test.go
+# keep
+go_test(
+    name = "loadtest_poll_workload_test",
+    size = "medium",
+    srcs = [
+        "polls_mix_test.go",
+        "seed_polls_test.go",
+    ],
+    data = ["routes-polls.txt"],  # keep
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude main_test.go
+# gazelle:exclude sse_test.go
+# keep
+go_test(
+    name = "loadtest_stream_observation_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude copy_fills_args_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fills_args_test",
+    size = "small",
+    srcs = ["copy_fills_args_test.go"],
+    data = ["common.sh"] + glob([
+        "cluster/*.sh",
+        "cluster/*.sql",
+    ]),
+    embed = [":loadtest_lib"],
+    tools = ["jq"],
+)
+
+# gazelle:exclude copy_fill_compat_test.go
+# gazelle:exclude copy_fill_fixture_test.go
+# gazelle:exclude copy_fill_resume_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_compat_test",
+    size = "small",
+    srcs = [
+        "copy_fill_compat_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_fill_resume_test.go",
+        "testmain_test.go",
+    ],
+    data = glob(["testdata/fillcompat/**"]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude server_log_long_test.go
+# gazelle:exclude server_log_rate_test.go
+# gazelle:exclude server_log_test.go
+# gazelle:exclude server_log_values_test.go
+# keep
+go_test(
+    name = "loadtest_server_log_test",
+    size = "small",
+    srcs = [
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "server_log_values_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_server_log_long_test",
+    size = "medium",
+    srcs = [
+        "server_log_long_test.go",
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "testmain_test.go",
+    ],
+    args = ["-test.run=^TestServerLogLosesNothingFor45Seconds"],
+    embed = [":loadtest_lib"],
+    tags = ["manual"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+# gazelle:exclude copy_launch_boundary_test.go
+# keep
+go_test(
+    name = "loadtest_copy_launch_boundary_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_launch_boundary_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/fillcompat/0840161/database.sql.gz",
+        "testdata/fillcompat/f860341/database.sql.gz",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude copy_pause_test.go
+# keep
+go_test(
+    name = "loadtest_copy_pause_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_pause_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_fill_rate_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_rate_test",
+    size = "small",
+    srcs = [
+        "copy_fill_compat_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_fill_rate_test.go",
+        "copy_fill_resume_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.run=^TestCopySearchFillReportsTimesAndRates$$",
+        "-test.v",
+    ],
+    data = glob(["testdata/fillcompat/**"]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_test.go
+# gazelle:exclude schedule_test.go
+# keep
+go_test(
+    name = "loadtest_measurements_test",
+    size = "medium",
+    srcs = [
+        "mentions_test.go",
+        "metrics_test.go",
+        "schedule_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude podclocks_test.go
+# keep
+go_test(
+    name = "loadtest_pod_clocks_test",
+    size = "small",
+    srcs = ["podclocks_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+go_binary(
+    name = "loadtest",
+    embed = [":loadtest_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# gazelle:exclude replay_due_date_test.go
+# gazelle:exclude replay_plan_bundle_test.go
+# gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_replay_plan_test",
+    size = "small",
+    srcs = [
+        "replay_due_date_test.go",
+        "replay_plan_bundle_test.go",
+        "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
+go_exports(
+    name = "loadtest_exports",
+    deps = [":loadtest_lib"],
+)
 
 go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
         "accesslog_issuelist_test.go",
-        "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
-        "ask_comparison_test.go",
+        "afterhour_test.go",
+        "age_exception_test.go",
+        "answer_sizes_test.go",
+        "api_transport_test.go",
+        "background_inventory_test.go",
+        "background_judge_test.go",
+        "background_work_test.go",
+        "cloudsql_fixture_test.go",
         "cloudsqlcpu_test.go",
+        "cluster_hub_size_test.go",
         "conditionalreads_test.go",
+        "connection_memory_test.go",
         "continuation_cleanup_test.go",
         "continuation_integrity_test.go",
         "continuation_measurement_test.go",
         "continuation_run_test.go",
         "continuation_test.go",
+        "copy_vocabulary_test.go",
+        "copyinv_search_kinds_test.go",
+        "credential_file_test.go",
+        "dbreadings_test.go",
+        "diskstall_test.go",
         "durable_probe_test.go",
         "editors_test.go",
+        "effects_test.go",
+        "embedding_queue_fixture_test.go",
         "events_test.go",
         "fixture_json_test.go",
-        "guard_personal_linux_test.go",
-        "guard_personal_other_test.go",
-        "guard_test.go",
+        "github_fake_window_test.go",
+        "go_source_test.go",
+        "guard_fixture_test.go",
         "heaponly_test.go",
         "help_test.go",
         "hold_check_test.go",
+        "intake_agents_test.go",
+        "intake_check_test.go",
+        "intake_hub_test.go",
+        "intake_judge_test.go",
         "issuelist_test.go",
+        "job_files_fixture_test.go",
+        "job_files_test.go",
+        "judge_calls_test.go",
+        "judge_changes_test.go",
+        "judge_closes_test.go",
+        "judge_delivery_paths_test.go",
+        "judge_fixture_test.go",
+        "judge_hub_scope_test.go",
+        "judge_input_images_test.go",
+        "judge_input_podlogs_test.go",
+        "judge_input_test.go",
+        "judge_job_test.go",
+        "judge_lines_test.go",
+        "judge_plan_test.go",
+        "judge_pods_test.go",
+        "judge_prewindow_test.go",
+        "judge_refused_test.go",
+        "judge_report_lines_test.go",
+        "judge_request_lines_test.go",
+        "judge_seed_test.go",
+        "judge_sizing_test.go",
+        "judge_standins_test.go",
+        "judge_test.go",
+        "judge_webhooks_test.go",
+        "keptlines_test.go",
+        "legion_settings_test.go",
         "listener_census_test.go",
-        "listread_test.go",
         "lists_test.go",
-        "loopseed_check_test.go",
-        "loopseed_export_test.go",
+        "locksampler_waitstart_test.go",
+        "logger_test.go",
+        "login_test.go",
+        "merge_state_github_test.go",
+        "metrics_window_test.go",
+        "mix_agents_test.go",
+        "mix_calls_test.go",
+        "mix_conditional_test.go",
+        "mix_fetch_test.go",
+        "mix_fixture_test.go",
+        "mix_mean_rate_test.go",
+        "mix_phase_test.go",
+        "mix_read_forms_test.go",
+        "mix_redact_test.go",
+        "mix_replay_boundaries_test.go",
+        "mix_replay_run_test.go",
+        "mix_schedule_count_test.go",
+        "mix_schedule_test.go",
+        "mix_week_test.go",
+        "oidc_subjects_test.go",
         "oidcmint_test.go",
-        "opendocs_copies_test.go",
         "opendocs_day_test.go",
-        "opendocs_dispatch_db_test.go",
-        "opendocs_handover_test.go",
         "opendocs_lines_test.go",
-        "opendocs_markers_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_pick_test.go",
+        "opendocs_reading_test.go",
         "opendocs_series_test.go",
+        "own_postgres_test.go",
+        "pglog_test.go",
         "pgpoll_test.go",
-        "probe_test.go",
+        "pgsearch_test.go",
+        "pgstats_test.go",
+        "pgwal_test.go",
+        "phase_receipts_test.go",
+        "podcpu_test.go",
+        "pr_subscribers_test.go",
+        "prodlatency_test.go",
+        "production_peak_test.go",
         "read_limits_mix_test.go",
         "read_limits_preflight_test.go",
         "read_limits_verdict_test.go",
         "readers_test.go",
+        "reconnect_test.go",
         "refs_census_test.go",
         "replay_anchor_hooks_test.go",
+        "replay_bundle_compat_test.go",
         "replay_bundle_requests_test.go",
         "replay_check_test.go",
+        "replay_decoders_test.go",
+        "replay_inputs_test.go",
         "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
-        "rosterfront_test.go",
+        "report_test.go",
+        "request_line_fixture_test.go",
+        "request_line_forms_test.go",
+        "route_answers_test.go",
         "route_counts_test.go",
+        "routecensus_test.go",
         "routecost_test.go",
+        "row_text_test.go",
+        "run_minutes_test.go",
         "run_test.go",
+        "scrape_processes_test.go",
+        "scrape_window_test.go",
+        "search_times_test.go",
         "seed_asks_test.go",
-        "seed_routes_test.go",
-        "seedfinish_test.go",
+        "seed_tree_test.go",
+        "sessions_listed_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+        "shown_fixture_test.go",
+        "sizing_test.go",
+        "slot_readings_test.go",
+        "standins_window_test.go",
+        "step_files_test.go",
+        "step_log_test.go",
+        "stepprobe_test.go",
+        "stubembed_serve_test.go",
         "stubembed_test.go",
-        "stubmodel_test.go",
+        "stubfilestore_cancel_test.go",
+        "testmain_test.go",
+        "upkeep_lines_test.go",
+        "vector_identity_test.go",
+        "webhooks_accepted_test.go",
+        "webhooks_bodies_test.go",
+        "webhooks_made_test.go",
+        "webhooks_test.go",
+        "webhooks_waiting_test.go",
+        "webhooks_window_test.go",
         "wholeread_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE + ASK_COMPARISON),
+        anchored(_PART_CASES),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "testdata/**",
+        "cluster/manifests/*",
+    ]) + [
         "asks-census-2026-12-03.json",  # keep
-        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "cluster/cilane.sh",  # keep
+        "cluster/cluster.sh",  # keep
+        "cluster/failover.sh",  # keep
+        "cluster/held.sh",
+        "cluster/prewindow.sh",  # keep
+        "cluster/recall.sh",  # keep
+        "cluster/scratch.sh",  # keep
+        "cluster/shapes.sh",  # keep
+        "cluster/standins.sh",  # keep
+        "common.sh",  # keep
         "job/continuation-run.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
@@ -553,49 +1389,89 @@ go_test(
         "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        "webhook-rates-2026-11-30.json",
         ":common_scripts",  # keep
+        ":loadtest_exports",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
+        "//packages/envoy/infra/core:go_files",  # keep
+        "//packages/envoy/infra/gcp:go_files",  # keep
     ],
-    deadline = 60,
     embed = [":loadtest_lib"],
-    env = LOADTEST_ENV,  # keep
+    env = {
+        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
+            },
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
+        "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
+    },  # keep
     services = ["postgres_dispatch"],
-    shards = 1,  # keep
-    shared_inner = True,
-    tools = [
-        "tar",
-        "yq",
-    ],  # keep
+    shard_count = 4,
     deps = [
-        "//packages/envoy/agentloop",
-        "//packages/envoy/agentloop/protocols",
-        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/continuation",
-        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
-        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
-        "//packages/envoy/internal/dispatch/docs/roombus",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
@@ -605,46 +1481,82 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/textversions/filltest",
+        "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/verify",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/roundtrip",
-        "//packages/envoy/testdispatchstep",
+        "//packages/envoy/loadtest/githubfake",
         "//packages/envoy/testexec",
+        "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_reearth_ygo//crdt",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//encoding",
-        "@com_github_reearth_ygo//sync",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_x_sync//errgroup",
-        "@org_golang_x_time//rate",
+        "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_agents_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_AGENTS_CASES),
+    ],
+    env = {},
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_fetch_counter_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_FETCH_COUNTER_CASES),
+    ],
+    env = {},
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_fetch_surplus_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_FETCH_SURPLUS_CASES),
+    ],
+    env = {},
 )
 
 # keep
@@ -655,7 +1567,2629 @@ go_test_part(
         "-test.run",
         anchored(LISTSEED_DB),
     ],
+    env = {},
+)
+
+# gazelle:exclude copied_fixture_test.go
+# gazelle:exclude copy_fixture_test.go
+# gazelle:exclude copy_multiply_test.go
+# gazelle:exclude copy_indexes_test.go
+# gazelle:exclude copy_settle_test.go
+# gazelle:exclude copy_texts_test.go
+# gazelle:exclude copy_source_test.go
+# gazelle:exclude copy_test_target_test.go
+# gazelle:exclude version_delta_test.go
+# keep
+go_test(
+    name = "loadtest_copy_multiply_test",
+    size = "medium",
+    srcs = [
+        "copied_fixture_test.go",
+        "copy_fixture_test.go",
+        "copy_multiply_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_texts_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy/cmd/dispatch-seed"],
+    embed = [":loadtest_lib"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
+    },
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_copy_indexes_test",
+    size = "small",
+    srcs = [
+        "copied_fixture_test.go",
+        "copy_indexes_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude roster_authors_test.go
+# gazelle:exclude session_traffic_test.go
+# gazelle:exclude listed_read_failures_test.go
+# gazelle:exclude rosterfront_test.go
+# gazelle:exclude roster_sessions_test.go
+# gazelle:exclude roster_source_test.go
+# keep
+go_test(
+    name = "loadtest_roster_front_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "listed_read_failures_test.go",
+        "mix_fixture_test.go",
+        "roster_authors_test.go",
+        "roster_sessions_test.go",
+        "roster_source_test.go",
+        "rosterfront_test.go",
+        "session_traffic_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_served_test.go
+# keep
+go_test(
+    name = "loadtest_copy_served_test",
+    size = "medium",
+    srcs = [
+        "bootwork_named_test.go",
+        "copied_fixture_test.go",
+        "copy_served_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_tree_fill_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy/cmd/dispatch-seed"],
+    embed = [":loadtest_lib"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
+    },
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/testwait",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# gazelle:exclude copy_resume_test.go
+# keep
+go_test(
+    name = "loadtest_copy_resume_test",
+    size = "small",
+    srcs = [
+        "copied_fixture_test.go",
+        "copy_resume_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude copy_complete_test.go
+# gazelle:exclude copy_guard_test.go
+# gazelle:exclude copy_image_migrated_test.go
+# gazelle:exclude recall_guard_test.go
+# gazelle:exclude copy_refusals_test.go
+# gazelle:exclude copy_schema_contract_test.go
+# gazelle:exclude copy_search_counts_test.go
+# keep
+go_test(
+    name = "loadtest_copy_complete_test",
+    size = "small",
+    srcs = [
+        "copy_complete_test.go",
+        "copy_guard_test.go",
+        "copy_image_migrated_test.go",
+        "copy_newer_schema_test.go",
+        "copy_refusals_test.go",
+        "copy_schema_contract_test.go",
+        "copy_search_counts_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "recall_guard_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_dump_test.go
+# gazelle:exclude copy_private_ids_test.go
+# gazelle:exclude copy_private_oracle_test.go
+# gazelle:exclude copy_private_recursive_test.go
+# gazelle:exclude copy_private_regression_test.go
+# gazelle:exclude copy_value_tuples_test.go
+# gazelle:exclude copy_version_forms_test.go
+# keep
+go_test(
+    name = "loadtest_copy_private_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_private_ids_test.go",
+        "copy_private_regression_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_value_tuples_test.go",
+        "copy_version_forms_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/loadtest/githubfake",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_private_paths_test.go
+# keep
+go_test(
+    name = "loadtest_copy_private_paths_test",
+    size = "small",
+    srcs = [
+        "copy_private_paths_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_census_test.go
+# gazelle:exclude copy_checkpoint_test.go
+# gazelle:exclude copy_kept_test.go
+# gazelle:exclude copy_owned_test.go
+# gazelle:exclude copy_private_text_test.go
+# gazelle:exclude copy_repositories_test.go
+# gazelle:exclude copy_scrub_test.go
+# gazelle:exclude copyinv_open_checks_test.go
+# keep
+go_test(
+    name = "loadtest_copy_scrub_test",
+    size = "medium",
+    srcs = [
+        "bootwork_named_test.go",
+        "copy_census_test.go",
+        "copy_checkpoint_test.go",
+        "copy_dump_test.go",
+        "copy_kept_test.go",
+        "copy_newer_schema_test.go",
+        "copy_owned_test.go",
+        "copy_private_oracle_test.go",
+        "copy_private_recursive_test.go",
+        "copy_private_text_test.go",
+        "copy_repositories_test.go",
+        "copy_reserved_kinds_test.go",
+        "copy_rule_inventory_test.go",
+        "copy_scrub_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_tree_fill_test.go",
+        "copyinv_open_checks_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_copy_scrub_test.tsv",
+    data = ["//packages/envoy:go_tree"],
+    deadline = 300,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# gazelle:exclude copy_tree_fill_test.go
+# gazelle:exclude bootwork_named_test.go
+# gazelle:exclude copy_boot_rows_test.go
+# gazelle:exclude copy_multiple_test.go
+# gazelle:exclude copy_row_text_test.go
+# gazelle:exclude copy_seed_test.go
+# gazelle:exclude dump_fixture_test.go
+# gazelle:exclude dump_write_test.go
+# gazelle:exclude restore_accept_dump_test.go
+# gazelle:exclude restore_seed_test.go
+# gazelle:exclude restore_test.go
+# keep
+go_test(
+    name = "loadtest_copy_restore_test",
+    size = "small",
+    srcs = [
+        "bootwork_named_test.go",
+        "copy_boot_rows_test.go",
+        "copy_multiple_test.go",
+        "copy_row_text_test.go",
+        "copy_seed_test.go",
+        "copy_settle_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_tree_fill_test.go",
+        "credential_file_test.go",
+        "dump_fixture_test.go",
+        "dump_write_test.go",
+        "own_postgres_test.go",
+        "restore_accept_dump_test.go",
+        "restore_seed_test.go",
+        "restore_test.go",
+        "shape_fixture_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    embed = [":loadtest_lib"],
+    env = {"LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
+    services = ["postgres"],
+    shard_count = 4,
+    tools = ["postgresql"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude dump_of_copy_test.go
+# keep
+go_test(
+    name = "loadtest_dump_of_copy_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "dump_fixture_test.go",
+        "dump_of_copy_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tools = ["postgresql"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude restore_output_test.go
+# gazelle:exclude restore_sealed_archive_test.go
+# gazelle:exclude restore_sealed_fixture_test.go
+# gazelle:exclude restore_sealed_objects_test.go
+# gazelle:exclude restore_sealed_test.go
+# keep
+go_test(
+    name = "loadtest_restore_sealed_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "credential_file_test.go",
+        "dump_fixture_test.go",
+        "restore_output_test.go",
+        "restore_sealed_archive_test.go",
+        "restore_sealed_fixture_test.go",
+        "restore_sealed_objects_test.go",
+        "restore_sealed_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tools = ["postgresql"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude copy_probe_test.go
+# gazelle:exclude probe_integration_test.go
+# gazelle:exclude probe_leaks_test.go
+# gazelle:exclude probe_test.go
+# keep
+go_test(
+    name = "loadtest_copy_probe_test",
+    size = "small",
+    srcs = [
+        "bootwork_named_test.go",
+        "copy_probe_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "probe_integration_test.go",
+        "probe_leaks_test.go",
+        "probe_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_compaction_test.go
+# gazelle:exclude copy_largest_test.go
+# gazelle:exclude copy_rule_inventory_test.go
+# gazelle:exclude copy_rules_test.go
+# gazelle:exclude copy_newer_schema_test.go
+# gazelle:exclude copy_workflow_test.go
+# keep
+go_test(
+    name = "loadtest_copy_rules_test",
+    size = "small",
+    srcs = [
+        "bootwork_named_test.go",
+        "copy_compaction_test.go",
+        "copy_dump_test.go",
+        "copy_largest_test.go",
+        "copy_newer_schema_test.go",
+        "copy_rule_inventory_test.go",
+        "copy_rules_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_workflow_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_login_case_test.go
+# gazelle:exclude copy_one_reader_test.go
+# keep
+go_test(
+    name = "loadtest_copy_login_case_test",
+    size = "small",
+    srcs = [
+        "copy_login_case_test.go",
+        "copy_one_reader_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 6,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_scrub_only_test.go
+# keep
+go_test(
+    name = "loadtest_copy_scrub_only_test",
+    size = "medium",
+    srcs = [
+        "copy_rows_fixture_test.go",
+        "copy_scrub_only_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_fill_dump_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_dump_test",
+    size = "small",
+    srcs = [
+        "copy_fill_dump_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_fills_test.go",
+        "copy_source_test.go",
+        "copy_stored_keys_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheFillsLeftOfASourceAreNamed",
+            "TestFillSourceGoesWithTheScrubAlone",
+        ]),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_FILL_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_FILL_DUMP_PARTS.items()
+]
+
+# gazelle:exclude copy_new_tables_test.go
+# keep
+go_test(
+    name = "loadtest_copy_new_tables_test",
+    size = "small",
+    srcs = [
+        "copy_new_tables_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_mask_test.go
+# gazelle:exclude copy_rows_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_copy_mask_test",
+    size = "small",
+    srcs = [
+        "copy_mask_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_COPY_MASK_PARTS.values() + _COPY_MASK_DUMP_PARTS.values()),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_MASK_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_MASK_DUMP_PARTS.items()
+]
+
+# gazelle:exclude copy_coverage_test.go
+# gazelle:exclude copy_many_issues_test.go
+# keep
+go_test(
+    name = "loadtest_copy_coverage_test",
+    size = "medium",
+    srcs = [
+        "copy_coverage_test.go",
+        "copy_many_issues_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_source_fills_test.go
+# keep
+go_test(
+    name = "loadtest_copy_source_fills_test",
+    size = "medium",
+    srcs = [
+        "copy_source_fills_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_escaped_keys_test.go
+# keep
+go_test(
+    name = "loadtest_copy_escaped_keys_test",
+    size = "small",
+    srcs = [
+        "copy_escaped_keys_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_event_sessions_test.go
+# keep
+go_test(
+    name = "loadtest_copy_event_sessions_test",
+    size = "small",
+    srcs = [
+        "copy_event_sessions_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_freeze_test.go
+# keep
+go_test(
+    name = "loadtest_copy_freeze_test",
+    size = "small",
+    srcs = [
+        "copy_freeze_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_statistics_test.go
+# keep
+go_test(
+    name = "loadtest_copy_statistics_test",
+    size = "medium",
+    srcs = [
+        "copy_source_test.go",
+        "copy_statistics_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_scrub_rules_test.go
+# gazelle:exclude copy_scrub_rules_fixture_test.go
+# gazelle:exclude copy_scrub_rules_resume_test.go
+# gazelle:exclude copy_scrub_rules_source_test.go
+# keep
+go_test(
+    name = "loadtest_copy_scrub_rules_source_test",
+    size = "small",
+    srcs = ["copy_scrub_rules_source_test.go"],
+    data = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/gosource"],
+)
+
+# keep
+go_test(
+    name = "loadtest_copy_scrub_rules_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_scrub_rules_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_copy_scrub_rules_resume_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_scrub_rules_resume_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_conversation_private_test.go
+# keep
+go_test(
+    name = "loadtest_copy_conversation_private_test",
+    size = "small",
+    srcs = [
+        "copy_conversation_private_test.go",
+        "copy_dump_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_private_conversation_parts_test.go
+# gazelle:exclude copy_private_issue_prose_test.go
+# keep
+go_test(
+    name = "loadtest_copy_private_posts_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_private_conversation_parts_test.go",
+        "copy_private_issue_prose_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_catalog_rules_test.go
+# keep
+go_test(
+    name = "loadtest_copy_target_catalog_test",
+    size = "small",
+    srcs = [
+        "copy_catalog_rules_test.go",
+        "copy_rule_inventory_test.go",
+        "testmain_test.go",
+    ],
+    data = glob([
+        "testdata/fillcompat/*/catalog.json",
+        "testdata/fillcompat/*/refusals.txt",
+    ]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# gazelle:exclude copy_owed_flags_test.go
+# keep
+go_test(
+    name = "loadtest_copy_owed_flags_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_owed_flags_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_dump_counts_test.go
+# keep
+go_test(
+    name = "loadtest_copy_dump_counts_test",
+    size = "small",
+    srcs = [
+        "copy_dump_counts_test.go",
+        "copy_dump_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_review_pins_test.go
+# keep
+go_test(
+    name = "loadtest_copy_review_pins_test",
+    size = "small",
+    srcs = [
+        "copy_review_pins_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude copy_rooms_kept_test.go
+# keep
+go_test(
+    name = "loadtest_copy_rooms_kept_test",
+    size = "medium",
+    srcs = [
+        "copy_rooms_kept_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
+# gazelle:exclude copy_search_upkeep_test.go
+# keep
+go_test(
+    name = "loadtest_copy_search_upkeep_test",
+    size = "small",
+    srcs = [
+        "copy_search_upkeep_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "embedding_queue_fixture_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+# gazelle:exclude copy_short_words_test.go
+# keep
+go_test(
+    name = "loadtest_copy_short_words_test",
+    size = "small",
+    srcs = [
+        "copy_short_words_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# gazelle:exclude copy_file_text_test.go
+# keep
+go_test(
+    name = "loadtest_copy_file_text_test",
+    size = "small",
+    srcs = [
+        "copy_file_text_test.go",
+        "copy_reserved_kinds_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_stored_keys_test.go
+# keep
+go_test(
+    name = "loadtest_copy_stored_keys_test",
+    size = "medium",
+    srcs = [
+        "copy_source_test.go",
+        "copy_stored_keys_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
+# gazelle:exclude copy_written_versions_test.go
+# keep
+go_test(
+    name = "loadtest_copy_written_versions_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_written_versions_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_identity_test.go
+# keep
+go_test(
+    name = "loadtest_copy_identity_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_identity_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_public_projects_test.go
+# keep
+go_test(
+    name = "loadtest_copy_public_projects_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_public_projects_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
+    data = ["public-projects.sql"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_accepted_projects_test.go
+# keep
+go_test(
+    name = "loadtest_copy_accepted_projects_test",
+    size = "small",
+    srcs = [
+        "copy_accepted_projects_test.go",
+        "copy_dump_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_lock_test.go
+# keep
+go_test(
+    name = "loadtest_copy_lock_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_lock_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_fill_fixture_test.go
+# gazelle:exclude copy_rule_declarations_test.go
+# keep
+go_test(
+    name = "loadtest_copy_rule_declarations_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_rule_declarations_test.go",
+        "copy_rule_inventory_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_replica_fixture_test.go
+# gazelle:exclude copy_target_replicas_test.go
+# keep
+go_test(
+    name = "loadtest_copy_target_replicas_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_target_replicas_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude cluster_recall_ready_test.go
+# gazelle:exclude copy_target_steps_test.go
+# keep
+go_test(
+    name = "loadtest_copy_target_steps_test",
+    size = "small",
+    srcs = [
+        "cluster_recall_ready_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_target_steps_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "cluster/scratch.sh",
+        "testdata/fillcompat/f860341/database.sql.gz",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_typed_json_test.go
+# keep
+go_test(
+    name = "loadtest_copy_typed_json_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_typed_json_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_event_ids_test.go
+# gazelle:exclude copy_event_payloads_test.go
+# gazelle:exclude copy_payload_keys_test.go
+# gazelle:exclude copy_reserved_kinds_test.go
+# gazelle:exclude copy_scope_marks_test.go
+# gazelle:exclude copy_trigger_owners_test.go
+# gazelle:exclude copy_triggers_test.go
+# gazelle:exclude copy_vectors_test.go
+# gazelle:exclude server_source_test.go
+# keep
+go_test(
+    name = "loadtest_copy_events_test",
+    size = "small",
+    srcs = [
+        "copy_event_ids_test.go",
+        "copy_event_payloads_test.go",
+        "copy_newer_schema_test.go",
+        "copy_payload_keys_test.go",
+        "copy_reserved_kinds_test.go",
+        "copy_scope_marks_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_trigger_owners_test.go",
+        "copy_triggers_test.go",
+        "copy_vectors_test.go",
+        "server_source_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_stored_times_test.go
+# keep
+go_test(
+    name = "loadtest_copy_stored_times_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "copy_stored_times_test.go",
+        "copy_test_target_test.go",
+        "server_source_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/gosource",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_empty_columns_test.go
+# gazelle:exclude copy_step_order_test.go
+
+go_test(
+    name = "loadtest_copy_step_order_test",
+    size = "small",
+    srcs = [
+        "copy_empty_columns_test.go",
+        "copy_source_test.go",
+        "copy_step_order_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_lock_room_test.go
+# gazelle:exclude copy_marked_seed_test.go
+# gazelle:exclude copy_protocol_test.go
+# gazelle:exclude copy_title_check_test.go
+# gazelle:exclude delivery_settings_test.go
+# gazelle:exclude failover_gates_test.go
+# gazelle:exclude failover_rules_test.go
+# gazelle:exclude failover_run_test.go
+# gazelle:exclude failover_test.go
+# gazelle:exclude families_test.go
+# gazelle:exclude isolated_database_test.go
+# gazelle:exclude locked_buffer_test.go
+# gazelle:exclude merges_tell_test.go
+# gazelle:exclude merges_test.go
+# gazelle:exclude mix_closes_test.go
+# gazelle:exclude mix_creates_test.go
+# gazelle:exclude mix_credentials_test.go
+# gazelle:exclude mix_doc_coupling_test.go
+# gazelle:exclude mix_doc_report_test.go
+# gazelle:exclude mix_draws_test.go
+# gazelle:exclude mix_edit_steps_test.go
+# gazelle:exclude mix_edits_test.go
+# gazelle:exclude mix_every_read_test.go
+# gazelle:exclude mix_id_reads_test.go
+# gazelle:exclude mix_one_project_test.go
+# gazelle:exclude mix_open_writes_test.go
+# gazelle:exclude mix_person_claims_test.go
+# gazelle:exclude mix_phase_replicas_test.go
+# gazelle:exclude mix_plan_messages_test.go
+# gazelle:exclude mix_plan_test.go
+# gazelle:exclude mix_population_test.go
+# gazelle:exclude mix_reads_more_test.go
+# gazelle:exclude mix_reads_test.go
+# gazelle:exclude mix_registered_test.go
+# gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_search_input_test.go
+# gazelle:exclude mix_search_test.go
+# gazelle:exclude mix_target_check_test.go
+# gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude mix_targets_test.go
+# gazelle:exclude mix_topup_test.go
+# gazelle:exclude mix_trees_test.go
+# gazelle:exclude mix_write_changes_test.go
+# gazelle:exclude mix_write_comments_test.go
+# gazelle:exclude mix_write_uploads_test.go
+# gazelle:exclude mix_writes_more_test.go
+# gazelle:exclude roster_authors_copy_test.go
+# gazelle:exclude search_accounting_test.go
+# gazelle:exclude search_kind_test.go
+# gazelle:exclude search_pool_file_test.go
+# gazelle:exclude search_prepare_test.go
+# gazelle:exclude search_replacement_test.go
+# gazelle:exclude search_replica_test.go
+# gazelle:exclude search_words_test.go
+# gazelle:exclude seed_test.go
+# gazelle:exclude sender_dispatch_test.go
+# gazelle:exclude sender_transport_test.go
+# gazelle:exclude server_routes_test.go
+# gazelle:exclude warm_test.go
+# keep
+go_test(
+    name = "loadtest_mix_test",
+    size = "small",
+    srcs = [
+        "api_transport_test.go",
+        "copied_fixture_test.go",
+        "copy_lock_room_test.go",
+        "copy_many_issues_test.go",
+        "copy_marked_seed_test.go",
+        "copy_protocol_test.go",
+        "copy_reserved_kinds_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "copy_title_check_test.go",
+        "delivery_settings_test.go",
+        "failover_gates_test.go",
+        "failover_rules_test.go",
+        "failover_run_test.go",
+        "failover_test.go",
+        "families_test.go",
+        "go_source_test.go",
+        "isolated_database_test.go",
+        "judge_fixture_test.go",
+        "locked_buffer_test.go",
+        "login_test.go",
+        "merges_tell_test.go",
+        "merges_test.go",
+        "mix_closes_test.go",
+        "mix_creates_test.go",
+        "mix_credentials_test.go",
+        "mix_doc_coupling_test.go",
+        "mix_doc_report_test.go",
+        "mix_draws_test.go",
+        "mix_edit_steps_test.go",
+        "mix_edits_test.go",
+        "mix_every_read_test.go",
+        "mix_fixture_test.go",
+        "mix_id_reads_test.go",
+        "mix_one_project_test.go",
+        "mix_open_writes_test.go",
+        "mix_person_claims_test.go",
+        "mix_phase_replicas_test.go",
+        "mix_plan_messages_test.go",
+        "mix_plan_test.go",
+        "mix_population_test.go",
+        "mix_reads_more_test.go",
+        "mix_reads_test.go",
+        "mix_registered_test.go",
+        "mix_replay_test.go",
+        "mix_search_input_test.go",
+        "mix_search_test.go",
+        "mix_target_check_test.go",
+        "mix_target_identity_test.go",
+        "mix_targets_test.go",
+        "mix_topup_test.go",
+        "mix_trees_test.go",
+        "mix_write_changes_test.go",
+        "mix_write_comments_test.go",
+        "mix_write_uploads_test.go",
+        "mix_writes_more_test.go",
+        "oidc_subjects_test.go",
+        "roster_authors_copy_test.go",
+        "search_accounting_test.go",
+        "search_kind_test.go",
+        "search_pool_file_test.go",
+        "search_prepare_test.go",
+        "search_replacement_test.go",
+        "search_replica_test.go",
+        "search_words_test.go",
+        "seed_test.go",
+        "sender_dispatch_test.go",
+        "sender_transport_test.go",
+        "server_routes_test.go",
+        "stubembed_serve_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+        "warm_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_PART_CASES),
+    ],
+    data = glob([
+        "testdata/answers/*",
+        "testdata/mix/*",
+    ]) + ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    shared_inner = True,
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapi",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/roleholder",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_mix_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_PROTOCOL_PARTS.items()
+]
+
+# keep
+go_test_part(
+    name = "loadtest_copy_origin_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_ORIGIN_CASES),
+    ],
+    deadline = 60,
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_title_check_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_TITLE_CHECK_CASES),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_copy_title_check_test.tsv",
+    deadline = 180,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_identity_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_TARGET_IDENTITY_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_versions_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_VERSION_CASES),
+    ],
+    deadline = 240,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_targets_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_TARGET_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_marked_seed_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_MARKED_SEED_CASES),
+    ],
+    data = ["//packages/envoy/cmd/dispatch-seed"],
+    deadline = 120,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
+    },
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_failover_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_FAILOVER_CASES),
+    ],
+    deadline = 60,
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_mix_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _FAILOVER_MATCH_PARTS.items()
+]
+
+_FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
+
+# keep
+[
+    go_tagged_test(
+        name = name,
+        size = "small",
+        of = "loadtest_mix_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        data = [
+            ":loadtest",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//packages/envoy/cmd/dispatch:dispatch_test_current",
+        ],
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+            "ENVOY_TEST_BINARIES": json.encode([{
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        SERVER_TAG,
+                        "-ldflags",
+                        "-X main.buildCommit=" + _FAILOVER_COMMIT,
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_current)",
+                }],
+            }]),
+            "FAILOVER_LOADGEN": "$(rlocationpath :loadtest)",
+        },
+        services = [],
+        tag = "failover",
+        tags = [
+            "ci-excluded",
+            "manual",
+        ],
+    )
+    for name, case in [
+        ("loadtest_failover_drill_test", "TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost"),
+        ("loadtest_failover_refusals_test", "TestAFailoverRunRefusesAnotherInstanceAndANeighbourDatabase"),
+        ("loadtest_failover_schedule_test", "TestAScheduledFailoverRunDrivesItsWholeWindow"),
+        ("loadtest_failover_schedule_idle_test", "TestAScheduledFailoverRunDoesNotBlameTheServerForAMinuteWithoutLoad"),
+        ("loadtest_failover_schedule_later_test", "TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow"),
+    ]
+]
+
+# keep
+go_tagged_test(
+    name = "loadtest_copy_lock_room_test",
+    size = "small",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestACopyOfMoreIssuesThanTheServerHasRoomForLocksEnds"]),
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    services = [],
+    tag = "failover",
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_mix_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_pools_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_POOL_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_every_read_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_EVERY_READ_CASES),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_phases_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_PHASE_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_routes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_ROUTE_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_writes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_WRITE_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_documents_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_DOCUMENT_CASES),
+    ],
+)
+
+# gazelle:exclude attribution_pass_test.go
+# gazelle:exclude background_bounds_test.go
+# gazelle:exclude background_embedding_raise_test.go
+# gazelle:exclude background_held_test.go
+# gazelle:exclude background_phase_order_test.go
+# gazelle:exclude background_phase_setup_test.go
+# gazelle:exclude background_phase_test.go
+# gazelle:exclude background_reconcile_test.go
+# gazelle:exclude background_report_test.go
+# gazelle:exclude background_test.go
+# gazelle:exclude background_workflow_test.go
+# gazelle:exclude cilane_read_test.go
+# gazelle:exclude fleet_peers_test.go
+# gazelle:exclude locksampler_test.go
+# gazelle:exclude mix_credentials_mint_test.go
+# gazelle:exclude opendocs_lists_test.go
+# gazelle:exclude prheads_test.go
+# gazelle:exclude replay_seed_creator_test.go
+# keep
+go_test(
+    name = "loadtest_background_test",
+    size = "medium",
+    srcs = [
+        "attribution_pass_test.go",
+        "background_bounds_test.go",
+        "background_embedding_raise_test.go",
+        "background_held_test.go",
+        "background_phase_order_test.go",
+        "background_phase_setup_test.go",
+        "background_phase_test.go",
+        "background_reconcile_test.go",
+        "background_report_test.go",
+        "background_test.go",
+        "background_workflow_test.go",
+        "cilane_read_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
+        "fleet_peers_test.go",
+        "go_source_test.go",
+        "isolated_database_test.go",
+        "judge_fixture_test.go",
+        "locksampler_test.go",
+        "merge_state_github_test.go",
+        "mix_credentials_mint_test.go",
+        "opendocs_lists_test.go",
+        "prheads_test.go",
+        "replay_seed_creator_test.go",
+        "stubembed_serve_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    deadline = 300,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# gazelle:exclude cluster_listener_settings_test.go
+# gazelle:exclude cluster_settings_source_test.go
+# gazelle:exclude cluster_settings_test.go
+# gazelle:exclude cluster_signin_test.go
+# gazelle:exclude guard_personal_linux_test.go
+# gazelle:exclude guard_personal_other_test.go
+# gazelle:exclude guard_test.go
+# gazelle:exclude log_restore_test.go
+# gazelle:exclude loopseed_check_test.go
+# gazelle:exclude loopseed_export_test.go
+# gazelle:exclude merges_e2e_test.go
+# gazelle:exclude sample_filter_legion_test.go
+# gazelle:exclude sample_filter_test.go
+# gazelle:exclude seedfinish_bootwork_test.go
+# gazelle:exclude seedfinish_test.go
+# gazelle:exclude seedfinish_image_test.go
+# gazelle:exclude seedfinish_totals_test.go
+# gazelle:exclude seedfinish_upkeep_test.go
+# gazelle:exclude seedfinish_words_test.go
+# gazelle:exclude signin_e2e_test.go
+# gazelle:exclude standins_test.go
+# gazelle:exclude stubbroker_test.go
+# gazelle:exclude stubbroker_timing_test.go
+# gazelle:exclude stubchat_test.go
+# gazelle:exclude stubfilestore_test.go
+# gazelle:exclude stubidentity_test.go
+# gazelle:exclude stublegion_test.go
+# gazelle:exclude stubmergewindow_test.go
+# keep
+go_test(
+    name = "loadtest_stand_ins_test",
+    size = "small",
+    srcs = [
+        "bootwork_named_test.go",
+        "cluster_listener_settings_test.go",
+        "cluster_settings_source_test.go",
+        "cluster_settings_test.go",
+        "cluster_signin_test.go",
+        "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
+        "fixture_json_test.go",
+        "go_source_test.go",
+        "guard_fixture_test.go",
+        "guard_personal_linux_test.go",
+        "guard_personal_other_test.go",
+        "guard_test.go",
+        "isolated_database_test.go",
+        "locked_buffer_test.go",
+        "log_restore_test.go",
+        "loopseed_check_test.go",
+        "loopseed_export_test.go",
+        "merges_e2e_test.go",
+        "sample_filter_legion_test.go",
+        "sample_filter_test.go",
+        "seedfinish_bootwork_test.go",
+        "seedfinish_test.go",
+        "seedfinish_totals_test.go",
+        "seedfinish_upkeep_test.go",
+        "seedfinish_words_test.go",
+        "shown_fixture_test.go",
+        "signin_e2e_test.go",
+        "standins_test.go",
+        "stubbroker_test.go",
+        "stubbroker_timing_test.go",
+        "stubchat_test.go",
+        "stubfilestore_test.go",
+        "stubidentity_test.go",
+        "stublegion_test.go",
+        "stubmergewindow_test.go",
+        "testmain_test.go",
+    ],
+    data = glob(["cluster/manifests/*"]) + [
+        "broker-calls-2026-11-30.json",
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/held.sh",
+        "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "common.sh",
+        "testdata/production-listener-env.txt",
+        "//packages/envoy:go_tree",
+        "//packages/envoy/infra/core:go_files",
+        "//packages/envoy/infra/gcp:go_files",
+    ],
+    embed = [":loadtest_lib"],
+    env = {},
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modelrun",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/signin",
+        "//packages/envoy/testnatsstream",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_google_api//option",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testopen",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testopen",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep
@@ -665,11 +4199,10 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(_DURABLE_PROBE_CASES),
     ],
-    env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
+    env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
-    shared = True,
 )
 
 # keep
@@ -681,7 +4214,6 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[0]]),
     ],
-    shared = True,
 )
 
 # keep
@@ -693,7 +4225,6 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
     ],
-    shared = True,
 )
 
 # keep
@@ -705,7 +4236,6 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_COST),
     ],
-    shared = True,
 )
 
 # keep
@@ -717,7 +4247,6 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_PAGES),
     ],
-    shared = True,
 )
 
 # keep
@@ -729,7 +4258,6 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_WRONG_LISTS),
     ],
-    shared = True,
 )
 
 # keep
@@ -741,19 +4269,6 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_REST),
     ],
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "loadtest_ask_comparison_test",
-    size = "small",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(ASK_COMPARISON),
-    ],
-    services = ["postgres_dispatch"],
 )
 
 # keep
@@ -765,7 +4280,6 @@ go_test_part(
         "-test.run",
         anchored(SEED_PROFILE),
     ],
-    shared = True,
 )
 
 # keep
@@ -777,7 +4291,6 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[0]]),
     ],
-    shared = True,
 )
 
 # keep
@@ -789,7 +4302,6 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
     ],
-    shared = True,
 )
 
 # keep
@@ -801,7 +4313,6 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[2]]),
     ],
-    shared = True,
 )
 
 # keep
@@ -832,11 +4343,14 @@ go_test(
     name = "loadtest_pg_wire_test",
     size = "small",
     srcs = [
+        "isolated_database_test.go",
         "pgclock_test.go",
         "pgwire_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
@@ -865,7 +4379,6 @@ go_test_part(
         anchored(DISPATCH_DB),
     ],
     services = ["postgres_dispatch"],
-    shared = True,
 )
 
 # gazelle:exclude ref_seed_cases_test.go
@@ -913,7 +4426,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_replay_archive_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "replay_bundle_test.go",
         "replay_get_test.go",
@@ -929,41 +4442,43 @@ filegroup(
     srcs = [
         "common.sh",
         "replay.sh",
+        "request-roles.sql",
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# gazelle:exclude api_connections_test.go
 # gazelle:exclude api_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
-# gazelle:exclude read_target_test.go
+# gazelle:exclude register_test.go
 # gazelle:exclude relay_test.go
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
+# gazelle:exclude stepcheck_test.go
 # keep
 go_test(
     name = "loadtest_run_evidence_test",
     size = "small",
     srcs = [
         "api_test.go",
+        "api_transport_test.go",
         "live_test.go",
         "plandocs_test.go",
-        "read_target_test.go",
         "relay_test.go",
         "replay_record_test.go",
         "routes_test.go",
         "server_latency_test.go",
+        "stepcheck_test.go",
     ],
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/relaywire",
-        "//packages/envoy/roundtrip",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -975,17 +4490,6 @@ tool_harness_test(
     size = "small",
     src = "stack.test.sh",
     data = [
-        "job/ask-comparison-run.sh",
-        "job/continuation-run.sh",
-        "job/issue-list-run.sh",
-        "job/lists-run.sh",
-        "job/v2-tenfold-start-state.sh",
-        "parser-flags.sh",
-        "polls-check.sh",
-        "polls-limits.sh",
-        "read-limits.sh",
-        "restart-step.sh",
-        "run-series.sh",
         "run-step.sh",
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
@@ -1000,28 +4504,40 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "lint_counts_test",
+    name = "stack_maintenance_test",
     size = "small",
-    src = "job/lint-counts.test.sh",
+    src = "stack-maintenance.test.sh",
+    args = ["prepared"],
     data = [
-        "job/issue-list-run.sh",
-        "//:.golangci.yml",
-        "//tools/quality/internal/tools:golangci.go",
+        ":cluster_harness_data",
+        ":common_scripts",
+        "//packages/envoy/internal/dispatch/store:all_files",
     ],
-    tools = [
-        "git",
-        "go_sdk",
-        "go_stdlib",
-        "golangci_lint",
-        "jq",
+    deadline = 60,
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
+    name = "stack_maintenance_cluster_test",
+    size = "small",
+    src = "stack-maintenance.test.sh",
+    args = ["cluster"],
+    data = [
+        ":cluster_harness_data",
+        ":common_scripts",
+        "//packages/envoy/internal/dispatch/store:all_files",
     ],
+    deadline = 60,
+    services = ["postgres"],
+    tools = ["postgresql"],
 )
 
 # gazelle:exclude copymeta_test.go
 # keep
 go_test(
     name = "loadtest_copy_metadata_test",
-    size = "small",
+    size = "medium",
     srcs = ["copymeta_test.go"],
     embed = [":loadtest_lib"],
 )
@@ -1049,68 +4565,121 @@ go_test(
     ],
 )
 
-_CLUSTER_DATA = glob(
-    ["cluster/**"],
-    exclude = ["cluster/*.test.sh"],
-) + [
-    "commit-trigger.sql",
-    "open-docs-2026-11-30.json",
-    "parser-flags.sh",
-    ":common_scripts",
-    "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
-    "//scripts/e2e/lib:reads_envoy_loadtest",
-    "//scripts/e2e/lib:target_go",
+# keep
+filegroup(
+    name = "cluster_harness_data",
+    srcs = glob(
+        [
+            "cluster/**",
+            "cluster_parts*.bzl",
+        ],
+        exclude = ["cluster/*.test.sh"],
+    ) + [
+        "cluster_part_lists.bzl",
+        "commit-trigger.sql",
+        "open-docs-2026-11-30.json",
+        "replay-2026-10-26.json",
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
+        ":common_scripts",
+        "//packages/envoy:docker/loadtest.Dockerfile",
+        "//scripts/e2e/lib:reads_envoy_loadtest",
+        "//scripts/e2e/lib:target_go",
+    ],
+)
+
+# keep
+_CLUSTER_PARTS_WITH_GO = [
+    "module-archives",
+    "stored-order-overlays",
 ]
 
-_CLUSTER_TOOLS = [
+_CLUSTER_GO_TOOLS = [
     "git",
     "go_sdk",
     "go_stdlib",
-    "helm",
     "jq",
-    "tar",
 ]
 
-# The parts of one shard share its deadline, so each of these long parts is a target of its own.
-_CLUSTER_PARTS_ALONE = [
-    "counts",
-    "markers",
-    "outage",
-    "outage-measures",
-    "replicas",
-    "roll",
-    "roll-runs",
-]
-
-# If this test fails because it is brittle, delete it.
 # keep
-tool_harness_test(
-    name = "cluster_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = _CLUSTER_DATA,
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts-but=" + ",".join(_CLUSTER_PARTS_ALONE),
-    shard_count = 7,
-    tags = ["x86_64"],
-    tools = _CLUSTER_TOOLS,
-)
+_CLUSTER_PARTS_WITH_LOADGEN = [
+    "prepare-seed-fields",
+    "shape-agents-order",
+    "shape-long-prewarm",
+    "shape-long-restarts",
+    "shape-three-restarts",
+    "shape-long-upkeep",
+    "shape-failed-files",
+    "shape-failed-handover",
+]
 
-# If one of these tests fails because it is brittle, delete it.
+_CLUSTER_PARTS_OF_ONE_LONG_RUN = [
+    "prepare",
+    "shape-agents-order",
+    "shape-long-prewarm",
+    "shape-long-upkeep",
+    "shape-three-restarts",
+]
+
+# keep
+_CLUSTER_PARTS_OF_MINUTES = [
+    "ci-lane-backfill-run",
+    "daemons",
+    "derive",
+    "hub-store",
+    "layout-samples",
+    "named-shape",
+    "open-docs",
+    "prepare",
+    "prepare-m1-life",
+    "prepare-multiplied-resume-failed",
+    "prewindow-failures",
+    "requests-shape",
+    "shape-after-hour-lost",
+    "shape-agents-order",
+    "shape-connection-memory",
+    "shape-connection-memory-split",
+    "shape-data-cache",
+    "shape-long-prewarm",
+    "shape-long-restarts",
+    "shape-long-upkeep",
+    "shape-prewarm-headroom",
+    "shape-prewarm-order",
+    "shape-prewarm-restarts",
+    "shape-prewarm-stop",
+    "shape-production-env",
+    "shape-production-env-no-upkeep",
+    "shape-production-env-unlisted",
+    "shape-swap-index",
+    "shape-three-restarts",
+    "tenfold-github-fake",
+    "units",
+    "waits",
+] + [
+    part
+    for part in CLUSTER_TEST_PARTS
+    if not part.startswith("scrub-identity-")
+]
+
+# keep
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
-        size = "small",
+        size = "medium" if part in _CLUSTER_PARTS_OF_MINUTES else "small",
         src = "cluster/cluster.test.sh",
-        data = _CLUSTER_DATA,
-        deadline = 60,
+        data = [":cluster_harness_data"] + ([":loadtest"] if part in _CLUSTER_PARTS_WITH_LOADGEN else []),
+        deadline = 300 if part in _CLUSTER_PARTS_OF_MINUTES else 60,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        env = {"CLUSTER_TEST_LOADGEN": "$(rootpath :loadtest)"} if part in _CLUSTER_PARTS_WITH_LOADGEN else {},
         parts = "--parts=" + part,
-        tags = ["x86_64"],
-        tools = _CLUSTER_TOOLS,
+        tags = ["x86_64"] + (["cpu:2"] if part in _CLUSTER_PARTS_OF_ONE_LONG_RUN else []),
+        tools = [
+            "helm",
+            "tar",
+        ] + (_CLUSTER_GO_TOOLS if part in _CLUSTER_PARTS_WITH_GO else []),
     )
-    for part in _CLUSTER_PARTS_ALONE
+    for parts in CLUSTER_PART_LISTS
+    for part in parts
 ]
 
 # gazelle:exclude xactsampler_test.go
@@ -1122,6 +4691,765 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# gazelle:exclude campaign_after_hour_test.go
+# gazelle:exclude campaign_catalog_test.go
+# gazelle:exclude campaign_check_hosts_test.go
+# gazelle:exclude campaign_check_versions_test.go
+# gazelle:exclude campaign_checks_test.go
+# gazelle:exclude campaign_connection_memory_test.go
+# gazelle:exclude campaign_decisions_test.go
+# gazelle:exclude campaign_degraded_test.go
+# gazelle:exclude campaign_fixture_test.go
+# gazelle:exclude campaign_clones_test.go
+# gazelle:exclude campaign_order_test.go
+# gazelle:exclude campaign_load_test.go
+# gazelle:exclude campaign_marked_recall_test.go
+# gazelle:exclude campaign_neighbour_hours_test.go
+# gazelle:exclude campaign_plan_test.go
+# gazelle:exclude campaign_production_flags_test.go
+# gazelle:exclude campaign_public_projects_test.go
+# gazelle:exclude campaign_cluster_args_test.go
+# gazelle:exclude campaign_handover_test.go
+# gazelle:exclude campaign_job_files_test.go
+# gazelle:exclude campaign_recall_fixes_test.go
+# gazelle:exclude campaign_recall_inputs_test.go
+# gazelle:exclude campaign_recall_launch_test.go
+# gazelle:exclude campaign_recall_private_test.go
+# gazelle:exclude campaign_recall_test.go
+# gazelle:exclude campaign_records_command_test.go
+# gazelle:exclude campaign_records_fixture_test.go
+# gazelle:exclude campaign_records_kube_test.go
+# gazelle:exclude campaign_records_test.go
+# gazelle:exclude campaign_resume_test.go
+# gazelle:exclude campaign_rulings_test.go
+# gazelle:exclude campaign_run_store_test.go
+# gazelle:exclude campaign_runs_test.go
+# gazelle:exclude campaign_search_index_test.go
+# gazelle:exclude campaign_seed_test.go
+# gazelle:exclude campaign_setup_test.go
+# gazelle:exclude campaign_store_flow_test.go
+# gazelle:exclude campaign_store_test.go
+# gazelle:exclude campaign_swap_test.go
+# gazelle:exclude campaign_table_test.go
+# gazelle:exclude campaign_test.go
+# gazelle:exclude campaign_topup_test.go
+# gazelle:exclude campaign_warmup_test.go
+# gazelle:exclude campaign_window_times_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_test",
+    size = "small",
+    srcs = [
+        "campaign_after_hour_test.go",
+        "campaign_fixture_test.go",
+        "campaign_job_files_test.go",
+        "campaign_recall_inputs_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_setup_test.go",
+        "campaign_test.go",
+        "campaign_topup_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "job_files_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_cluster_args_test",
+    size = "small",
+    srcs = [
+        "campaign_cluster_args_test.go",
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/mix/copy.json",
+        ":cluster_harness_data",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_runs_test",
+    size = "small",
+    srcs = [
+        "campaign_connection_memory_test.go",
+        "campaign_decisions_test.go",
+        "campaign_degraded_test.go",
+        "campaign_fixture_test.go",
+        "campaign_recall_fixes_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_resume_test.go",
+        "campaign_run_store_test.go",
+        "campaign_runs_test.go",
+        "campaign_table_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=6"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:6"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_rulings_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_rulings_test.go",
+        "campaign_search_index_test.go",
+        "campaign_window_times_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_handover_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_handover_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_production_flags_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_neighbour_hours_test.go",
+        "campaign_production_flags_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_public_projects_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_public_projects_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "credential_file_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_checks_test",
+    size = "small",
+    srcs = [
+        "campaign_check_versions_test.go",
+        "campaign_checks_test.go",
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=2"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_check_hosts_test",
+    size = "small",
+    srcs = [
+        "campaign_check_hosts_test.go",
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_plan_test.go",
+        "campaign_recall_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_seed_test.go",
+        "campaign_swap_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=2"],
+    embed = [":loadtest_lib"],
+    shard_count = 4,
+    tags = ["cpu:2"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_store_test",
+    size = "small",
+    srcs = [
+        "campaign_clones_test.go",
+        "campaign_fixture_test.go",
+        "campaign_marked_recall_test.go",
+        "campaign_order_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_store_flow_test.go",
+        "campaign_store_test.go",
+        "campaign_warmup_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    data = [
+        "run.go",
+        "testdata/run-minutes/warmup.json",
+    ],  # keep
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_catalog_test",
+    size = "small",
+    srcs = [
+        "campaign_catalog_test.go",
+        "campaign_fixture_test.go",
+        "campaign_load_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=2"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_private_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_recall_launch_test.go",
+        "campaign_recall_private_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=2"],
+    data = [
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+    ],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude campaign_recall_disposition_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_disposition_test",
+    size = "small",
+    srcs = [
+        "campaign_recall_disposition_test.go",
+        "campaign_records_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    shard_count = 4,
+)
+
+# gazelle:exclude campaign_recall_retention_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_retention_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_recall_retention_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_records_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_records_command_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_records_kube_test.go",
+        "campaign_records_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    data = ["cluster/cluster.sh"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    tools = ["tar"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude recall_observe_collect_test.go
+# gazelle:exclude recall_observe_fixture_test.go
+# gazelle:exclude recall_observe_inputs_test.go
+# gazelle:exclude recall_observe_lock_test.go
+# gazelle:exclude recall_observe_recovery_test.go
+# gazelle:exclude recall_observe_safety_test.go
+# gazelle:exclude recall_observe_test.go
+# gazelle:exclude recall_observe_transport_test.go
+# keep
+go_test(
+    name = "loadtest_recall_observe_test",
+    size = "small",
+    srcs = [
+        "recall_observe_collect_test.go",
+        "recall_observe_fixture_test.go",
+        "recall_observe_inputs_test.go",
+        "recall_observe_lock_test.go",
+        "recall_observe_recovery_test.go",
+        "recall_observe_safety_test.go",
+        "recall_observe_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# keep
+go_test(
+    name = "loadtest_recall_observe_transport_test",
+    size = "small",
+    srcs = [
+        "recall_observe_fixture_test.go",
+        "recall_observe_transport_test.go",
+    ],
+    data = ["cluster/recall.sh"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude catalog_fixture_test.go
+# gazelle:exclude catalog_price_test.go
+# gazelle:exclude catalog_snapshot_test.go
+# gazelle:exclude judge_sql_proxy_test.go
+# gazelle:exclude meaning_bounds_test.go
+# gazelle:exclude mix_line_test.go
+# gazelle:exclude neighbour_compare_test.go
+# gazelle:exclude neighbour_cpu_test.go
+# gazelle:exclude neighbour_hours_test.go
+# gazelle:exclude neighbour_params_test.go
+# gazelle:exclude neighbour_profile_fixture_test.go
+# gazelle:exclude neighbour_profile_test.go
+# gazelle:exclude neighbour_series_test.go
+# gazelle:exclude neighbour_set_test.go
+# gazelle:exclude prewarm_rate_test.go
+# gazelle:exclude prewarm_test.go
+# gazelle:exclude production_flags_test.go
+# gazelle:exclude shapeprice_test.go
+# gazelle:exclude shapes_connection_memory_test.go
+# gazelle:exclude shapes_neighbour_hours_test.go
+# gazelle:exclude shapes_report_test.go
+# keep
+go_test(
+    name = "loadtest_shape_report_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "catalog_price_test.go",
+        "catalog_snapshot_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "judge_sql_proxy_test.go",
+        "meaning_bounds_test.go",
+        "mix_fixture_test.go",
+        "mix_line_test.go",
+        "neighbour_compare_test.go",
+        "neighbour_cpu_test.go",
+        "neighbour_hours_test.go",
+        "neighbour_params_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_profile_test.go",
+        "neighbour_series_test.go",
+        "neighbour_set_test.go",
+        "prewarm_rate_test.go",
+        "prewarm_test.go",
+        "production_flags_test.go",
+        "shape_fixture_test.go",
+        "shapeprice_test.go",
+        "shapes_connection_memory_test.go",
+        "shapes_neighbour_hours_test.go",
+        "shapes_report_fixture_test.go",
+        "shapes_report_test.go",
+        "shown_fixture_test.go",
+        "testmain_test.go",
+    ],
+    data = glob(["testdata/catalog/*"]) + [
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude search_recounts_server_test.go
+# keep
+go_test(
+    name = "loadtest_recount_statements_test",
+    size = "small",
+    srcs = [
+        "search_recounts_server_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# gazelle:exclude connection_memory_states_test.go
+# gazelle:exclude graph_walkable_test.go
+# gazelle:exclude hnsw_test.go
+# gazelle:exclude link_cost_test.go
+# gazelle:exclude pgstats_db_test.go
+# gazelle:exclude server_network_test.go
+# gazelle:exclude server_round_trip_test.go
+# gazelle:exclude server_speed_test.go
+# keep
+go_test(
+    name = "loadtest_shape_db_test",
+    size = "small",
+    srcs = [
+        "cloudsql_fixture_test.go",
+        "connection_memory_states_test.go",
+        "credential_file_test.go",
+        "graph_walkable_test.go",
+        "hnsw_test.go",
+        "judge_fixture_test.go",
+        "link_cost_test.go",
+        "pgstats_db_test.go",
+        "server_network_test.go",
+        "server_round_trip_test.go",
+        "server_speed_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+        "shown_fixture_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude neighbour_drive_fixture_test.go
+# gazelle:exclude neighbour_drive_test.go
+# gazelle:exclude neighbour_seed_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "mix_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_drive_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+# gazelle:exclude neighbour_drive_window_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_window_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_drive_window_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude neighbour_added_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_added_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_added_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude free_database_test.go
+# gazelle:exclude neighbour_seed_test.go
+# keep
+go_test(
+    name = "loadtest_shape_seed_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "free_database_test.go",
+        "neighbour_seed_fixture_test.go",
+        "neighbour_seed_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "vm_test",
+    size = "small",
+    src = "vm/vm.test.sh",
+    data = glob(
+        ["vm/**"],
+        exclude = ["vm/*.test.sh"],
+    ) + glob(["routes-*.txt"]) + [":common_scripts"],
+    deadline = 60,
+    parts = "--parts",
+    shard_count = 4,
+    tags = ["x86_64"],
+    tools = ["tar"],
+)
+
 # keep
 tool_harness_test(
     name = "lists_run_test",
@@ -1131,27 +5459,12 @@ tool_harness_test(
         "common.sh",
         "job/lists-run.sh",
         "routes-INFRA-7293.txt",
+        ":loadtest",
     ],
     deadline = 60,
+    env = {"LISTS_TEST_LOADGEN": "$(rootpath :loadtest)"},
     parts = "--parts",
     tools = [
-        "jq",
-        "tar",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "ask_comparison_run_test",
-    size = "small",
-    src = "job/ask-comparison-run.test.sh",
-    data = [
-        "common.sh",
-        "job/ask-comparison-run.sh",
-    ],
-    deadline = 60,
-    tools = [
-        "git",
         "jq",
         "tar",
     ],
@@ -1164,7 +5477,20 @@ go_test(
     size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/roundtrip"],
+)
+
+# gazelle:exclude processes_window_test.go
+# keep
+go_test(
+    name = "loadtest_processes_window_test",
+    size = "small",
+    srcs = [
+        "judge_fixture_test.go",
+        "processes_window_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    tools = ["jq"],
+    deps = ["//packages/envoy/internal/metrics"],
 )
 
 # gazelle:exclude fence_cases_test.go
@@ -1178,32 +5504,34 @@ go_test(
         "key_cases_test.go",
     ],
     data = [
-        "common.sh",
-        "job/issue-list-run.sh",
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],
     embed = [":loadtest_lib"],
-    tools = ["jq"],
-    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+    ],
 )
 
 # keep
 exports_files(
-    ["open-docs-2026-11-30.json"],
-    visibility = ["//packages/envoy/internal/dispatch/docs:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["cluster/cluster.sh"],
+    [
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/held.sh",
+        "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-search.sql",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+    ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["cluster/manifests/dispatch.yaml"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go
@@ -1229,10 +5557,141 @@ go_test(
 # keep
 go_test(
     name = "loadtest_restart_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "restart_test.go",
         "restartreport_test.go",
     ],
     embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude seedfinish_image_fixture_test.go
+# gazelle:exclude seedfinish_image_partitions_test.go
+# gazelle:exclude seedfinish_image_trees_test.go
+# keep
+go_test(
+    name = "loadtest_seedfinish_image_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "seedfinish_image_fixture_test.go",
+        "seedfinish_image_partitions_test.go",
+        "seedfinish_image_test.go",
+        "seedfinish_image_trees_test.go",
+        "testmain_test.go",
+    ],
+    data = glob(["testdata/fillcompat/*/database.sql.gz"]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_fill_fixture_generate",
+    size = "large",
+    src = "testdata/fillcompat/regenerate.sh",
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "postgresql",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_server_step_generate",
+    size = "large",
+    src = "testdata/fillcompat/server-step.sh",
+    args = [
+        "@server-step.request",
+        "--out",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/server-step",
+    ],
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "postgresql",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_restore_proof_run",
+    size = "large",
+    src = "restore-proof.sh",
+    args = ["@restore-proof.request"],
+    checkout = True,
+    data = ["common.sh"],
+    deadline = 1800,
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "postgresql_server",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_server_step_shell_test",
+    size = "small",
+    src = "testdata/fillcompat/server-step.test.sh",
+    data = [
+        "testdata/fillcompat/compare.sh",
+        "testdata/fillcompat/server-step.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+    ],
+)
+
+# gazelle:exclude server_step_test.go
+# keep
+go_test(
+    name = "loadtest_server_step_test",
+    size = "small",
+    srcs = ["server_step_test.go"],
+    embed = [":loadtest_lib"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
 )

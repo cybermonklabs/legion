@@ -447,11 +447,15 @@ func backOffPartialPullRequest(ctx context.Context, pool *store.Pool, repo strin
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
 
+// AttributionInputsOwed is the condition of the delivery_pull_requests rows whose attribution inputs the
+// reconcile still has to read, whether or not a failed read delays the next one.
+const AttributionInputsOwed = attributionInputsUnread + ` and not partial and unfetchable_at is null`
+
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
-		where `+attributionInputsUnread+` and not partial and unfetchable_at is null
+		where `+AttributionInputsOwed+`
 			and (attribution_retry_after is null or attribution_retry_after <= now())
 		order by merged_at desc nulls last, repo, number
 		limit $1

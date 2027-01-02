@@ -49,7 +49,7 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 	lines := linesOf(t, heldLine(t, at, 3, 900, 1000), heldLine(t, at.Add(500*time.Millisecond), 3, 900, 1000))
 	report := func(samplesPath string) (issueListReport, string) {
 		t.Helper()
-		rep := reportOf(t, lines, nil, nil)
+		rep := listReportOf(t, lines, nil, nil)
 		var ss []sample
 		if samplesPath != "" {
 			ss = readSamplesOf(samplesPath)

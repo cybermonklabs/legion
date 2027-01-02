@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"log"
 	"net/http"
@@ -22,22 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-const seedAsksHelp = `"stack.sh seed --asks-census FILE" runs it after seed-refs, so the reset template keeps its data.
-The census is counts-only JSON, as asks-census-2026-12-03.json; its references.ordinary and
-references.largest are the files refs-census writes. seed-ask-ids.json fills the ask, comment,
-document and reference placeholders of a route mix, and seed-readers.txt is a step's --readers file.`
-
 func runSeedAsks(args []string) error {
-	fs := newCommandFlagSet("seed-asks", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-asks", "[flags]",
+		"Adds asks, threads and inbound references of a census's sizes to the seed through Dispatch, or verifies them.")
 	var ef endpointFlags
 	ef.register(fs)
-	censusPath := fs.String("census", "", "counts-only ask census JSON (required without -verify)")
+	censusPath := fs.String("census", "", "counts-only ask census JSON")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	preview := fs.Bool("plan-only", false, "print the plan without contacting Dispatch")
 	requireReferences := fs.Bool("require-references", false, "refuse in plan-only mode a census that a seed cannot store: unmeasured references, or a question over the create's cap with no --dispatch-seed to run")
 	verify := fs.Bool("verify", false, "verify the existing seed through Dispatch's read routes")
 	dispatchSeed := fs.String("dispatch-seed", "", "the dispatch-seed binary that stores the questions over the create's cap (its --stored-questions), built from the harness's tree; required when the plan holds one")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -459,7 +454,7 @@ func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) e
 		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))
 	}
 	path := "/api/v2/asks/" + id
-	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {
+	if res := s.api.send(ctx, "GET", path, who{}, "", nil, "", sendOptions{trees: true}); res.err != nil || res.status != http.StatusOK {
 		return fmt.Errorf("GET %s with display trees: status %d: %v", path, res.status, res.err)
 	}
 	return nil

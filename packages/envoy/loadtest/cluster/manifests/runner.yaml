@@ -1,42 +1,140 @@
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
-  name: runner
+  name: __P__runner
   namespace: __NAMESPACE__
+  # No session label here: the session label charges compute to its session and belongs on the
+  # pod, not on the Job object, which incurs no cost. The run label alone lets down delete the Job.
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
-    loadtest-billing-label: __OMP_SESSION__
-  annotations:
-    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:
-  automountServiceAccountToken: false
-  enableServiceLinks: false
-  restartPolicy: Never
-  activeDeadlineSeconds: 43200
-  terminationGracePeriodSeconds: 5
-  containers:
-    - name: runner
-      image: __RUNNER_IMAGE__
-      command: [sleep, infinity]
-      workingDir: /work
-      env:
-        - name: LOADTEST_ROOT
-          value: /work
-      resources:
-        requests:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-        limits:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-      volumeMounts:
+  backoffLimit: 0
+  # A node that starts can evict the pod for one of its own; another pod then takes the work.
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  activeDeadlineSeconds: __RUNNER_DEADLINE__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: runner
+        loadtest-billing-label: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      nodeSelector:
+        cloud.google.com/compute-class: __RUNNER_COMPUTE_CLASS__
+      # Two runs' drivers on one machine would share its network, which one instance can fill.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: dispatch-loadtest
+                  dispatch-loadtest/role: runner
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The driver holds a connection for each request in flight, all to one address of Dispatch.
+      securityContext:
+        sysctls:
+          - {name: net.ipv4.ip_local_port_range, value: "10240 65535"}
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      # @sqlproxy
+      # As dispatch.yaml's: the account, the one address of Google's APIs and the sidecar.
+      serviceAccountName: __SQL_PROXY_SERVICE_ACCOUNT__
+      hostAliases:
+        - ip: "__SQL_PROXY_ADMIN_ADDRESS__"
+          hostnames: [sqladmin.googleapis.com]
+      initContainers:
+        - name: cloud-sql-proxy
+          image: __SQL_PROXY_IMAGE__
+          restartPolicy: Always
+          args:
+            - --private-ip
+            - --structured-logs
+            - --address=127.0.0.1
+            - --port=5432
+            - __SQL_PROXY_CONNECTION__
+            - --health-check
+            - --http-address=0.0.0.0
+            - --http-port=9801
+          startupProbe:
+            httpGet: {path: /startup, port: 9801}
+            periodSeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /liveness, port: 9801}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+      # @end
+      containers:
+        - name: runner
+          image: __RUNNER_IMAGE__
+          command: [sleep, infinity]
+          workingDir: /work
+          env:
+            - name: LOADTEST_ROOT
+              value: /work
+            # GKE Dataplane V2 times out a pod reaching itself through its Service.
+            - name: LOADTEST_SIGN_IN_ISSUER
+              value: https://127.0.0.1:8445
+            - name: LOADTEST_SIGN_IN_ROOTS
+              value: /work/stub-identity/cert.pem
+            - name: DSN_HOST
+              value: "__DSN_HOST__"
+            - name: DSN_PORT
+              value: "__DSN_PORT__"
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: user
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: password
+            - name: DSN_SSLMODE
+              value: __DSN_SSLMODE__
+            - name: DSN_INSTANCE
+              value: "__DSN_INSTANCE__"
+          resources:
+            requests:
+              cpu: "__RUNNER_CPU__"
+              memory: __RUNNER_MEMORY__
+              ephemeral-storage: 10Gi
+            limits:
+              cpu: "__RUNNER_CPU__"
+              memory: __RUNNER_MEMORY__
+              ephemeral-storage: 10Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
         - name: work
-          mountPath: /work
-  volumes:
-    - name: work
-      emptyDir:
-        sizeLimit: 4Gi
+          emptyDir:
+            sizeLimit: 8Gi

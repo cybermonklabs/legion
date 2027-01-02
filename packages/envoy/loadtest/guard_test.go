@@ -20,19 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func isolatePG(t *testing.T) {
-	t.Helper()
-	for _, name := range []string{
-		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGSERVICE", "PGSERVICEFILE",
-		"PGSSLMODE", "PGSSLKEY", "PGSSLCERT", "PGSSLROOTCERT", "PGSSLPASSWORD",
-	} {
-		t.Setenv(name, "")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PGPASSFILE", filepath.Join(home, "absent.pgpass"))
-}
-
 func testStack() *stackFile {
 	return &stackFile{
 		Name: "loadtest-abc", DispatchToken: "agent-secret", ListenerToken: "listener-secret",
@@ -79,14 +66,6 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 }
 
-func foreignFlags() endpointFlags {
-	return endpointFlags{
-		url: "http://dispatch.example:8080/", listener: "http://listener.example:9120", nats: "nats://nats.example:4222",
-		natsMon: "http://nats.example:8222", pprof: "http://dispatch.example:6061", pg: "postgres://postgres@db.example:5432/dispatch",
-		token: "cluster-agent-token", listenerToken: "cluster-listener-token", allowForeign: true,
-	}
-}
-
 func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 	unsetters := map[string]func(*endpointFlags){
 		"-token-file":          func(f *endpointFlags) { f.token = "" },
@@ -106,15 +85,6 @@ func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 			}
 		}
 	}
-}
-
-func credentialFileAt(t *testing.T, name, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func credentialFiles(t *testing.T) endpointFlags {

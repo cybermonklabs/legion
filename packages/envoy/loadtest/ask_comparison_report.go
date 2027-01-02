@@ -42,6 +42,11 @@ type askComparisonSide struct {
 	askComparisonCosts
 }
 
+func percentRank(sorted []int64, p int) int64 {
+	rank := (p*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
+}
+
 func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 	side := askComparisonSide{Side: blocks[0].Side, Build: blocks[0].Build, Rate: blocks[0].RatePerMinute, Blocks: len(blocks), Lowest: blocks[0].ReachedPerMinute}
 	side.NotMade = map[string]int{}
@@ -67,7 +72,7 @@ func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 		side.CreateMs = append(side.CreateMs, block.CreateMs...)
 		side.CreateAloneMs = append(side.CreateAloneMs, block.CreateAloneMs...)
 		if len(block.CreateAloneMs) > 0 {
-			p95s = append(p95s, nearestRank(slices.Sorted(slices.Values(block.CreateAloneMs)), 95))
+			p95s = append(p95s, percentRank(slices.Sorted(slices.Values(block.CreateAloneMs)), 95))
 		}
 		for reason, n := range block.NotMade {
 			side.NotMade[reason] += n
@@ -97,7 +102,7 @@ func percentileCell(sorted []int64, p int) string {
 	if len(sorted) == 0 {
 		return "-"
 	}
-	return num(float64(nearestRank(sorted, p)), 0)
+	return num(float64(percentRank(sorted, p)), 0)
 }
 
 func shareOf(part, whole int) string {
@@ -337,7 +342,7 @@ func unmetAskComparisonNeed(need string, sides map[string]askComparisonSide) str
 		if len(control.CreateAloneMs) == 0 {
 			return "the negative control was not measured"
 		}
-		if took := nearestRank(control.CreateAloneMs, p); took <= askComparisonP95Ms {
+		if took := percentRank(control.CreateAloneMs, p); took <= askComparisonP95Ms {
 			return fmt.Sprintf("the negative control's create without its search took %d ms at p%d, not over %d, so this measurement would not show a create that waits for the comparison",
 				took, p, askComparisonP95Ms)
 		}
@@ -380,7 +385,7 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin
 			p    int
 			most int64
 		}{{95, askComparisonP95Ms}, {99, askComparisonP99Ms}} {
-			if took := nearestRank(part.times, bound.p); took > bound.most {
+			if took := percentRank(part.times, bound.p); took > bound.most {
 				outside = append(outside, fmt.Sprintf("the %s took %d ms at p%d, over %d", part.name, took, bound.p, bound.most))
 			}
 		}
@@ -392,7 +397,7 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin
 		if len(head.TrySearchMs) == 0 {
 			return nil, nil, errors.New("no try began a search, so the time of a search is not known")
 		}
-		if took := nearestRank(head.TrySearchMs, 95); took > askComparisonSearchP95Ms {
+		if took := percentRank(head.TrySearchMs, 95); took > askComparisonSearchP95Ms {
 			outside = append(outside, fmt.Sprintf("the search of a try took %d ms at p95, over %d", took, askComparisonSearchP95Ms))
 		}
 		if n := head.notMade(); n*20 > head.Compared {
@@ -410,7 +415,7 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin
 		return nil, nil, fmt.Errorf("the merge base was not steady: its create without its search took %d to %d ms at p95 from block to block, %d apart and not at most %d, so this run cannot show what the head adds",
 			base.LowestP95Ms, base.HighestP95Ms, apart, askComparisonBeyondBase)
 	}
-	beyond := nearestRank(head.CreateAloneMs, 95) - nearestRank(base.CreateAloneMs, 95)
+	beyond := percentRank(head.CreateAloneMs, 95) - percentRank(base.CreateAloneMs, 95)
 	said := fmt.Sprintf("the create without its search took %d ms more at the head than at the merge base at p95", beyond)
 	switch {
 	case beyond > askComparisonBeyondBase-margin && beyond < askComparisonBeyondBase+margin:
@@ -427,7 +432,7 @@ func overlapOfAskComparison(head, base askComparisonSide) (waits int, median int
 	if len(head.CreateAloneMs) == 0 || len(base.CreateAloneMs) == 0 {
 		return 0, 0, false
 	}
-	return head.PoolWaits - base.PoolWaits, nearestRank(head.CreateAloneMs, 50) - nearestRank(base.CreateAloneMs, 50), true
+	return head.PoolWaits - base.PoolWaits, percentRank(head.CreateAloneMs, 50) - percentRank(base.CreateAloneMs, 50), true
 }
 
 func judgeAskComparisonOverlap(sides map[string]askComparisonSide) (outside []string, err error) {

@@ -325,9 +325,18 @@ const indexRetirementOwedSQL = `select exists (
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
 func (s *Store) indexRetirementOwed(ctx context.Context, retired []retiredIndex) (bool, error) {
+	return readIndexRetirementOwed(ctx, s.Pool, retired)
+}
+
+// IndexRetirementOwed reports whether an index that this release retires still stands on the database that q reads.
+func IndexRetirementOwed(ctx context.Context, q Queryer) (bool, error) {
+	return readIndexRetirementOwed(ctx, q, retiredIndexes)
+}
+
+func readIndexRetirementOwed(ctx context.Context, q Queryer, retired []retiredIndex) (bool, error) {
 	for _, index := range retired {
 		var owed bool
-		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
+		if err := q.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
 		}
 		if owed {
@@ -335,7 +344,7 @@ func (s *Store) indexRetirementOwed(ctx context.Context, retired []retiredIndex)
 		}
 	}
 	for _, index := range retiredPartitionIndexes {
-		owed, err := index.owed(ctx, s.Pool.Query)
+		owed, err := index.owed(ctx, q.Query)
 		if err != nil || len(owed) != 0 {
 			return len(owed) != 0, err
 		}

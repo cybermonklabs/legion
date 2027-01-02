@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -18,25 +17,20 @@ import (
 
 const readLimitsWindowS = 30 * 60
 
-const readLimitsVerdictHelp = `The step ran the mix's rate, the seed's readers file and one 30-minute segment (1x:30m). The mix
-gives each line's share of the baseline day in a "# requests_per_day=<decimal>" comment before it.
-A route is driven at ten times its baseline, each line's weight its requests_per_day, or at 1 request
-a second where that gives fewer than 1,000 requests in 30 minutes: its lines' weights then sum to
-8640, split by their requests_per_day (equally where they are 0), to six decimal places.
-read-limits.sh --rate FILE prints the --requests of such a mix. It adds up the lines of one route by
-the "# route=<METHOD> <pattern>" comment before each line, and prints a wrong rate without them.
+func runReadLimitsVerdict(args []string) error {
+	code, err := readLimitsVerdict(args, os.Stdout)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return exitStatusError{status: code, err: errors.New("the run has no passing verdict")}
+	}
+	return nil
+}
 
--routes-v2 holds what the tested build's "envoy-dispatch routes --version 2" prints. The command
-matches each line's sent, scheduled and dropped counts to the request lines of the report that
-server-latency --window wrote. A 5xx, a 429 and a transport failure each count against a route's
-error limit; -subscribers reported shows the two subscriber routes without judging them.
-
-Exit 0 is a pass, 1 a judged route over a limit or with no request line, and 2 no verdict, since the
-load cannot be judged: a step set aside, counts that do not reconcile or a refused log.`
-
-func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) error {
-	fs := newCommandFlagSet("read-limits-verdict", flag.ExitOnError)
-	fs.SetOutput(stderr)
+func readLimitsVerdict(args []string, stdout io.Writer) (int, error) {
+	fs := newCommandFlagSet("read-limits-verdict", "-summary <path> -latency <path> -mix <path> -readers <path> -routes-v2 <path> [-subscribers judged|reported]",
+		"Checks a step's delivered request counts and its server latency against the read limits.\nExits 1 on a failed verdict and 2 where the inputs give none.")
 	summaryPath := fs.String("summary", "", "the step's summary.json")
 	latency := fs.String("latency", "", "the server-latency report of the same step")
 	mix := fs.String("mix", "", "the judged route mix with baseline requests_per_day comments")
@@ -44,11 +38,11 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) error {
 	routes := fs.String("routes-v2", "", "envoy-dispatch routes --version 2 JSON")
 	mode := fs.String("subscribers", "judged", "judge subscriber routes or report them only (judged|reported)")
 	if err := parseCommandFlags(fs, args); err != nil {
-		return err
+		return 0, err
 	}
-	noVerdict := func(err error) error {
+	noVerdict := func(err error) (int, error) {
 		_, _ = fmt.Fprintf(stdout, "Verdict: no verdict: %v\n", err)
-		return commandExit(2)
+		return 2, nil
 	}
 	if fs.NArg() != 0 || *summaryPath == "" || *latency == "" || *mix == "" || *readers == "" || *routes == "" || !validSubscriberMode(*mode) {
 		return noVerdict(errors.New("give -summary, -latency, -mix, -readers and -routes-v2; -subscribers takes judged or reported"))
@@ -87,14 +81,14 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) error {
 		return noVerdict(reconcileErr)
 	case failed:
 		_, _ = fmt.Fprintln(stdout, "\nVerdict: fail")
-		return commandExit(1)
+		return 1, nil
 	case missing != "":
 		return noVerdict(errors.New(missing))
 	case len(report.Refused) > 0:
 		return noVerdict(fmt.Errorf("server-latency refused the log: %s", strings.Join(report.Refused, "; ")))
 	}
 	_, _ = fmt.Fprintln(stdout, "\nVerdict: pass")
-	return nil
+	return 0, nil
 }
 
 func readVerdictMux(path string) (*http.ServeMux, error) {

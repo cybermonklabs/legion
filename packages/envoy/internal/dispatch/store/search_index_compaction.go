@@ -185,6 +185,17 @@ const searchIndexNamesQuery = `
 	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25' and ` + searchIndexReadable + `
 	 order by c.relname`
 
+// SearchIndexLevelsQuery reads a SearchIndexLevels row of each bm25 index of search_items, for a caller
+// that has no Store. The levels are null for an index that is not valid, ready and live.
+const SearchIndexLevelsQuery = `
+	select c.relname,
+	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end
+	  from pg_index i
+	  join pg_class c on c.oid = i.indexrelid
+	  join pg_am a on a.oid = c.relam
+	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'
+	 order by c.relname`
+
 // SearchIndexNames reads the names of the bm25 indexes of search_items that are valid, ready and live,
 // in their order.
 func (s *Store) SearchIndexNames(ctx context.Context) ([]string, error) {

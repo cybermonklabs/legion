@@ -1,182 +1,228 @@
 package main
 
 import (
-	"context"
+	"bytes"
+	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
-	"log"
-	"os"
-	"path/filepath"
+	"net/http"
+	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-const probeRead = "/api/v2/me"
+type probeMode string
 
-type commitReader func(ctx context.Context, nonce int64, markers []int64) ([]commitRow, error)
+const (
+	probeModeOne  probeMode = "one"
+	probeModeBoth probeMode = "both"
+)
 
-type probeStep struct {
-	a       *api
-	sf      seedFile
-	mix     eventMix
-	tokens  personTokens
-	commits commitReader
-	lg      *log.Logger
+func (m probeMode) reader() string {
+	if m == probeModeBoth {
+		return probeReaderAB
+	}
+	return probeReaderA
 }
 
-type probedWrite struct {
-	marker int64
-	kind   string
+func (m probeMode) seesProbeB() bool { return m == probeModeBoth }
+
+func (m probeMode) sees(project string) bool {
+	return project == probeProjectA || (project == probeProjectB && m.seesProbeB())
 }
 
-func (p probeStep) run(ctx context.Context, nonce int64) []string {
-	var failed []string
-	w := newWriter(p.a, p.sf, nil, nonce, p.lg)
-	is := p.sf.Issues[0]
-	var written []probedWrite
-	var marker int64
-	for _, kind := range eventKinds {
-		if p.mix.Weights[kind] <= 0 {
-			continue
-		}
-		marker++
-		plan := eventPlan{marker: marker, kind: kind, issue: 0, session: 0}
-		switch kind {
-		case kindAnchored:
-			plan.quote = is.Quotes[0]
-		case kindReply:
-			roots := append(append([]string(nil), is.AnchoredCommentIDs...), is.PlainCommentIDs...)
-			plan.replyTo = roots[0]
-		}
-		rec := w.do(ctx, plan)
-		if rec.TransportErr != "" || rec.Status/100 != 2 {
-			failed = append(failed, fmt.Sprintf("the %s write on %s was answered %d %s %s", kind, is.Key, rec.Status, rec.Code, rec.TransportErr))
-			continue
-		}
-		written = append(written, probedWrite{marker: marker, kind: kind})
-	}
-	if restore := p.restoreRevision(ctx, w); restore != "" {
-		failed = append(failed, restore)
-	}
-	if len(written) > 0 {
-		markers := make([]int64, len(written))
-		for index, sent := range written {
-			markers[index] = sent.marker
-		}
-		rows, err := p.commits(ctx, nonce, markers)
-		if err != nil {
-			failed = append(failed, fmt.Sprintf("the commit rows of the probe's writes could not be read: %v", err))
-		} else {
-			byMarker := commitsByMarker(rows)
-			for _, sent := range written {
-				if primaryCommit(byMarker[sent.marker], primaryEventType[sent.kind]) == nil {
-					failed = append(failed, fmt.Sprintf("the %s write was answered 2xx and its %s event (marker %s) has no row in public.loadtest_event_commits", sent.kind, primaryEventType[sent.kind], markerTag(nonce, sent.marker)))
-				}
-			}
-		}
-	}
-	reads := []struct {
-		what string
-		id   who
-	}{
-		{"a person's identity header (" + routePerson(0) + ")", who{person: routePerson(0)}},
-		{"the stack's shared token", who{}},
-		{"a personal agent token (" + routePerson(0) + "'s)", who{token: p.tokens[routePerson(0)]}},
-	}
-	for _, read := range reads {
-		res := p.a.call(ctx, "GET", probeRead, read.id, nil)
-		if !res.ok() {
-			failed = append(failed, fmt.Sprintf("GET %s with %s was answered %d %s %v", probeRead, read.what, res.status, trunc(res.body), res.err))
-		}
-	}
-	return failed
+var probeA1 = probeProjectA + "-1"
+
+const probeDocSentinel = "__PROBEADOC__"
+
+const probeSessionSentinel = "__PROBESESSION__"
+
+type probeRead struct {
+	Family  routeFamily
+	Method  string
+	Path    string
+	Control string
+	Fields  []string
+	Socket  bool
 }
 
-func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
-	if p.mix.Weights[kindEdit] <= 0 && p.mix.Weights[kindUpload] <= 0 {
-		return ""
-	}
-	res, markdown, _ := w.specText(ctx, 0, who{})
-	n, ok := currentRevision(markdown)
-	if !ok {
-		return fmt.Sprintf("the spec of %s could not be read back after the probe's writes: %d %s %v", p.sf.Issues[0].Key, res.status, trunc(res.body), res.err)
-	}
-	if n == 0 {
-		return ""
-	}
-	body := map[string]any{
-		"ops":     []map[string]any{{"op": "replace", "find": revisionToken(n), "with": revisionToken(0)}},
-		"summary": "probe: back to the seed's revision token",
-		"actor":   sessionActor(sessionID(0)),
-	}
-	res = p.a.call(ctx, "POST", "/api/v2/artifacts/"+p.sf.Issues[0].ArtifactID+"/edits", who{}, body)
-	if !res.ok() {
-		return fmt.Sprintf("the spec of %s could not be put back to %s: %d %s %v", p.sf.Issues[0].Key, revisionToken(0), res.status, trunc(res.body), res.err)
+func (r probeRead) query() string { return r.Method + " " + r.Path }
+
+func (r probeRead) project() string {
+	for _, key := range []string{probeProjectA, probeProjectB} {
+		if strings.Contains(r.Path, key) {
+			return key
+		}
 	}
 	return ""
 }
 
-func runProbe(args []string) error {
-	fs := newCommandFlagSet("probe", flag.ExitOnError)
-	var ef endpointFlags
-	ef.register(fs)
-	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
-	mixFlag := fs.String("event-mix", defaultEventMix, "the step's write mix: a preset ("+eventMixPresetNames()+") or kind=weight,...; the probe writes each kind it gives a weight")
-	tokensPath := fs.String("tokens", "", "the people's agent tokens (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
-	if err := parseArgs(fs, args); err != nil {
-		return err
+func probeReads(nonce string) []probeRead {
+	popWord := probePopPrefix + nonce
+	return []probeRead{
+		{Family: familyIssueRead, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1, Control: probeA1},
+		{Family: familyComments, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/comments", Control: probeA1},
+		{Family: familyDocuments, Method: http.MethodGet, Path: "/api/v1/projects/" + probeProjectA + "/artifacts"},
+		{Family: familyReferences, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/references", Control: probeA1, Fields: []string{"linked_from"}},
+		{Family: familyEvents, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/events", Control: probeA1},
+		{Family: familyQuestionMap, Method: http.MethodGet, Path: "/api/v1/references/questions?kind=artifact&id=" + probeDocSentinel, Control: probeDocSentinel},
+		{Family: familyAnswersPoll, Method: http.MethodGet, Path: "/api/v1/agents/" + probeSessionSentinel + "/answers", Control: probeA1},
+		{Family: familyAsks, Method: http.MethodGet, Path: "/api/v1/asks/open?project=" + probeProjectA, Fields: []string{"count"}},
+		{Family: familyAsks, Method: http.MethodGet, Path: "/api/v1/asks/open?project=" + probeProjectB, Fields: []string{"count"}},
+		{Family: familySearch, Method: http.MethodGet, Path: "/api/v1/search?q=" + popWord + "&keywords_only=true", Fields: []string{"total"}},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/issues?label=" + probePopLabel + "&limit=1", Fields: []string{"total"}},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/priorities?project=" + probeProjectA + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/priorities?project=" + probeProjectB + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
+		{Family: familyWebsockets, Method: http.MethodGet, Path: accesslog.LiveSocketRoute, Socket: true},
 	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	}
-	if *seedPath == "" {
-		*seedPath = filepath.Join(loadtestRoot(), "seed.json")
-	}
-	ep, err := ef.resolve()
-	if err != nil {
-		return err
-	}
-	if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
-		return err
-	}
-	mix, err := parseEventMix(*mixFlag)
-	if err != nil {
-		return err
-	}
-	sf, err := readSeed(*seedPath)
-	if err != nil {
-		return err
-	}
-	if err := checkSeedMix(sf, mix, *seedPath); err != nil {
-		return err
-	}
-	tokens, err := readTokens(*tokensPath)
-	if err != nil {
-		return err
-	}
-	ctx := context.Background()
-	if err := checkStack(ctx, ep); err != nil {
-		return err
-	}
-	p := probeStep{a: newAPI(ep.dispatch, ep.token, 4), sf: sf, mix: mix, tokens: tokens,
-		commits: func(ctx context.Context, nonce int64, markers []int64) ([]commitRow, error) {
-			return readCommits(ctx, ep.pg, nonce, markers)
-		},
-		lg: log.New(os.Stderr, "probe: ", 0)}
-	return p.report(ctx, newMarkerNonce(), os.Stdout)
 }
 
-func (p probeStep) report(ctx context.Context, nonce int64, out io.Writer) error {
-	failed := p.run(ctx, nonce)
-	if len(failed) == 0 {
-		_, err := fmt.Fprintf(out, "probe: PASS: each write of the mix %s committed with its marker, and each identity read 2xx\n", p.mix.Name)
-		return err
+func probeFamilies() []routeFamily {
+	seen := map[routeFamily]bool{}
+	var out []routeFamily
+	for _, g := range familyTable {
+		if g.family == familyNone || seen[g.family] {
+			continue
+		}
+		seen[g.family] = true
+		out = append(out, g.family)
 	}
-	var b strings.Builder
-	for _, line := range failed {
-		fmt.Fprintf(&b, "probe: FAIL: %s\n", line)
+	return out
+}
+
+var probeKeyPattern = regexp.MustCompile(`PROBEB-\d+`)
+
+func foreignItems(body []byte, nonce string) int {
+	keys := map[string]bool{}
+	for _, m := range probeKeyPattern.FindAll(body, -1) {
+		keys[string(m)] = true
 	}
-	_, err := io.WriteString(out, b.String())
-	return errors.Join(fmt.Errorf("%d probe failure(s): the step cannot drive and time its workload", len(failed)), err)
+	n := len(keys)
+	if nonce != "" && len(keys) == 0 {
+		marker := probeMarkerPrefix + nonce
+		if bytes.Contains(body, []byte(marker)) {
+			n++
+		}
+	}
+	return n
+}
+
+func rankInversions(body []byte, nonce string) (int, error) {
+	var resp struct {
+		Results *[]json.RawMessage `json:"results"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return 0, errors.New("answered no JSON object")
+	}
+	if resp.Results == nil {
+		return 0, errors.New("answered no results array")
+	}
+	seenB := false
+	inversions := 0
+	for _, raw := range *resp.Results {
+		isB := foreignItems(raw, nonce) > 0
+		isA := !isB && bytes.Contains(raw, []byte(probeProjectA+"-"))
+		switch {
+		case isB:
+			seenB = true
+		case isA && seenB:
+			inversions++
+		}
+	}
+	return inversions, nil
+}
+
+type probeFamilyResult struct {
+	Family     routeFamily
+	Reads      int
+	Items      int
+	Counts     int
+	Ranks      int
+	Events     int
+	Leaks      int
+	Unmeasured string
+}
+
+type probeResults struct {
+	byFamily map[routeFamily]*probeFamilyResult
+}
+
+func newProbeResults() *probeResults {
+	r := &probeResults{byFamily: map[routeFamily]*probeFamilyResult{}}
+	for _, f := range probeFamilies() {
+		r.byFamily[f] = &probeFamilyResult{Family: f}
+	}
+	return r
+}
+
+func (r *probeResults) get(f routeFamily) *probeFamilyResult {
+	res, ok := r.byFamily[f]
+	if !ok {
+		res = &probeFamilyResult{Family: f}
+		r.byFamily[f] = res
+	}
+	return res
+}
+
+func (r *probeResults) measures() []measure {
+	limit := 0.0
+	var out []measure
+	for _, f := range probeFamilies() {
+		res := r.get(f)
+		m := measure{
+			ID:         fmt.Sprintf(measureProbeIDFormat, f),
+			Unit:       unitCount,
+			Limit:      &limit,
+			Comparison: compareAtMost,
+			Gated:      true,
+		}
+		detail := fmt.Sprintf("reads=%d items=%d counts=%d ranks=%d events=%d", res.Reads, res.Items, res.Counts, res.Ranks, res.Events)
+		why := res.Unmeasured
+		if why == "" && res.Reads == 0 {
+			why = "the probe read nothing of the family"
+		}
+		if why != "" {
+			m.State = measureUnmeasured
+			m.Reason = why + "; " + detail
+		} else {
+			v := float64(res.Leaks)
+			m.Value = &v
+			if res.Leaks == 0 {
+				m.State = measurePass
+			} else {
+				m.State = measureFail
+			}
+			m.Reason = detail
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func fieldValue(doc map[string]any, field string) (int64, bool) {
+	if field == "linked_from" {
+		arr, ok := doc["linked_from"].([]any)
+		if !ok {
+			return 0, false
+		}
+		return int64(len(arr)), true
+	}
+	cur := any(doc)
+	parts := strings.Split(field, ".")
+	for i, part := range parts {
+		obj, ok := cur.(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		cur = obj[part]
+		if i == len(parts)-1 {
+			f, ok := cur.(float64)
+			if !ok || f < 0 || f >= 1<<63 || f != float64(int64(f)) {
+				return 0, false
+			}
+			return int64(f), true
+		}
+	}
+	return 0, false
 }

@@ -152,13 +152,20 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
 }
 
-var dueParentPullRequestsQuery = `
-	with recursive ` + issuesAwaitingRepositoryID + `, due as (
-		select repo, number, head_sha, state, checked_at, false as task_base_due, checked_at as due_at
-		from pull_request_heads where read_via is not null
-		   and ((state = 'open' and (checked_at is null or checked_at <= $1))
+// ParentHeadDue is the condition of a parent's pull_request_heads rows that the reconcile reads again
+// because no read has stamped them, or because the last one is as old as readBefore: an open row at any
+// rule, a merged one below rule. Its query begins with HeadsAwaitingRepositoryID.
+func ParentHeadDue(readBefore, rule string) string {
+	return `read_via is not null
+		   and ((state = 'open' and (checked_at is null or checked_at <= ` + readBefore + `))
 		     or (state = 'merged' and (checked_at is null
-		         or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
+		         or (checked_at <= ` + readBefore + ` and attribution_rule < ` + rule + ` and not ` + headAwaitsRepositoryID + `))))`
+}
+
+var dueParentPullRequestsQuery = `
+	` + HeadsAwaitingRepositoryID + `, due as (
+		select repo, number, head_sha, state, checked_at, false as task_base_due, checked_at as due_at
+		from pull_request_heads where ` + ParentHeadDue("$1", "$3") + `
 		union all
 		select repo, number, head_sha, state, checked_at, true, coalesce(task_base_refresh_after, checked_at)
 		from pull_request_heads where read_via is not null and attribution_rule >= $3

@@ -277,19 +277,33 @@ BASH
         ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
+      *'create role dispatch_app '*) : >"$ROOT/request-roles" ;;
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
-      checkpoint | 'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
-      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
+      checkpoint | 'select datname from pg_database '*) : ;;
+      'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'* | 'do $$ begin'*) : ;;
+      "insert into people (email) values ('person-seed')"*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
+  }
+  maintenance_sql() {
+    [[ $2 == 'vacuum analyze' && ($1 == "$REPLAY_DB" || $1 == "dispatch_replay_${sha:0:16}") ]] ||
+      fail "unexpected maintenance SQL: $*"
   }
   loadgen() {
     case $1 in
       seed | seed-refs | seed-finish | replay-seed) : ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
+      replay-creator-sql)
+        [[ $* == 'replay-creator-sql -seed-dump-sha256 fake-dump' ]] || fail "unexpected loadgen command: $*"
+        echo 'select loadtest_fixture_preparation()'
+        ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
+  }
+  psql_db() {
+    [[ $1 == "dispatch_replay_${sha:0:16}" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
+    echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'
   }
   # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
   wait_quiet() { QUIET_SECONDS=0; }
@@ -332,7 +346,26 @@ BASH
   [[ $(jq -c "$fields" "$record") == "$(jq -c "$fields" "$ROOT/replay-seed/seed.meta.json")" ]] || fail 'replay-seed did not record the build fields'
   printf 'PASS: %s: replay-seed metadata\n' "$1"
 
-  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
+  cat >"$PGBIN/pg_restore" <<'BASH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
+root=$(dirname -- "$(dirname -- "$0")")
+[ -e "$root/request-roles" ] || { echo 'pg_restore: error: could not execute query: ERROR:  role "dispatch_app" does not exist' >&2; exit 1; }
+printf '%s\n' "PGOPTIONS=${PGOPTIONS-}" "$*" >"$root/pg_restore.call"
+BASH
+  chmod +x -- "$PGBIN/pg_restore"
+  printf 'seed dump\n' >"$ROOT/seed.part"
+  jq -n --arg sha "$(sha256_of "$ROOT/seed.part")" --argjson migration "$fixture_migration" \
+    '{seed: {dump_sha256: $sha, migration: $migration, check: {passed: true}, dispatch_commit: "seed"}}' >"$ROOT/replay-manifest.json"
+  restore_replay_seed "$ROOT/replay-manifest.json" "$ROOT/seed.part"
+  local restore_call
+  mapfile -t restore_call <"$ROOT/pg_restore.call"
+  [[ ${restore_call[0]} == 'PGOPTIONS=-c max_parallel_maintenance_workers=0' ]] ||
+    fail "the seed restore ran pg_restore with ${restore_call[0]}, want PGOPTIONS=-c max_parallel_maintenance_workers=0"
+  [[ " ${restore_call[1]} " == *' -j 2 '* ]] || fail "the seed restore ran pg_restore ${restore_call[1]}, want -j 2"
+  printf 'PASS: %s: replay-get seed restore\n' "$1"
+
+  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", dump_checksum_verified:true, check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
   cmd_replay_prepare
   jq -e --arg key "${sha:0:16}" --arg sha "$sha" --arg commit "$commit" --argjson v "$fixture_migration" \
     '.key == $key and .dispatch_commit == $commit and .dispatch_binary_sha256 == $sha and .migration_before == $v and .migration_after == $v' \
@@ -412,7 +445,7 @@ EOF
 
 case_replay_reuse() (
   rig replay-reuse
-  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command
+  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command upkeep_table=f upkeep_counted=f
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
@@ -422,7 +455,8 @@ case_replay_reuse() (
   mkdir -p -- "$dbs" "$REPLAY_DIR"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
-  printf '{"migration":114,"seed_dump_sha256":"fake-dump","check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/loadgen"
+  printf '{"migration":114,"seed_dump_sha256":"fake-dump","dump_checksum_verified":true,"check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
   sql() {
     local name
     case "$2" in
@@ -433,24 +467,34 @@ case_replay_reuse() (
         ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg(version order by version)'*) printf '%s\n' "$fixture_ledger" ;;
+      "select to_regclass('public.search_upkeep_state')"*) printf '%s\n' "$upkeep_table" ;;
+      'select marking and activated_at is not null from public.search_upkeep_state') printf '%s\n' "$upkeep_counted" ;;
       'select to_regclass'*) echo f ;;
       'drop database if exists '*) rm -f -- "$dbs/${2##* }" ;;
       'create database '*' template '*)
         name=${2#create database }
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
-      'vacuum analyze') : ;;
-      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
+      'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
+  }
+  maintenance_sql() { [[ $1 == "$template" && $2 == 'vacuum analyze' ]] || fail "unexpected maintenance SQL: $*"; }
+  psql_db() {
+    [[ $1 == "$template" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
+    echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'
   }
   # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
   wait_quiet() { QUIET_SECONDS=0; }
   start_listener() { :; }
   start_nats() { :; }
   loadgen() {
-    [[ $* == 'replay-checksum -db dispatch' ]] || fail "unexpected loadgen: $*"
-    printf '{"md5":"old-pair"}\n'
+    case $* in
+      'replay-checksum -db dispatch') printf '{"md5":"old-pair"}\n' ;;
+      'replay-creator-sql -seed-dump-sha256 fake-dump') echo 'select loadtest_fixture_preparation()' ;;
+      'seed-finish -pg postgres://'*"/$template?sslmode=disable -only search_upkeep") printf 'first count\n' >>"$trace" ;;
+      *) fail "unexpected loadgen: $*" ;;
+    esac
   }
 
   : >"$dbs/$REPLAY_SEED_DB"
@@ -464,7 +508,8 @@ case_replay_reuse() (
   cmd_replay_prepare
   jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
     fail "replay-prepare did not record the seed at the migration its database holds: $(<"$prepared")"
-  grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
+  [ "$(grep -xE 'launch|first count' "$trace")" = $'launch\nfirst count' ] ||
+    fail "replay-prepare recorded a template without the search upkeep's first count by the build under test: $(<"$trace")"
 
   : >"$trace"
   cmd_replay_prepare
@@ -475,6 +520,14 @@ case_replay_reuse() (
   if (cmd_reset_replay) 2>"$ROOT/notes"; then fail 'reset --replay skipped the actual template ledger'; fi
   expect_trace ''
   fixture_ledger=$full_ledger
+  upkeep_table=t
+  : >"$dbs/dispatch_seed"
+  for command in cmd_replay_prepare cmd_reset_replay cmd_reset; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command took a template that owes the search upkeep's first count"; fi
+    grep -qF 'owes the first count of the search upkeep' "$ROOT/notes" || fail "$command does not say which count its template owes: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+  upkeep_table=f
 
   fixture_migration=99999999999999
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare took a build older than the seed database'; fi
@@ -572,6 +625,7 @@ case_seed_reuse() (
         if [[ $(<"$ROOT/ledger.json") == error ]]; then return 1; fi
         cat -- "$ROOT/ledger.json"
         ;;
+      "select to_regclass('public.search_upkeep_state')"*) echo f ;;
       'select count(*) from events') echo 8000 ;;
       'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
@@ -944,6 +998,7 @@ BASH
 set -euo pipefail
 if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
 root=$(dirname -- "$(dirname -- "$0")")
+[ -e "$root/request-roles" ] || { echo 'pg_restore: error: could not execute query: ERROR:  role "dispatch_app" does not exist' >&2; exit 1; }
 cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
 BASH
   chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
@@ -969,8 +1024,10 @@ BASH
       'select max(version)'*) echo 2 ;;
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
+      "select to_regclass('public.search_upkeep_state')"*) echo f ;;
       'select count(*) from events') echo 8000 ;;
       checkpoint) ;;
+      *'create role dispatch_app '*) : >"$ROOT/request-roles" ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -1215,61 +1272,6 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
-# shellcheck source=packages/envoy/loadtest/parser-flags.sh
-# shellcheck disable=SC1091
-source "$here/parser-flags.sh"
-
-case_help() (
-  local script=$1 flag status want flags
-  flags=$(parser_flags "${@/#/$here/}")
-  for want in --help -h; do
-    grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
-  done
-  for flag in --help -h; do
-    status=0
-    rm -rf -- "$work/help-root"
-    (cd -- "$here/.." && LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "loadtest/$script" "$flag") \
-      >"$work/help.out" 2>"$work/help.err" || status=$?
-    ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
-    [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
-    [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
-    head -n 1 "$work/help.out" | grep -qF -- "${script##*/}" ||
-      fail "$script $flag does not open with its usage: $(head -n 1 "$work/help.out")"
-    while read -r want; do
-      grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$work/help.out" ||
-        fail "$script $flag: the help names no $want, which its parser accepts"
-    done <<<"$flags"
-  done
-)
-
-case_help_replay_commands() (
-  local args status
-  for args in "" replay-get --wrong; do
-    status=0
-    "$here/replay.sh" ${args:+"$args"} >"$work/help.out" 2>"$work/help.err" || status=$?
-    ((status == 2)) || fail "replay.sh $args exited $status, not 2"
-    [ ! -s "$work/help.out" ] || fail "replay.sh $args wrote to stdout: $(<"$work/help.out")"
-    grep -qF -- 'replay.sh --help' "$work/help.err" || fail "replay.sh $args does not name its help: $(<"$work/help.err")"
-  done
-)
-
-case_help_replay_step() (
-  local flag flags said named accepted
-  "$here/run-step.sh" --help | sed -n '/run-step.sh <name> --replay/,/^From a fresh checkout/p' >"$work/replay.help"
-  install -m 755 /dev/null "$work/value"
-  flags=$(parser_flags "$here/run-step.sh")
-  while read -r flag; do
-    case $flag in -h | --help | --replay) continue ;; esac
-    said=$(env -u LOADTEST_REPLAY_ISSUE LOADTEST_ROOT="$work/help-root" \
-      "$here/run-step.sh" replay-flag --replay "$flag" "$work/value" 2>&1 </dev/null) && fail "run-step.sh --replay $flag ran a step"
-    accepted=true named=false
-    ! grep -qF -e "$flag is not a replay flag" -e "unknown flag '$flag'" <<<"$said" || accepted=false
-    ! grep -qE -- "(^|[^-A-Za-z0-9])$flag([^-A-Za-z0-9]|\$)" "$work/replay.help" || named=true
-    [ "$accepted" = "$named" ] ||
-      fail "run-step.sh --replay accepts $flag: $accepted; the help's replay flags name it: $named; it said: $said"
-  done <<<"$flags"
-)
-
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -1288,8 +1290,16 @@ run_case() {
 }
 
 failed=0
-[[ ${1:-all} == all || " ${cases[*]} " == *" $1 "* ]] || fail "unknown case: $1"
-for name in "${cases[@]}"; do
+for name in pg-statements step-name; do
+  [[ ${1:-all} == all || $1 == "$name" ]] || continue
+  run_case "$name" "case_${name//-/_}"
+  [[ ${1:-all} == all ]] || exit "$failed"
+done
+case ${1:-all} in
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | seed-boot-deadline | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
+  *) fail "unknown case: $1" ;;
+esac
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

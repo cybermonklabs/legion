@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __RECORDS_NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/role: campaign-records
+  annotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    fsGroup: 10001
+  containers:
+    - name: records
+      image: __RECORDS_IMAGE__
+      command:
+        - sleep
+        - infinity
+      resources:
+        requests:
+          cpu: 500m
+          memory: 512Mi
+          ephemeral-storage: 16Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+          ephemeral-storage: 16Mi
+      volumeMounts:
+        - name: records
+          mountPath: /work/records
+  volumes:
+    - name: records
+      persistentVolumeClaim:
+        claimName: __RECORDS_NAME__

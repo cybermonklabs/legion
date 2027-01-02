@@ -521,6 +521,11 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 
 const unsourcedRowsLeft = "dispatch: the key fill leaves rows without their source"
 
+// FillKeys is FillKeysInBackground with no pause and no pace.
+func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
+	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
+}
+
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
 	var failed []error
 	held := map[string]bool{}

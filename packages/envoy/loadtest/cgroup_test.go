@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +46,54 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	}
 	if cf.Failed || len(cf.Failures) != 0 || cf.WindowS != 600 {
 		t.Errorf("failed %v %+v over %v s; want a 600 s window that did not fail", cf.Failed, cf.Failures, cf.WindowS)
+	}
+}
+
+// TestCgroupMergeGivesEachMinuteItsThrottledTime: a role throttled for 100 ms of each second from the
+// window's fourth minute on holds 0 s in the minutes before it and 6 s in each from it.
+func TestCgroupMergeGivesEachMinuteItsThrottledTime(t *testing.T) {
+	var lines []string
+	from := curveCGStart.Add(3 * time.Minute)
+	for at := curveCGStart.Add(-10 * time.Second); !at.After(curveCGEnd.Add(10 * time.Second)); at = at.Add(5 * time.Second) {
+		throttled := max(0, at.Sub(from)) / 10
+		lines = append(lines, cgLine(at, "runner-sql-proxy", "runner-0", at.Sub(curveCGStart.Add(-time.Minute)).Microseconds(), throttled.Microseconds(), "1600000 100000", 1<<30, 0))
+	}
+	cf, _ := mergeLines(t, lines)
+	r := cf.Roles["runner-sql-proxy"]
+	if len(r.Minutes) != 10 || !cgNearPtr(r.ThrottledS, 42) {
+		t.Fatalf("%d minutes and throttled_s %v, want 10 and 42", len(r.Minutes), deref(r.ThrottledS))
+	}
+	for i, m := range r.Minutes {
+		want := 6.0
+		if i < 3 {
+			want = 0
+		}
+		if m == nil || math.Abs(m.ThrottledS-want) > 1e-6 || math.Abs(m.Cores-1) > 1e-6 {
+			t.Errorf("minute %d is %+v, want 1 core and %g s throttled", i, m, want)
+		}
+	}
+}
+
+// TestCgroupMergePeaksOverFiveSecondsAtASecondsSamples: an api pod's container sampled every
+// second at 2 cores, with one second at 10, peaks at the 5 s span that holds that second, 3.6
+// cores, not at the second's 10, and its mean takes that second's whole 8 core-seconds more.
+func TestCgroupMergePeaksOverFiveSecondsAtASecondsSamples(t *testing.T) {
+	var lines []string
+	usage := int64(5e9)
+	from, spike := curveCGStart.Add(-123*time.Second), curveCGStart.Add(101*time.Second)
+	for at := from; !at.After(curveCGEnd.Add(7 * time.Second)); at = at.Add(time.Second) {
+		if at.After(from) {
+			usage += 2e6
+		}
+		if at.Equal(spike) {
+			usage += 8e6
+		}
+		lines = append(lines, cgLine(at, "dispatch", "dispatch-0", usage, 1000, "1600000 100000", 3<<30, 1<<30))
+	}
+	cf, _ := mergeLines(t, lines)
+	d := cf.Roles["dispatch"]
+	if !cgNearPtr(d.CoresPeak5s, 3.6) || !cgNearPtr(d.CoresMean, 2+8.0/600) {
+		t.Errorf("cores_peak_5s %v, cores_mean %v; want 3.6 and %.4f", deref(d.CoresPeak5s), deref(d.CoresMean), 2+8.0/600)
 	}
 }
 
@@ -548,4 +597,54 @@ func deref(p *float64) float64 {
 		return math.NaN()
 	}
 	return *p
+}
+
+// TestCgroupMergeComparesEachPodWithItsOwnLimit: two API pods of 16 cores and two workers of 9,
+// sampled at once, keep a figure each. The hot worker's 8.7 cores stand beside its own 9, no pod
+// counts the change of pod between two samples as a restart, and no figure stands for all four.
+func TestCgroupMergeComparesEachPodWithItsOwnLimit(t *testing.T) {
+	var lines []string
+	for _, p := range []struct {
+		deployment, pod, cpuMax string
+		cores                   float64
+	}{
+		{"dispatch", "dispatch-a", "1600000 100000", 1}, {"dispatch", "dispatch-b", "1600000 100000", 2},
+		{"dispatch-worker", "worker-a", "900000 100000", 8.7}, {"dispatch-worker", "worker-b", "900000 100000", 0.1},
+	} {
+		s := defaultSeries("dispatch", p.cores)
+		s.pod, s.cpuMax = p.pod, p.cpuMax
+		for _, line := range s.lines(nil, nil) {
+			lines = append(lines, strings.Replace(line, `"role":`, `"deployment":"`+p.deployment+`","role":`, 1))
+		}
+	}
+	alone := defaultSeries("dispatch", 2)
+	gone := defaultSeries("dispatch", 7)
+	gone.pod, gone.to = "worker-old", curveCGStart.Add(-30*time.Second)
+	before := gone.lines(nil, nil)
+	for i, line := range before {
+		before[i] = strings.Replace(line, `"role":`, `"deployment":"dispatch-worker","role":`, 1)
+	}
+	if one, _ := mergeLines(t, append(before, alone.lines(nil, nil)...)); !cgNearPtr(one.Roles["dispatch"].CoresMean, 2) {
+		t.Errorf("one pod in the window beside one gone before it: roles %v, want one dispatch of 2 cores", slices.Sorted(maps.Keys(one.Roles)))
+	}
+
+	cf, _ := mergeLines(t, lines)
+	for name, want := range map[string]struct{ cores, limit float64 }{
+		"dispatch/dispatch/dispatch-a": {1, 16}, "dispatch/dispatch/dispatch-b": {2, 16},
+		"dispatch/dispatch-worker/worker-a": {8.7, 9}, "dispatch/dispatch-worker/worker-b": {0.1, 9},
+	} {
+		r, ok := cf.Roles[name]
+		if !ok || r.CoresMean == nil || math.Abs(*r.CoresMean-want.cores) > 1e-6 || !cgNearPtr(r.LimitCores, want.limit) || r.Restarts != 0 {
+			t.Errorf("%s: present %t, cores_mean %v, limit %v, restarts %d; want %v of %v and 0", name, ok, deref(r.CoresMean), deref(r.LimitCores), r.Restarts, want.cores, want.limit)
+		}
+	}
+	if r, ok := cf.Roles["dispatch"]; ok {
+		t.Errorf("one dispatch figure stands for four pods: cores_mean %v, limit %v, restarts %d", deref(r.CoresMean), deref(r.LimitCores), r.Restarts)
+	}
+	if got := cf.resources(); got.dispatch != "11.80 / -" || got.workingSet != "-" || cf.Failed {
+		t.Errorf("Dispatch's cell %q, working set %q, failed %v; want the pods' sum, 11.80, with no peak and no working set", got.dispatch, got.workingSet, cf.Failed)
+	}
+	if _, why := dispatchRole(&cf); !strings.Contains(why, "4 Dispatch pods") || !strings.Contains(why, "dispatch-worker/worker-a") {
+		t.Errorf("codepaths' reason %q does not name the four pods", why)
+	}
 }

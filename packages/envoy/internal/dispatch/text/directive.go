@@ -36,8 +36,8 @@ func ClosingColons(line string) int {
 // markers: the block's name and its attributes, and false for a line that opens none. It fills
 // spans, where the caller hands a map over, with the byte range of each named attribute's value in
 // line: the raw text between the quotes of a `name="value"`, and the empty range after a name
-// written alone, whose value is the empty string. A line it refuses may leave the ranges it read
-// before the refusal.
+// written alone, whose value is the empty string. The id's range is under BlockIDAttr, in either
+// of its forms. A line it refuses may leave the ranges it read before the refusal.
 func ParseDirectiveOpen(line string, spans map[string][2]int) (string, map[string]any, bool) {
 	colons := ColonRun(line)
 	if colons < 3 {
@@ -83,6 +83,7 @@ func ParseDirectiveAttributes(value string, spans map[string][2]int, at int) (ma
 				return nil, fmt.Errorf("invalid id attribute")
 			}
 			attrs[BlockIDAttr] = value[start:offset]
+			recordAttributeSpan(spans, at, BlockIDAttr, start, offset)
 		case '.':
 			start := offset + 1
 			offset = start
@@ -114,6 +115,7 @@ func ParseDirectiveAttributes(value string, spans map[string][2]int, at int) (ma
 				if attrs[BlockIDAttr] != nil {
 					return nil, fmt.Errorf("invalid id attribute")
 				}
+				recordAttributeSpan(spans, at, BlockIDAttr, offset+len(`="`), end-len(`"`))
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}

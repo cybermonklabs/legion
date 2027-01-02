@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -27,11 +26,12 @@ func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (lists
 }
 
 func runSeedLists(args []string) error {
-	fs := newCommandFlagSet("seed-lists", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-lists", "[flags]",
+		"Writes the list seed by SQL (listseed.Seed) and one personal agent token for each of person-0 to person-6 through Dispatch; writes tokens.json.")
 	var ef endpointFlags
 	ef.register(fs)
-	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+"; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
-	if err := parseArgs(fs, args); err != nil {
+	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+")")
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

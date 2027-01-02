@@ -413,7 +413,7 @@
 #                 all-visible share alone (the reading "start state skipped"), writes
 #                 start-state.json as that reading with skipped true, and exits 0; any other value
 #                 but empty exits 2.
-#   help          prints this header, on standard output, and exits 0; so do -h and --help.
+#   help          prints this header.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the

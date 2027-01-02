@@ -1,0 +1,437 @@
+# HELP envoy_dispatch_outbox_publish_failures_total Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)
+# TYPE envoy_dispatch_outbox_publish_failures_total counter
+# HELP envoy_dispatch_outbox_role_forwards_held_total Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)
+# TYPE envoy_dispatch_outbox_role_forwards_held_total counter
+# HELP envoy_dispatch_document_replacements_unguarded_total Whole-document uploads that replaced an existing document naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_document_replacements_unguarded_total counter
+# HELP envoy_dispatch_file_replacements_unguarded_total File and picture uploads that replaced an existing file or picture naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_file_replacements_unguarded_total counter
+# HELP envoy_dispatch_result_roles_named_total Result writes whose body named a role, by whether the named role is the role Dispatch stored: yes, or no (another role, or no role, stored). A later release of dispatch://INFRA-3994 refuses a named role once this stays at 0.
+# TYPE envoy_dispatch_result_roles_named_total counter
+# HELP envoy_dispatch_db_pool_acquire_seconds The time a caller waited for a connection of each of Dispatch's pools, from the start of its acquire to the connection or its error, by pool.
+# TYPE envoy_dispatch_db_pool_acquire_seconds histogram
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.005"} 319
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.01"} 319
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.025"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.05"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.075"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.1"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.15"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.2"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.25"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.3"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.4"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.5"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="0.75"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="1"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="1.5"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="2"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="2.5"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="3"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="4"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="5"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="7.5"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="10"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="15"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="20"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="30"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="60"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="document rooms",le="+Inf"} 320
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="document rooms"} 0.049706586000000004
+envoy_dispatch_db_pool_acquire_seconds_count{pool="document rooms"} 320
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.005"} 24
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.01"} 25
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.025"} 25
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.05"} 25
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.075"} 26
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.1"} 27
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.15"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.2"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.25"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.3"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.4"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.5"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="0.75"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="1"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="1.5"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="2"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="2.5"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="3"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="4"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="5"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="7.5"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="10"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="15"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="20"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="30"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="60"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="event horizon",le="+Inf"} 28
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="event horizon"} 0.30646221900000004
+envoy_dispatch_db_pool_acquire_seconds_count{pool="event horizon"} 28
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.005"} 59
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.01"} 60
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.025"} 61
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.05"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.075"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.1"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.15"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.2"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.25"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.3"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.4"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.5"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="0.75"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="1"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="1.5"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="2"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="2.5"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="3"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="4"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="5"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="7.5"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="10"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="15"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="20"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="30"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="60"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="events outbox",le="+Inf"} 62
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="events outbox"} 0.073244017
+envoy_dispatch_db_pool_acquire_seconds_count{pool="events outbox"} 62
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.005"} 1
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.01"} 1
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.025"} 1
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.05"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.075"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.1"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.15"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.2"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.25"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.3"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.4"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.5"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="0.75"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="1"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="1.5"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="2"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="2.5"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="3"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="4"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="5"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="7.5"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="10"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="15"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="20"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="30"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="60"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="health probe",le="+Inf"} 2
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="health probe"} 0.041579279
+envoy_dispatch_db_pool_acquire_seconds_count{pool="health probe"} 2
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.005"} 0
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.01"} 0
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.025"} 3
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.05"} 3
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.075"} 4
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.1"} 4
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.15"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.2"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.25"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.3"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.4"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.5"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="0.75"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="1"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="1.5"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="2"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="2.5"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="3"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="4"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="5"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="7.5"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="10"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="15"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="20"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="30"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="60"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="listener",le="+Inf"} 5
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="listener"} 0.222718827
+envoy_dispatch_db_pool_acquire_seconds_count{pool="listener"} 5
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.005"} 26
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.01"} 27
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.025"} 27
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.05"} 27
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.075"} 29
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.1"} 31
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.15"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.2"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.25"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.3"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.4"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.5"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="0.75"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="1"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="1.5"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="2"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="2.5"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="3"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="4"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="5"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="7.5"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="10"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="15"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="20"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="30"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="60"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="loop leases",le="+Inf"} 37
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="loop leases"} 1.041222143
+envoy_dispatch_db_pool_acquire_seconds_count{pool="loop leases"} 37
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.005"} 1009
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.01"} 1014
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.025"} 1014
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.05"} 1016
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.075"} 1021
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.1"} 1022
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.15"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.2"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.25"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.3"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.4"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.5"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="0.75"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="1"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="1.5"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="2"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="2.5"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="3"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="4"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="5"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="7.5"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="10"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="15"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="20"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="30"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="60"} 1023
+envoy_dispatch_db_pool_acquire_seconds_bucket{pool="shared",le="+Inf"} 1023
+envoy_dispatch_db_pool_acquire_seconds_sum{pool="shared"} 0.6870186990000003
+envoy_dispatch_db_pool_acquire_seconds_count{pool="shared"} 1023
+# HELP envoy_dispatch_live_delivery_seconds The time from an event's commit, on the process that committed it, to its delivery: a fresh frame of it written to a live socket (path socket), or its publish acknowledged by Envoy's bus (path bus). A delivery whose commit time did not arrive within 60 s is in the +Inf bucket.
+# TYPE envoy_dispatch_live_delivery_seconds histogram
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.005"} 0
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.01"} 0
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.025"} 1
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.05"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.075"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.1"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.15"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.2"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.25"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.3"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.4"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="0.75"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="1"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="1.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="2"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="2.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="3"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="4"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="7.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="10"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="15"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="20"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="30"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="60"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="bus",le="+Inf"} 2
+envoy_dispatch_live_delivery_seconds_sum{path="bus"} 0.050636126000000004
+envoy_dispatch_live_delivery_seconds_count{path="bus"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.005"} 0
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.01"} 0
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.025"} 0
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.05"} 1
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.075"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.1"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.15"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.2"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.25"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.3"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.4"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="0.75"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="1"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="1.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="2"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="2.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="3"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="4"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="7.5"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="10"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="15"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="20"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="30"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="60"} 2
+envoy_dispatch_live_delivery_seconds_bucket{path="socket",le="+Inf"} 2
+envoy_dispatch_live_delivery_seconds_sum{path="socket"} 0.098502806
+envoy_dispatch_live_delivery_seconds_count{path="socket"} 2
+# HELP envoy_dispatch_http_request_duration_seconds The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.
+# TYPE envoy_dispatch_http_request_duration_seconds histogram
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.005"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.01"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.025"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.05"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.075"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.1"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.15"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.2"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.25"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.3"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.4"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.5"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="0.75"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="1"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="1.5"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="2"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="2.5"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="3"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="4"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="5"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="7.5"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="10"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="15"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="20"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="30"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="60"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues",code="2xx",le="+Inf"} 1
+envoy_dispatch_http_request_duration_seconds_sum{method="GET",route="/api/v1/issues",code="2xx"} 0.096012788
+envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/api/v1/issues",code="2xx"} 1
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.005"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.01"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.025"} 122
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.05"} 145
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.075"} 147
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.1"} 149
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.15"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.2"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.25"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.3"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.4"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.5"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="0.75"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="1"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="1.5"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="2"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="2.5"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="3"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="4"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="5"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="7.5"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="10"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="15"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="20"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="30"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="60"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="2xx",le="+Inf"} 150
+envoy_dispatch_http_request_duration_seconds_sum{method="GET",route="/api/v1/issues/{key}",code="2xx"} 3.879388276999999
+envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/api/v1/issues/{key}",code="2xx"} 150
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.005"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.01"} 7
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.025"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.05"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.075"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.1"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.15"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.2"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.25"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.3"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.4"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.5"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="0.75"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="1"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="1.5"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="2"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="2.5"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="3"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="4"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="5"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="7.5"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="10"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="15"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="20"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="30"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="60"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/api/v1/issues/{key}",code="4xx",le="+Inf"} 15
+envoy_dispatch_http_request_duration_seconds_sum{method="GET",route="/api/v1/issues/{key}",code="4xx"} 0.157234328
+envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/api/v1/issues/{key}",code="4xx"} 15
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.005"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.01"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.025"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.05"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.075"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.1"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.15"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.2"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.25"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.3"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.4"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="0.75"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="1"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="1.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="2"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="2.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="3"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="4"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="7.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="10"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="15"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="20"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="30"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="60"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="GET",route="/ws/live",code="1xx",le="+Inf"} 2
+envoy_dispatch_http_request_duration_seconds_sum{method="GET",route="/ws/live",code="1xx"} 0.019414087
+envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/ws/live",code="1xx"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.005"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.01"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.025"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.05"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.075"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.1"} 0
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.15"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.2"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.25"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.3"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.4"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="0.75"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="1"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="1.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="2"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="2.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="3"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="4"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="7.5"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="10"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="15"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="20"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="30"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="60"} 2
+envoy_dispatch_http_request_duration_seconds_bucket{method="POST",route="/api/v1/issues/{key}/comments",code="2xx",le="+Inf"} 2
+envoy_dispatch_http_request_duration_seconds_sum{method="POST",route="/api/v1/issues/{key}/comments",code="2xx"} 0.241645084
+envoy_dispatch_http_request_duration_seconds_count{method="POST",route="/api/v1/issues/{key}/comments",code="2xx"} 2
+# HELP envoy_dispatch_outbox_fallback_copies_held Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_outbox_fallback_copies_held gauge
+envoy_dispatch_outbox_fallback_copies_held 0
+# HELP envoy_dispatch_outbox_fallback_copy_held_oldest_seconds How long the oldest fallback copy of a comment mention has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_outbox_fallback_copy_held_oldest_seconds gauge
+envoy_dispatch_outbox_fallback_copy_held_oldest_seconds 0
+# HELP envoy_dispatch_outbox_oldest_unsent_seconds The age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.
+# TYPE envoy_dispatch_outbox_oldest_unsent_seconds gauge
+envoy_dispatch_outbox_oldest_unsent_seconds 0
+# HELP envoy_dispatch_mention_sends_held Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_mention_sends_held gauge
+envoy_dispatch_mention_sends_held 0
+# HELP envoy_dispatch_mention_send_held_oldest_seconds How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_mention_send_held_oldest_seconds gauge
+envoy_dispatch_mention_send_held_oldest_seconds 0

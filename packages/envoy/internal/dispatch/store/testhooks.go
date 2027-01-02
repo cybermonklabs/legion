@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -526,11 +525,6 @@ func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 // its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
 func PresentSearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexesOfThePresent)
-}
-
-// FillKeys is FillKeysInBackground with no pause and no pace.
-func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }
 
 // MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent

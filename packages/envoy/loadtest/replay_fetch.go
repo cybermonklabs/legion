@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"log"
@@ -33,12 +32,30 @@ const (
 )
 
 func runReplayFetch(args []string) error {
-	fl := newCommandFlagSet("replay-fetch", flag.ContinueOnError)
-	project := fl.String("project", "", "project key, e.g. LINUX (required)")
-	atFlag := fl.String("at", "", "the state instant (RFC 3339; required)")
-	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339; required)")
-	out := fl.String("out", "", "bundle directory; its raw/ is the response cache (required)")
-	conc := fl.Int("concurrency", replayMaxConc, "requests in flight, 1 to 4")
+	fl := newCommandFlagSet("replay-fetch", "-project <key> -at <time> -until <time> -out <dir> [flags]", `Reads a Dispatch project's state at -at and its writes through the exclusive -until time.
+Sets no state on the server. Writes a replay bundle, caches responses in its raw/
+directory and prints JSON counts to stdout.
+
+Bundle files under -out:
+  state.json: project, at, until, issues and block_maps (when present).
+  docs/<id>.md: Markdown for documents in the starting state.
+  window.jsonl: One JSON event per line, as Dispatch served it.
+  created-docs/<id>.md: Version 1 Markdown for documents and specs created during the window.
+  roster.json: Sessions the replay acts as. Entries have session_id and source,
+  and session_title, machine and cwd when set.
+  bundle.meta.json: project, at, until, fetched_at, counts, created_specs and files.
+  created_specs, when present, maps new issue keys to their spec IDs.
+  files maps each other bundle file's path to its SHA-256 hash.
+
+Reads DISPATCH_URL and DISPATCH_TOKEN_FILE from its own environment. Run
+"$LOADTEST_ROOT/bin/loadgen" replay-fetch ... directly. stack.sh loadgen uses
+env -i and does not pass these variables. See loadgen replay-pack -h for how to
+pack and publish the bundle.`)
+	project := fl.String("project", "", "project key, e.g. LINUX")
+	atFlag := fl.String("at", "", "the state instant (RFC 3339)")
+	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339)")
+	out := fl.String("out", "", "bundle directory; its raw/ is the response cache")
+	conc := fl.Int("concurrency", replayMaxConc, fmt.Sprintf("requests in flight, 1 to %d", replayMaxConc))
 	keys := fl.String("keys", "", "comma-separated issue keys: a debug subset, with no placeholders")
 	if err := parseCommandFlags(fl, args); err != nil {
 		return err
@@ -81,7 +98,7 @@ func runReplayFetch(args []string) error {
 		api:  newAPI(base, strings.TrimSpace(string(tok)), *conc),
 		raw:  filepath.Join(*out, bundleRawDir),
 		conc: *conc,
-		lg:   log.New(os.Stderr, "replay-fetch ", log.LstdFlags),
+		lg:   newLogger("replay-fetch"),
 	}
 	counts, err := f.run(context.Background(), *project, at.UTC(), until.UTC(), *out, subset)
 	if err != nil {
@@ -270,21 +287,9 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 	return lg, nil
 }
 
-type listedArtifact struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Slug      string          `json:"slug"`
-	Kind      string          `json:"kind"`
-	Primary   bool            `json:"primary"`
-	CreatedAt time.Time       `json:"created_at"`
-	Versions  []listedVersion `json:"-"`
-}
-
-type listedVersion struct {
-	Number    int       `json:"number"`
-	Size      *int      `json:"size"`
-	MIME      *string   `json:"mime"`
-	CreatedAt time.Time `json:"created_at"`
+type versionText struct {
+	Markdown *string `json:"markdown"`
+	servedVersion
 }
 
 func artifactsFile(key string) string { return filepath.Join("artifacts", key+".json") }
@@ -297,16 +302,16 @@ func versionsDir(id string) (string, error) {
 	return dir, nil
 }
 
-func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]listedArtifact, error) {
-	return fetchList[listedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")
+func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]servedArtifact, error) {
+	return fetchList[servedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")
 }
 
-func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Time) ([]listedArtifact, error) {
+func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Time) ([]servedArtifact, error) {
 	listed, err := f.artifacts(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	held := make([]listedArtifact, 0, len(listed))
+	held := make([]servedArtifact, 0, len(listed))
 	for _, la := range listed {
 		if !la.CreatedAt.Before(at) {
 			continue
@@ -315,7 +320,7 @@ func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Tim
 		if err != nil {
 			return nil, err
 		}
-		la.Versions, err = fetchList[listedVersion](ctx, f, filepath.Join(dir, "list.json"), "/api/v2/artifacts/{id}/versions",
+		la.Versions, err = fetchList[servedVersion](ctx, f, filepath.Join(dir, "list.json"), "/api/v2/artifacts/{id}/versions",
 			"/api/v2/artifacts/"+url.PathEscape(la.ID)+"/versions?")
 		var se *httpStatusError
 		if errors.As(err, &se) && (se.status == http.StatusNotFound || se.status == http.StatusGone) {
@@ -329,8 +334,8 @@ func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Tim
 	return held, nil
 }
 
-func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
-	var best listedVersion
+func versionAt(versions []servedVersion, at time.Time) (servedVersion, bool) {
+	var best servedVersion
 	found := false
 	for _, v := range versions {
 		if v.CreatedAt.Before(at) && (!found || v.Number > best.Number) {
@@ -371,9 +376,7 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 	} else if err != nil {
 		return nil, false, err
 	}
-	var v struct {
-		Markdown *string `json:"markdown"`
-	}
+	var v versionText
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, false, fmt.Errorf("artifact %s version %d: %w", id, n, err)
 	}
@@ -433,14 +436,14 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	}
 	f.lg.Printf("logs: %d issues at at, %d window events", countExisting(rec.State.Issues), len(rec.Window))
 
-	listings := make(map[string][]listedArtifact)
+	listings := make(map[string][]servedArtifact)
 	var existing []string
 	for _, is := range rec.State.Issues {
 		if is.Exists {
 			existing = append(existing, is.Key)
 		}
 	}
-	listingsByIdx := make([][]listedArtifact, len(existing))
+	listingsByIdx := make([][]servedArtifact, len(existing))
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(f.conc)
 	for i, k := range existing {
@@ -457,7 +460,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 		listings[k] = listingsByIdx[i]
 	}
 	unlisted := attachArtifacts(&rec.State, listings, rec.CreatedBefore, at)
-	byID := map[string]listedArtifact{}
+	byID := map[string]servedArtifact{}
 	for _, ls := range listings {
 		for _, la := range ls {
 			byID[la.ID] = la

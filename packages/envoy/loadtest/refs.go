@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -77,7 +76,7 @@ func refsSample() ([][]int, error) {
 	return rows, nil
 }
 
-func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
+func makeRefPlan(sf seedFile, sample [][]int, targets int) (refPlan, error) {
 	rng := rand.New(rand.NewPCG(refRNGSeed, refRNGSeed))
 	var pooled []int
 	for _, row := range sample {
@@ -98,7 +97,7 @@ func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	sort.Strings(hosts)
 	sort.Strings(lga)
 	p := refPlan{sources: map[string][]int{}, lga: lga}
-	for n := range refTargetCount {
+	for n := range targets {
 		t := refTarget{n: n, issue: hosts[n%len(hosts)], versions: pooled[rng.IntN(len(pooled))]}
 		perm := rng.Perm(refWriterPool)
 		t.writers = perm[:1+rng.IntN(3)]
@@ -114,7 +113,7 @@ func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	}
 	for i, key := range lga {
 		m := len(sample[i%len(sample)])
-		cited := rng.Perm(refTargetCount)[:min(m, refTargetCount)]
+		cited := rng.Perm(targets)[:min(m, targets)]
 		sort.Ints(cited)
 		p.sources[key] = cited
 	}
@@ -173,10 +172,10 @@ func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 }
 
 func runSeedRefs(args []string) error {
-	fs := newCommandFlagSet("seed-refs", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-refs", "[flags]", "Adds production-shaped dispatch:// references to the seed through the Dispatch API.\nPrints counts of target documents, versions and citations. The stack and seed default to $LOADTEST_ROOT.")
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -191,7 +190,7 @@ func runSeedRefs(args []string) error {
 	if err != nil {
 		return err
 	}
-	p, err := makeRefPlan(sf, sample)
+	p, err := makeRefPlan(sf, sample, refTargetCount)
 	if err != nil {
 		return err
 	}
@@ -214,7 +213,7 @@ func refTargetKey(n, v int) string { return fmt.Sprintf("refs-t%d-v%d", n, v) }
 func refSourceKey(issue string) string { return "refs-s-" + issue }
 
 func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
-	start := time.Now()
+	start, lg := time.Now(), newLogger("seed-refs")
 	total := 0
 	for _, t := range p.targets {
 		total += t.versions
@@ -261,7 +260,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					return fmt.Errorf("write %s version %d on %s: no artifact id in %s", name, v+1, t.issue, trunc(res.body))
 				}
 				if n := written.Add(1); n%refProgressEvery == 0 {
-					log.Printf("seed-refs: %d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
+					lg.Printf("%d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
 				}
 			}
 			done.Add(1)
@@ -271,7 +270,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	if err := g.Wait(); err != nil {
 		return 0, err
 	}
-	log.Printf("seed-refs: wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
+	lg.Printf("wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
 	return int(written.Load()), nil
 }
 
@@ -328,7 +327,7 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	if err := g.Wait(); err != nil {
 		return 0, 0, err
 	}
-	log.Printf("seed-refs: wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
+	newLogger("seed-refs").Printf("wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
 	return issues, cites, nil
 }
 
@@ -343,10 +342,13 @@ func refListPath(issue, relation string) string {
 }
 
 func runRefsShape(args []string) error {
-	fs := newCommandFlagSet("refs-shape", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-shape", "[flags]", `Compares the seeded LGA issues' references responses with production's shape.
+Prints response sizes, version counts, author-list statistics and PASS or FAIL.
+Exits 1 on a failed check. Run after stack.sh reset, with Dispatch running.
+The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -402,11 +404,12 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 }
 
 func runRefsFetch(args []string) error {
-	fs := newCommandFlagSet("refs-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-fetch", "-out <file> [flags]", `Writes one TSV row per page of each seeded issue's references: key, relation, offset, HTTP status, ETag, body SHA-256 and byte count.
+Run after stack.sh reset, with Dispatch running. The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
-	out := fs.String("out", "", "output TSV: key, relation, offset, status, ETag, body sha256, bytes (required)")
-	if err := parseArgs(fs, args); err != nil {
+	out := fs.String("out", "", "output TSV: key, relation, offset, status, ETag, body sha256, bytes")
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

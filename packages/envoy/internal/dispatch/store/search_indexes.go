@@ -726,6 +726,16 @@ func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
 }
 
+// ReadMissingSearchIndexes reads, on the database that q reads, which indexes of a search of the present
+// are not built, by the ranking that the database's state gives.
+func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, error) {
+	ranking, err := readSearchRanking(ctx, q, nil)
+	if err != nil {
+		return 0, err
+	}
+	return missingSearchIndexes(ctx, q, ranking)
+}
+
 func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
 	var names []string
 	var missing SearchIndexSet

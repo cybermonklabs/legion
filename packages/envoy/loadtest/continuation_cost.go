@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -759,7 +758,8 @@ func readRequiredCredentials(creds ...credentialFile) error {
 }
 
 func runContinuationCost(args []string) error {
-	fs := newCommandFlagSet("continuation-cost", flag.ExitOnError)
+	fs := newCommandFlagSet("continuation-cost", "[flags]",
+		"Times the continued /api/v2 issue lists as one caller, one request at a time, against a Dispatch on loopback, and what the server read of the continuation tables.\nWrites summary.json and report.md as each phase ends and judges the run; exits 1 on a failed verdict.")
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback: the stack's, or the Job's own server's")
 	pgFile := fs.String("pg-file", "", "file holding the direct Postgres URL of the database Dispatch serves, read as its owner. SIGKILL or a database outage can prevent restoration of the autovacuum settings; the run must use a disposable database")
 	tokenFile := fs.String("token-file", "", "file holding the measured caller's bearer, a personal agent token")
@@ -775,7 +775,7 @@ func runContinuationCost(args []string) error {
 	titleWord := fs.String("title-word", continuationTitleWord, "the word of the q= groups, which must keep at least one in ten of each list's issues")
 	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
 	pollCheckpoints := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: sample pg_control_checkpoint() every 2 s on a connection of its own and report possible group overlap, not exact checkpoint intervals")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

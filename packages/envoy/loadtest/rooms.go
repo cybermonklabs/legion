@@ -3,10 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 const roomConnectionsQuery = `
@@ -72,7 +77,8 @@ type dispatchRooms struct {
 type windowReading struct {
 	proxy                     *proxyStats
 	proxyErr                  string
-	rooms                     *dispatchRooms
+	rooms                     *docs.RoomFigures
+	roomPods                  []string
 	roomsErr                  string
 	versionBytes, versionRows int64
 	versionsAt                time.Time
@@ -81,7 +87,50 @@ type windowReading struct {
 
 const notServed = "not served by this build"
 
-func readWindow(ctx context.Context, ep endpoints) windowReading {
+func readRooms(pprof string) (*docs.RoomFigures, string) {
+	var vars map[string]json.RawMessage
+	if err := getJSON(pprof+"/debug/vars", &vars); err != nil {
+		return nil, notServed + " (" + err.Error() + ")"
+	}
+	raw, ok := vars["dispatch_rooms"]
+	if !ok {
+		return nil, notServed
+	}
+	var rooms docs.RoomFigures
+	if err := json.Unmarshal(raw, &rooms); err != nil {
+		return nil, "dispatch_rooms: " + err.Error()
+	}
+	return &rooms, ""
+}
+
+func readPodRooms(pods []dispatchPod) (total *docs.RoomFigures, names []string, why string) {
+	total = &docs.RoomFigures{BatchSizes: map[string]uint64{}, HoldMs: map[string]map[string]uint64{}}
+	for _, p := range pods {
+		rooms, why := readRooms(p.pprof)
+		if rooms == nil {
+			return nil, nil, p.name + ": " + why
+		}
+		names = append(names, p.name)
+		total.AppendBatches += rooms.AppendBatches
+		total.AppendedUpdates += rooms.AppendedUpdates
+		total.AppendRoundTrips += rooms.AppendRoundTrips
+		for size, n := range rooms.BatchSizes {
+			total.BatchSizes[size] += n
+		}
+		for part, buckets := range rooms.HoldMs {
+			if total.HoldMs[part] == nil {
+				total.HoldMs[part] = map[string]uint64{}
+			}
+			for le, n := range buckets {
+				total.HoldMs[part][le] += n
+			}
+		}
+	}
+	slices.Sort(names)
+	return total, names, ""
+}
+
+func readWindow(ctx context.Context, ep endpoints, pods []dispatchPod) windowReading {
 	var r windowReading
 	switch {
 	case ep.pgDirect:
@@ -96,18 +145,10 @@ func readWindow(ctx context.Context, ep endpoints) windowReading {
 			r.proxy = &s
 		}
 	}
-	var vars map[string]json.RawMessage
-	if err := getJSON(ep.pprof+"/debug/vars", &vars); err != nil {
-		r.roomsErr = notServed + " (" + err.Error() + ")"
-	} else if raw, ok := vars["dispatch_rooms"]; !ok {
-		r.roomsErr = notServed
+	if len(pods) < 2 {
+		r.rooms, r.roomsErr = readRooms(ep.pprof)
 	} else {
-		var rooms dispatchRooms
-		if err := json.Unmarshal(raw, &rooms); err != nil {
-			r.roomsErr = "dispatch_rooms: " + err.Error()
-		} else {
-			r.rooms = &rooms
-		}
+		r.rooms, r.roomPods, r.roomsErr = readPodRooms(pods)
 	}
 	pgCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -221,6 +262,8 @@ func summarizeRooms(start, end windowReading, sampler *roomSampler, sent int) *r
 		out.BatchesNote = start.roomsErr
 	case end.rooms == nil:
 		out.BatchesNote = end.roomsErr
+	case !slices.Equal(start.roomPods, end.roomPods):
+		out.BatchesNote = fmt.Sprintf("the Dispatch pods changed in the window, from %s to %s, so their counters have no one start", strings.Join(start.roomPods, ", "), strings.Join(end.roomPods, ", "))
 	default:
 		a, b := start.rooms, end.rooms
 		rb := &dispatchRooms{AppendBatches: b.AppendBatches - a.AppendBatches, AppendedUpdates: b.AppendedUpdates - a.AppendedUpdates,

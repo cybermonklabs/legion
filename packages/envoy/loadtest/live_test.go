@@ -94,14 +94,14 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	address, err := liveSocketURL(srv.URL)
+	address, err := liveSocketURL(srv.URL, liveSocketDevBuild)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	frames := make(chan liveFrame, 16)
 	sockets := &liveSockets{
-		url: address, dialer: &websocket.Dialer{EnableCompression: true}, nonce: nonce,
+		url: address, dialer: websocket.Dialer{EnableCompression: true}, nonce: nonce,
 		frame: func(frame liveFrame) {
 			select {
 			case frames <- frame:
@@ -224,7 +224,7 @@ func TestReadLiveResumesAfterTheLastEventAndReportsReplayCompletion(t *testing.T
 		observed.err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"), deadline)
 	}))
 	defer srv.Close()
-	address, err := liveSocketURL(srv.URL)
+	address, err := liveSocketURL(srv.URL, liveSocketDevBuild)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,15 +264,15 @@ func TestReadLiveResumesAfterTheLastEventAndReportsReplayCompletion(t *testing.T
 }
 
 func TestLiveSocketURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"http://127.0.0.1:18777":   "ws://127.0.0.1:18777/ws/live?web_build=dev",
-		"https://dispatch.example": "wss://dispatch.example/ws/live?web_build=dev",
+	for _, tc := range []struct{ in, build, want string }{
+		{"http://127.0.0.1:18777", liveSocketDevBuild, "ws://127.0.0.1:18777/ws/live?web_build=dev"},
+		{"https://dispatch.example", "/assets/index-zyBoWGzL.js", "wss://dispatch.example/ws/live?web_build=%2Fassets%2Findex-zyBoWGzL.js"},
 	} {
-		if got, err := liveSocketURL(in); err != nil || got != want {
-			t.Errorf("liveSocketURL(%q) = %q, %v; want %q", in, got, err, want)
+		if got, err := liveSocketURL(tc.in, tc.build); err != nil || got != tc.want {
+			t.Errorf("liveSocketURL(%q, %q) = %q, %v; want %q", tc.in, tc.build, got, err, tc.want)
 		}
 	}
-	if _, err := liveSocketURL("ftp://example.test"); err == nil {
+	if _, err := liveSocketURL("ftp://example.test", liveSocketDevBuild); err == nil {
 		t.Error("a non-HTTP endpoint was accepted")
 	}
 }
@@ -298,12 +298,15 @@ func TestSummarizeLive(t *testing.T) {
 		{at: 2700 * ms, id: 31},
 		{at: 9000 * ms, id: 10, marker: 1, created: 1040 * ms, replay: true},
 	}
-	got := summarizeLive(frames, writes, commits)
+	got := summarizeLive(frames, 10_000*ms, writes, commits)
 	if got.Frames != 6 || got.OrderViolations != 1 {
 		t.Fatalf("frames %d order violations %d, want 6 and 1", got.Frames, got.OrderViolations)
 	}
 	if want := (stat{N: 4, P50: 110, P90: 110, P95: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want {
 		t.Errorf("created-to-delivery summary %+v, want %+v", got.FrameMsFromCreatedAt, want)
+	}
+	if got.FramesWithinLimit != 4 {
+		t.Errorf("%d frames came within %g s of their event's created_at, want all 4 that are timed", got.FramesWithinLimit, liveDeliveryLimit)
 	}
 	if want := (stat{N: 1, P50: 50, P90: 50, P95: 50, P99: 50, Max: 50}); got.FrameMsFromWriteResponse != want {
 		t.Errorf("response-to-delivery summary %+v, want %+v", got.FrameMsFromWriteResponse, want)
@@ -311,7 +314,7 @@ func TestSummarizeLive(t *testing.T) {
 }
 
 func TestNewSummaryNamesNoLiveTransport(t *testing.T) {
-	doc, err := json.Marshal(summarizeLive(nil, nil, nil))
+	doc, err := json.Marshal(summarizeLive(nil, 0, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

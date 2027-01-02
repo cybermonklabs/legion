@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -163,7 +164,7 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	if m.Scraped != 3 || m.Skipped != 1 {
 		t.Fatalf("scraped %d skipped %d, want 3 and 1", m.Scraped, m.Skipped)
 	}
-	req := m.Pools["requests"]
+	req := m.Pools["shared"]
 	if req.WaitingMax == nil || *req.WaitingMax != 40 || req.InUseMax == nil || *req.InUseMax != 64 {
 		t.Errorf("requests pool waiting %v in use %v, want maxima 40 and 64", req.WaitingMax, req.InUseMax)
 	}
@@ -196,7 +197,78 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 		t.Errorf("no scrape worked: %+v", none)
 	}
 	one := summarizeMetrics([]sample{metricsSample(0, first)}, 500)
-	if one.Pools["requests"].WaitingMax == nil || one.Pools["requests"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
+	if one.Pools["shared"].WaitingMax == nil || one.Pools["shared"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
 		t.Errorf("one sample: %+v", one)
+	}
+	current := map[string]float64{}
+	for key, value := range last {
+		current[key] = value
+	}
+	delete(current, pool("dispatch_db_pool_in_use_conns", "requests"))
+	delete(current, pool("dispatch_db_pool_waiting", "requests"))
+	current[pool("dispatch_db_pool_in_use_conns", "shared")] = 25
+	current[pool("dispatch_db_pool_waiting", "shared")] = 3
+	mixed := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(10, current)}, 500)
+	shared := mixed.Pools["shared"]
+	if shared.InUseMax == nil || *shared.InUseMax != 25 || shared.AcquireP99Ms == nil || *shared.AcquireP99Ms != 5 || shared.Checkouts == nil || *shared.Checkouts != 1000 {
+		t.Errorf("current gauge and legacy histogram split one pool: %+v", mixed.Pools)
+	}
+	if _, legacy := mixed.Pools["requests"]; legacy || mixed.CheckoutsPerRequest == nil || *mixed.CheckoutsPerRequest != 2 {
+		t.Errorf("legacy alias duplicated shared checkouts: %+v", mixed)
+	}
+	for _, le := range []string{"0.001", "0.005", "30", "+Inf"} {
+		current[bucket("shared", le)] = current[bucket("requests", le)]
+		delete(current, bucket("requests", le))
+	}
+	current[pool("dispatch_db_pool_acquire_seconds_count", "shared")] = 1100
+	delete(current, pool("dispatch_db_pool_acquire_seconds_count", "requests"))
+	renamed := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(10, current)}, 500)
+	canonical := renamed.Pools["shared"]
+	if canonical.Checkouts == nil || *canonical.Checkouts != 1000 || canonical.AcquireP99Ms == nil || *canonical.AcquireP99Ms != 5 || renamed.CheckoutsPerRequest == nil || *renamed.CheckoutsPerRequest != 2 {
+		t.Errorf("a legacy-to-current pool label change counted old checkouts again: %+v", renamed)
+	}
+}
+
+// TestSummarizeMetricsLeavesOutDeltasOfSeveralPods: reads that reach two API pods in turn, whose
+// counters differ by far more than either rose, give no delta and say so by the pods' names; the
+// maxima stay. Reads of one named process are what they were.
+func TestSummarizeMetricsLeavesOutDeltasOfSeveralPods(t *testing.T) {
+	read := func(at int, process string, acquires, inUse float64) sample {
+		count := metricKey("dispatch_db_pool_acquire_seconds_count", map[string]string{"pool": "shared"})
+		bucket := metricKey("dispatch_db_pool_acquire_seconds_bucket", map[string]string{"pool": "shared", "le": "0.001"})
+		b, err := json.Marshal(map[string]any{"at": time.Date(2026, 10, 28, 9, 0, at, 0, time.UTC), "in_window": true, "metrics_process": process,
+			"metrics": map[string]float64{count: acquires, bucket: acquires, "dispatch_log_dropped_total": acquires,
+				metricKey("dispatch_db_pool_in_use_conns", map[string]string{"pool": "shared"}): inUse}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s sample
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	m := summarizeMetrics([]sample{read(0, "dispatch-a", 100, 7), read(5, "dispatch-b", 90000, 9)}, 100)
+	pool := m.Pools["shared"]
+	if pool.Checkouts != nil || pool.AcquireP99Ms != nil || m.CheckoutsPerRequest != nil || m.LogDropped != nil {
+		t.Errorf("checkouts %v, acquire p99 %v, a request %v, log dropped %v; want none, since the two reads are of two processes",
+			pool.Checkouts, pool.AcquireP99Ms, m.CheckoutsPerRequest, m.LogDropped)
+	}
+	if pool.InUseMax == nil || *pool.InUseMax != 9 {
+		t.Errorf("in-use maximum %v, want 9", pool.InUseMax)
+	}
+	md := renderTables([]stepData{{name: "split", sum: summary{Metrics: m}}})
+	for _, want := range []string{"2 Dispatch pods ran (dispatch-a, dispatch-b)", "a maximum is one pod's", "are left out"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("the tables lack %q:\n%s", want, md)
+		}
+	}
+
+	one := summarizeMetrics([]sample{read(0, "dispatch-a", 100, 7), read(5, "dispatch-a", 300, 9)}, 100)
+	if c := one.Pools["shared"].Checkouts; c == nil || *c != 200 || one.CheckoutsPerRequest == nil || *one.CheckoutsPerRequest != 2 {
+		t.Errorf("one process: checkouts %v, a request %v; want 200 and 2", c, one.CheckoutsPerRequest)
+	}
+	if md := renderTables([]stepData{{name: "all", sum: summary{Metrics: one}}}); strings.Contains(md, "Dispatch pods ran") {
+		t.Errorf("a run of one process says that several ran:\n%s", md)
 	}
 }

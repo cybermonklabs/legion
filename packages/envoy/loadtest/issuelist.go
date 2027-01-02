@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,7 +40,7 @@ const issueListUserAgent = "loadgen-issue-list/"
 
 const wholeWord = "whole"
 
-type routeForm struct {
+type encodedForm struct {
 	gzip      bool
 	trees     bool
 	whole     bool
@@ -52,11 +51,11 @@ type routeForm struct {
 	cycle     string
 }
 
-func parseRouteForm(caller string, words []string) (*routeForm, error) {
+func parseEncodedForm(caller string, words []string) (*encodedForm, error) {
 	if len(words) == 0 {
 		return nil, nil
 	}
-	f := &routeForm{userAgent: issueListUserAgent + caller}
+	f := &encodedForm{userAgent: issueListUserAgent + caller}
 	switch words[0] {
 	case encodingIdentity:
 	case encodingGzip:
@@ -90,7 +89,7 @@ func parseRouteForm(caller string, words []string) (*routeForm, error) {
 	return f, nil
 }
 
-func (f *routeForm) setHeaders(h http.Header) {
+func (f *encodedForm) setHeaders(h http.Header) {
 	if f.gzip {
 		h.Set("Accept-Encoding", encodingGzip)
 	}
@@ -99,7 +98,7 @@ func (f *routeForm) setHeaders(h http.Header) {
 	}
 }
 
-func (f *routeForm) agent(value, path string) string {
+func (f *encodedForm) agent(value, path string) string {
 	if value == "" {
 		return f.userAgent
 	}
@@ -115,18 +114,12 @@ func issueListFormOf(agent string) (form string, ok bool) {
 	return strings.CutPrefix(agent, issueListUserAgent)
 }
 
-func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
-	wire := &countedReader{r: resp.Body}
+func (f *encodedForm) read(resp *http.Response) ([]byte, int64, error) {
 	if !f.keep && resp.StatusCode/100 == 2 {
-		_, err := io.Copy(io.Discard, wire)
-		return nil, wire.n, err
+		n, err := io.Copy(io.Discard, resp.Body)
+		return nil, n, err
 	}
-	body, err := decodedBody(resp, wire)
-	if err != nil {
-		return nil, wire.n, err
-	}
-	b, err := io.ReadAll(body)
-	return b, wire.n, err
+	return readAnswer(resp)
 }
 
 func decodedBody(resp *http.Response, wire io.Reader) (io.Reader, error) {
@@ -545,11 +538,12 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 }
 
 func runIssueListForms(args []string) error {
-	fs := newCommandFlagSet("issue-list-forms", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-forms", "-mix <path> [flags]",
+		"Prints each scheduled form of a mix with its nested value paths over the issue list's corpus.")
 	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
 	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
 	concrete := fs.Bool("concrete-values", false, "enumerate every value path instead of aggregate scheduled forms; cycling values have no scheduled rate")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -706,11 +700,12 @@ func writeIssueListTotals(md *markdown, totals []formTotals) {
 }
 
 func runIssueListTotals(args []string) error {
-	fs := newCommandFlagSet("issue-list-totals", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-totals", "-forms <path> -pages <path> -json <path>",
+		"Compares each page's total with its form's count by SQL, writes each form's verdict to -json and prints their table.")
 	formsPath := fs.String("forms", "", "the forms, as loadgen issue-list-forms prints them, whose totals are given in their order (required)")
 	pagesPath := fs.String("pages", "", "the pages the totals read, one JSON line a page, as v2_total_page writes them (required)")
 	jsonPath := fs.String("json", "", "the file each form's totals are written to, with its pages and each page's verdict (required)")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

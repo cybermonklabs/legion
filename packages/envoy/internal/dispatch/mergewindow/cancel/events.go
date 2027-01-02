@@ -73,22 +73,27 @@ func deref[T any](p *T) T {
 	return *p
 }
 
-const (
-	insertEvent = `
+const insertEvent = `
 		insert into merge_group_cancel_events (delivery_key, source_guid, repo, workflow, action,
 			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12)
 		on conflict (delivery_key, workflow) do nothing`
-	reopenEvent = `
+
+// Reopened is the condition of the merge_group_cancel_events row alias that RecordEvent opens again for
+// a delivery of its key and workflow issued at issued.
+func Reopened(alias, issued string) string {
+	return `((` + alias + `.outcome = '` + string(OutcomeFailed) + `' and ` + alias + `.issued_at <= ` + issued + `)
+				or (` + alias + `.outcome = '` + string(OutcomeHandedOff) + `' and ` + alias + `.issued_at < ` + issued + `))`
+}
+
+var reopenEvent = `
 		update merge_group_cancel_events
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
 			decided_at = null, outcome = null
 		where delivery_key = $1 and workflow = $2
-			and ((outcome = '` + string(OutcomeFailed) + `' and issued_at <= $3)
-				or (outcome = '` + string(OutcomeHandedOff) + `' and issued_at < $3))`
-)
+			and ` + Reopened("merge_group_cancel_events", "$3")
 
 // RecordEvent inserts and notifies on Channel for a new delivery key and workflow. An issuance
 // at least as recent as the stored one can reopen a failed event, so a replay of the same

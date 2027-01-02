@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"log"
 	"maps"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -22,29 +25,44 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 const clkTck = 100.0
 
 type sample struct {
-	At                time.Time          `json:"at"`
-	CPUTicks          map[string]float64 `json:"cpu_ticks"`
-	RSSKiB            map[string]float64 `json:"rss_kib"`
-	SysBusy           float64            `json:"sys_busy_ticks"`
-	SysTotal          float64            `json:"sys_total_ticks"`
-	PGConns           map[string]int     `json:"pg_conns"`
-	PGTotal           int                `json:"pg_total"`
-	Goroutines        int                `json:"goroutines"`
-	PoolWait          int                `json:"pool_acquire_goroutines"`
-	HeapLiveBytes     float64            `json:"heap_live_bytes"`
-	HeapLiveObjects   float64            `json:"heap_live_objects"`
-	MemStatsHeapInuse float64            `json:"heap_inuse,omitzero"`
-	HeapAt            time.Time          `json:"heap_at,omitzero"`
-	HeapInWindow      bool               `json:"heap_in_window,omitempty"`
-	Metrics           map[string]float64 `json:"metrics,omitempty"`
-	NATS              map[string]float64 `json:"nats"`
-	InWindow          bool               `json:"in_window"`
-	FailedReads       []string           `json:"failed_reads,omitempty"`
+	At                time.Time             `json:"at"`
+	CPUTicks          map[string]float64    `json:"cpu_ticks"`
+	RSSKiB            map[string]float64    `json:"rss_kib"`
+	SysBusy           float64               `json:"sys_busy_ticks"`
+	SysTotal          float64               `json:"sys_total_ticks"`
+	PGConns           map[string]int        `json:"pg_conns"`
+	PGTotal           int                   `json:"pg_total"`
+	Goroutines        int                   `json:"goroutines"`
+	PoolWait          int                   `json:"pool_acquire_goroutines"`
+	GoroutinesSkipped bool                  `json:"goroutines_skipped,omitempty"`
+	HeapLiveBytes     float64               `json:"heap_live_bytes"`
+	HeapLiveObjects   float64               `json:"heap_live_objects"`
+	MemStatsHeapInuse float64               `json:"heap_inuse,omitzero"`
+	HeapAt            time.Time             `json:"heap_at,omitzero"`
+	HeapInWindow      bool                  `json:"heap_in_window,omitempty"`
+	Metrics           map[string]float64    `json:"metrics,omitempty"`
+	MetricsProcess    string                `json:"metrics_process,omitempty"`
+	Pods              map[string]podSample  `json:"pods,omitempty"`
+	HeapPods          map[string]heapSample `json:"heap_pods,omitempty"`
+	NATS              map[string]float64    `json:"nats"`
+	InWindow          bool                  `json:"in_window"`
+	FailedReads       []string              `json:"failed_reads,omitempty"`
+}
+
+type podSample struct {
+	Goroutines int `json:"goroutines"`
+	PoolWait   int `json:"pool_acquire_goroutines"`
+}
+
+type heapSample struct {
+	LiveBytes   float64 `json:"live_bytes"`
+	LiveObjects float64 `json:"live_objects"`
 }
 
 const (
@@ -61,17 +79,22 @@ type sampler struct {
 	pids        map[string]int
 	stackPath   string
 	pprof       string
+	pods        *dispatchPods
 	metrics     string
 	natsMon     string
 	pgURL       string
 	stitch      map[string]*cpuStitch
 	kick        chan struct{}
 	heapSamples bool
-	pulls       *pullSpy
-	mu          sync.Mutex
-	samples     []sample
-	exits       map[string]stackExit
-	restarting  string
+	goroutines  struct {
+		every time.Duration
+		next  time.Time
+	}
+	pulls      *pullSpy
+	mu         sync.Mutex
+	samples    []sample
+	exits      map[string]stackExit
+	restarting string
 }
 
 type stackExit struct {
@@ -324,7 +347,7 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	return (busy1 - busy0) / (total1 - total0), true
 }
 
-func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.Logger) {
+func (s *sampler) loop(ctx context.Context, window knownWindow, lg *log.Logger) {
 	var pg *pgx.Conn
 	pgErrs := readErrors{name: "sampler: postgres", lg: lg}
 	pprofErrs := readErrors{name: "sampler: pprof", lg: lg}
@@ -350,7 +373,10 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		natsErrs.done()
 		<-heapsDone
 	}()
-	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(sampleInterval)) }
+	inWindow := func(at time.Time) bool {
+		_, winEnd, ok := window(at)
+		return ok && !at.After(winEnd.Add(sampleInterval))
+	}
 	ticks := clock.NewTicker(clk, sampleInterval, true)
 	defer func() { ticks.Stop() }()
 	self := os.Getpid()
@@ -412,7 +438,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		if err != nil {
 			failed(readPostgres, &pgErrs, err)
 		}
-		if sm.Goroutines, sm.PoolWait, err = goroutineCounts(s.pprof); err != nil {
+		if err := s.readGoroutines(ctx, &sm); err != nil {
 			failed(readGoroutines, &pprofErrs, err)
 		}
 		select {
@@ -421,14 +447,16 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			if h.err != nil {
 				failed(readHeap, &pprofErrs, h.err)
 			} else {
-				sm.HeapLiveBytes, sm.HeapLiveObjects = h.bytes, h.objects
+				sm.HeapLiveBytes, sm.HeapLiveObjects, sm.HeapPods = h.LiveBytes, h.LiveObjects, h.pods
 			}
 		default:
 		}
 		if s.metrics == "" {
 			sm.FailedReads = append(sm.FailedReads, readMetrics)
-		} else if sm.Metrics, err = scrapeMetrics(s.metrics); err != nil {
+		} else if page, err := scrapeMetricsPage(s.metrics, metricsPrefixes...); err != nil {
 			failed(readMetrics, &metricsErrs, err)
+		} else {
+			sm.Metrics, sm.MetricsProcess = page.series, page.process
 		}
 		if v, err := natsVarz(s.natsMon); err != nil {
 			failed(readNATS, &natsErrs, err)
@@ -457,16 +485,16 @@ const (
 )
 
 type heapRead struct {
-	at             time.Time
-	bytes, objects float64
-	err            error
+	at time.Time
+	heapSample
+	pods map[string]heapSample
+	err  error
 }
 
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	clk := clock.Real()
 	for next := clk.Now(); sleepUntil(ctx, next); {
-		var h heapRead
-		h.bytes, h.objects, h.err = heapLive(ctx, s.pprof)
+		h := s.readHeap(ctx)
 		h.at = clk.Now()
 		select {
 		case out <- h:
@@ -478,6 +506,111 @@ func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 			next = next.Add(behind.Truncate(heapReadEvery) + heapReadEvery)
 		}
 	}
+}
+
+func (s *sampler) readGoroutines(ctx context.Context, sm *sample) error {
+	if g := &s.goroutines; g.every > sampleInterval {
+		if sm.At.Before(g.next) {
+			sm.GoroutinesSkipped = true
+			return nil
+		}
+		g.next = sm.At.Add(g.every - sampleInterval/2)
+	}
+	pods, err := s.pods.find(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pods) < 2 {
+		sm.Goroutines, sm.PoolWait, err = goroutineCounts(s.pprof)
+		return err
+	}
+	read, total := map[string]podSample{}, podSample{}
+	for _, p := range pods {
+		var r podSample
+		if r.Goroutines, r.PoolWait, err = goroutineCounts(p.pprof); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+		read[p.name] = r
+		total.Goroutines += r.Goroutines
+		total.PoolWait += r.PoolWait
+	}
+	sm.Goroutines, sm.PoolWait, sm.Pods = total.Goroutines, total.PoolWait, read
+	return nil
+}
+
+func (s *sampler) readHeap(ctx context.Context) (h heapRead) {
+	pods, err := s.pods.find(ctx)
+	if err != nil {
+		return heapRead{err: err}
+	}
+	if len(pods) < 2 {
+		h.LiveBytes, h.LiveObjects, h.err = heapLive(ctx, s.pprof)
+		return h
+	}
+	h.pods = map[string]heapSample{}
+	for _, p := range pods {
+		var r heapSample
+		if r.LiveBytes, r.LiveObjects, err = heapLive(ctx, p.pprof); err != nil {
+			return heapRead{err: fmt.Errorf("%s: %w", p.name, err)}
+		}
+		h.pods[p.name] = r
+		h.LiveBytes += r.LiveBytes
+		h.LiveObjects += r.LiveObjects
+	}
+	return h
+}
+
+type dispatchPod struct {
+	name, pprof string
+}
+
+type dispatchPods struct {
+	service, pprof string
+	lookup         func(context.Context, string) ([]string, error)
+}
+
+func newDispatchPods(ep endpoints) *dispatchPods {
+	if ep.dispatchPods == "" {
+		return nil
+	}
+	return &dispatchPods{service: ep.dispatchPods, pprof: ep.pprof, lookup: net.DefaultResolver.LookupHost}
+}
+
+func (d *dispatchPods) find(ctx context.Context) ([]dispatchPod, error) {
+	if d == nil {
+		return nil, nil
+	}
+	service, err := url.Parse(d.service)
+	if err != nil {
+		return nil, fmt.Errorf("-dispatch-pods: %w", err)
+	}
+	pprof, err := url.Parse(d.pprof)
+	if err != nil {
+		return nil, fmt.Errorf("-pprof: %w", err)
+	}
+	addresses, err := d.lookup(ctx, service.Hostname())
+	if err != nil {
+		return nil, fmt.Errorf("resolve the Dispatch pods: %w", err)
+	}
+	slices.Sort(addresses)
+	var pods []dispatchPod
+	for _, address := range slices.Compact(addresses) {
+		at := func(base url.URL) string {
+			base.Host = net.JoinHostPort(address, base.Port())
+			return base.String()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, at(*service)+"/livez", nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := shortClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("name the Dispatch pod at %s: %w", address, err)
+		}
+		resp.Body.Close()
+		pods = append(pods, dispatchPod{name: cmp.Or(resp.Header.Get(docs.ProcessHeader), address), pprof: at(*pprof)})
+	}
+	return pods, nil
 }
 
 func pgActivity(ctx context.Context, conn *pgx.Conn) (map[string]int, int, error) {
@@ -511,6 +644,14 @@ func (s *sampler) all() []sample {
 var shortClient = &http.Client{Timeout: 10 * time.Second}
 
 func getOK(ctx context.Context, client *http.Client, url string) (io.ReadCloser, error) {
+	resp, err := getResponse(ctx, client, url)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+func getResponse(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -524,7 +665,7 @@ func getOK(ctx context.Context, client *http.Client, url string) (io.ReadCloser,
 		resp.Body.Close()
 		return nil, fmt.Errorf("GET %s answered %d %s", redactURL(url), resp.StatusCode, trunc(b))
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func goroutineCounts(pprof string) (total, poolWait int, err error) {
@@ -647,8 +788,8 @@ func natsJsz(mon string) map[string]float64 {
 	return map[string]float64{"js_streams": v.Streams, "js_consumers": v.Consumers, "js_messages": v.Messages, "js_api_total": v.API.Total, "js_api_errors": v.API.Errors}
 }
 
-func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger) (*float64, error) {
-	r, err := readXIDRate(ctx, url, from, to)
+func xidRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool, lg *log.Logger) (*float64, error) {
+	r, err := readXIDRate(ctx, url, from, to, until)
 	if err != nil {
 		err = fmt.Errorf("xid probe: %w", err)
 		lg.Print(err)
@@ -657,14 +798,14 @@ func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger
 	return &r, nil
 }
 
-func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, error) {
+func readXIDRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool) (float64, error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return 0, err
 	}
 	defer conn.Close(context.Background())
 	read := func(at time.Time) (xid int64, readAt time.Time, err error) {
-		if !sleepUntil(ctx, at) {
+		if !until(ctx, at) {
 			return 0, time.Time{}, fmt.Errorf("the step ended before the read at %s: %w", at.UTC().Format(time.RFC3339), context.Cause(ctx))
 		}
 		if err := conn.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text::bigint`).Scan(&xid); err != nil {
@@ -752,34 +893,72 @@ func mkStat(xs []float64) stat {
 }
 
 type resourcesSummary struct {
-	WindowS                 float64            `json:"window_s"`
-	CPUCoresMean            map[string]float64 `json:"cpu_cores_mean"`
-	CPUCoresPeak5s          map[string]float64 `json:"cpu_cores_peak_5s"`
-	RSSMiBMax               map[string]float64 `json:"rss_mib_max"`
-	SysBusyFrac             float64            `json:"sys_busy_frac"`
-	Goroutines              stat               `json:"goroutines"`
-	PoolAcquireGoroutines   stat               `json:"pool_acquire_goroutines"`
-	PGConnsTotal            stat               `json:"pg_conns_total"`
-	PGConnsByState          map[string]stat    `json:"pg_conns_by_state"`
-	HeapLiveMiB             stat               `json:"heap_live_mib"`
-	MemStatsHeapInuseMiB    *stat              `json:"heap_inuse_mib,omitempty"`
-	NATSOutMsgsPerS         *float64           `json:"nats_out_msgs_per_s"`
-	NATSInMsgsPerS          *float64           `json:"nats_in_msgs_per_s"`
-	NATSSlowConsumers       *float64           `json:"nats_slow_consumers"`
-	JSConsumersMax          *float64           `json:"js_consumers_max"`
-	JSConsumersLast         *float64           `json:"js_consumers_last"`
-	JSAPIPerS               *float64           `json:"js_api_per_s"`
-	PullRequestsPerS        *float64           `json:"pull_requests_per_s"`
-	SessionPullRequestsPerS *float64           `json:"session_pull_requests_per_s"`
-	Trends                  map[string]trend   `json:"trends"`
-	DispatchCPUSPerOp       *float64           `json:"dispatch_cpu_s_per_op"`
-	XIDsPerS                *float64           `json:"xids_per_s"`
-	XIDReadError            string             `json:"xid_read_error,omitempty"`
-	CPUThrottledPeriods     *int64             `json:"cpu_throttled_periods"`
-	CPUThrottledMs          *float64           `json:"cpu_throttled_ms"`
-	PGReadErrors            int                `json:"pg_read_errors"`
-	PprofReadErrors         int                `json:"pprof_read_errors"`
-	NATSReadErrors          int                `json:"nats_read_errors"`
+	WindowS                 float64                 `json:"window_s"`
+	CPUCoresMean            map[string]float64      `json:"cpu_cores_mean"`
+	CPUCoresPeak5s          map[string]float64      `json:"cpu_cores_peak_5s"`
+	RSSMiBMax               map[string]float64      `json:"rss_mib_max"`
+	SysBusyFrac             float64                 `json:"sys_busy_frac"`
+	Pods                    map[string]podResources `json:"pods,omitempty"`
+	Goroutines              stat                    `json:"goroutines"`
+	PoolAcquireGoroutines   stat                    `json:"pool_acquire_goroutines"`
+	PGConnsTotal            stat                    `json:"pg_conns_total"`
+	PGConnsByState          map[string]stat         `json:"pg_conns_by_state"`
+	HeapLiveMiB             stat                    `json:"heap_live_mib"`
+	MemStatsHeapInuseMiB    *stat                   `json:"heap_inuse_mib,omitempty"`
+	NATSOutMsgsPerS         *float64                `json:"nats_out_msgs_per_s"`
+	NATSInMsgsPerS          *float64                `json:"nats_in_msgs_per_s"`
+	NATSSlowConsumers       *float64                `json:"nats_slow_consumers"`
+	JSConsumersMax          *float64                `json:"js_consumers_max"`
+	JSConsumersLast         *float64                `json:"js_consumers_last"`
+	JSAPIPerS               *float64                `json:"js_api_per_s"`
+	PullRequestsPerS        *float64                `json:"pull_requests_per_s"`
+	SessionPullRequestsPerS *float64                `json:"session_pull_requests_per_s"`
+	Trends                  map[string]trend        `json:"trends"`
+	DispatchCPUSPerOp       *float64                `json:"dispatch_cpu_s_per_op"`
+	XIDsPerS                *float64                `json:"xids_per_s"`
+	XIDReadError            string                  `json:"xid_read_error,omitempty"`
+	CPUThrottledPeriods     *int64                  `json:"cpu_throttled_periods"`
+	CPUThrottledMs          *float64                `json:"cpu_throttled_ms"`
+	PGReadErrors            int                     `json:"pg_read_errors"`
+	PprofReadErrors         int                     `json:"pprof_read_errors"`
+	NATSReadErrors          int                     `json:"nats_read_errors"`
+}
+
+type podResources struct {
+	Goroutines            stat `json:"goroutines"`
+	PoolAcquireGoroutines stat `json:"pool_acquire_goroutines"`
+	HeapLiveMiB           stat `json:"heap_live_mib"`
+}
+
+func summarizePodResources(ss []sample) map[string]podResources {
+	goroutines, poolWait, heap := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}
+	for _, s := range ss {
+		if s.InWindow {
+			for name, p := range s.Pods {
+				goroutines[name] = append(goroutines[name], float64(p.Goroutines))
+				poolWait[name] = append(poolWait[name], float64(p.PoolWait))
+			}
+		}
+		if s.HeapInWindow {
+			for name, p := range s.HeapPods {
+				heap[name] = append(heap[name], p.LiveBytes/1048576)
+			}
+		}
+	}
+	names := map[string]bool{}
+	for _, m := range []map[string][]float64{goroutines, heap} {
+		for name := range m {
+			names[name] = true
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	out := map[string]podResources{}
+	for name := range names {
+		out[name] = podResources{Goroutines: mkStat(goroutines[name]), PoolAcquireGoroutines: mkStat(poolWait[name]), HeapLiveMiB: mkStat(heap[name])}
+	}
+	return out
 }
 
 func (r *resourcesSummary) failedReads() int { return r.PGReadErrors + r.PprofReadErrors }
@@ -815,11 +994,20 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 	var gor, pw, pgTot, heap []float64
 	var natsOK []sample
 	pgState := map[string][]float64{}
+	most, mostHeap := 0, 0
+	for _, s := range ss {
+		if s.InWindow {
+			most = max(most, len(s.Pods))
+		}
+		if s.HeapInWindow {
+			mostHeap = max(mostHeap, len(s.HeapPods))
+		}
+	}
 	for _, s := range ss {
 		if !s.HeapInWindow {
 			continue
 		}
-		if slices.Contains(s.FailedReads, readHeap) {
+		if slices.Contains(s.FailedReads, readHeap) || len(s.HeapPods) < mostHeap {
 			res.PprofReadErrors++
 		} else if s.HeapLiveBytes > 0 {
 			heap = append(heap, s.HeapLiveBytes/1048576)
@@ -829,9 +1017,11 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 		for k, v := range s.RSSKiB {
 			res.RSSMiBMax[k] = max(res.RSSMiBMax[k], v/1024)
 		}
-		if slices.Contains(s.FailedReads, readGoroutines) {
+		switch {
+		case s.GoroutinesSkipped:
+		case slices.Contains(s.FailedReads, readGoroutines) || len(s.Pods) < most:
 			res.PprofReadErrors++
-		} else {
+		default:
 			gor = append(gor, float64(s.Goroutines))
 			pw = append(pw, float64(s.PoolWait))
 		}
@@ -853,6 +1043,7 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 		res.PGConnsByState[k] = mkStat(v)
 	}
 	res.Goroutines, res.PoolAcquireGoroutines, res.PGConnsTotal, res.HeapLiveMiB = mkStat(gor), mkStat(pw), mkStat(pgTot), mkStat(heap)
+	res.Pods = summarizePodResources(ss)
 	if total := b.SysTotal - a.SysTotal; total > 0 {
 		res.SysBusyFrac = (b.SysBusy - a.SysBusy) / total
 	}

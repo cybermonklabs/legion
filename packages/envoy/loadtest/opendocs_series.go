@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -141,30 +140,6 @@ type openDocsAccessLogs []string
 func (a *openDocsAccessLogs) String() string     { return strings.Join(*a, ",") }
 func (a *openDocsAccessLogs) Set(v string) error { *a = append(*a, v); return nil }
 
-const openDocsSeriesHelp = `series.json, which open-docs-day writes too, holds:
-  kind       run, or day (of open-docs-day)
-  source     where the access lines and the memory were read
-  cadence_s  the seconds between the readings of memory and of documents
-  target     the number of documents in open-docs.json; in a day, the peak
-  measured   from and to, the window that is judged: -from and -to, by default the drive's -duration
-             after its -warmup; in a day, the time of the peak, twice
-  drive      the drive's times and number of sockets, caller_prefix (-person-prefix), and
-             lines_missing, its sockets with no access line; null in a day
-  documents  each reading: at, all (every open document) and drive (the drive's own; null in a day)
-  processes  each Dispatch process: name (its pod), first and last (its first and last good sample),
-             ended, and readings: at, working_set and limit in bytes, each null when missing, and
-             limit_text, the text of memory.max when it is not a number
-ended is restart (its restart count rose), oom_killed (a run's container restarted after the kernel
-killed it for its memory), gone (a run's pod that left, or whose good samples stop over 30 s before
-the drive's end), rollout or running (none of these). In a run, restart, oom_killed
-and a pod leaving come only from -snapshot-before and -snapshot-after (which cluster.sh passes);
-without both snapshots, a restarted or OOM-killed process reads running, or gone when its good
-samples stop over 30 s before the drive's end. A run's pod that -snapshot-rolled names, with no rise
-in its restart count, reads rollout. A day infers rollout and
-running from its samples: with no rise seen in the restart count, a last working-set sample at most
-120 s before -to is running and an older one is rollout, so telemetry that was lost can read as a
-rollout. Fewer than two samples of the restart count show no rise.`
-
 func openDocsSeriesRun(args []string) error {
 	return openDocsSeriesRunWith(context.Background(), args, openDocsSeriesDeps{
 		stdout: os.Stdout, stderr: os.Stderr, loggingPace: openDocsLoggingDefaultPace,
@@ -172,7 +147,53 @@ func openDocsSeriesRun(args []string) error {
 }
 
 func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeriesDeps) error {
-	fs := newCommandFlagSet("open-docs-series", flag.ExitOnError)
+	fs := newCommandFlagSet("open-docs-series", "-cgroup <cgroup.jsonl> -drive <open-docs.json> (-project <p> -namespace <ns> -run <id> | -lines <file> | -access-log <process>=<file> ...) -out <dir> [flags]",
+		`Turns one run of loadgen open-docs into series.json (kind run), the form open-docs-judge reads.
+Each `+openDocsRunCadence.String()+` from the drive's started to its ended it reads, for each Dispatch process whose life
+the interval (t - `+openDocsRunCadence.String()+`, t] overlaps (one pod of the role -role in cgroup.jsonl or in a
+container snapshot), the highest working set (memory_current less inactive_file) of its good
+samples in the interval, with that sample's memory_max as the limit; and the documents open at t:
+every document (all) and the drive's own (drive), whose line's caller is the report's
+person_prefix or starts with person_prefix-. A document is open while at least one 101 socket to
+its room is open, counted once (open-docs-day -h gives the rule). The measured window is the
+drive's started + warmup_s for duration_s, or -from to -to.
+
+It takes exactly one source of access lines: Cloud Logging (-project, -namespace and -run: the
+container `+openDocsRunContainer+` of the pods labelled dispatch-loadtest/run=<run>, from the drive's
+seeding_started to -log-settle after its ended, which it waits for), an extract (-lines), or
+Dispatch's own stderr text, one file a process (-access-log); a copied entry is dropped. It
+refuses (exit 1) a source with a socket line that has no caller, naming the source and how many
+lines have none. Its Google calls use the default credentials of the machine it runs on.
+
+The completeness gate: each socket record of open-docs.json needs its access line, a 101 line of
+its room and caller whose close is within `+openDocsRunLineMatch.String()+` of the record's closed, each line serving one
+record at most; drive.lines_missing counts the records without one, and the command prints
+"lines missing: <n> of the drive's <k> sockets" when it is not 0.
+
+A process's ended comes first from the container snapshots (-snapshot-before, -snapshot-after;
+cluster.sh's containers-before.tsv and containers-after.tsv): a restartCount that rose is
+oom_killed when the second snapshot's lastState.terminated.reason is OOMKilled and restart
+otherwise, and a pod in the first snapshot and not the second is gone. Then a process whose good
+samples stop more than `+openDocsRunGoneAfter.String()+` before the drive's ended is gone, and any other is running.
+With the snapshots a process lives from the first reading when the snapshot before names its pod,
+else from its first good sample, to the last reading when the snapshot after names it, else to
+its last good sample; a pod a snapshot names with no good sample is a process with every reading
+missing. Without them (a VM, or -access-log), each pod a sample of the run names is a process that
+lives over the whole run, so a read the sampler missed is a missing reading.
+
+series.json, schema 1:
+  kind       run (open-docs-series) or day (open-docs-day)
+  source     where the access lines and the memory were read
+  cadence_s  memory and documents: 15 and 15 in a run, 60 and 15 in a day
+  target     the documents the drive held (a run) or the peak (a day)
+  measured   from and to: the measured window (in a day, the peak's instant, both)
+  drive      null in a day; in a run caller_prefix, seeded_at, started, warmup_s, duration_s,
+             sockets (the report's records) and lines_missing
+  documents  each reading: at, all, drive (null in a day)
+  processes  each Dispatch process: name, first, last ("" for a pod with no good sample), ended
+             (running, rollout, restart, oom_killed, gone) and readings, each at, working_set
+             and limit in bytes (null where missing), and limit_text where memory.max is not a
+             number (max).`)
 	cgroupPath := fs.String("cgroup", "", "the run's cgroup.jsonl, the sampler's 5 s samples of each container (required)")
 	role := fs.String("role", "dispatch", "the role of cgroup.jsonl whose containers are Dispatch's processes, one a pod")
 	drivePath := fs.String("drive", "", "the drive's report, open-docs.json (required)")
@@ -182,14 +203,14 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 	linesPath := fs.String("lines", "", "read the access lines from this extract file (open-docs-day -lines-out; gzip or plain)")
 	var accessLogs openDocsAccessLogs
 	fs.Var(&accessLogs, "access-log", "read the access lines of <process> from Dispatch's own stderr text in <file> "+
-		"(kubectl logs, docker logs), as <process>=<file>; once for each process")
+		"(kubectl logs, docker logs; gzip or plain), as <process>=<file>; once for each process")
 	snapshotBefore := fs.String("snapshot-before", "", "cluster.sh's container snapshot at the run's start, with -snapshot-after")
 	snapshotAfter := fs.String("snapshot-after", "", "cluster.sh's container snapshot at the run's end, with -snapshot-before")
 	snapshotRolled := fs.String("snapshot-rolled", "", "the pods that each roll of the run replaced, as cluster.sh saw them removed, "+
 		"in the form of its container snapshots, with -snapshot-before")
 	fromText := fs.String("from", "", "the measured window's start, RFC 3339, with -to (default: the drive's started + warmup_s)")
 	toText := fs.String("to", "", "the measured window's end, RFC 3339, with -from (default: its start + the drive's duration_s)")
-	settle := fs.Duration("log-settle", openDocsRunLogSettle, "read Cloud Logging no sooner than this after the drive's ended")
+	settle := fs.Duration("log-settle", openDocsRunLogSettle, "read Cloud Logging no sooner than this after the drive's ended, so the lines of its last sockets have arrived")
 	apiBase := fs.String("api", "", "override Google API base URL (test servers; sends no token)")
 	outDir := fs.String("out", "", "directory to write series.json in (required)")
 	if err := parseCommandFlags(fs, args); err != nil {

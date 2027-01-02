@@ -26,7 +26,7 @@ type dbFlags struct {
 
 func (f *dbFlags) register(fs *flag.FlagSet) {
 	f.ef.register(fs)
-	f.db = fs.String("db", "", "database name, taken in place of the Postgres URL's (required)")
+	f.db = fs.String("db", "", "database name, overriding the Postgres URL's")
 }
 
 func (f *dbFlags) url() (endpoints, string, error) {
@@ -73,35 +73,22 @@ func versionForm(ctx context.Context, db interface {
 	return form.Form, err
 }
 
-const replayCheckSeedHelp = `Prints each difference, and writes the result to -out as JSON:
-  documents                     the bundle's documents that were checked
-  differences                   the mismatches, of which one document can have several: no local
-                                document, or another version, number of open anchored items, text or
-                                answer of a typed ask block (each block counts) than the bundle's
-  version_size_mismatches       versions whose change in size is neither the expected one nor its
-                                negative. Expected is production's change, plus the difference in
-                                length between the seeded and the logged times of the answers in that
-                                version. A change with a size missing from the bundle is skipped
-  sign_flipped                  versions whose change in size is the negative of the expected one
-  anchors_outside_logged_block  anchored comments and asks with no recorded rule or no stored quote,
-                                or whose quote, in the span of the text that its rule chose, is
-                                neither at its recorded place nor the only one in the text
-  anchor_rules                  the anchors placed by logged_quote, in_logged_block and
-                                nearest_surviving_block
-  anchor_rules_all              the anchors by every rule
-  difference_list, version_size_mismatch_list, anchors_outside_list
-                                the items of the three counts
-  passed                        differences, version_size_mismatches and
-                                anchors_outside_logged_block are all 0`
-
 func runReplayCheckSeed(args []string) error {
-	fs := newCommandFlagSet("replay-check-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-check-seed", "-db <name> -bundle <dir> [flags]", `Compares a replay seed's documents with the bundle. Prints the check and exits 1 on failure.
+With -out, writes the results as JSON (seed-check.json in stack.sh replay-seed).
+The stack defaults to $LOADTEST_ROOT/stack.json.
+
+differences counts missing documents, different versions, and different counts
+of open anchored items. It also counts text differences (except server-owned
+ask-block attributes) and differences in the stored answers of answered or
+resolved typed asks. passed is true only when differences,
+version_size_mismatches and anchors_outside_logged_block are all zero.`)
 	var df dbFlags
 	df.register(fs)
-	bundleDir := fs.String("bundle", "", "replay bundle directory (required)")
+	bundleDir := fs.String("bundle", "", "replay bundle directory")
 	keysFile := fs.String("keys-file", "", "the keys file the seed was given")
 	out := fs.String("out", "", "write the results as JSON to this file")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -525,10 +512,10 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 }
 
 func runReplayChecksum(args []string) error {
-	fs := newCommandFlagSet("replay-checksum", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-checksum", "-db <name> [flags]", "Prints JSON row counts and MD5 checksums of stored version Markdown and comment bodies.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -13,14 +13,14 @@ config:
     enabled: true
     fileStore:
       pvc:
-        size: 20Gi
+        size: __NATS_CLAIM__
         storageClassName: __STORAGE_CLASS__
         merge:
           metadata:
             labels:
               app.kubernetes.io/part-of: dispatch-loadtest
               dispatch-loadtest/run: __RUN_ID__
-      maxSize: 18Gi
+      maxSize: 1514Gi
     memoryStore:
       enabled: false
   monitor:
@@ -28,14 +28,16 @@ config:
     port: 8222
 
 container:
+  env:
+    GOMEMLIMIT: 26214MiB
   resources:
     requests:
-      cpu: "2"
-      memory: 4Gi
+      cpu: "5"
+      memory: 32Gi
       ephemeral-storage: 1Gi
     limits:
-      cpu: "2"
-      memory: 4Gi
+      cpu: "5"
+      memory: 32Gi
       ephemeral-storage: 1Gi
 
 reloader:
@@ -81,6 +83,10 @@ serviceAccount:
 
 natsBox:
   enabled: true
+  deployment:
+    merge:
+      spec:
+        progressDeadlineSeconds: 2700
   container:
     merge:
       resources:

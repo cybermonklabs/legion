@@ -43,9 +43,14 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-case ${1:-} in
-  -h | --help) help_text ;;
-esac
+
+usage() {
+  printf '%s\n' 'Usage: read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>] [--dry-run]' \
+    'Run the judged read step (30 minutes unless --duration names another window) against Dispatch built at <commit>.' \
+    'Judge subscriber routes only when <commit> includes the supplied subscriber merge.' \
+    'A window under 30 minutes gets no verdict from read-limits-verdict; server-latency still judges each route.' \
+    'Use --dry-run with a commit to print the commands without starting the stack.'
+}
 
 routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
 
@@ -124,7 +129,8 @@ if [ "${1:-}" = --rate ]; then
   rate_of "$2"
   exit
 fi
-[ "$#" -gt 0 ] || usage
+if [[ ${1:-} = --help || ${1:-} = -h ]]; then usage; exit 0; fi
+[ "$#" -gt 0 ] || { usage >&2; exit 2; }
 rev=$1
 shift
 merge_rev='' dry=false duration=30m

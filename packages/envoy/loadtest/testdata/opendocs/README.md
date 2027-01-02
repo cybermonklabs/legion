@@ -5,14 +5,14 @@ The credential and private-name protection tests in `opendocs_*_test.go` read th
 
 ## How each file was captured
 
-Each command ran on a Legion issue pod as the pod's own Google identity, inside a `bash` of its own, with the metadata server's token on fd 3, so that no process's arguments held the token.
+Each command runs as a Google identity that reads production's logs and metrics, inside a `bash` of its own, with that identity's access token in `tok`, so that no process's arguments hold the token.
 `<project>` is the production project of Dispatch.
 Each command is the body of this frame:
 
 ```sh
 bash <<'CAPTURE'
 set -o pipefail
-tok=$(curl -s -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
+tok=$(gcloud auth print-access-token)
 <the command>
 CAPTURE
 ```

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -403,8 +402,8 @@ type loopSeedExportFlags struct {
 }
 
 func (f *loopSeedExportFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json; required)")
-	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the database public.loadtest_loop_ids was written to, with no password in it (required, or -pg-file)")
+	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json)")
+	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the database public.loadtest_loop_ids was written to, with no password in it")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.StringVar(&f.out, "out", "", "the loop seed's path (default $LOADTEST_ROOT/"+loopSeedFileName+")")
 	fs.IntVar(&f.threads, "threads-per-proposal", loopThreadSample, "open and resolved thread ids recorded per proposal")
@@ -430,10 +429,10 @@ func (f *loopSeedExportFlags) resolve() error {
 }
 
 func runLoopSeedExport(args []string) error {
-	fs := newCommandFlagSet("loop-seed-export", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-export", "-plan <file> (-pg <url> | -pg-file <file>) [flags]", "Reads the seed ID mapping from Postgres. Writes loopseed.seed.json with the IDs, quote rows and search terms for loadgen run -loop-seed.")
 	var f loopSeedExportFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -464,7 +463,7 @@ func runLoopSeedExport(args []string) error {
 	if err != nil {
 		return err
 	}
-	lg := log.New(os.Stderr, "loadgen loop-seed-export: ", 0)
+	lg := newLogger("loop-seed-export")
 	writeJSONFile(f.out, ls, 0o644, lg)
 	lg.Printf("%d proposals of project %s, %d id-map rows, missing %s: %s",
 		len(ls.Proposals), ls.Project, len(ids), ls.Missing.summary(), f.out)

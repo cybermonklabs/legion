@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,7 +80,7 @@ func (v *verdictWitness) request(name, pattern string, status, ms int, transport
 	if logLine {
 		v.logRequest(v.n, pattern, status, ms)
 	}
-	one := summarizeRequests([]reqRec{rec}, 0, map[string]routeSchedule{name: {scheduled: 1}}, 0, readLimitsWindowS).Routes[name]
+	one := summarizeRequests([]reqRec{rec}, requestSendSnapshot{}, 0, map[string]routeSchedule{name: {scheduled: 1}}, 0, readLimitsWindowS).Routes[name]
 	r := v.summary.Requests.Routes[name]
 	r.Count += one.Count
 	r.Scheduled += one.Scheduled
@@ -115,14 +114,14 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	if len(v.listed) > 0 {
 		reduce = append(reduce, "--routes", writeLatencyInput(v.t, v.log+".routes", strings.Join(v.listed, "\n")+"\n"))
 	}
-	_ = serverLatency(reduce, io.Discard, io.Discard)
+	_ = serverLatency(reduce, io.Discard)
 	var output strings.Builder
-	var code commandExit
-	if err := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
-		"--routes-v2", v.routes, "--subscribers", mode}, &output, &output); err != nil && !errors.As(err, &code) {
+	code, err := readLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
+		"--routes-v2", v.routes, "--subscribers", mode}, &output)
+	if err != nil {
 		v.t.Fatal(err)
 	}
-	return int(code), output.String()
+	return code, output.String()
 }
 
 func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
@@ -173,7 +172,7 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
 		{"sent fewer than scheduled", func(v *verdictWitness) {
 			good(v)
-			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, 0,
+			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}}, requestSendSnapshot{count: 1}, 0,
 				map[string]routeSchedule{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
 		}, "judged", 2, []string{"no verdict", "sent 1 of 2 scheduled", askMixName}},
 		{"log count not answered count", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Answered-- }) }, "judged", 2, []string{"no verdict", "answered", askMixName}},

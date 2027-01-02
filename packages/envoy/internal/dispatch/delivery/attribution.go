@@ -457,6 +457,10 @@ var issuesAwaitingRepositoryID = `subjects as (
 		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
 	)`
 
+// HeadsAwaitingRepositoryID begins each query that holds StaleHeadBelowRule or ParentHeadDue: both read
+// the issues it names, which wait for the id of their repository.
+var HeadsAwaitingRepositoryID = `with recursive ` + issuesAwaitingRepositoryID
+
 var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
 	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
 		select from project_repository_ids b

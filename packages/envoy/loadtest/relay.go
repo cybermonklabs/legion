@@ -55,6 +55,7 @@ type relaySessions struct {
 	written  []uint64
 	seen     []map[uint64]struct{}
 	frames   *collector[relayFrameRec]
+	taken    func(relayFrameRec, contracts.Envelope, []byte)
 
 	modeChanges, frameCount, duplicates, redelivered, gaps, undecodable atomic.Int64
 	replyErrors                                                         atomic.Int64
@@ -166,6 +167,9 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		}
 		rec.Done = r.reply(m, relayReplyDone)
 		r.frames.add(rec)
+		if r.taken != nil {
+			r.taken(rec, env, m.Data)
+		}
 		r.wrote(session, m.Header.Get(relaywire.HeaderStreamID), rec.Seq)
 	}
 }

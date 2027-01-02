@@ -70,10 +70,7 @@ func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
 	if json.Unmarshal(data, &env) != nil {
 		return 0, "", false
 	}
-	var ev struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"`
-	}
+	var ev framedEvent
 	if json.Unmarshal([]byte(env.Payload), &ev) != nil {
 		return 0, "", false
 	}
@@ -143,10 +140,25 @@ type registrar struct {
 	relay         *relaySessions
 }
 
-func (r *registrar) register(ctx context.Context, i int) error {
+// A listener whose bus is slow under many registrations answers one with 503 and asks for it again.
+const registrationTries = 6
+
+func (r *registrar) register(ctx context.Context, i, tries int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
 	ans, err := r.listener.Subscribe(ctx, body)
+	var refusal *listenerclient.Refusal
+	for try := 1; errors.As(err, &refusal); try++ {
+		if refusal.Status != http.StatusServiceUnavailable || try == tries {
+			return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(try) * time.Second):
+		}
+		ans, err = r.listener.Subscribe(ctx, body)
+	}
 	if err != nil {
 		return err
 	}
@@ -190,32 +202,30 @@ func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 				topics = append(topics, projectIssueTopicOf(st.sf.Issues[at-len(docs)]))
 			}
 		}
-		return registrationFieldsOf(st.ids[i], topics, false)
+		return registrationFieldsOf(st.ids[i], topics)
 	}
 	topics := []string{}
 	for _, p := range st.pops {
 		topics = append(topics, p.topics(p.sessions[i])...)
 	}
-	return registrationFieldsOf(st.ids[i], topics, st.cfg.mentionFrac > 0)
+	return registrationFieldsOf(st.ids[i], topics)
 }
 
-func registrationFieldsOf(id string, topics []string, mentions bool) listenerwire.SubscribeRequest {
-	capabilities := []string{}
-	if mentions {
-		capabilities = []string{mentionDelivery}
-	}
+func registrationFieldsOf(id string, topics []string) listenerwire.SubscribeRequest {
 	return listenerwire.SubscribeRequest{SessionID: id, Dir: "/work/" + id, Title: "load " + id,
-		Topics: topics, SelfSubscribed: true, Capabilities: capabilities}
+		Topics: topics, SelfSubscribed: true, Capabilities: []string{"aside", messageDelivery, mentionDelivery}}
 }
 
-func registrationBody(id string, topics []string, mentions bool) []byte {
-	b, _ := json.Marshal(registrationFieldsOf(id, topics, mentions))
+func registrationBody(id string, topics []string) []byte {
+	b, _ := json.Marshal(registrationFieldsOf(id, topics))
 	return b
 }
 
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
-	reg := &registrar{listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, &http.Client{Timeout: 10 * time.Second}),
+	reg := &registrar{listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, &http.Client{Timeout: 10 * time.Second,
+		Transport: keepingTransport(driverIdleConns)}),
 		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), registered: make([]bool, len(st.ids)), relay: ns.relay}
+
 	for i := range st.ids {
 		reg.bodies[i] = st.registrationFields(i)
 	}
@@ -225,7 +235,7 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if err := reg.register(ctx, i); err != nil {
+			if err := reg.register(ctx, i, registrationTries); err != nil {
 				if reg.errs.Add(1) <= 5 {
 					st.lg.Printf("register %s: %v", id, err)
 				}
@@ -269,6 +279,10 @@ func (r *registrar) follower(ofTopic func(topic string) (id string, ok bool)) (i
 	return "", ""
 }
 
+type servedSubscriber struct {
+	SessionID string `json:"session_id"`
+}
+
 func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) error {
 	for _, kind := range []struct {
 		name, route string
@@ -287,10 +301,7 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 		}
 		template := "/api/v2" + kind.route
 		path := verdictHole.ReplaceAllLiteralString(template, id) + "?sort=session_id"
-		type subscriber struct {
-			SessionID string `json:"session_id"`
-		}
-		subscribers, err := readList[subscriber](ctx, a, path, who{})
+		subscribers, err := readList[servedSubscriber](ctx, a, path, who{})
 		if refused := (*listRefusal)(nil); errors.As(err, &refused) && reportedSubscriberRefusal(template, "reported", refused.res) {
 			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, refused.res.status, refused.res.code)
 			continue
@@ -298,7 +309,7 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 		if err != nil {
 			return fmt.Errorf("subscriber check: %w", err)
 		}
-		if !slices.Contains(subscribers, subscriber{session}) {
+		if !slices.Contains(subscribers, servedSubscriber{session}) {
 			return fmt.Errorf("subscriber check: GET %s names %d subscribers but not %s, which registered that %s's topic: the load would not measure reads that find a subscriber",
 				path, len(subscribers), session, kind.name)
 		}
@@ -317,7 +328,7 @@ func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
 				return
 			case <-t.C:
 				go func(i int) {
-					if err := reg.register(ctx, i); err != nil && ctx.Err() == nil {
+					if err := reg.register(ctx, i, 1); err != nil && ctx.Err() == nil {
 						if reg.heartbeatErrs.Add(1) <= 5 {
 							st.lg.Printf("heartbeat %s: %v", st.ids[i], err)
 						}
@@ -409,7 +420,7 @@ type censusRegistrar struct {
 }
 
 func (r *censusRegistrar) register(ctx context.Context, id string, topics []string) error {
-	body := registrationFieldsOf(id, topics, false)
+	body := registrationFieldsOf(id, topics)
 	body.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: id}
 	ans, err := r.listener.Subscribe(ctx, body)
 	if err != nil {

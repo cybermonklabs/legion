@@ -288,7 +288,7 @@ func TestStaleBacklogNeedsARowToResumeFrom(t *testing.T) {
 		received <- result{frame: frame, err: err}
 	}))
 	defer server.Close()
-	address, err := liveSocketURL(server.URL)
+	address, err := liveSocketURL(server.URL, liveSocketDevBuild)
 	if err != nil {
 		t.Fatal(err)
 	}

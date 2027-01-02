@@ -2139,17 +2139,35 @@ func StalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, now
 	return listStaleHeads(ctx, pool, stalePullRequestOffersQuery, AttributionRuleVersion, limit, now, RejudgedHeadsPerPass, retryBefore)
 }
 
-const refusedOpenPullWithoutIdentity = `(state = 'open' and issue_key is not null and attribution_complete
-	and attribution_rule = $1 and event_at is not null and facts_at is not null
+func refusedOpenPullWithoutIdentity(rule string) string {
+	return `(state = 'open' and issue_key is not null and attribution_complete
+	and attribution_rule = ` + rule + ` and event_at is not null and facts_at is not null
 	and read_inputs_digest = '' and base_sha_head is not null and not base_sha_unordered
 	and (coalesce(pull_repository_id, 0) <= 0 or coalesce(pull_request_id, 0) <= 0))`
+}
 
-var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID + `,
+// StaleHeadUnread is the condition of the pull_request_heads rows that StalePullRequestHeads offers
+// because no read has stamped them.
+const StaleHeadUnread = `read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))`
+
+// StaleHeadBelowRule is the condition of the read pull_request_heads rows that StalePullRequestHeads
+// offers again for an attribution below rule, for missing inputs or base, or for missing provider ids
+// once the last read is as old as retryBefore. Its query begins with HeadsAwaitingRepositoryID.
+func StaleHeadBelowRule(rule, retryBefore string) string {
+	return `read_via is null and checked_at is not null
+		  and ((state in ('open', 'merged') and attribution_rule < ` + rule + ` and not ` + headAwaitsRepositoryID + `)
+		    or (state = 'open' and attribution_complete and
+		        ((attribution_rule = ` + rule + ` and read_inputs_digest is null)
+		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered))))
+		    or (` + refusedOpenPullWithoutIdentity(rule) + ` and checked_at <= ` + retryBefore + `))`
+}
+
+var stalePullRequestOffersQuery = HeadsAwaitingRepositoryID + `,
 	unread as materialized (
 		select repo, number from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and checked_at is null)
-		    or (state = 'merged' and checked_at is null))
+		where ` + StaleHeadUnread + `
 		order by repo, number
 		limit $2
 	), proof_due as (
@@ -2170,14 +2188,9 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 			2 * (select count(*) from reserved))) as capacity
 	), ordinary_due as not materialized (
 		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
-		       (` + refusedOpenPullWithoutIdentity + `) is true as retry_identity,
+		       (` + refusedOpenPullWithoutIdentity("$1") + `) is true as retry_identity,
 		       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
-		from pull_request_heads where read_via is null and checked_at is not null
-		  and ((state in ('open', 'merged') and attribution_rule < $1 and not ` + headAwaitsRepositoryID + `)
-		    or (state = 'open' and attribution_complete and
-		        ((attribution_rule = $1 and read_inputs_digest is null)
-		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered))))
-		    or (` + refusedOpenPullWithoutIdentity + ` and checked_at <= $5))
+		from pull_request_heads where ` + StaleHeadBelowRule("$1", "$5") + `
 		union all
 		select repo, number, true, true, coalesce(task_base_refresh_after, checked_at), false, 0::bigint, 0::bigint
 		from pull_request_heads where read_via is null and attribution_rule >= $1

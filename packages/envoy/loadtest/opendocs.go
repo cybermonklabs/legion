@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 const (
@@ -76,6 +76,7 @@ type openDocsReport struct {
 	Updates           openDocsReportUpdates    `json:"updates"`
 	AwarenessSent     int                      `json:"awareness_sent"`
 	AwarenessReceived int                      `json:"awareness_received"`
+	PhaseReceipts     *phaseReceiptLedger      `json:"phase_receipts,omitempty"`
 }
 
 type openDocsReportDocument struct {
@@ -84,14 +85,23 @@ type openDocsReportDocument struct {
 	TargetBytes int64  `json:"target_bytes"`
 	StoredBytes *int64 `json:"stored_bytes"`
 	Sockets     int    `json:"sockets"`
+	Pick        string `json:"pick"`
 }
 
+const (
+	openDocsPickSeed     = "seed"
+	openDocsPickSize     = "size"
+	openDocsPickFallback = "fallback"
+)
+
 type openDocsReportSocket struct {
-	Doc     string `json:"doc"`
-	Caller  string `json:"caller"`
-	Process string `json:"process"`
-	Opened  string `json:"opened"`
-	Closed  string `json:"closed"`
+	Doc         string `json:"doc"`
+	Caller      string `json:"caller"`
+	Process     string `json:"process"`
+	Opened      string `json:"opened"`
+	Closed      string `json:"closed"`
+	OpenedEvent uint64 `json:"opened_event,omitempty"`
+	ClosedEvent uint64 `json:"closed_event,omitempty"`
 }
 
 type openDocsReportUpdates struct {
@@ -113,6 +123,8 @@ type openDocsDrive struct {
 	stored           openDocsStoredRead
 	project, prefix  string
 	docsFile, out    string
+	fallbackFile     string
+	fallback         []string
 	multiple, dials  int
 	warmup, duration time.Duration
 	perMinute        float64
@@ -120,6 +132,7 @@ type openDocsDrive struct {
 	rows             []openDocsMixRow
 	docs             []*openDocsDocument
 	stdout, stderr   io.Writer
+	phaseReceipts    *phaseReceiptCollector
 
 	recordsMu sync.Mutex
 	report    openDocsReport
@@ -131,6 +144,8 @@ type openDocsDocument struct {
 	sockets int
 	id      string
 	stored  *int64
+	pick    string
+	deletes int64
 }
 
 type openDocsDriveSocket struct {
@@ -163,29 +178,88 @@ func openDocsDriveRun(args []string) error {
 	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr, lookup: net.DefaultResolver.LookupHost})
 }
 
-const openDocsDriveHelp = `open-docs.json holds the flags of the drive (rate_per_minute is -updates-per-minute, and
-rate_chosen_by_drive is always true), and the fields below. A time that the drive did not reach is
-null.
-  mix_file, mix_sha256        the reading file, and its sha256
-  seeding_started, seeded_at  the start and the end of the seed, or of the pick of -docs' documents
-  started                     the first dial
-  holding_at                  the first time that every socket was synced
-  ended                       when every socket had closed
-  documents                   each document seeded or picked: id, row (its row of the reading file,
-                              from 0), target_bytes (the row's size), stored_bytes (null when it was
-                              not read) and sockets (how many the drive opens to it)
-  sockets                     each connection that opened: doc (the document's id), caller, process
-                              (X-Dispatch-Process of the upgrade's answer), opened and closed
-  connects, connect_failures  the connections that opened, and the dials that failed, by reason:
-                              "http <status>" for a refused upgrade, else "dial"
-  closes                      the connections that the drive did not end, by close code (4503 past
-                              the server's limits) or reason
-  updates                     sent; acknowledged and refused, as the room answered; and not_sent, the
-                              updates due and not sent, by reason
-  urls, markers               each -url, and whether the drive typed markers
-  awareness_sent, awareness_received
-                              the awareness frames that the sockets sent and received over the whole
-                              drive, the warm-up and the reconnects included
+func openDocsDefaultPeak() string {
+	mix, err := openDocsParseMix(openDocsDefaultMixName, openDocsDefaultMix)
+	if err != nil {
+		return "its peak is unreadable: " + err.Error()
+	}
+	return fmt.Sprintf("production's peak of %d documents open at %s, with %d sockets, in %d rows", mix.Peak.Documents, mix.Peak.At, mix.Peak.Sockets, len(mix.Rows))
+}
+
+func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
+	fs := newCommandFlagSet("open-docs", "-url <Dispatch URL> -multiple <M> (-project <KEY> | -docs <file> [-fallback <file>]) -token-file <file> -out <dir> [flags]",
+		`Holds a whole-number multiple of a reading's concurrently open documents open on one Dispatch:
+each copy of a row of the reading has that row's size and that row's count of sockets, and every
+socket types -updates-per-minute updates, open-loop Poisson. The drive chose that rate, and its
+report says so (rate_chosen_by_drive): a browser's edit goes over its socket and writes no access
+line, so production's rate of edits is not read. A room stays resident while one socket is in it.
+Without -mix the drive holds `+openDocsDefaultMixName+`, which the binary carries: `+openDocsDefaultPeak()+`.
+
+Copy c of row r is document c x R + r, where R is the reading's count of rows. With -docs seed the
+drive creates each document as an issue of -project, `+fmt.Sprint(openDocsSeedWorkers)+` at a time, as loadgen seed creates one as an
+agent: its spec is a heading and paragraphs of the seed's vocabulary of the row's size, with no
+table, and the 0-byte row's issue has no spec. It then reads each stored size and refuses, naming
+each row whose document is outside max(64 bytes, 2%) of the row, before any socket opens.
+-docs <file> takes the documents from a file of artifact ids, one a line: it reads each id's stored
+size once and gives each document an id within the same tolerance, each id once (the documents in
+order of their tolerance's upper end, each taking the smallest size not yet taken at or above its
+lower end), and refuses, naming each row short of documents, before any socket opens. With
+-fallback <file>, a second file of artifact ids, the documents the size match leaves short take
+those ids in their order instead, each id once and none -docs gave a document, whatever their size,
+and the drive reads each one's stored size for the report; it refuses only when those run out too.
+It then reads each picked document's count of deletes (the delete_count of its text read): a
+document deleted and restored stands at a count above 0, and Dispatch admits a socket to it only
+from a page with the document-delete capability that sends that count, so the drive dials that
+document's sockets with `+contracts.WebCapabilitiesParam+`=`+contracts.WebCapabilityDocumentDelete+` and delete_count=<count>.
+
+Then it opens every socket, at most -dial-concurrency dials at a time. Socket k of document d is an
+editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k>: in the X-Dispatch-User header,
+as the local stack's Dispatch takes a person, or, with `+signin.IssuerEnv+` set, signed in through the
+cluster copy's stand-in issuer. A socket whose dial fails, or that the server closes, dials again `+editorReconnectDelay.String()+` later;
+each connection is one record of the report. Each socket types one word an update after the first
+character of a paragraph of its copy that holds one text run; a copy with no such paragraph gets a
+new paragraph at its end. An update due while its socket is not connected and synced is not sent,
+and counts by its reason.
+
+Once every socket is synced it prints "open-docs: holding <n> documents, <k> sockets"; if that has
+not happened by the warm-up's end it prints "open-docs: holding <d> of <n> documents, <s> of <k>
+sockets at the warm-up's end". It holds for -warmup, -duration and `+openDocsHoldPastWindow.String()+` more from the first
+dial, so the window's last reading falls while every socket is open, then closes each socket with
+a close frame, waits at most `+openDocsCloseWait.String()+` for the room's close, and writes open-docs.json. A SIGINT or
+SIGTERM ends the hold early the same way. A refusal of the seed or of the pick writes the report
+with the documents the drive has, and exits 1.
+
+A Dispatch process refuses a document socket past its room and connection caps (maxLiveRooms and
+maxRoomConnections, internal/dispatch/docs/service.go): multiple M opens the reading's documents
+x M rooms and its sockets x M sockets, and the report counts each refused upgrade under
+connect_failures as "http 503". The drive's own memory grows with M, since each socket keeps its
+own copy of its document. cluster.sh open-docs, and --open-docs on its step and replay, run the
+drive in a Job of its own on the cluster copy.
+
+open-docs.json, times RFC 3339 in UTC with microseconds, null where the drive never reached one:
+  url, multiple, mix_file, mix_sha256   -url, -multiple, -mix (or the embedded file's name with
+                                        " (embedded)") and the reading file's sha256
+  rate_per_minute, rate_chosen_by_drive -updates-per-minute, and true
+  warmup_s, duration_s, person_prefix   -warmup and -duration in seconds, -person-prefix
+  seeding_started, seeded_at            the start and end of the seed, or of the pick
+  started, holding_at, ended            the first dial, the first time every socket was synced,
+                                        and the time every socket had closed
+  documents   each document held: id, row, target_bytes, stored_bytes (null when never read),
+              sockets, pick ("seed" for -docs seed, "size" for the size match of -docs <file>,
+              "fallback" for an id of -fallback)
+  sockets     one record a connection: doc (the artifact id), caller, process (the
+              X-Dispatch-Process header of the upgrade answer, "" for none), opened, closed
+              ("" for one that never closed)
+  connects, connect_failures (by reason: "http <status>" or "dial"), closes (the closes the
+              server made, by close code, 1006 with no close frame, or "read error")
+  updates     sent, acknowledged and refused (the room's SyncStatus 1 and 0), and not_sent by
+              reason (disconnected, write failed)
+  phase_receipts with -phase-probe: each sync/update attempt's writer, sequence, transport interval,
+                 process from the upgrade, FIFO receipt time and outcome, and begin/end event counters.
+                 Coordinator probe snapshots bound those counters on the same monotonic clock as the stops.
+  awareness_sent, awareness_received     the awareness frames that the sockets sent and received over
+                                        the whole drive, the warm-up and the reconnects included
+
 With -markers the drive reads every copy of each document once its last update is answered, while its
 own sockets are still open: the stored one, folded from doc_updates in PostgreSQL; the live one of
 each process that serves a socket, which it reads through one more socket to that process; and each
@@ -213,10 +287,9 @@ window: a process that served it ended, two processes or more serve it at the en
 with a raised fence, and markers of it were acknowledged before and after that change. It also fails
 where an observation failed, or where a process that served a document is gone and nothing saw it
 end. markers.json keeps this evidence, and a later -recount judges it again; without it, a recount
-says that the handover is not judged.`
+says that the handover is not judged.
 
-func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
-	fs := newCommandFlagSet("open-docs", flag.ExitOnError)
+loadgen open-docs-series turns one run of the drive into series.json, which open-docs-judge judges.`)
 	var urls []string
 	fs.Func("url", "Dispatch's base URL, http://host:port (required); repeat it to spread each document's sockets over several", func(v string) error {
 		urls = append(urls, strings.TrimRight(v, "/"))
@@ -227,13 +300,14 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		openDocsDefaultMixName+", which the binary carries")
 	docsFrom := fs.String("docs", "seed", `"seed" to create each document as an issue of -project, or a file of artifact ids, one a line, `+
 		"to pick each document from by its stored size")
+	fallbackFrom := fs.String("fallback", "", "with -docs <file>: a file of artifact ids, one a line, whose ids in order take the documents the size match leaves short, whatever their size")
 	project := fs.String("project", "", "the project the drive creates its issues in (required with -docs seed)")
 	tokenFile := fs.String("token-file", "", "file holding Dispatch's agent bearer, for the issue creates and size reads (required; never printed)")
-	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User)")
-	warmup := fs.Duration("warmup", 5*time.Minute, "the hold before the measured time, from the first dial")
-	duration := fs.Duration("duration", time.Hour, "the measured time, after the warm-up")
+	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User, or signed in)")
+	warmup := fs.Duration("warmup", 5*time.Minute, "the hold before the measured time, from the first dial; 0 or more")
+	duration := fs.Duration("duration", time.Hour, "the measured time, after the warm-up; more than 0")
 	perMinute := fs.Float64("updates-per-minute", 1, "each socket's typing rate, open-loop Poisson; 0 types nothing")
-	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most")
+	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most, 1 or more")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
 	markers := fs.Bool("markers", false, "type a unique marker at a paragraph's end in each edit, spread each document's sockets over every address "+
 		"that an http -url's host resolves to, and at the end count each marker in the stored text and in every copy, and compare the copies' state vectors "+
@@ -242,6 +316,7 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	recount := fs.String("recount", "", "count the markers of an earlier run again from the markers.json and stored-text.jsonl of this directory, and drive nothing")
 	handover := fs.String("handover", "", "with -recount, read process end times and owner observations from this JSON file. Use the measured window in open-docs.json")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
+	phaseProbe := fs.String("phase-probe", "", "unix socket for the phase coordinator's causal event snapshots; empty disables phase receipts")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -288,6 +363,8 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		return fmt.Errorf("-markers and -pg-file go together: the count reads the stored documents from PostgreSQL")
 	case *dials < 1:
 		return fmt.Errorf("-dial-concurrency must be at least 1")
+	case *fallbackFrom != "" && *docsFrom == "seed":
+		return fmt.Errorf("-fallback takes the documents the size match of -docs <file> leaves short, and -docs is seed")
 	}
 	mixName, mixBytes := openDocsDefaultMixName+" (embedded)", openDocsDefaultMix
 	if *mixPath != "" {
@@ -305,10 +382,17 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}, credentialFile{"-pg", "-pg-file", *pgFile, &pg}); err != nil {
 		return err
 	}
-	var ids []string
+	var ids, fallback []string
 	if *docsFrom != "seed" {
-		if ids, err = openDocsReadIDs(*docsFrom); err != nil {
+		if ids, err = openDocsReadIDs("-docs", *docsFrom); err != nil {
 			return err
+		}
+		if *fallbackFrom != "" {
+			if fallback, err = openDocsReadIDs("-fallback", *fallbackFrom); err != nil {
+				return err
+			}
+		} else if len(ids) == 0 {
+			return fmt.Errorf("-docs %s holds no artifact id", *docsFrom)
 		}
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -318,6 +402,7 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	dr := &openDocsDrive{
 		api: newAPI(urls[0], token, openDocsSeedWorkers), targets: newOpenDocsTargets(urls),
 		project: *project, prefix: *prefix, docsFile: *docsFrom, out: *out,
+		fallbackFile: *fallbackFrom, fallback: fallback,
 		multiple: *multiple, dials: *dials, warmup: *warmup, duration: *duration, perMinute: *perMinute, rngSeed: *rngSeed,
 		rows: mix.Rows, stdout: deps.stdout, stderr: deps.stderr,
 		report: openDocsReport{
@@ -343,24 +428,37 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		dr.stored = openDocsStoredFrom(pool)
 	}
 	dr.report.SeedingStarted = openDocsStamp(time.Now())
-	if ids == nil {
+	if *docsFrom == "seed" {
 		err = dr.seed(ctx)
-	} else {
-		err = dr.pick(ctx, ids)
+	} else if err = dr.pick(ctx, ids); err == nil {
+		err = dr.readDeletes(ctx)
 	}
 	if err != nil {
 		return errors.Join(err, dr.write())
 	}
 	dr.report.SeededAt = openDocsStamp(time.Now())
+	if *phaseProbe != "" {
+		stopProbe, ready, err := servePhaseProbe(context.Background(), *phaseProbe)
+		if err != nil {
+			return err
+		}
+		defer stopProbe()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		dr.phaseReceipts = newPhaseReceiptCollector("rooms")
+	}
 	return errors.Join(dr.hold(ctx), dr.write())
 }
 
-func openDocsReadIDs(path string) ([]string, error) {
+func openDocsReadIDs(flag, path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read -docs: %w", err)
+		return nil, fmt.Errorf("read %s: %w", flag, err)
 	}
-	var ids []string
+	ids := []string{}
 	seen := map[string]bool{}
 	for line := range strings.Lines(string(b)) {
 		id := strings.TrimSpace(line)
@@ -368,9 +466,6 @@ func openDocsReadIDs(path string) ([]string, error) {
 			seen[id] = true
 			ids = append(ids, id)
 		}
-	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("-docs %s holds no artifact id", path)
 	}
 	return ids, nil
 }
@@ -447,12 +542,34 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	if err := json.Unmarshal(res.body, &created); err != nil || created.PrimaryArtifactID == "" {
 		return fmt.Errorf("decode document %d (row %d): %v %s", d, doc.row, err, trunc(res.body))
 	}
-	doc.id = created.PrimaryArtifactID
+	doc.id, doc.pick = created.PrimaryArtifactID, openDocsPickSeed
 	return nil
 }
 
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
 	return openDocsFetchArtifactSizeAt(ctx, dr.api, id, openDocsNewestVersion)
+}
+
+func (dr *openDocsDrive) readDeletes(ctx context.Context) error {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(openDocsSeedWorkers)
+	for _, doc := range dr.docs {
+		g.Go(func() error {
+			res := dr.api.callRetry(gctx, "GET", "/api/v1/artifacts/"+doc.id+"/text", who{}, nil)
+			if !res.ok() {
+				return fmt.Errorf("read the count of deletes of document %s (row %d): %d %s %v", doc.id, doc.row, res.status, trunc(res.body), res.err)
+			}
+			var text struct {
+				DeleteCount int64 `json:"delete_count"`
+			}
+			if err := json.Unmarshal(res.body, &text); err != nil {
+				return fmt.Errorf("decode the text of document %s (row %d): %w", doc.id, doc.row, err)
+			}
+			doc.deletes = text.DeleteCount
+			return nil
+		})
+	}
+	return g.Wait()
 }
 
 func openDocsSpecText(r *rand.Rand, title string, target int) string {
@@ -484,18 +601,19 @@ func openDocsFit(r *rand.Rand, text string, n int) string {
 	return text
 }
 
+type openDocsListed struct {
+	id    string
+	size  int64
+	taken bool
+}
+
 func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	start := time.Now()
 	fmt.Fprintf(dr.stderr, "open-docs: picking %d documents (%d of each of %d rows) of the %d in %s by size\n",
 		len(dr.docs), dr.multiple, len(dr.rows), len(ids), dr.docsFile)
-	type listed struct {
-		id    string
-		size  int64
-		taken bool
-	}
-	files := make([]*listed, len(ids))
+	files := make([]*openDocsListed, len(ids))
 	for i, id := range ids {
-		files[i] = &listed{id: id}
+		files[i] = &openDocsListed{id: id}
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(openDocsSeedWorkers)
@@ -509,7 +627,7 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	if err := g.Wait(); err != nil {
 		return err
 	}
-	slices.SortStableFunc(files, func(a, b *listed) int { return cmp.Compare(a.size, b.size) })
+	slices.SortStableFunc(files, func(a, b *openDocsListed) int { return cmp.Compare(a.size, b.size) })
 	order := make([]int, len(dr.docs))
 	for d := range order {
 		order[d] = d
@@ -523,7 +641,7 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	for _, d := range order {
 		doc := dr.docs[d]
 		lo, hi := openDocsTolerance(doc.target)
-		i, _ := slices.BinarySearchFunc(files, lo, func(f *listed, lo int64) int { return cmp.Compare(f.size, lo) })
+		i, _ := slices.BinarySearchFunc(files, lo, func(f *openDocsListed, lo int64) int { return cmp.Compare(f.size, lo) })
 		for i < len(files) && files[i].taken {
 			i++
 		}
@@ -533,19 +651,68 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 		}
 		files[i].taken = true
 		size := files[i].size
-		doc.id, doc.stored = files[i].id, &size
+		doc.id, doc.stored, doc.pick = files[i].id, &size, openDocsPickSize
+	}
+	fellBack, err := dr.pickFallback(ctx, files, short)
+	if err != nil {
+		return err
 	}
 	if len(short) > 0 {
 		var rows []string
 		for _, row := range slices.Sorted(maps.Keys(short)) {
 			rows = append(rows, fmt.Sprintf("row %d (%d bytes): none for %d of %d copies", row, dr.rows[row].Bytes, short[row], dr.multiple))
 		}
-		return fmt.Errorf("refusing to drive: %s has too few documents within max(64 B, 2%%) of their row, each used once: %s",
-			dr.docsFile, strings.Join(rows, "; "))
+		also := ""
+		if dr.fallbackFile != "" {
+			also = fmt.Sprintf(", and -fallback %s has too few ids left for them", dr.fallbackFile)
+		}
+		return fmt.Errorf("refusing to drive: %s has too few documents within max(64 B, 2%%) of their row, each used once%s: %s",
+			dr.docsFile, also, strings.Join(rows, "; "))
 	}
-	fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s, each within max(64 B, 2%%) of its row\n",
-		len(dr.docs), time.Since(start).Round(time.Millisecond))
+	_, _ = fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s: %d within max(64 B, 2%%) of their row and %d from -fallback, whatever their size\n",
+		len(dr.docs), time.Since(start).Round(time.Millisecond), len(dr.docs)-fellBack, fellBack)
 	return nil
+}
+
+func (dr *openDocsDrive) pickFallback(ctx context.Context, sized []*openDocsListed, short map[int]int) (int, error) {
+	if len(short) == 0 || len(dr.fallback) == 0 {
+		return 0, nil
+	}
+	taken := map[string]bool{}
+	for _, f := range sized {
+		if f.taken {
+			taken[f.id] = true
+		}
+	}
+	var picked []*openDocsDocument
+	next := 0
+	for _, doc := range dr.docs {
+		if doc.id != "" {
+			continue
+		}
+		for next < len(dr.fallback) && taken[dr.fallback[next]] {
+			next++
+		}
+		if next == len(dr.fallback) {
+			break
+		}
+		doc.id, doc.pick = dr.fallback[next], openDocsPickFallback
+		taken[doc.id] = true
+		picked = append(picked, doc)
+		if short[doc.row]--; short[doc.row] == 0 {
+			delete(short, doc.row)
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(openDocsSeedWorkers)
+	for _, doc := range picked {
+		g.Go(func() error {
+			size, err := dr.storedSize(gctx, doc.id)
+			doc.stored = &size
+			return err
+		})
+	}
+	return len(picked), g.Wait()
 }
 
 func openDocsTypingSchedule(rngSeed uint64, i int, perMinute float64, from, to time.Time, fn func(at time.Time, word string) bool) {
@@ -565,11 +732,15 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 			ed.answered = func(marker int64, applied bool) { dr.markers.answer(d, marker, applied) }
 		}
 		path := "/ws/doc/" + doc.id + "?" + schemapage.QueryTyping()
+		if doc.deletes > 0 {
+			path += "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete + "&delete_count=" + strconv.FormatInt(doc.deletes, 10)
+		}
 		for k := range doc.sockets {
 			sockets = append(sockets, &openDocsDriveSocket{doc: d, place: d + k, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), path: path, schema: schema, ed: ed})
 		}
 	}
 	stats := newEditorStats()
+	stats.receipts = dr.phaseReceipts
 	if dr.markers != nil {
 		if err := dr.checkTargets(ctx); err != nil {
 			return err
@@ -630,6 +801,10 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 	dr.report.AwarenessSent = stats.awarenessSent
 	dr.report.AwarenessReceived = stats.awarenessReceived
 	stats.mu.Unlock()
+	if stats.receipts != nil {
+		receipts := stats.receipts.snapshot()
+		dr.report.PhaseReceipts = &receipts
+	}
 	return checked
 }
 
@@ -695,9 +870,11 @@ func (dr *openDocsDrive) holdOpen(ctx context.Context, s *openDocsDriveSocket, c
 func (dr *openDocsDrive) opened(s *openDocsDriveSocket, process string) int {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
-	dr.report.Sockets = append(dr.report.Sockets, openDocsReportSocket{
-		Doc: s.ed.artifactID, Caller: s.login, Process: process, Opened: *openDocsStamp(time.Now()),
-	})
+	record := openDocsReportSocket{Doc: s.ed.artifactID, Caller: s.login, Process: process, Opened: *openDocsStamp(time.Now())}
+	if dr.phaseReceipts != nil {
+		record.OpenedEvent = phaseEvent()
+	}
+	dr.report.Sockets = append(dr.report.Sockets, record)
 	return len(dr.report.Sockets) - 1
 }
 
@@ -705,6 +882,9 @@ func (dr *openDocsDrive) closed(i int) {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
 	dr.report.Sockets[i].Closed = *openDocsStamp(time.Now())
+	if dr.phaseReceipts != nil {
+		dr.report.Sockets[i].ClosedEvent = phaseEvent()
+	}
 }
 
 func openDocsCloseCleanly(c *editorConn) {
@@ -781,7 +961,7 @@ func (dr *openDocsDrive) write() error {
 	for _, doc := range dr.docs {
 		if doc.id != "" {
 			dr.report.Documents = append(dr.report.Documents, openDocsReportDocument{
-				ID: doc.id, Row: doc.row, TargetBytes: doc.target, StoredBytes: doc.stored, Sockets: doc.sockets,
+				ID: doc.id, Row: doc.row, TargetBytes: doc.target, StoredBytes: doc.stored, Sockets: doc.sockets, Pick: doc.pick,
 			})
 		}
 	}

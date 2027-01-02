@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"time"
 )
@@ -19,7 +18,7 @@ type bundleVerification struct {
 }
 
 func runReplayVerifyBundle(args []string) error {
-	fl := newCommandFlagSet("replay-verify-bundle", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-verify-bundle", "-dir <bundle dir>", "Checks every file listed in bundle.meta.json against its SHA-256. Prints JSON counts, not the bundle's contents.")
 	dir := fl.String("dir", "", "bundle directory")
 	if err := parseCommandFlags(fl, args); err != nil {
 		return err

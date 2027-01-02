@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+// ConflictsPath and ForwardMergesPath are where the conflict worker takes the requests of
+// Client.Conflicts and Client.ForwardMerges.
+const (
+	ConflictsPath     = "/v1/conflicts"
+	ForwardMergesPath = "/v1/forward-merges"
+)
+
 // ClientTimeout bounds one call of a Client that NewClient makes with no HTTP client of its own:
 // the whole request to the conflict worker and the read of its answer.
 const ClientTimeout = 5 * time.Minute
@@ -133,7 +140,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
-	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
+	if err := c.post(ctx, ConflictsPath, req, &res); err != nil {
 		return Response{}, err
 	}
 	if len(res.Answers) != len(req.Questions) {
@@ -163,7 +170,7 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		part := req
 		part.Pairs = pairs
 		var got ForwardMergeResponse
-		if err := c.post(ctx, "/v1/forward-merges", part, &got); err != nil {
+		if err := c.post(ctx, ForwardMergesPath, part, &got); err != nil {
 			unanswered(pairs, err)
 			continue
 		}

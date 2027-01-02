@@ -3,16 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"time"
 )
 
 func runProxy(args []string) error {
-	fs := newCommandFlagSet("proxy", flag.ExitOnError)
+	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")
@@ -27,6 +25,7 @@ func runProxy(args []string) error {
 	if err != nil {
 		return err
 	}
+	lg := newLogger("proxy")
 	var counters *wireCounters
 	if *stats != "" {
 		statsLn, err := net.Listen("tcp", *stats)
@@ -39,10 +38,12 @@ func runProxy(args []string) error {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(counters.snapshot())
 		})
-		go func() { log.Printf("proxy stats: %v", http.Serve(statsLn, mux)) }()
-		log.Printf("proxy stats on http://%s/stats", statsLn.Addr())
+		go func() { lg.Printf("stats: %v", http.Serve(statsLn, mux)) }()
+		lg.Printf("stats on http://%s/stats", statsLn.Addr())
+
 	}
-	log.Printf("proxy listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
+	lg.Printf("listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
+
 	delay := *rtt / 2
 	for {
 		client, err := ln.Accept()
@@ -51,7 +52,7 @@ func runProxy(args []string) error {
 		}
 		server, err := net.Dial("tcp", *target)
 		if err != nil {
-			log.Printf("proxy: dial %s: %v", *target, err)
+			lg.Printf("dial %s: %v", *target, err)
 			_ = client.Close()
 			continue
 		}

@@ -22,7 +22,7 @@ type wholeRead struct {
 	wrong string
 }
 
-func (f *routeForm) readWhole(resp *http.Response) (*wholeRead, int64, error) {
+func (f *encodedForm) readWhole(resp *http.Response) (*wholeRead, int64, error) {
 	wire := &countedReader{r: resp.Body}
 	if f.perSecond > 0 {
 		wire.r = &pacedReader{r: resp.Body, perSecond: f.perSecond, from: time.Now()}

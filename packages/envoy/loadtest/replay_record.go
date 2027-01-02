@@ -363,7 +363,7 @@ func endStateDigest(docs []replayEndDoc) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func endStateBlockIndexes(served []servedBlock) map[string]string {
+func endStateBlockIndexes(served []servedArtifactBlock) map[string]string {
 	ix := make(map[string]string, len(served))
 	for i, b := range served {
 		top := strconv.Itoa(i)

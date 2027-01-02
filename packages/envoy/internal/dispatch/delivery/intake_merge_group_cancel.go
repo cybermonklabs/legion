@@ -10,43 +10,77 @@ import (
 	"strings"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) (failures []error) {
+// MergeGroupCancelEvents answers the merge-group cancel events that the delivery intake records for msg
+// under cancels, one for each entry of the delivery's repository. It answers none for a message that the
+// intake does not take, cannot read or ignores.
+func MergeGroupCancelEvents(msg *natsgo.Msg, cancels []cancel.Entry) []cancel.Delivery {
+	_, envelope, wanted := intakeKey(msg, nil, cancels)
+	if !wanted || envelope == nil || envelope.Payload == "" {
+		return nil
+	}
+	fields, kind, err := decodePayload(envelope.Payload)
+	if err != nil || kind != "merge_group" {
+		return nil
+	}
+	events, _, err := mergeGroupCancelDeliveries(envelope, flatPayload(fields), cancels)
+	if err != nil {
+		return nil
+	}
+	return events
+}
+
+func mergeGroupCancelDeliveries(envelope *contracts.Envelope, payload map[string]string, cancels []cancel.Entry) (events []cancel.Delivery, ignored bool, err error) {
 	repo := payload["repo"]
 	listed := func(entry cancel.Entry) bool { return strings.EqualFold(entry.Repo, repo) }
-	if !slices.ContainsFunc(in.cancels, listed) {
-		return nil
+	if !slices.ContainsFunc(cancels, listed) {
+		return nil, false, nil
 	}
 	action, headRef, headSHA := cancel.Action(payload["action"]), payload["head_ref"], payload["head_sha"]
 	if (action != cancel.ChecksRequested && action != cancel.Destroyed) || !strings.HasPrefix(headRef, cancel.QueueRefPrefix) || headSHA == "" {
-		in.tuning.log.Info("dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on",
-			"repo", repo, "action", action, "head_ref", headRef, "head_sha", headSHA, "delivery_guid", envelope.SourceEventID)
-		return nil
+		return nil, true, nil
 	}
 	if envelope.DedupeKey == "" || envelope.SourceEventID == "" {
-		return []error{fmt.Errorf("%w: the merge group envelope of %s names no dedupe key or no delivery GUID (dedupe_key %q, source_event_id %q), so the merge-group cancel cannot record it",
-			errMalformedPayload, repo, envelope.DedupeKey, envelope.SourceEventID)}
+		return nil, false, fmt.Errorf("%w: the merge group envelope of %s names no dedupe key or no delivery GUID (dedupe_key %q, source_event_id %q), so the merge-group cancel cannot record it",
+			errMalformedPayload, repo, envelope.DedupeKey, envelope.SourceEventID)
+	}
+	for _, entry := range cancels {
+		if listed(entry) {
+			events = append(events, cancel.Delivery{
+				Key: envelope.DedupeKey, GUID: envelope.SourceEventID, Repo: entry.Repo, Workflow: entry.Workflow, Action: action,
+				HeadRef: headRef, HeadSHA: headSHA, BaseRef: payload["base_ref"], BaseSHA: payload["base_sha"],
+				Reason: payload["reason"], IssuedAt: time.UnixMilli(envelope.IssuedAt),
+			})
+		}
+	}
+	return events, false, nil
+}
+
+func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) (failures []error) {
+	events, ignored, err := mergeGroupCancelDeliveries(envelope, payload, in.cancels)
+	if ignored {
+		in.tuning.log.Info("dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on",
+			"repo", payload["repo"], "action", payload["action"], "head_ref", payload["head_ref"], "head_sha", payload["head_sha"], "delivery_guid", envelope.SourceEventID)
+		return nil
+	}
+	if err != nil {
+		return []error{err}
 	}
 	receivedAt := time.Now()
-	for _, entry := range in.cancels {
-		if !listed(entry) {
-			continue
-		}
-		recorded, err := cancel.RecordEvent(ctx, in.pool, cancel.Delivery{
-			Key: envelope.DedupeKey, GUID: envelope.SourceEventID, Repo: entry.Repo, Workflow: entry.Workflow, Action: action,
-			HeadRef: headRef, HeadSHA: headSHA, BaseRef: payload["base_ref"], BaseSHA: payload["base_sha"],
-			Reason: payload["reason"], IssuedAt: time.UnixMilli(envelope.IssuedAt),
-		}, receivedAt)
+	for _, event := range events {
+		recorded, err := cancel.RecordEvent(ctx, in.pool, event, receivedAt)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("record the merge group event for %s of %s: %w", entry.Workflow, entry.Repo, err))
+			failures = append(failures, fmt.Errorf("record the merge group event for %s of %s: %w", event.Workflow, event.Repo, err))
 			continue
 		}
 		in.tuning.log.Info("dispatch delivery: recorded a merge group event for the merge-group cancel",
-			"record", recorded.String(), "repo", entry.Repo, "workflow", entry.Workflow, "action", action, "head_ref", headRef,
-			"head_sha", headSHA, "reason", payload["reason"], "delivery_guid", envelope.SourceEventID)
+			"record", recorded.String(), "repo", event.Repo, "workflow", event.Workflow, "action", event.Action, "head_ref", event.HeadRef,
+			"head_sha", event.HeadSHA, "reason", event.Reason, "delivery_guid", event.GUID)
 	}
 	return failures
 }

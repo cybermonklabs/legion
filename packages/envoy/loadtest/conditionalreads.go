@@ -51,26 +51,29 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 }
 
 func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who, userAgent string) (callResult, bool) {
-	headers := requestHeaders{userAgent: userAgent, trees: rt.Trees, form: rt.form}
+	opts := sendOptions{userAgent: userAgent, trees: rt.Trees, form: rt.form}
 	if !rt.Conditional {
 		if rt.form != nil {
-			headers.userAgent = taggedAgent(userAgent, rt.form.agent(rt.value, path))
+			opts.userAgent = taggedAgent(userAgent, rt.form.agent(rt.value, path))
 		}
-		return a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers), false
+		return a.send(ctx, http.MethodGet, path, reader, "", nil, "", opts), false
 	}
 	if reader.person != "" {
 		reader.token = ""
 	}
 	key := conditionalKey{route: rt.Name, path: path, reader: reader}
 	tag := conditionalUnvalidatedAgent
+
 	if etag := a.conditional.validator(key); etag != "" {
-		headers.ifNoneMatch, tag = etag, conditionalAgent
+		opts.ifNoneMatch, tag = etag, conditionalAgent
 	}
-	headers.userAgent = taggedAgent(userAgent, tag)
-	res := a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers)
+	opts.userAgent = taggedAgent(userAgent, tag)
+	res := a.send(ctx, http.MethodGet, path, reader, "", nil, "", opts)
 	a.conditional.retain(key, res)
-	return res, headers.ifNoneMatch != ""
+	return res, opts.ifNoneMatch != ""
 }
+
+const conditionalPrimeFile = "conditional-prime.json"
 
 func taggedAgent(agent, tag string) string {
 	if agent == "" {
@@ -105,6 +108,9 @@ type conditionalPrimeRead struct {
 }
 
 func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
+	if st.cfg.replay != nil || st.cfg.mixReplay != nil {
+		return nil
+	}
 	type key struct {
 		rt *route
 		k  conditionalKey
@@ -195,8 +201,8 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 			out.MissingValidators++
 		}
 	}
-	path := filepath.Join(st.cfg.out, "conditional-prime.json")
-	if err := writePGJSON(path, out); err != nil {
+	path := filepath.Join(st.cfg.out, conditionalPrimeFile)
+	if err := writeIndentedJSON(path, out); err != nil {
 		return err
 	}
 	st.lg.Printf("conditional priming (before the load's clock, not measured): %d GET-IF keys; first pass %s to %s statuses %v; second pass %s to %s, %d with a validator, statuses %v; %d keys hold no ETag; %s",

@@ -12,7 +12,8 @@
 # the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
 # registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
+# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills, and
+# __P__, the run's name prefix, ahead of every name the chart derives from the release.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,
@@ -23,20 +24,17 @@
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
 # cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
-# does not fail the comparison. -h or --help prints this help and renders nothing.
+# does not fail the comparison.
+#
+# TMPDIR selects where the render's temporary directory is made (default /tmp).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-case ${1:-} in
-  -h | --help)
-    # shellcheck source=packages/envoy/loadtest/common.sh
-    # shellcheck disable=SC1091
-    source "$here/../common.sh"
-    help_text
-    ;;
-esac
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 
 CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
@@ -49,6 +47,7 @@ IMAGES=(
   "natsBox.container.image mirror.gcr.io/natsio/nats-box:0.20.0"
 )
 ALLOWED_KINDS=" ConfigMap Deployment Secret Service StatefulSet "
+RELEASE_PREFIX=xprefixx-
 
 out=$here/manifests/nats.yaml
 pin_from=""
@@ -107,7 +106,7 @@ if [ ${#helm[@]} -eq 0 ]; then
   helm=("$tmp/helm")
 fi
 
-(cd -- "$tmp" && "${helm[@]}" template nats nats.tgz --skip-tests -f "$here/nats-values.yaml" "${sets[@]}") >"$tmp/rendered.yaml" ||
+(cd -- "$tmp" && "${helm[@]}" template "${RELEASE_PREFIX}nats" nats.tgz --skip-tests -f "$here/nats-values.yaml" "${sets[@]}") >"$tmp/rendered.yaml" ||
   die "helm template failed"
 
 while read -r kind; do
@@ -123,8 +122,8 @@ fi
   printf '# helm template --skip-tests at helm %s with nats-values.yaml, each image pinned to\n' "$helm_version"
   printf '# its digest:\n'
   printf '#   %s\n' "${pins[@]}"
-  printf '# cluster.sh fills the namespace, storage class and run id placeholders.\n'
-  cat -- "$tmp/rendered.yaml"
+  printf '# cluster.sh fills the namespace, storage class, run id, claim and name prefix placeholders.\n'
+  sed "s/$RELEASE_PREFIX/__P__/g" "$tmp/rendered.yaml"
 } >"$out.tmp"
 mv -- "$out.tmp" "$out"
 printf 'render-nats.sh: wrote %s\n' "$out" >&2

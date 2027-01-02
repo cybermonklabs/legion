@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 )
 
@@ -18,11 +17,12 @@ func seedTokens(ctx context.Context, ep endpoints, path string) (personTokens, e
 }
 
 func runSeedTokens(args []string) error {
-	fs := newCommandFlagSet("seed-tokens", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-tokens", "[flags]",
+		"Writes one personal agent token for each of person-0 to person-6 through Dispatch; writes tokens.json.")
 	var ef endpointFlags
 	ef.register(fs)
-	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+"; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
-	if err := parseArgs(fs, args); err != nil {
+	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+")")
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

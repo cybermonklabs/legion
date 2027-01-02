@@ -106,7 +106,7 @@ func fixtureCgroup(dispatchCores float64) *cgroupFile {
 		return cgroupRole{CoresMean: &cores, CoresPeak5s: &peak, LimitCores: &limit, WorkingSetBytesMean: &ws, WorkingSetBytesMax: &wsMax}
 	}
 	return &cgroupFile{WindowS: 600, Roles: map[string]cgroupRole{
-		"dispatch": role(dispatchCores, 16), "postgres": role(2, 16), "listener": role(0.1, 0.5),
+		"dispatch": role(dispatchCores, 16), "postgres": role(2, 16), "listener": role(0.1, 0.5), "dispatch-listener": role(0.2, 0.5),
 		"nats-0": role(0.2, 2), "nats-1": role(0.25, 2), "nats-2": role(0.2, 2), "runner": role(1, 8), "pprof": role(0.001, 0.05),
 	}}
 }
@@ -243,6 +243,10 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 	if r["failed"] != "restart" || r["dispatch_cores_mean"] != "" || r["events_offered_per_s"] != "" || r["pass_f_no_failure"] != "FAIL" {
 		t.Errorf("curves.csv 2x: failed %q, dispatch cores %q, offered %q, (f) %q; want restart, empty, empty, FAIL",
 			r["failed"], r["dispatch_cores_mean"], r["events_offered_per_s"], r["pass_f_no_failure"])
+	}
+	if r := csvRows["1x"]; r["listener_cores_mean"] != "0.1" || r["dispatch_listener_cores_mean"] != "0.2" || r["dispatch_listener_limit_share"] != "0.4" {
+		t.Errorf("curves.csv 1x: listener cores %q, dispatch-listener cores %q at share %q; want 0.1, 0.2, 0.4",
+			r["listener_cores_mean"], r["dispatch_listener_cores_mean"], r["dispatch_listener_limit_share"])
 	}
 	knees := readText(t, filepath.Join(out, "KNEES.md"))
 	if !lineReports(knees, "step 2x", "not judged", "restart") || lineReports(knees, "## Knee at") {
@@ -1000,4 +1004,55 @@ func TestCurvesSetAsideAStepWhoseGeneratorBrokeItsSchedule(t *testing.T) {
 		t.Errorf("set-aside reason was lost: %+v", excluded.sum.SetAside)
 	}
 	checkOneKnee(t, []*curveStep{passing, excluded, failing}, passing, failing)
+}
+
+func splitCgroup(cg *cgroupFile, hotWorkerCores float64) *cgroupFile {
+	pod := cg.Roles[dispatchRoleName]
+	delete(cg.Roles, dispatchRoleName)
+	for name, use := range map[string]struct{ cores, limit float64 }{
+		"dispatch/dispatch/api-a": {1, 16}, "dispatch/dispatch/api-b": {2, 16},
+		"dispatch/dispatch-worker/worker-a": {hotWorkerCores, 9}, "dispatch/dispatch-worker/worker-b": {0.5, 9},
+	} {
+		r := pod
+		r.CoresMean, r.LimitCores = &use.cores, &use.limit
+		cg.Roles[name] = r
+	}
+	return cg
+}
+
+// TestCurvesJudgeEachPodOfASplitStep: four Dispatch pods that ran at once pass (d) and (f) while
+// each is under its own limit, and one worker at 8.7 of its 9 cores fails (d) by its own name though
+// the four use 12.2 of 50. The cores are the four's sum and the share is the highest pod's.
+func TestCurvesJudgeEachPodOfASplitStep(t *testing.T) {
+	root := t.TempDir()
+	out := curves(t,
+		curveFixture(t, root, "1x", goodSummary(1), splitCgroup(fixtureCgroup(2), 4.5)),
+		curveFixture(t, root, "2x", goodSummary(2), splitCgroup(fixtureCgroup(2), 8.7)))
+	_, rows := curvesCSV(t, out)
+	for _, c := range []struct {
+		step, d      string
+		cores, share float64
+	}{{"1x", "ok", 8, 0.5}, {"2x", "FAIL", 12.2, 8.7 / 9}} {
+		row := rows[c.step]
+		var cores, share float64
+		_, coresErr := fmt.Sscan(row["dispatch_cores_mean"], &cores)
+		_, shareErr := fmt.Sscan(row["dispatch_limit_share"], &share)
+		if row["pass_d_cpu_limit"] != c.d || row["pass_f_no_failure"] != "ok" || coresErr != nil || shareErr != nil ||
+			math.Abs(cores-c.cores) > 0.01 || math.Abs(share-c.share) > 0.01 {
+			t.Errorf("%s: (d) %q, (f) %q, cores %q, share %q; want %s, ok, %v and %.3f",
+				c.step, row["pass_d_cpu_limit"], row["pass_f_no_failure"], row["dispatch_cores_mean"], row["dispatch_limit_share"], c.d, c.cores, c.share)
+		}
+		if row["dispatch_cores_peak_5s"] != "" || row["dispatch_working_set_mib_max"] != "" {
+			t.Errorf("%s: a peak of %q cores and a working set of %q MiB stand for four pods, want both blank",
+				c.step, row["dispatch_cores_peak_5s"], row["dispatch_working_set_mib_max"])
+		}
+	}
+	if knees := readText(t, filepath.Join(out, "KNEES.md")); !lineReports(knees, "(d)", "2x", "dispatch/dispatch-worker/worker-a", "8.70", "9.00") {
+		t.Errorf("KNEES.md does not name the worker at its limit:\n%s", knees)
+	}
+	for _, series := range hourSeries(&curveStep{cgroup: splitCgroup(fixtureCgroup(2), 4.5)})[:2] {
+		if !strings.Contains(series.why, "4 Dispatch pods") {
+			t.Errorf("the hour's %s is left out for %q, want the four pods named as the reason", series.name, series.why)
+		}
+	}
 }
