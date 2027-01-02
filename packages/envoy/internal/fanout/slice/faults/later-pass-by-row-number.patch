@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/inte
  }
  
  type owing struct {
-@@ -372,6 +373,10 @@
+@@ -392,6 +393,10 @@
  		done(ErrOwedAgain)
  		return
  	}
@@ -23,7 +23,7 @@ diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/inte
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -217,7 +217,7 @@
+@@ -234,7 +234,7 @@
  	lowered := c.front.add(from.Seq, from.StoredAt, 1)
  	for name, mark := range start.Behind {
  		s := c.session(name)

@@ -24,12 +24,13 @@ type behind struct {
 	left   int
 	turn   uint64
 
-	from     uint64
-	compared bool
-	asks     bool
-	told     bool
-	untold   bool
-	written  time.Time
+	search    *ownSearch
+	comparing bool
+	compared  bool
+	asks      bool
+	told      bool
+	untold    bool
+	written   time.Time
 }
 
 type owing struct {
@@ -357,11 +358,7 @@ func (c *core) tellMarked(s *session) {
 	s.behind.turn = s.turn
 	s.behind.told = true
 	if c.d.Marked != nil {
-		mark := s.behind.mark
-		if s.behind.from > mark.LogSeq {
-			mark = c.markMoved(s, mark, s.behind.from)
-		}
-		c.d.Marked(s.name, mark, s.behind.turn)
+		c.d.Marked(s.name, s.behind.mark, s.behind.turn)
 	}
 }
 
@@ -446,6 +443,7 @@ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(erro
 		done(err)
 		return
 	}
+	mark = withoutCounts(mark)
 	c.changeMark(s, func(stands native.FanoutBehind) native.FanoutBehind {
 		mark.OwesSince = stands.OwesSince
 		return mark
@@ -457,11 +455,25 @@ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(erro
 	})
 }
 
+// withoutCounts is the mark of a session that has its own mail from before its first list: an ordinary one.
+func withoutCounts(mark native.FanoutBehind) native.FanoutBehind {
+	if mark.NewSession != nil && mark.LogSeq > mark.ListLogSeq {
+		mark.NewSession, mark.ListCountFrom = nil, mark.ListLogSeq
+	}
+	return mark
+}
+
 func (c *core) changeMark(s *session, to func(native.FanoutBehind) native.FanoutBehind, done func(error)) {
 	c.marks = append(c.marks, markWrite{s: s, to: to, done: done})
 }
 
 func (c *core) markMoved(s *session, mark native.FanoutBehind, seq uint64) native.FanoutBehind {
+	if mark.NewSession != nil {
+		mark.LogSeq, mark.LogAt, mark.ListCountFrom = seq, 0, seq
+		if mark = withoutCounts(mark); mark.NewSession != nil {
+			return mark
+		}
+	}
 	fits := func(list StoredList) bool { return list.Raw != nil && list.Entry.Change == mark.Change }
 	list, ok := s.listAt(seq)
 	ok = ok && fits(list)
@@ -503,6 +515,7 @@ func (c *core) endServed(s *session) {
 
 func (c *core) markEnded(s *session) {
 	s.behind = nil
+	c.r.own.waits(s.name, nil)
 	c.noneCanLand(s)
 	c.r.count.marksEnded.Add(1)
 	if cause := s.again; cause != "" {
