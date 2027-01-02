@@ -309,6 +309,26 @@ func tryStampWriteBatch(ctx context.Context, tx pgx.Tx, updateSQL, readSQL, colu
 
 func everyPlace(int) bool { return true }
 
+func stampValueTrial(t *testing.T, ctx context.Context, formed pgx.Tx, release bool, write func(pgx.Tx) error) error {
+	t.Helper()
+	if !release {
+		return pgx.BeginFunc(ctx, formed, write)
+	}
+	trial, err := formed.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := RollbackAndRelease(ctx, trial); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("roll back and release a stamp trial: %v", err)
+		}
+	}()
+	if err := write(trial); err != nil {
+		return err
+	}
+	return trial.Commit(ctx)
+}
+
 // stampProblems writes the columns of table whose place writes picks, and names the others in left.
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool, writes func(place int) bool, batchTrials bool) (wrong, unmoved, putBack, left []string) {
 	t.Helper()
@@ -452,7 +472,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					trialReadSQL := readSQL(column.kind)
 					for _, value := range written {
 						endTrial := clock("trial")
-						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
+						err := stampValueTrial(t, ctx, formed, batchTrials, func(try pgx.Tx) error {
 							var after stampedRow
 							var err error
 							if batchTrials {
