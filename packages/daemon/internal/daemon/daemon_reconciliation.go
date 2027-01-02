@@ -187,6 +187,11 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		}
 		return
 	}
+	for _, c := range claims {
+		if c.State == supervise.StateWorking && c.Locator != nil && time.Since(c.LastTurnStart) > 45*time.Minute {
+			_ = s.runtime.Stop(ctx, *c.Locator)
+		}
+	}
 	s.plan.release.sweep(func() {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
