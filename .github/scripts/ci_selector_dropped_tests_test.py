@@ -122,6 +122,37 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertIn(f'//{toolspec}:toolspec_test', labels)
                 self.assertEqual(selected, f'//{client}:bun_test_dispatch' in labels)
 
+    def test_a_change_of_a_server_file_or_of_its_build_file_selects_the_tests_that_the_selector_names_for_it(self):
+        dispatch, client = 'packages/envoy/internal/dispatch', 'packages/envoy-client'
+        api, asof = dispatch + '/api', dispatch + '/asof'
+        rules = {api: [['go_test', 'own_test', []]], asof: [['go_test', 'own_test', []]],
+                 api + '/tests/issues': [['go_test', 'issue_key_census_test', []]],
+                 client: [['sh_test', 'own_test', []], ['sh_test', 'bun_test_dispatch', []]],
+                 'scripts': [['sh_test', 'check_biome_tree_dispatch_server', []]],
+                 '': [['sh_test', 'ci_selector_server_files_test', []], ['sh_test', 'other_test', []]]}
+        cases = {f'{asof}/testdata/absent-fields.json': (asof, [f'//{client}:bun_test_dispatch']),
+                 f'{asof}/testdata/bind-statements.txt': (asof, []),
+                 f'{asof}/BUILD.bazel': (asof, ['//:ci_selector_server_files_test', '//:gazelle_test']),
+                 f'{api}/testdata/main-answer-shapes/README.md': (api, [])}
+        for package in rules:
+            self.write(f'{package}/BUILD.bazel'.lstrip('/'))
+        for path in cases:
+            self.write(path)
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for path in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (path, (package, expected)), head in zip(cases.items(), heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith((f'//{client}:', '//:'))])
+                self.assertIn(f'//{package}:own_test', labels)
+
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'
         readers = {
