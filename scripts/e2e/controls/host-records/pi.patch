@@ -1,13 +1,38 @@
-diff --git a/packages/envoy-client/src/host/host-records-proof.ts b/packages/envoy-client/src/host/host-records-proof.ts
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -4447,2 +4447,3 @@ function installDelivery(
+         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
++        if (kind === "shell") await owner.records.reach("before-spawn", identity);
+         checkCommandTime(owner, input);
+@@ -4884,2 +4885,5 @@ function installDelivery(
+           }
++          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
++            if (relayOpen(owner)) throw error;
++          });
+           const note = () => owner.records.save("hand-over", { identity });
+@@ -4905,2 +4909,5 @@ function installDelivery(
+           await untilAnswering();
++          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
++            if (relayOpen(owner)) throw error;
++          });
+           if (inputWithdrawn({ input })) return;
+diff --git a/packages/pi-envoy/src/host-records-proof.ts b/packages/pi-envoy/src/host-records-proof.ts
 new file mode 100644
 --- /dev/null
-+++ b/packages/envoy-client/src/host/host-records-proof.ts
-@@ -0,0 +1,159 @@
++++ b/packages/pi-envoy/src/host-records-proof.ts
+@@ -0,0 +1,171 @@
 +import { appendFile, readFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { setTimeout as delay } from "node:timers/promises";
-+import type { HandledIdentity } from "./identity";
-+import type { Binding, ConfirmedHostRecords, FoundRow, HostRecord, RowReference } from "./records";
++import type { HandledIdentity } from "@legion/envoy-client/host/identity";
++import type {
++  Binding,
++  FoundRow,
++  HostRecord,
++  RowReference,
++} from "@legion/envoy-client/host/records";
++import type { EntryRecords } from "./host-records";
 +
 +export type HostRecordsProofOperation =
 +  | "read"
@@ -29,11 +54,6 @@ new file mode 100644
 +export interface ProofUnavailable {
 +  readonly kind: "unavailable";
 +  readonly reason: string;
-+}
-+
-+interface ProvenJournal {
-+  readonly binding: Binding;
-+  readonly store: ConfirmedHostRecords;
 +}
 +
 +const CONTROL_POLL_MS = 10;
@@ -108,8 +128,8 @@ new file mode 100644
 +  return undefined;
 +}
 +
-+export function provenRecords<Journal extends ProvenJournal>(records: Journal): Journal {
-+  const { binding, store }: ProvenJournal = records;
++export function provenRecords(records: EntryRecords): EntryRecords {
++  const { binding, store } = records;
 +  const foundFor = new WeakMap<RowReference, HandledIdentity>();
 +  const find = async (
 +    identity: HandledIdentity,
@@ -146,43 +166,62 @@ new file mode 100644
 +    if (written.kind === "unavailable") return written;
 +    return (await hostRecordsProof("after-append", point)) ?? written;
 +  };
-+  const proven: ConfirmedHostRecords = {
-+    ...store,
-+    ...reader,
-+    append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
-+    appendIf: (address, saved, may) => inTurn(saved, () => store.appendIf(address, saved, may)),
-+    async confirmRow(address, row) {
-+      const point = { binding, row, identity: foundFor.get(row) };
-+      const refused = await hostRecordsProof("confirmRow", point);
-+      if (refused !== undefined) return refused;
-+      const confirmed = await store.confirmRow(address, row);
-+      if (confirmed.kind !== "found") return confirmed;
-+      return (await hostRecordsProof("after-confirmRow", point)) ?? confirmed;
++  if (store.capability !== "confirmed") {
++    return {
++      ...records,
++      store: {
++        ...store,
++        ...reader,
++        append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++      },
++    };
++  }
++  return {
++    ...records,
++    store: {
++      ...store,
++      ...reader,
++      append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++      async confirmRow(address, row) {
++        const point = { binding, row, identity: foundFor.get(row) };
++        const refused = await hostRecordsProof("confirmRow", point);
++        if (refused !== undefined) return refused;
++        const confirmed = await store.confirmRow(address, row);
++        if (confirmed.kind !== "found") return confirmed;
++        return (await hostRecordsProof("after-confirmRow", point)) ?? confirmed;
++      },
 +    },
 +  };
-+  return { ...records, store: proven };
 +}
-diff --git a/packages/envoy-client/src/host/record-runtime.ts b/packages/envoy-client/src/host/record-runtime.ts
---- a/packages/envoy-client/src/host/record-runtime.ts
-+++ b/packages/envoy-client/src/host/record-runtime.ts
-@@ -8,2 +8,3 @@ import { messageFor } from "../errors";
- import { dispatchAnswer } from "./dispatch-answer";
-+import { type HostRecordsProofOperation, hostRecordsProof } from "./host-records-proof";
- import { digestOfWords, type HandledIdentity } from "./identity";
-@@ -39,2 +40,4 @@ import { answeredByListener } from "./session-mail-news";
- 
-+export { provenRecords } from "./host-records-proof";
-+
- const ROW_WAIT_FIRST_MS = 25;
-@@ -106,2 +109,7 @@ export interface RecordRuntime {
+diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/record-runtime.ts
+--- a/packages/pi-envoy/src/record-runtime.ts
++++ b/packages/pi-envoy/src/record-runtime.ts
+@@ -25,2 +25,3 @@ import type {
+   RecordView,
++  RowReference,
+   Unavailable,
+@@ -37,2 +38,7 @@ import {
+ } from "./host-records";
++import {
++  type HostRecordsProofOperation,
++  hostRecordsProof,
++  provenRecords,
++} from "./host-records-proof";
+ import type { HeldReplayNotice } from "./missed-messages";
+@@ -95,2 +101,7 @@ export interface RecordRuntime {
    takeBack(work: DeliveryWork<unknown>): boolean;
 +  reach(
 +    step: HostRecordsProofOperation,
 +    identity: HandledIdentity,
 +    row?: RowReference
 +  ): Promise<void>;
-   shown(identity: HandledIdentity): Promise<ConfirmedOutcome | undefined>;
-@@ -200,2 +208,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
+@@ -120,3 +131,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   const { host, log } = options;
+-  const records = createEntryRecords(host, options.manager);
++  const records = provenRecords(createEntryRecords(host, options.manager));
+   const { binding, store } = records;
+@@ -205,2 +216,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
  
 +  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
 +    await settled(
@@ -191,53 +230,12 @@ diff --git a/packages/envoy-client/src/host/record-runtime.ts b/packages/envoy-c
 +    );
 +  };
 +
-   const shown = async (identity: HandledIdentity): Promise<ConfirmedOutcome | undefined> => {
-@@ -206,2 +221,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
+@@ -211,2 +229,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
        if (listed.kind === "found") {
 +        await reach("after-confirmRow", identity, row.value);
          return { kind: "conversation", shown: true, effect: listed.value };
-@@ -306,2 +322,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -288,2 +307,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
      takeBack: (work) => coordinator.takeBack(work),
 +    reach,
      shown,
-diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
---- a/packages/pi-envoy/extensions/envoy.ts
-+++ b/packages/pi-envoy/extensions/envoy.ts
-@@ -4889,2 +4889,3 @@ function installDelivery(
-         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
-+        if (kind === "shell") await owner.records.reach("before-spawn", identity);
-         checkCommandTime(owner, input);
-@@ -5369,2 +5370,5 @@ function installDelivery(
-           }
-+          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
-+            if (relayOpen(owner)) throw error;
-+          });
-           const note = () => owner.records.save("hand-over", { identity });
-@@ -5391,2 +5395,5 @@ function installDelivery(
-           await untilAnswering();
-+          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
-+            if (relayOpen(owner)) throw error;
-+          });
-           if (inputWithdrawn({ input })) return;
-diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/record-runtime.ts
---- a/packages/pi-envoy/src/record-runtime.ts
-+++ b/packages/pi-envoy/src/record-runtime.ts
-@@ -3,2 +3,3 @@ import {
-   noticeIdentity,
-+  provenRecords,
-   type RecordRuntime,
-@@ -45,7 +46,9 @@ export function createEntryRuntime({
-   let isClosed = false;
--  const records = createEntryRecords(host, manager, {
--    slice,
--    yielded: () => release?.(),
--    stopped: () => isClosed,
--  });
-+  const records = provenRecords(
-+    createEntryRecords(host, manager, {
-+      slice,
-+      yielded: () => release?.(),
-+      stopped: () => isClosed,
-+    })
-+  );
-   let isEmptyTopicTold = false;
