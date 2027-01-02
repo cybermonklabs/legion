@@ -335,6 +335,27 @@ class JudgeTest(unittest.TestCase):
                     f"https://github.test/runs/7: job {TEMPLATE_JOB!r}, which the run ran for this merge, concluded {conclusion}"]
                 self.assertEqual(want, rollback.judge(run(), found, [PLAN_JOB], ran))
 
+    def test_the_plan_step_counts_in_the_newest_plan_job_of_the_attempts_up_to_the_judged_one(self):
+        # Reviewer19718's n-d of round 4: planned reads the plan job as judge reads each job, the newest of the
+        # attempts up to the one the wait judges: a re-run of failed jobs keeps an earlier attempt's job that
+        # passed, and a later attempt is not the one judged.
+        step, other = plan_step_name("a" * 40), plan_step_name("f" * 40)
+
+        def job(attempt, *steps, name=PLAN_JOB):
+            return {"name": name, "run_attempt": attempt, "steps": [{"name": part} for part in steps]}
+
+        for case, found, want in (("the attempt's own job", [job(2, "Set up job", step)], True),
+                                  ("an earlier job that no re-run replaced", [job(1, step)], True),
+                                  ("an empty step list", [job(2)], False),
+                                  ("a job of a later attempt", [job(2, other), job(3, step)], False),
+                                  ("an earlier job that a re-run replaced", [job(1, step), job(2, other)], False),
+                                  ("another job's step", [job(2, other), job(2, step, name=TEMPLATE_JOB)], False),
+                                  ("no plan job", [], False)):
+            with self.subTest(case=case):
+                self.assertEqual(want, rollback.planned(found, 2, PLAN_JOB, step))
+        # A plan step that names no merge once is None (parse_workflow), which no job has.
+        self.assertFalse(rollback.planned([job(2, step)], 2, PLAN_JOB, None))
+
 
 class WaitTest(InRepository):
     def env(self, merge):
@@ -353,12 +374,13 @@ class WaitTest(InRepository):
 
     def wait_once(self, merge, title, conclusions, plan_steps=None):
         """Run the wait on merge against one completed run of title with conclusions, whose plan job has the
-        steps plan_steps (by default the step that plans merge); return its result and output."""
+        steps plan_steps (by default the setup step and the step that plans merge); return its result and output."""
         failed = "failure" if "failure" in conclusions.values() else "success"
         found = jobs(**conclusions)
         for job in found:
             if job["name"] == PLAN_JOB:
-                job["steps"] = [{"name": name} for name in ["Set up job", *(plan_steps or [plan_step_name(merge)])]]
+                steps = ["Set up job", plan_step_name(merge)] if plan_steps is None else plan_steps
+                job["steps"] = [{"name": name} for name in steps]
         call, _ = self.fake([
             {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
             {"jobs": found},
@@ -444,7 +466,8 @@ class WaitTest(InRepository):
         # merge on a newer base for a later event at this head, or its plan step names no merge. The wait
         # then needs the template replay. GitHub's jobs API gives the step's name with github.sha in it (run
         # 53212329644).
-        for case, steps in (("another merge", [plan_step_name("f" * 40)]), ("no merge", ["Choose the checks this merge needs"])):
+        for case, steps in (("another merge", [plan_step_name("f" * 40)]), ("no merge", ["Choose the checks this merge needs"]),
+                            ("no step", [])):
             with self.subTest(planned=case), unknown():
                 result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"}, plan_steps=steps)
                 self.assertEqual(1, result, printed)
