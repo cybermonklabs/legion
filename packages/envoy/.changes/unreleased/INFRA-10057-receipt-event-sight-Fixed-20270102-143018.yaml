@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The event `comment.written` goes only to a reader who may hear what became of its delivery, as
+  `comment.accepted` already did. It names the session that took a post, so for a post to a role of
+  a project that the reader may not see, it told who holds that role. The event log, an issue's
+  event lists and the page's live feed now withhold it, and the listener hides the session and the
+  author from an agent that may not know that session. No released plugin has sent a write receipt
+  yet, so no stored event told this.
+time: 2027-01-02T14:30:18Z
+custom:
+    Issue: INFRA-10057
