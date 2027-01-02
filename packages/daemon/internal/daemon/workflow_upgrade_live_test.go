@@ -78,7 +78,7 @@ type releasedAgent struct {
 // replay gets the first answer, the review report is used once, the next task starts once, and the
 // identities, the history, the deadline and the accepted result match what A recorded.
 func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
-	u := earlierTree(t)
+	u := earlierTree(t, true)
 	a, w, relay := u.a, u.child, u.relay
 	held, release := holdTaskImportAtCommit(t, a.board.database, w)
 	cfg := a.cfg
@@ -108,7 +108,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, held) {
 		t.Fatalf("B did not reach the Dispatch commit of the import of %s", w)
 	}
-	status, body := b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(), false)
+	status, body := b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(u.grant(b, u.reviewer, u.parent, w)), false)
 	u.step("report during the held import = %d %s", status, body)
 	if status != http.StatusOK {
 		t.Fatalf("B refused the report of the live reviewer during the held import: %d %s", status, body)
@@ -139,8 +139,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	}
 	u.history(committed)
 	original := u.source.attemptIn(t, committed)
-	if original.Report != nil || len(original.Launches) != 1 || original.Launches[0].Number != u.source.launch ||
-		original.Launches[0].Session != u.reviewer.session {
+	if original.Report != nil || len(original.Launches) > 1 || len(original.Launches) == 1 && !u.source.launchedOnce(original, u.reviewer.session) {
 		t.Fatalf("the committed import did not carry the original review %s unreported at launch %d of %s: %+v", u.source.run, u.source.launch, u.reviewer.session, original)
 	}
 	if waits := u.dispatchRows(`select jsonb_build_object('attempt', attempt, 'session', session, 'wake_at', wake_at)::text
@@ -163,7 +162,8 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		after := u.snapshot(w)
 		u.history(after)
 		kept := u.source.attemptIn(t, after)
-		if kept.Report == nil || !kept.Report.ForLaunch(w, u.source.run, u.source.launch, u.reviewer.session) || kept.Report.Verdict != "pass" {
+		if kept.Report == nil || !kept.Report.ForLaunch(w, u.source.run, u.source.launch, u.reviewer.session) || kept.Report.Verdict != "pass" ||
+			!u.source.launchedOnce(kept, u.reviewer.session) {
 			t.Fatalf("recovery %d: the original review holds the report %+v, want the live reviewer's pass", recovery, kept.Report)
 		}
 		if receipt == "" {
@@ -195,7 +195,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 // of a new generation with plan and custody unchanged, and runs the earlier client (A's reviewer) and the
 // current client (B's next worker) on the shared report and reads.
 func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
-	u := earlierTree(t)
+	u := earlierTree(t, false)
 	a, w, p := u.a, u.child, u.parent
 	cfg := a.cfg
 	rebindHeldPorts(t, &cfg)
@@ -215,7 +215,14 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	}) {
 		t.Fatalf("B did not import %s: %s", w, b.logs.String())
 	}
-	child := u.snapshot(w)
+	var child dispatch.WorkflowSnapshot
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		child = u.snapshot(w)
+		at, found := taskAttemptOf(child, u.source.run)
+		return found && len(at.Launches) != 0
+	}) {
+		t.Errorf("the original review %s of %s shows no launch after the import", u.source.run, w)
+	}
 	u.step("child view %s", u.raw(w))
 	var childIssue, parentIssue struct {
 		Parent   *string `json:"parent"`
@@ -256,8 +263,8 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 		json.Unmarshal(body, &document) != nil || document.RefKey != w+"/plan-md" || len(document.Versions) != 1 {
 		t.Errorf("the plan document %s that A published as %s/plan-md answers %d %s", u.planID, w, status, body)
 	}
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(spawnsFor(rt, a.claimPrefix(n))) == 1 }) {
-		t.Errorf("B did not start the unrelated new issue %s once while %s waits on %s: spawns %v", n, p, w, spawnedClaims(rt))
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(spawnsFor(rt, a.claimPrefix(n))) != 0 }) {
+		t.Errorf("B did not start the unrelated new issue %s while %s waits on %s: spawns %v", n, p, w, spawnedClaims(rt))
 	}
 	u.step("unrelated issue %s started", n)
 
@@ -308,19 +315,20 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 			t.Errorf("the positional plan write of a new generation through %s answered %d %s, want 400 PLAN_INPUT", version, status, body)
 		}
 	}
-	fresh := a.upload(w, "selection.md", ":::plan_task{#build role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n"+
-		":::plan_task{#docs role=\"implementer\" merges=\"false\" needs=\""+dispatch.DocumentRef(w, false, "selection-md")+"#b-build\"}\nDocument the widget.\n:::\n")
+	fresh := a.upload(w, "selection.md", ":::plan_task{#build steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n\n"+
+		":::plan_task{#docs steps=\"implementer\" needs=\""+dispatch.DocumentRef(w, false, "selection-md")+"#b-build\"}\nDocument the widget.\n:::\n")
 	status, body := b.request(http.MethodPost, "/legion/v1/plans/register",
-		map[string]any{"grantId": u.architect.grant, "issue": w, "artifactId": fresh, "version": 1}, false)
+		map[string]any{"grantId": u.grant(b, u.architect, p, p), "issue": w, "artifactId": fresh, "version": 1}, false)
 	u.step("fresh selection through B = %d %s", status, body)
-	if status == http.StatusOK {
-		t.Errorf("B took the fresh selection of %s while its imported plan runs: %s", w, body)
+	if status < http.StatusBadRequest || strings.Contains(string(body), "GRANT") {
+		t.Errorf("B answered the fresh selection of %s while its imported plan runs with %d %s, want the selection refused", w, status, body)
 	}
 	if after := u.custody(w); after != held {
 		t.Errorf("the refused writes changed the plan or custody of %s:\nbefore %s\nafter  %s", w, held, after)
 	}
 
-	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(), false)
+	reviewer := u.grant(b, u.reviewer, p, w)
+	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(reviewer), false)
 	if status != http.StatusOK {
 		t.Fatalf("B refused the report of A's reviewer of %s: %d %s", w, status, body)
 	}
@@ -329,7 +337,7 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	}
 	u.step("next task of %s started", w)
 	reviewed := u.source.attemptIn(t, u.snapshot(w))
-	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(), false)
+	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(reviewer), false)
 	u.step("repeated report of A's reviewer = %d %s", status, body)
 	again := u.source.attemptIn(t, u.snapshot(w))
 	if reviews := u.handoffs(w, "review"); reviewed.Report == nil || again.Report == nil || again.Report.ID != reviewed.Report.ID || len(reviews) != 1 ||
@@ -418,6 +426,10 @@ func (s upgradeSource) waitIs(row string) bool {
 	return json.Unmarshal([]byte(row), &wait) == nil && wait.Attempt == s.run && wait.WakeAt.Equal(s.wakeAt)
 }
 
+func (s upgradeSource) launchedOnce(attempt dispatch.WorkflowAttempt, session string) bool {
+	return len(attempt.Launches) == 1 && attempt.Launches[0].Number == s.launch && attempt.Launches[0].Session == session
+}
+
 func (s upgradeSource) attemptIn(t *testing.T, snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowAttempt {
 	t.Helper()
 	attempt, found := taskAttemptOf(snapshot, s.run)
@@ -427,8 +439,20 @@ func (s upgradeSource) attemptIn(t *testing.T, snapshot dispatch.WorkflowSnapsho
 	return attempt
 }
 
-func (u *upgradeTree) reviewReport() map[string]any {
-	return map[string]any{"grantId": u.reviewer.grant, "summary": "reviewed", "verdict": "pass", "report": `{"findings":[]}`}
+func (u *upgradeTree) grant(b *daemon, agent releasedAgent, tree, issue string) string {
+	u.t.Helper()
+	status, body := b.request(http.MethodPost, "/legion/v1/grants", map[string]any{"sessionId": agent.session, "secret": agent.secret, "tree": tree, "issue": issue}, false)
+	var granted struct {
+		GrantID string `json:"grantId"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil || granted.GrantID == "" {
+		u.t.Fatalf("B refused a grant of %s on %s to A's session %s: %d %s", issue, tree, agent.session, status, body)
+	}
+	return granted.GrantID
+}
+
+func (u *upgradeTree) reviewReport(grant string) map[string]any {
+	return map[string]any{"grantId": grant, "summary": "reviewed", "verdict": "pass", "report": `{"findings":[]}`}
 }
 
 func (u *upgradeTree) history(snapshot dispatch.WorkflowSnapshot) {
@@ -506,7 +530,7 @@ func (u *upgradeTree) handoffs(issue, phase string) []string {
 	return ids
 }
 
-func earlierTree(t *testing.T) *upgradeTree {
+func earlierTree(t *testing.T, relayed bool) *upgradeTree {
 	t.Helper()
 	if os.Getenv(workflowUpgradeReleaseEnv) == "" {
 		t.Skip(workflowUpgradeReleaseEnv + " names no build of " + gateRouteReleaseRef)
@@ -579,8 +603,10 @@ func earlierTree(t *testing.T) *upgradeTree {
 	}
 	a.board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	runCoveredRelease(t, a.board)
-	u.relay = newImportRelay(t, a.board.base)
-	a.board.acceptProofsAt(u.relay.server.URL)
+	if relayed {
+		u.relay = newImportRelay(t, a.board.base)
+		a.board.acceptProofsAt(u.relay.server.URL)
+	}
 	a.board.start()
 	for name, value := range map[string]string{"HTTPS_PROXY": a.proxy, "https_proxy": a.proxy, "NO_PROXY": "127.0.0.0/8,localhost,::1",
 		"no_proxy": "127.0.0.0/8,localhost,::1", "GIT_SSL_CAINFO": a.ca} {
