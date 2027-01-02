@@ -1,5 +1,5 @@
 // Package filetext is the text test of an uploaded file: whether its bytes are a text file, and
-// the file text Dispatch search reads of it (INFRA-9261). It imports nothing beyond the standard
+// the file text Dispatch keeps of it for its search. It imports nothing beyond the standard
 // library, so the store, which packages/envoy/infra builds as a module of its own, can run it
 // without linking the S3 and Cloud Storage clients of the file store's package (files).
 package filetext
@@ -10,15 +10,19 @@ import (
 	"unicode/utf8"
 )
 
-// TextLimit is the most bytes of a text file that Dispatch search reads, its file text: 1 MiB,
-// the cap on a Markdown document (MARKDOWN_DOCUMENT_MAX_BYTES), so a file is searched no further
-// than the largest document is (INFRA-9261's decision d-cap).
+// TextLimit is the most bytes of a text file that Dispatch keeps in file_text, its file text: 1 MiB,
+// the cap on a Markdown document (MARKDOWN_DOCUMENT_MAX_BYTES).
 const TextLimit = 1 << 20
 
+// SearchLimit is the most bytes of a file text that a search reads: 64 KiB. Every searchable text of
+// a file has to fit into the database server's memory beside the other items, and a file is many
+// times as long as they are. store.SearchedFileText cuts the text there.
+const SearchLimit = 64 << 10
+
 // Text says whether content is a text file and answers its file text where it is. A file is text
-// when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared
-// (INFRA-9261's decision d-text): a declared type misses .jsonl, .py and files with no extension,
-// and http.DetectContentType reads 512 bytes only and calls Latin-1 text. The file text is the
+// when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared: a
+// declared type misses .jsonl, .py and files with no extension, and http.DetectContentType reads 512
+// bytes only and calls Latin-1 text. The file text is the
 // first TextLimit bytes, cut back to the end of the last whole character, so a character that
 // crosses the limit is left out whole. An empty file is text, with an empty text.
 func Text(content []byte) (string, bool) {
