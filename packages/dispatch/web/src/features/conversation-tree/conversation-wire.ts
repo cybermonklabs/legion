@@ -1,4 +1,4 @@
-import type { Actor, DisplayTree } from "@legion/contracts";
+import type { Actor, CommentDelivery, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
@@ -37,8 +37,9 @@ export type NodeResolution = Omit<
 
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "resolution" | "serves"
+  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves"
 > & {
+  readonly failed_deliveries?: readonly CommentDelivery[];
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;
