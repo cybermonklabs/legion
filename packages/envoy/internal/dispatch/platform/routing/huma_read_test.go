@@ -219,10 +219,20 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		Include []string `query:"include" enum:"body,links"`
 		Body    readBody
 	}
+	type pointedInput struct {
+		Body *readBody `required:"true"`
+	}
+	pointed := Operation[pointedInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pointed"}, Policy: Policy{Versions: OnlyV2}}
+	if pointed.Facts().Body.Optional {
+		t.Error("the document says that the body of /pointed may be left out")
+	}
 	handler := serveRead(t, false, Bind(readOperation, func(context.Context, *readInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}), Bind(Operation[neededInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/needed"}, Policy: Policy{Versions: OnlyV2}}, func(context.Context, *neededInput) (*struct{}, error) {
+		handled++
+		return &struct{}{}, nil
+	}, Hooks{}), Bind(pointed, func(context.Context, *pointedInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}))
@@ -264,6 +274,7 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		{"no key that it needs", needed, `{"title":"t"}`, invalid, "issue"},
 		{"a list with a value that its enum does not list", needed + "?issue=A&include=body,text", `{"title":"t"}`, invalid, "include"},
 		{"no body where it needs one", needed + "?issue=A", "", invalid, ""},
+		{"no body where a pointer says that it needs one", "/api/v2/pointed", "", invalid, ""},
 		{"two faults, of which the query's is the first", at + "?limit=x", `{}`, invalid, "limit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -464,6 +475,15 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		"a path value that can be absent": {refusal(declares[struct {
 			ID Optional[string] `path:"id"`
 		}]("/a/{id}")), "no routing.Optional"},
+		"a header with a default": {refusal(declares[struct {
+			Depth string `header:"Depth" default:"1"`
+		}]("/a")), "a key of the query alone"},
+		"a default of a key that can have no value": {refusal(declares[struct {
+			A string `query:"a" default:"b" allowEmptyValue:"true"`
+		}]("/a")), "allowEmptyValue"},
+		"a default of the body": {refusal(declares[struct {
+			Body *boundBody `default:"{}"`
+		}]("/a")), "is a pointer"},
 		"a member of the body with a default": {refusal(declares[struct {
 			Body *struct {
 				Rows []struct {

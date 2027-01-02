@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -41,6 +42,48 @@ func TestAnOperationThatNoBindingBindsIsRefused(t *testing.T) {
 			if faults := faultsWithout(left, deps); !slices.Equal(faults, []string{want}) {
 				t.Errorf("with %s unbound, and test hooks %t, the composition refused %q, want %q", left, testHooks, faults, want)
 			}
+		}
+	}
+}
+
+// TestAnOperationThatNoSetDeclaresIsNamed composes the scratch module with its set and without it: a
+// server that serves an operation states it in the API documents.
+func TestAnOperationThatNoSetDeclaresIsNamed(t *testing.T) {
+	t.Parallel()
+	module := app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
+		return app.Built{Operations: scratchhandlers.Bindings(routing.Hooks{})}
+	}}
+	modules := append(app.Modules(), module)
+	if named := app.BuildSets(modules, []*routing.Set{scratchops.Operations}, everyRouteDeps).Undocumented(); len(named) > 0 {
+		t.Errorf("with the module's set listed, the composition names %s", strings.Join(named, "; "))
+	}
+	named := app.BuildSets(modules, nil, everyRouteDeps).Undocumented()
+	if len(named) != len(scratchops.Operations.Operations()) || !slices.Contains(named, "module scratch serves GET /scratch/paints/{name}, which no set of humadoc.Sets declares") {
+		t.Errorf("with no set listed, the composition names %q, want each of the module's operations", named)
+	}
+}
+
+// TestAnOperationSaysWhatTheIDInItsPathNames composes one operation with an {id} in its path, whose
+// policy says what the id names, that no rule reads it, and nothing of it.
+func TestAnOperationSaysWhatTheIDInItsPathNames(t *testing.T) {
+	t.Parallel()
+	for _, stated := range []struct {
+		why    string
+		ids    *routing.IDRoute
+		faults []string
+	}{
+		{"an id of a kind", &routing.IDRoute{Kind: "artifact"}, nil},
+		{"an opaque id", &routing.IDRoute{Opaque: true, Reason: "a made-up id"}, nil},
+		{"nothing", nil, []string{"module scratch serves POST /artifacts/{id}/scratch-paints, whose policy does not say what {id} names: state its kind in IDs, or that it is opaque with the reason"}},
+	} {
+		operation := testserver.PaintOperationOf(func(operation *routing.Operation[testserver.PaintByID, testserver.PaintOutput]) {
+			operation.Huma.Path, operation.Policy.ProjectOf, operation.Policy.IDs = "/artifacts/{id}/scratch-paints", routing.ProjectPathArtifact, stated.ids
+		})
+		module := app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
+			return app.Built{Operations: []routing.Binding{routing.Bind(operation, testserver.Paints, routing.Hooks{})}}
+		}}
+		if faults := app.BuildSets(append(app.Modules(), module), nil, everyRouteDeps).Faults; !slices.Equal(faults, stated.faults) {
+			t.Errorf("where its policy states %s, the composition refused %q, want %q", stated.why, faults, stated.faults)
 		}
 	}
 }
