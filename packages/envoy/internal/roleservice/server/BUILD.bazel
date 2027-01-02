@@ -126,7 +126,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + MOVE_CASES.keys()),
+        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + OUTAGE_CASES.values() + MOVE_CASES.keys()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
