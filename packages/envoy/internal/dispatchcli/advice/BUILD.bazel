@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "advice",
+    srcs = [
+        "advice.go",
+        "legion.go",
+        "meaning.go",
+        "related.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/advice",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire/advice",
+        "//packages/envoy/dispatchwire/search",
+        "//packages/envoy/internal/dispatchcli",
+    ],
+)
+
+go_test(
+    name = "advice_test",
+    srcs = [
+        "advice_test.go",
+        "meaning_test.go",
+        "related_test.go",
+    ],
+    deps = [
+        ":advice",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/advice",
+        "//packages/envoy/dispatchwire/search",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)

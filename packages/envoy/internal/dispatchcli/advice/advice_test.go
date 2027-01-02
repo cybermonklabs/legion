@@ -20,7 +20,7 @@ func TestLinesOfNoAdviceAreNone(t *testing.T) {
 func TestLinesNameTypedBlockOpeningsLeftAsTextOnIssueAndArtifactWrites(t *testing.T) {
 	one := &advice.Advice{DocumentBlocks: &wire.DocumentBlocks{DecisionBlocks: 1, UnparsedOpeners: &wire.UnparsedOpeners{Count: 1, Examples: []string{`:::ask{id="a"} <b>`}}}}
 	wantLines(t, advice.Lines("dispatch_issue", "DSP-1", one, advice.Options{}),
-		"1 typed-block opening in this document is text, not a block: \":::ask{id=\\\"a\\\"} <b>\". An opening like `:::ask{…}` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Run `dispatch doc-edit --help` for how to write one.")
+		"1 typed-block opening in this document is text, not a block: \":::ask{id=\\\"a\\\"} <b>\". An opening like `:::ask{…}` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Run `dispatch artifact edit --help` for how to write one.")
 	two := &advice.Advice{DocumentBlocks: &wire.DocumentBlocks{DecisionBlocks: 1, UnparsedOpeners: &wire.UnparsedOpeners{Count: 2, Examples: []string{":::ask", ":::check\t"}}}}
 	got := advice.Lines("dispatch_artifact", "DSP-1", two, advice.Options{})
 	if len(got) != 1 || !strings.HasPrefix(got[0], `2 typed-block openings in this document are text, not blocks: ":::ask", ":::check\t". An opening like`) {
@@ -33,7 +33,7 @@ func TestLinesNameTypedBlockOpeningsLeftAsTextOnIssueAndArtifactWrites(t *testin
 
 func TestLinesSayAPrimarySpecHoldsNoAskBlock(t *testing.T) {
 	a := &advice.Advice{DocumentBlocks: &wire.DocumentBlocks{DecisionBlocks: 0}}
-	const want = "This spec holds no ask blocks. A person does not watch your chat. They see that you need them only through an open ask or a spec that waits for their approval. If the design needs a person's choice, add an ask block. If it does not, request approval with `dispatch request-approval`."
+	const want = "This spec holds no ask blocks. A person does not watch your chat. They see that you need them only through an open ask or a spec that waits for their approval. If the design needs a person's choice, add an ask block. If it does not, request approval with `dispatch approval-request create`."
 	wantLines(t, advice.Lines("dispatch_issue", "DSP-1", a, advice.Options{PrimarySpec: true}), want)
 	if got := advice.Lines("dispatch_issue", "DSP-1", a, advice.Options{}); len(got) != 0 {
 		t.Errorf("not the primary spec: %q", got)
@@ -88,13 +88,27 @@ func TestLinesSayAnEditMovedTheApprovalRequestBack(t *testing.T) {
 	wantLines(t, advice.Lines("dispatch_doc_edit", "DSP-1", a, advice.Options{}),
 		"This write moved the open approval request (ask ask-1): it waits on an agent now, not on the person, and nothing tells the person. "+
 			"Spec asked about version 3 and is now version 4. Once the human has agreed to every point in it, hand the same request back: "+
-			"dispatch request-approval --issue DSP-1 --include-verification --summary '<what changed since version 3>'. Not yours to hand back? Tell the issue's architect.")
+			"dispatch approval-request create --artifact DSP-1/spec --include-verification --summary '<what changed since version 3>'. Not yours to hand back? Tell the issue's architect.")
 	project := &advice.Advice{MovedApprovalRequest: &wire.MovedApprovalRequest{AskID: "ask-2", Project: "DSP", Documents: []wire.MovedApprovalDocument{
 		{ArtifactID: "notes-id", Name: "Notes", RequestedVersion: 1, Version: 3},
 	}}}
 	got := advice.Lines("dispatch_artifact", "DSP", project, advice.Options{})
-	if len(got) != 1 || !strings.Contains(got[0], "hand the same request back: dispatch request-approval --project DSP --artifact notes-id --summary '<what changed since version 1>'.") {
+	if len(got) != 1 || !strings.Contains(got[0], "hand the same request back: dispatch approval-request create --artifact notes-id --summary '<what changed since version 1>'.") {
 		t.Errorf("project document: %q", got)
+	}
+	other := &advice.Advice{MovedApprovalRequest: &wire.MovedApprovalRequest{AskID: "ask-3", Issue: "DSP-1", Documents: []wire.MovedApprovalDocument{
+		{ArtifactID: "notes-id", Name: "Notes", RequestedVersion: 1, Version: 2},
+		{ArtifactID: "ver-id", Name: "Verification", Role: "verification", RequestedVersion: 1, Version: 1},
+	}}}
+	got = advice.Lines("dispatch_doc_edit", "DSP-1", other, advice.Options{})
+	if len(got) != 1 || !strings.Contains(got[0], "hand the same request back: dispatch approval-request create --artifact notes-id --summary '<what changed since version 1>'.") {
+		t.Errorf("an issue document that is not the spec: %q", got)
+	}
+	unmoved := &advice.Advice{MovedApprovalRequest: &wire.MovedApprovalRequest{AskID: "ask-4", Issue: "DSP-1", Documents: []wire.MovedApprovalDocument{
+		{ArtifactID: "spec-id", Name: "Spec", Primary: true, RequestedVersion: 4, Version: 4},
+	}}}
+	if got := advice.Lines("dispatch_doc_edit", "DSP-1", unmoved, advice.Options{}); len(got) != 0 {
+		t.Errorf("no document moved past its asked version: %q", got)
 	}
 	if got := advice.Lines("dispatch_comment", "DSP-1", a, advice.Options{}); len(got) != 0 {
 		t.Errorf("a comment: %q", got)
@@ -112,11 +126,11 @@ func TestLinesSayAWriteSupersededTheApprovedVersion(t *testing.T) {
 	wantLines(t, advice.Lines("dispatch_doc_edit", "DSP-1", a, advice.Options{}),
 		"Stored version 3, superseding version 2, which person@example.com approved. That approval is stale until someone approves version 3 or a later write stores the text of version 2 again exactly, with no ask block in it decided since. "+
 			"A Legion design gate records this document, so every READY in its tree is refused until that approval comes back: DSP-1, step spec. "+
-			"Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.")
+			"Meant to change the approved design? Request approval with `dispatch approval-request create`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.")
 	plan := &advice.Advice{SupersededApproval: &wire.SupersededApproval{ApprovedVersion: 1, Version: 2, ApprovedBy: "x", DesignGates: []wire.SupersededApprovalGate{{Issue: "DSP-1", Step: "spec"}, {Issue: "DSP-2", Step: "criteria"}}}}
 	got := advice.Lines("dispatch_artifact", "DSP-1", plan, advice.Options{Plan: true})
 	if len(got) != 1 || !strings.Contains(got[0], "so every READY in each tree is refused until that approval comes back: DSP-1, step spec; DSP-2, step criteria. ") ||
-		!strings.HasSuffix(got[0], "A plan is approved by its plan review, and Dispatch refuses a request for a person's approval of a plan. Once a plan review approves version 2, record it with `dispatch plan-approve --issue DSP-1 --version 2`.") {
+		!strings.HasSuffix(got[0], "A plan is approved by its plan review, and Dispatch refuses a request for a person's approval of a plan. Once a plan review approves version 2, record it with `dispatch artifact approve DSP-1/plan@v2`.") {
 		t.Errorf("plan: %q", got)
 	}
 }
