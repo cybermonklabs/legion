@@ -35,10 +35,12 @@ func storeBeforeThePieces(t *testing.T, database *store.Store, id string) {
 
 // TestANewLongFileGetsItsPiecesWhateverTheFillDoes: the worker's loop writes the pieces of each text that comes, of an
 // upload through the API and of a version that the file text extractor reads, which appends no event, while the database's
-// load holds the fill of the files stored before, outside its turn. Once the load allows it, the fill writes those too.
+// load holds the fill of the files stored before, outside its turn. Once the load allows it, the fill writes those too. All
+// of it holds with file search off, where the results take in no stored file that the fill would wait for.
 func TestANewLongFileGetsItsPiecesWhateverTheFillDoes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	database.FileSearch = store.FileSearchOff
 	issue := testserver.FileIssue(t, handler)
 	stored, _ := testserver.UploadFileVersion(t, handler, issue, "stored.log", "text/plain", longFile)
 	storeBeforeThePieces(t, database, stored)
