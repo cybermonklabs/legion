@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/risks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Description: "Write one risk under a pre-mortem lens of the issue {lens, heading, early_warning, prevention, " +
 			"prevented_by?, visibility?}: the failure it names, the sign it is seen coming by and what keeps it from " +
 			"happening. prevented_by is the address of a check block that covers the risk, of any issue of the issue's " +

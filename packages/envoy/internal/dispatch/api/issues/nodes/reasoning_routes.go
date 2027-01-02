@@ -98,12 +98,7 @@ func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, reader := r.Context(), caller.Reader
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	invocation, err := ReadLensInvocation(ctx, pool, reader, key, input)
+	invocation, err := ReadLensInvocation(ctx, s.StoreOf(ctx).Pool, reader, key, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

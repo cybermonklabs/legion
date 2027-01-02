@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/findings", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Description: "Add one finding to the lens {id} names {text, visibility?}, after every finding the lens holds: a " +
 			"block node under the lens, addressed dispatch://lens/<uuid>#b-<id>. " + nodeIDText +
 			"A node the caller may not see under the issue is 404 NOT_FOUND, as one that does not exist, a gone one 409 " +

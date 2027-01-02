@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
 			"settled settles a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so a settle sent twice is " +
 			"refused the second time unless both carry one Idempotency-Key. A person settles any proposal, and any other " +

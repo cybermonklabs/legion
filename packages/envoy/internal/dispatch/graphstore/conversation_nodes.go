@@ -659,6 +659,7 @@ var requirementOfIssueSQL = `exists (
 			  and o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.asserted))`
 
 func conversationLinksFrom(linked string) string {
+	// The offset 0 has PostgreSQL compute the key of the issue before it compares it, which store.RowByKeys needs of its values too.
 	return `
 	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id
 	from ` + linked + `
@@ -668,22 +669,23 @@ func conversationLinksFrom(linked string) string {
 			where o.from_kind = linked.kind and o.from_id = linked.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.asserted
 			order by o.seq desc limit 1)) as key
+		offset 0
 	) issue
 	where not coalesce(case
 		when linked.kind = '` + KindSupersession + `' then case
-			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from ` + store.RowByKey(`asks`, `a`, `id`, `linked.to_id::uuid`) + ` where a.issue_key = issue.key)
 			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+				select 1 from ` + store.RowByKey(`comments`, `c`, `id`, `linked.to_id::uuid`) + ` where c.issue_key = issue.key and c.deleted_at is null)
 		end
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
-			select 1 from asks a
-			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
+			select 1 from ` + store.RowByKey(`asks`, `a`, `id`, `linked.to_id::uuid`) + `
+			where a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
 			  and jsonb_typeof(a.answer) = 'object'
 			  and (coalesce(jsonb_typeof(a.answer->'act'), 'null') <> 'object' or a.answer->'act'->'scopes' ? '` + model.ScopeApprove + `'))
 		when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-			select 1 from comments c
-			where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null
+			select 1 from ` + store.RowByKey(`comments`, `c`, `id`, `linked.to_id::uuid`) + `
+			where c.issue_key = issue.key and c.deleted_at is null
 			  and (` + personAuthoredSQL("c.author") + `
 			       or exists (select 1 from comments r where r.reply_to = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)
 			       or exists (select 1 from comments r where r.answers = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))

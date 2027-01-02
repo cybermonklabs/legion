@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/constraints", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Description: "Write one constraint under the issue, {standard, reference} or {measurement, value, taken_where}, " +
 			"with visibility?: what forced a requirement from outside the conversation, a standard with its reference or a " +
 			"measurement with its value and where it was taken. A body that is neither shape, leaves a field of its shape " +
