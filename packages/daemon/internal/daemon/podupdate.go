@@ -1440,15 +1440,15 @@ func (s *supervision) tellPodWent(ctx context.Context, issue string, group []sup
 	return true
 }
 
-func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, observedPod, over string, departure podDeparture) {
+func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, observedPod, over string, departure podDeparture) (ended bool) {
 	if launch, replaced := s.launchReplaced(issue, round); replaced {
 		s.endRoundALaunchReplaced(ctx, issue, group, round, launch)
-		return
+		return true
 	}
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	inPod := roundWorkers(group, round)
 	if len(inPod) > 0 && !s.tellPodWent(ctx, issue, group, round, pod, inPod, departure) {
-		return
+		return false
 	}
 	attrs := []any{"issue", issue, "round", round, "pod", pod, "reasons", s.roundTerms(group, round), "inPod", namesOf(inPod)}
 	if observedPod != pod {
@@ -1462,6 +1462,7 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 	}
 	s.log.Info(over, attrs...)
 	s.endPodUpdates(issue, round)
+	return true
 }
 
 const (
@@ -1669,15 +1670,14 @@ func (s *supervision) endWaitsOnLeftPod(ctx context.Context, issue string, group
 	over := map[string]bool{}
 	for _, c := range waits {
 		round := supervise.PodRound(podOf(c.AwaitsPod))
-		if memberOf(c, round) && !over[round] {
-			over[round] = true
-			s.endRoundWhosePodWent(ctx, issue, group, round, live, podWentOverLine, podDeparture{})
+		if _, tried := over[round]; memberOf(c, round) && !tried {
+			over[round] = s.endRoundWhosePodWent(ctx, issue, group, round, live, podWentOverLine, podDeparture{})
 		}
 	}
 	for _, c := range waits {
 		left := podOf(c.AwaitsPod)
 		round := supervise.PodRound(left)
-		if _, held := s.supervisor.Machine(c.Token); held && !over[round] {
+		if _, held := s.supervisor.Machine(c.Token); held && !over[round] && !memberOf(c, round) {
 			s.log.Info(leftPodWaitEndsLine, "issue", issue, "claim", c.Token, "pod", left, "live", live)
 			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 		}

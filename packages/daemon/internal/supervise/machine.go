@@ -1342,7 +1342,7 @@ func (m *Machine) StartTaskProcessInRole(ctx context.Context, role claim.Role, b
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-// A claim with no session takes the role of its task.
+// The role is empty where the kept session resumes.
 func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
@@ -1365,9 +1365,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
-	}
-	if matches != nil && m.claim.Session != "" {
-		role = ""
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1406,7 +1403,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
 		if role != "" && next.Role != role {
-			next.Role, next.AnsweredModel = role, ""
+			next.takeRole(role)
 		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
@@ -1438,7 +1435,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if role != "" && m.claim.Role != role {
 		if m.claim.Session == "" {
-			m.claim.Role, m.claim.AnsweredModel = role, ""
+			m.claim.takeRole(role)
 		} else {
 			epoch, err := m.mayForget(starting, replaceTaskSession)
 			if err != nil {
@@ -2074,6 +2071,18 @@ func (m *Machine) View() ClaimView {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
 	return v
+}
+
+// ReportTurnEnd has the machine report the end of the turn that the agent is in, whatever started the turn.
+// It answers false where no end is to come.
+func (m *Machine) ReportTurnEnd() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.claim.State != StateWorking && !m.endUnreported {
+		return false
+	}
+	m.endWakes = true
+	return true
 }
 
 func (m *Machine) Published() Claim {
@@ -4116,6 +4125,13 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
+func (c *Claim) takeRole(role claim.Role) {
+	if c.Role != role {
+		c.SessionRun.RoleType, c.SessionRun.ServesAs = "", ""
+	}
+	c.Role, c.AnsweredModel = role, ""
+}
+
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -4875,7 +4891,7 @@ func (m *Machine) stored() Claim {
 		forgetStored(&c, leaving.abandoned)
 		c.ClearedAtEpoch = leaving.epoch
 		if task := leaving.task; task != nil {
-			c.Role, c.AnsweredModel = task.role, ""
+			c.takeRole(task.role)
 		}
 	}
 	if m.deps.WakePace.Pacer != nil {

@@ -453,8 +453,8 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	}
 	switch step.Missing {
 	case taskgraph.MissingTurnEnd:
-		if s.turnEndsUnreported() {
-			later()
+		if !s.m.ReportTurnEnd() {
+			soon()
 		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
@@ -519,12 +519,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 	}
 	return nil
-}
-
-func (s *taskStart) turnEndsUnreported() bool {
-	f := s.facts
-	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
-		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
@@ -848,11 +842,11 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return bindPod(ctx, s.launch, loc)
 		}
 	}
+	role := s.role
+	if step.Do == taskgraph.ResumeSession || step.Notice && s.c.Session != "" {
+		role = ""
+	}
 	if !step.Notice {
-		role := s.role
-		if step.Do == taskgraph.ResumeSession {
-			role = ""
-		}
 		return s.started(ctx, spec,
 			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
@@ -875,7 +869,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
 }
 
 func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
@@ -889,12 +883,7 @@ func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
 			fmt.Errorf("%s is %s, and it has not decided the events in its inbox within %s", s.c.Token, state, inboxBound))
 		return false, nil
 	}
-	if state == supervise.StateWorking {
-		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and began a turn",
-			fmt.Errorf("%s is %s", s.c.Token, state))
-		return false, nil
-	}
-	return true, nil
+	return !s.m.ReportTurnEnd(), nil
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.

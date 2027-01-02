@@ -322,38 +322,18 @@ func newImportedStartKeeping(t *testing.T, ranModel, taskModel string) *imported
 			SessionRun: supervise.SessionRun{WorkerModel: ranModel, Backend: runtime.BackendOmp, Role: claim.RoleImplementer}})
 }
 
-// TestATaskAsksForALaterReadWhereNobodyReportsTheEndOfTheTurn gives the worker in a turn each message that it can hold. The
-// machine reports the end of a turn for a message of a launch, for the daemon's own sentence about a relaunch, and for an
-// agent that runs by command.
-func TestATaskAsksForALaterReadWhereNobodyReportsTheEndOfTheTurn(t *testing.T) {
+// TestATaskIsReadAgainSoonWhereTheTurnThatItWaitsForIsOver: the turn ended between the task's read of its worker and its
+// wait, so no end is to come, and nothing else would wake the task.
+func TestATaskIsReadAgainSoonWhereTheTurnThatItWaitsForIsOver(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		message   taskgraph.Message
-		byCommand bool
-		reads     bool
-	}{
-		{name: "no message", message: taskgraph.MessageNone, reads: true},
-		{name: "a message of no launch", message: taskgraph.MessageOther, reads: true},
-		{name: "the unsent task of an earlier release", message: taskgraph.MessageImported, reads: true},
-		{name: "the message of this launch", message: taskgraph.MessageOfLaunch},
-		{name: "the message of another launch", message: taskgraph.MessageOfOtherLaunch},
-		{name: "the sentence about a relaunch", message: taskgraph.MessageRelaunch},
-		{name: "an agent by command", message: taskgraph.MessageNone, byCommand: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			w := &workflowRuntime{issueReconcileWake: make(chan struct{}, 1)}
-			w.taskIssues = &taskIssueQueue{work: w, life: t.Context()}
-			s := &taskStart{w: w, snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Revision: pacedLaunchRevision}}
-			s.facts.Worker.State, s.facts.Message, s.facts.RunsByCommand = taskgraph.WorkerInTurn, tc.message, tc.byCommand
-			if err := s.wait(t.Context(), taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingTurnEnd}); err != nil {
-				t.Fatal(err)
-			}
-			if reads := w.taskIssues.owesRetry(); reads != tc.reads {
-				t.Fatalf("the task that waits for the turn owes a later read: %t, want %t", reads, tc.reads)
-			}
-		})
+	w := &workflowRuntime{issueReconcileWake: make(chan struct{}, 1)}
+	w.taskIssues = &taskIssueQueue{work: w, life: t.Context()}
+	s := &taskStart{w: w, m: new(supervise.Machine), snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Revision: pacedLaunchRevision}}
+	if err := s.wait(t.Context(), taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingTurnEnd}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.taskIssues.owesRetry() {
+		t.Fatal("the task waits for the end of a turn that is over, and owes no later read")
 	}
 }
 

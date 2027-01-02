@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -160,6 +161,51 @@ func TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord(t *tes
 		t.Fatalf("%d records of the launch's replacement stand after its round ended, want none", records)
 	}
 	wantRoundPodEnd(t, rig, "atLaunch")
+}
+
+// TestAWorkerOutsideARoundThatCannotEndStartsInTheNewPod has the message about the pod that went refused, so the round over
+// it stays open for its member. A worker outside the round that waits for the same pod starts in the new one all the same.
+func TestAWorkerOutsideARoundThatCannotEndStartsInTheNewPod(t *testing.T) {
+	t.Parallel()
+	const waiting, outside, running = claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer
+	member := readyWorker(waiting)
+	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, true
+	rig := newPodUpdateRig(t, member, readyWorker(outside), podUpdateRole{role: running, state: supervise.StateReady, session: true,
+		contract: api.DaemonAPIVersion(), pod: podUpdateReplacementPod})
+	var starts atomic.Bool
+	rig.rt.OnResume = func(context.Context) error {
+		resumes := rig.rt.CallsOf("Resume")
+		if spec := resumes[len(resumes)-1].Spec; !starts.Load() {
+			return awaitingRound(spec.Claim, podUpdatePod, spec.Generation)
+		}
+		return nil
+	}
+	rig.diesRefused(waiting)
+	rig.diesRefused(outside)
+	rig.drifts()
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdateReplacementPod)
+	rig.intoPod(outside, podUpdateReplacementPod)
+	starts.Store(true)
+	writes, refusals := rig.s.plan.enqueue, 0
+	rig.s.plan.enqueue = func(context.Context, string, ...record.OutboxPayload) (bool, error) {
+		refusals++
+		return false, errors.New("the store refuses the message")
+	}
+
+	rig.tick()
+
+	rig.awaitClaim(outside, "its start in the new pod", func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
+	if c := rig.claimOf(waiting); refusals != 1 || c.UpdateRound != podUpdateRound || podOf(c.AwaitsPod) != podUpdatePod {
+		t.Fatalf("after %d refused messages the member is in round %q and waits on %q; want one refusal, and the member in round %s and on the pod that went",
+			refusals, c.UpdateRound, podOf(c.AwaitsPod), podUpdateRound)
+	}
+	rig.s.plan.enqueue = writes
+	rig.intoPod(waiting, podUpdateReplacementPod)
+	rig.awaitSwept(waiting, "its round over the pod that went to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.awaitClaim(waiting, "its start in the new pod", func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
+	if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], string(rig.tokens[waiting])) {
+		t.Fatalf("the issue was written %q, want one message that names the member %s", messages, rig.tokens[waiting])
+	}
 }
 
 func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
