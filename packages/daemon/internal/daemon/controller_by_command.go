@@ -26,6 +26,7 @@ type controllerByCommand struct {
 	revoke  func(generation uint64)
 	send    func(context.Context, notify.Message) error
 	sender  string
+	start   func(ctx context.Context, token claim.Token, generation uint64) error
 	opened  <-chan struct{}
 
 	looked               bool

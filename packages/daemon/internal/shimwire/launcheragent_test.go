@@ -370,3 +370,65 @@ func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 		}
 	}
 }
+
+func TestAControllerStartAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, line string
+		frame      Frame
+	}{
+		{"a hello that takes the word", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","orders":["cancel-turn","compact","admission","controller-start"]}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l",
+				Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact, LauncherOrderAdmission, LauncherOrderControllerStart}}},
+		{"the word", `{"type":"launcher_controller_start","id":"start-1","generation":9,"session":"ses_1"}`,
+			LauncherControllerStart{ID: "start-1", Generation: 9, Session: "ses_1"}},
+		{"a start that is owed", `{"type":"launcher_controller_start_answer","id":"start-1"}`, LauncherControllerStartAnswer{ID: "start-1"}},
+		{"a word for a replaced run", `{"type":"launcher_controller_start_answer","id":"start-1","error":{"code":"stale","message":"Generation 9 does not run."}}`,
+			LauncherControllerStartAnswer{ID: "start-1", Error: &LauncherOrderError{Code: OrderStale, Message: "Generation 9 does not run."}}},
+		{"a word that the launcher did not record", `{"type":"launcher_controller_start_answer","id":"start-1","error":{"code":"not-known","message":"the disk is full"}}`,
+			LauncherControllerStartAnswer{ID: "start-1", Error: &LauncherOrderError{Code: OrderNotKnown, Message: "the disk is full"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.frame) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal = %s, want %s", encoded, tc.line)
+			}
+			if valid, ok := tc.frame.(interface{ Validate() error }); ok {
+				if err := valid.Validate(); err != nil {
+					t.Fatalf("Validate = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestAControllerStartAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, says string
+		err        error
+	}{
+		{"a word without an id", "id", (LauncherControllerStart{Generation: 9, Session: "ses_1"}).Validate()},
+		{"a word without a generation", "generation", (LauncherControllerStart{ID: "start-1", Session: "ses_1"}).Validate()},
+		{"a word without a session", "session", (LauncherControllerStart{ID: "start-1", Generation: 9}).Validate()},
+		{"an answer without an id", "id", (LauncherControllerStartAnswer{}).Validate()},
+		{"an answer that says busy, which the launcher never answers to the word", "code",
+			(LauncherControllerStartAnswer{ID: "start-1", Error: &LauncherOrderError{Code: OrderBusy}}).Validate()},
+		{"an answer with the code of a malformed admission order", "code",
+			(LauncherControllerStartAnswer{ID: "start-1", Error: &LauncherOrderError{Code: OrderMalformed}}).Validate()},
+	} {
+		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
+		}
+	}
+}

@@ -31,6 +31,7 @@ type Launcher interface {
 	AgentPodToken(ctx context.Context, token claim.Token, podUID string, generation uint64) (string, error)
 	AgentCancelTurn(ctx context.Context, token claim.Token, podUID string, generation uint64, turn string) (cancelled bool, err error)
 	AgentCompact(ctx context.Context, token claim.Token, podUID string, generation uint64, instructions string) (compacted bool, reason string, err error)
+	AgentControllerStart(ctx context.Context, token claim.Token, podUID string, generation uint64) error
 }
 
 // Conns answers for a claim whose present run was ordered with an agent program, and leaves every

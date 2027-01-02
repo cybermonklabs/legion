@@ -3,11 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +33,8 @@ type commandedController struct {
 	records *store.Store
 	revoked []uint64
 	sent    []notify.Message
+	started []string
+	asked   int
 	refuse  error
 	opened  chan struct{}
 }
@@ -61,12 +62,32 @@ func (r *commandedController) restart() {
 	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex), sender: dispatch.DaemonSession("LEGION"),
 		revoke: func(generation uint64) { r.revoked = append(r.revoked, generation) },
 		send: func(_ context.Context, m notify.Message) error {
+			r.sent = append(r.sent, m)
+			return nil
+		},
+		start: func(_ context.Context, token claim.Token, generation uint64) error {
+			r.asked++
 			if r.refuse != nil {
 				return r.refuse
 			}
-			r.sent = append(r.sent, m)
+			r.started = append(r.started, fmt.Sprintf("%s/%d", token, generation))
 			return nil
 		}, opened: r.opened}
+}
+
+// wantStarts checks the words of these generations that the controller's launcher took, and that Envoy got no start.
+func (r *commandedController) wantStarts(generations ...uint64) {
+	r.t.Helper()
+	var want []string
+	for _, generation := range generations {
+		want = append(want, fmt.Sprintf("%s/%d", claim.ControllerToken("legion"), generation))
+	}
+	if !slices.Equal(r.started, want) {
+		r.t.Errorf("the controller's launcher took the words %q, want %q", r.started, want)
+	}
+	if len(r.sent) != 0 {
+		r.t.Errorf("Envoy got %+v, want no message: the launcher gives the controller its start", r.sent)
+	}
 }
 
 func (r *commandedController) keep() { r.t.Helper(); keepOnce(r.t, r.keeper) }
@@ -80,19 +101,14 @@ func (r *commandedController) record() controller.Record {
 	return record
 }
 
-func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *testing.T) {
+func TestTheDaemonRecordsAControllerByCommandAndGivesItsLauncherTheStartWordOnce(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
 	r.keep()
 	r.keeper.ready(controllerOf(t, r.sup))
 	r.keep()
 
-	token := claim.ControllerToken("legion")
-	want := notify.Message{Target: "ses_controller", SourceSession: dispatch.DaemonSession("LEGION"), Text: ControllerStartMessage,
-		IdempotencyKey: "legion-controller-start/" + string(token) + "/ses_controller/1", LiveOnly: true}
-	if len(r.sent) != 1 || r.sent[0] != want {
-		t.Errorf("two passes of the keeper sent %+v, want one message %+v", r.sent, want)
-	}
+	r.wantStarts(1)
 	if pending := controllerOf(t, r.sup).Pending; pending != nil {
 		t.Errorf("the controller has the typed task %+v, want none", pending)
 	}
@@ -103,10 +119,10 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	}
 }
 
-func TestTheStartMessageOfAControllerByCommandIsTriedAgainUntilItsSessionTakesIt(t *testing.T) {
+func TestTheStartWordOfAControllerByCommandIsGivenAgainUntilItsLauncherTakesIt(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
-	r.refuse = errors.New("no live session")
+	r.refuse = runtime.ErrAgentNotOpen
 	var waits []time.Duration
 	for range 8 {
 		r.keep()
@@ -118,30 +134,41 @@ func TestTheStartMessageOfAControllerByCommandIsTriedAgainUntilItsSessionTakesIt
 	}
 	r.refuse = nil
 	r.keep()
-	if len(r.sent) != 1 || r.keeper.byCommand.again != 0 {
-		t.Errorf("once the session is there, the keeper sent %d messages and tries again in %s, want one and no more tries", len(r.sent), r.keeper.byCommand.again)
+	r.keep()
+	if r.keeper.byCommand.again != 0 {
+		t.Errorf("once the launcher took the word, the keeper tries again in %s, want no more tries", r.keeper.byCommand.again)
 	}
+	r.wantStarts(1)
 }
 
-func TestARestartedDaemonTellsOnlyAControllerThatDidNotBeginToWork(t *testing.T) {
+// A launcher of an earlier release takes no word, and gives the controller no start. No project runs its controller
+// under the launcher yet, so the daemon only says so, once in the generation, and sends no start through Envoy.
+func TestALauncherThatTakesNoStartWordIsAskedOnceInItsGeneration(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		state supervise.ClaimState
-		want  int
-	}{{supervise.StateReady, 2}, {supervise.StateWorking, 0}, {supervise.StateIdle, 0}} {
-		t.Run(string(tc.state), func(t *testing.T) {
+	r := newCommandedController(t, supervise.StateReady)
+	r.refuse = fmt.Errorf("%w: %s", runtime.ErrOrderNotTaken, shimwire.LauncherOrderControllerStart)
+	for range 3 {
+		r.keep()
+	}
+	if r.asked != 1 || r.keeper.byCommand.again != 0 {
+		t.Errorf("the launcher was asked %d times, and the keeper tries again in %s, want once and no more tries", r.asked, r.keeper.byCommand.again)
+	}
+	r.wantStarts()
+}
+
+// A restarted daemon does not know whether the launcher took its word, so it gives the word again in each state. The
+// launcher's journal makes the second word change nothing: agentrun's
+// TestTheSameWordAgainGivesNoSecondStartInItsGeneration.
+func TestARestartedDaemonGivesTheStartWordAgainInEachState(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			r := newCommandedController(t, tc.state)
+			r := newCommandedController(t, state)
 			r.keep()
 			r.restart()
 			r.keep()
-			if len(r.sent) != tc.want {
-				t.Fatalf("two daemons sent %d messages to a controller that is %s, want %d", len(r.sent), tc.state, tc.want)
-			}
-			if tc.want == 2 && r.sent[0].IdempotencyKey != r.sent[1].IdempotencyKey {
-				t.Errorf("the second daemon's message has the key %q and the first one's %q, want one key, so that the agent gets one",
-					r.sent[1].IdempotencyKey, r.sent[0].IdempotencyKey)
-			}
+			r.wantStarts(1, 1)
 			if record := r.record(); record.Session != "ses_controller" || record.Generation != 1 {
 				t.Errorf("the record is %+v, want the first one of ses_controller kept", record)
 			}
@@ -149,7 +176,7 @@ func TestARestartedDaemonTellsOnlyAControllerThatDidNotBeginToWork(t *testing.T)
 	}
 }
 
-func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBeforeIt(t *testing.T) {
+func TestAControllerThatStartsAgainInItsConversationGetsTheWordAndEndsTheLoginsBeforeIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -160,9 +187,10 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 			session := sessionAged(time.Now(), time.Hour)
 			r := commandedControllerOn(t, supervise.StateIdle, session)
 			r.keep()
-			if record := r.record(); len(r.sent) != 0 || record.Session != session || record.Generation != 1 {
-				t.Fatalf("the daemon found a working controller, sent it %d messages and recorded %+v, want none and its session", len(r.sent), record)
+			if record := r.record(); record.Session != session || record.Generation != 1 {
+				t.Fatalf("the daemon recorded %+v, want its session", record)
 			}
+			r.wantStarts(1)
 
 			controllerDies(t, r.sup, false)
 			token := claim.ControllerToken("legion")
@@ -188,9 +216,7 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 				t.Errorf("the record is generation %d of %q with the grants below %v revoked, want generation 2 of %s, written once for each start",
 					record.Generation, record.Session, r.revoked, session)
 			}
-			if len(r.sent) != 1 || !strings.HasSuffix(r.sent[0].IdempotencyKey, "/2") {
-				t.Errorf("the second start was sent %+v, want its one start message", r.sent)
-			}
+			r.wantStarts(1, 2)
 		})
 	}
 }
@@ -263,7 +289,7 @@ func TestTheKeeperLeavesTheRecordOfAControllerThatRegistersWhileItWaits(t *testi
 
 func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	t.Parallel()
-	runs, sent := newTaskwayRuns(), make(chan notify.Message, 1)
+	runs, started := newTaskwayRuns(), make(chan uint64, 1)
 	opened, asked := make(chan struct{}), make(chan struct{}, 1)
 	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"}, func(sup *supervisor) {
 		sup.deps.TaskByCommand = func(supervise.Claim) bool {
@@ -281,12 +307,13 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	})
 	refused := make(chan struct{}, 1)
 	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(_ context.Context, m notify.Message) error {
+		send: func(context.Context, notify.Message) error { return nil },
+		start: func(_ context.Context, _ claim.Token, generation uint64) error {
 			select {
 			case refused <- struct{}{}:
-				return errors.New("no live session")
+				return runtime.ErrAgentNotOpen
 			default:
-				sent <- m
+				started <- generation
 				return nil
 			}
 		}, opened: runs.controllerOpened}
@@ -302,8 +329,8 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 		t.Error("an architect that opened woke the keeper of the controller")
 	}
 	runs.opensController(supervise.Claim{Role: claim.RoleController})
-	if got := testwait.Receive(t, "the start message, sent again after a refusal without a tick of the keeper", sent); got.Text != ControllerStartMessage {
-		t.Errorf("the keeper sent %q, want the start message", got.Text)
+	if got := testwait.Receive(t, "the start word, given again after a refusal without a tick of the keeper", started); got != 1 {
+		t.Errorf("the keeper gave the word of generation %d, want 1", got)
 	}
 }
 
@@ -321,8 +348,8 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	cfg.ControllerLaunch, cfg.EnvoyURL = config.ControllerLaunchDaemon, envoy.URL
 	cfg.ACPRoles = []claim.Role{claim.RoleController}
 	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendClaude}
-	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
-	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})
+	rt, booted, starts := fake.NewRuntime(), make(chan *taskwayRuns, 1), make(chan controllerStartOrder, 4)
+	o := fakeRuntime(agentProgramRuntime{Runtime: rt, starts: starts}, &built{})
 	o.workflowTokens, o.keeperTicks = &workflowTokenRecorder{}, make(chan time.Time)
 	o.environ = tmuxBootEnviron(cfg.StateDir, claudeCodeInstalled(t)...)
 	o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
@@ -340,8 +367,14 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	}
 	runs.AgentStateTold(token, "pod-1", 1, shimwire.LauncherChild{Generation: launch.Generation, PID: 42,
 		Agent: &shimwire.LauncherAgent{Session: "ses_controller", Conversation: "ses_controller"}})
-	if got := testwait.Receive(t, "the controller's first message", sent); got.Message != ControllerStartMessage || got.TargetSession != "ses_controller" {
-		t.Errorf("Envoy got %q for %s, want the start message for the controller's session", got.Message, got.TargetSession)
+	want := controllerStartOrder{token: token, pod: "pod-1", generation: launch.Generation}
+	if got := testwait.Receive(t, "the word that the controller's session is registered", starts); got != want {
+		t.Errorf("the controller's launcher got the word %+v, want %+v", got, want)
+	}
+	for len(sent) > 0 {
+		if msg := <-sent; msg.Message == ControllerStartMessage {
+			t.Errorf("Envoy got the start message for %s, want none: the launcher gives the controller its start", msg.TargetSession)
+		}
 	}
 	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
 		t.Errorf("the state names the controller %+v, want the session that its launcher named", locator)

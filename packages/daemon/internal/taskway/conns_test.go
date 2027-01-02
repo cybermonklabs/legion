@@ -88,6 +88,11 @@ func (l *fakeLauncher) AgentCompact(_ context.Context, _ claim.Token, podUID str
 	return l.err == nil && l.reason == "", l.reason, l.err
 }
 
+func (l *fakeLauncher) AgentControllerStart(_ context.Context, _ claim.Token, podUID string, generation uint64) error {
+	l.asked, l.orders = append(l.asked, Run{Generation: generation, PodUID: podUID}), append(l.orders, "start")
+	return l.err
+}
+
 func layer(t *testing.T, launcher *fakeLauncher) (runtime.Conns, *fakeConn) {
 	t.Helper()
 	inner := &fakeConn{}

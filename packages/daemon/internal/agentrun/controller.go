@@ -36,11 +36,15 @@ var (
 // and the compaction goes on.
 //
 // Taken says whether an order is taken at all before ctx ends. It gives none.
+// ControllerStart is the daemon's word that the controller's session of this run is registered. Before it, the runner
+// of the controller starts no turn of its own; after it, the runner prompts the controller's start, once in the
+// generation, whatever number of times the word comes. The runner of another role takes the word and does nothing.
 // TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
 	Taken(ctx context.Context) bool
+	ControllerStart(ctx context.Context, conversation string) error
 	TurnAdmission
 }
 
@@ -73,6 +77,8 @@ func (r *runner) Taken(ctx context.Context) bool {
 	r.mu.Unlock()
 	return true
 }
+
+func (r *runner) ControllerStart(context.Context, string) error { return nil }
 
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
 	r.mu.Lock()

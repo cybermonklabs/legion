@@ -165,3 +165,64 @@ func TestAnOrderWhoseConnectionBreaksBeforeTheAnswerHasNoKnownEnd(t *testing.T) 
 		})
 	}
 }
+
+func startController(t *testing.T, r Agents, pod string, generation uint64) <-chan orderEnd {
+	t.Helper()
+	ended := make(chan orderEnd, 1)
+	go func() { ended <- orderEnd{err: r.AgentControllerStart(t.Context(), workerToken, pod, generation)} }()
+	return ended
+}
+
+func TestAControllerStartNamesTheConversationAndEndsWithTheLaunchersAnswer(t *testing.T) {
+	t.Parallel()
+	takesIt := shimwire.LauncherHello{AgentPrograms: []string{"claude-code"}, Orders: []string{shimwire.LauncherOrderControllerStart}}
+	stale := &shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: "another conversation is open"}
+	for _, tc := range []struct {
+		name   string
+		answer shimwire.LauncherControllerStartAnswer
+		want   orderEnd
+	}{
+		{"it owes the start", shimwire.LauncherControllerStartAnswer{}, orderEnd{}},
+		{"it refused", shimwire.LauncherControllerStartAnswer{Error: stale}, orderEnd{err: stale}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, peer := serveAgentLogin(t, takesIt, agentLoginState(7, openAgent))
+			ended := startController(t, r, loginPod, 7)
+			asked := answerOf[shimwire.LauncherControllerStart](t, peer)
+			if asked.ID == "" || asked.Generation != 7 || asked.Session != "ses-1" {
+				t.Fatalf("the launcher got %+v, want ses-1 in generation 7 under an id", asked)
+			}
+			tc.answer.ID = asked.ID
+			if err := peer.write.WriteFrame(tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			wantOrderEnd(t, <-ended, tc.want)
+		})
+	}
+}
+
+// No launcher of these cases reads its connection, so a word that is sent does not end with the wanted error.
+func TestAControllerStartGoesOnlyToTheLauncherThatHasTheConversationOpenAndTakesIt(t *testing.T) {
+	t.Parallel()
+	takesIt := shimwire.LauncherHello{AgentPrograms: []string{"claude-code"}, Orders: []string{shimwire.LauncherOrderControllerStart}}
+	for _, tc := range []struct {
+		name       string
+		hello      shimwire.LauncherHello
+		agent      *shimwire.LauncherAgent
+		pod        string
+		generation uint64
+		want       error
+	}{
+		{"a launcher of an earlier release", bothOrders, openAgent, loginPod, 7, runtime.ErrOrderNotTaken},
+		{"another generation", takesIt, openAgent, loginPod, 6, runtime.ErrAgentNotOpen},
+		{"another pod", takesIt, openAgent, "pod-other", 7, runtime.ErrAgentNotOpen},
+		{"no conversation open yet", takesIt, nil, loginPod, 7, runtime.ErrAgentNotOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := serveAgentLogin(t, tc.hello, agentLoginState(7, tc.agent))
+			wantOrderEnd(t, <-startController(t, r, tc.pod, tc.generation), orderEnd{err: tc.want})
+		})
+	}
+}

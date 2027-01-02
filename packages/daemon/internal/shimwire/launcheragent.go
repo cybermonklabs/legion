@@ -26,7 +26,15 @@ const (
 
 	TypeLauncherAdmission       = "launcher_admission"
 	TypeLauncherAdmissionAnswer = "launcher_admission_answer"
+
+	TypeLauncherControllerStart       = "launcher_controller_start"
+	TypeLauncherControllerStartAnswer = "launcher_controller_start_answer"
 )
+
+// ControllerStartMessage is the start of the controller: the first prompt of each of its generations. The launcher
+// prompts it to a controller that it runs itself after LauncherControllerStart. A shim gets it as the typed task of the
+// controller's start.
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
 // adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
@@ -37,12 +45,13 @@ const (
 	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
-// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// The orders that LauncherHello.Orders names: the controller's LauncherCancelTurn and LauncherCompact, and the
+// daemon's LauncherAdmission and LauncherControllerStart.
 const (
-	LauncherOrderCancelTurn = "cancel-turn"
-	LauncherOrderCompact    = "compact"
-	LauncherOrderAdmission  = "admission"
+	LauncherOrderCancelTurn      = "cancel-turn"
+	LauncherOrderCompact         = "compact"
+	LauncherOrderAdmission       = "admission"
+	LauncherOrderControllerStart = "controller-start"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -347,6 +356,24 @@ type LauncherAdmissionStatus struct {
 	InputSinceClose bool `json:"inputSinceClose"`
 }
 
+// LauncherControllerStart is the daemon's word that the controller's session of Generation is registered. The agent run
+// of the controller then prompts ControllerStartMessage, once in the generation: until that word the controller's
+// program refuses to work, so no turn of the runner's own starts before it. The launcher's journal keeps that the start
+// is owed, and that it went in, so the same word again, as a restarted daemon gives it, changes nothing. Session is the
+// conversation that the launcher told in LauncherAgent.
+type LauncherControllerStart struct {
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation"`
+	Session    string `json:"session"`
+}
+
+// LauncherControllerStartAnswer has no Error when the launcher owes the start, or gave it before, or runs no controller.
+// The code of Error is OrderStale or OrderNotKnown, and the daemon gives the word again after either.
+type LauncherControllerStartAnswer struct {
+	ID    string              `json:"id"`
+	Error *LauncherOrderError `json:"error,omitempty"`
+}
+
 type LauncherOrderError struct {
 	Code    LauncherOrderErrorCode `json:"code"`
 	Message string                 `json:"message"`
@@ -376,6 +403,23 @@ func (LauncherCompact) FrameType() string          { return TypeLauncherCompact 
 func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
 func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
 func (LauncherAdmissionAnswer) FrameType() string  { return TypeLauncherAdmissionAnswer }
+
+func (LauncherControllerStart) FrameType() string       { return TypeLauncherControllerStart }
+func (LauncherControllerStartAnswer) FrameType() string { return TypeLauncherControllerStartAnswer }
+
+func (f LauncherControllerStart) MarshalJSON() ([]byte, error) {
+	type plain LauncherControllerStart
+	return marshalFrame(TypeLauncherControllerStart, plain(f))
+}
+
+func (f LauncherControllerStartAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherControllerStartAnswer
+	return marshalFrame(TypeLauncherControllerStartAnswer, plain(f))
+}
+
+func (f LauncherControllerStart) Validate() error { return nil }
+
+func (f LauncherControllerStartAnswer) Validate() error { return nil }
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn

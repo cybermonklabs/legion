@@ -21,10 +21,13 @@ func TestAnOrderGoesToTheLauncherOfThePresentRun(t *testing.T) {
 	if compacted, reason, err := orders.Compact(t.Context(), agentToken, agentRun.Generation, "keep the task"); err != nil || compacted || reason != "nothing to compact" {
 		t.Fatalf("Compact = %t, %q, %v; want the launcher's no with its reason", compacted, reason, err)
 	}
-	if want := []string{"cancel turn-1", "compact keep the task"}; !slices.Equal(launcher.orders, want) {
+	if err := orders.ControllerStart(t.Context(), agentToken, agentRun.Generation); err != nil {
+		t.Fatalf("ControllerStart = %v; want the launcher's yes", err)
+	}
+	if want := []string{"cancel turn-1", "compact keep the task", "start"}; !slices.Equal(launcher.orders, want) {
 		t.Fatalf("the launcher got %q, want %q", launcher.orders, want)
 	}
-	if want := []Run{agentRun, agentRun}; !slices.Equal(launcher.asked, want) {
+	if want := []Run{agentRun, agentRun, agentRun}; !slices.Equal(launcher.asked, want) {
 		t.Fatalf("the orders went to the runs %+v, want %+v", launcher.asked, want)
 	}
 }
@@ -42,6 +45,9 @@ func TestAnAgentWithoutARunGetsNoOrder(t *testing.T) {
 	if _, _, err := orders.Compact(t.Context(), shimToken, agentRun.Generation, ""); !errors.Is(err, runtime.ErrAgentNotOpen) {
 		t.Errorf("Compact = %v, want ErrAgentNotOpen", err)
 	}
+	if err := orders.ControllerStart(t.Context(), shimToken, agentRun.Generation); !errors.Is(err, runtime.ErrAgentNotOpen) {
+		t.Errorf("ControllerStart = %v, want ErrAgentNotOpen", err)
+	}
 	if len(launcher.orders) != 0 {
 		t.Errorf("the launcher got %q, want nothing", launcher.orders)
 	}
@@ -57,6 +63,9 @@ func TestAnOrderNeverReachesAnotherGenerationOfTheAgent(t *testing.T) {
 		}
 		if _, _, err := orders.Compact(t.Context(), agentToken, generation, ""); !errors.Is(err, runtime.ErrAgentNotOpen) {
 			t.Errorf("Compact for generation %d of %d = %v, want ErrAgentNotOpen", generation, agentRun.Generation, err)
+		}
+		if err := orders.ControllerStart(t.Context(), agentToken, generation); !errors.Is(err, runtime.ErrAgentNotOpen) {
+			t.Errorf("ControllerStart for generation %d of %d = %v, want ErrAgentNotOpen", generation, agentRun.Generation, err)
 		}
 	}
 	if len(launcher.orders) != 0 {

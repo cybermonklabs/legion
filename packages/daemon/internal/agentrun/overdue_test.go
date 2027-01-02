@@ -203,20 +203,26 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 				}
 				r.launch()
 				conversation := r.opened
+				var before []string // The controller's start, which comes before each other turn of its own.
+				var ended []launcherwire.EndReason
+				if tc.controller {
+					r.registered()
+					before, ended = []string{controllerStart}, []launcherwire.EndReason{launcherwire.EndReasonCompleted}
+				}
 				r.turn("m1", "Do it.").next()
 				turn := r.running()
 				r.daemon.set(func(d *daemon) { d.down = true })
 				pass(tc.due - time.Second)
 				r.wantNoCancel("a second before the limit with the daemon down")
 				pass(time.Second)
-				if len(r.daemon.ends()) != 0 {
+				if len(r.daemon.ends()) != len(before) {
 					t.Fatal("the daemon took a turn end during the outage")
 				}
-				wantPrompts(t, r, "Do it.", wasCancelled)
-				if shown := r.agent.Shown(conversation); len(shown) != 2 || shown[0] != "Do it." || !strings.Contains(shown[1], wasCancelled) {
-					t.Fatalf("conversation %s shows %q, want the original prompt and one recovery during the outage", conversation, shown)
+				wantPrompts(t, r, append(slices.Clone(before), "Do it.", wasCancelled)...)
+				if shown := r.agent.Shown(conversation)[len(before):]; len(shown) != 2 || shown[0] != "Do it." || !strings.Contains(shown[1], wasCancelled) {
+					t.Fatalf("conversation %s shows %q after the start, want the original prompt and one recovery during the outage", conversation, shown)
 				}
-				prompt := r.prompts()[1]
+				prompt := r.prompts()[len(before)+1]
 				for _, want := range tc.want {
 					if !strings.Contains(prompt, want) {
 						t.Errorf("the prompt is %q, want it to say %q", prompt, want)
@@ -229,12 +235,12 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 				pass(10 * time.Minute)
 				r.turn("m2", "A question.").next()
 				pass(time.Minute)
-				wantPrompts(t, r, "Do it.", wasCancelled, "A question.")
-				wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+				wantPrompts(t, r, append(slices.Clone(before), "Do it.", wasCancelled, "A question.")...)
+				wantReasons(t, r, append(ended, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)...)
 				if cancels(r) != 1 || r.runs != 1 {
 					t.Errorf("the program got %d cancels in %d runs, want one in the same run", cancels(r), r.runs)
 				}
-				ends := r.daemon.ends()
+				ends := r.daemon.ends()[len(before):]
 				if ends[0].Turn != turn || ends[0].Overdue == nil || ends[1].Overdue != nil || ends[1].Conversation != ends[0].Conversation {
 					t.Errorf("the ends are %+v, want the cancelled turn with its call first, and then the same conversation", ends)
 				}

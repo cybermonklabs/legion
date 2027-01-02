@@ -38,3 +38,5 @@ func (o Orders) Compact(ctx context.Context, token claim.Token, generation uint6
 	}
 	return o.Launcher.AgentCompact(ctx, token, run.PodUID, run.Generation, instructions)
 }
+
+func (o Orders) ControllerStart(context.Context, claim.Token, uint64) error { return nil }

@@ -9,6 +9,14 @@ import (
 
 type agentProgramRuntime struct {
 	runtime.Runtime
+	// starts, when it is set, gets each word that the controller's session is registered.
+	starts chan<- controllerStartOrder
+}
+
+type controllerStartOrder struct {
+	token      claim.Token
+	pod        string
+	generation uint64
 }
 
 func (agentProgramRuntime) AgentConnection(claim.Token, string, uint64) (uint64, bool) {
@@ -23,6 +31,13 @@ func (agentProgramRuntime) AgentCancelTurn(context.Context, claim.Token, string,
 
 func (agentProgramRuntime) AgentCompact(context.Context, claim.Token, string, uint64, string) (bool, string, error) {
 	return false, "", nil
+}
+
+func (a agentProgramRuntime) AgentControllerStart(_ context.Context, token claim.Token, pod string, generation uint64) error {
+	if a.starts != nil {
+		a.starts <- controllerStartOrder{token: token, pod: pod, generation: generation}
+	}
+	return nil
 }
 
 func (agentProgramRuntime) AgentEnrollment(context.Context, claim.Token, string, uint64, string) error {

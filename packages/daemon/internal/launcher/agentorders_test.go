@@ -59,6 +59,11 @@ func (o *toldOrders) Compact(_ context.Context, conversation, instructions strin
 	return o.compacted, o.err
 }
 
+func (o *toldOrders) ControllerStart(_ context.Context, conversation string) error {
+	o.told = append(o.told, "start "+conversation)
+	return o.err
+}
+
 type slowStatus struct {
 	toldOrders
 	asked, answer chan struct{}
@@ -74,9 +79,10 @@ func (o *slowStatus) AdmissionStatus() agentrun.Admission {
 func TestTheHelloNamesEachOrderThatTheLauncherAnswers(t *testing.T) {
 	t.Parallel()
 	orders := map[string]shimwire.Frame{
-		shimwire.LauncherOrderCancelTurn: shimwire.LauncherCancelTurn{ID: "o-1", Generation: 7, Session: "ses-1", Turn: "turn-1"},
-		shimwire.LauncherOrderCompact:    shimwire.LauncherCompact{ID: "o-1", Generation: 7, Session: "ses-1", Instructions: "Keep the task."},
-		shimwire.LauncherOrderAdmission:  shimwire.LauncherAdmission{ID: "o-1", Generation: 7, Op: shimwire.AdmissionOpStatus},
+		shimwire.LauncherOrderCancelTurn:      shimwire.LauncherCancelTurn{ID: "o-1", Generation: 7, Session: "ses-1", Turn: "turn-1"},
+		shimwire.LauncherOrderCompact:         shimwire.LauncherCompact{ID: "o-1", Generation: 7, Session: "ses-1", Instructions: "Keep the task."},
+		shimwire.LauncherOrderAdmission:       shimwire.LauncherAdmission{ID: "o-1", Generation: 7, Op: shimwire.AdmissionOpStatus},
+		shimwire.LauncherOrderControllerStart: shimwire.LauncherControllerStart{ID: "o-1", Generation: 7, Session: "ses-1"},
 	}
 	r := newRig(t)
 	for order, frame := range orders {
@@ -90,6 +96,8 @@ func TestTheHelloNamesEachOrderThatTheLauncherAnswers(t *testing.T) {
 		case shimwire.LauncherCompactAnswer:
 			refused = answer.Error
 		case shimwire.LauncherAdmissionAnswer:
+			refused = answer.Error
+		case shimwire.LauncherControllerStartAnswer:
 			refused = answer.Error
 		}
 		if refused == nil || refused.Code != shimwire.OrderStale {
@@ -105,9 +113,11 @@ func TestTheHelloNamesEachOrderThatTheLauncherAnswers(t *testing.T) {
 
 func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
 	t.Parallel()
-	const cancel, compact = `{"type":"launcher_cancel_turn","id":"o-1","generation":%d,"session":"ses-1","turn":"turn-1"}`,
-		`{"type":"launcher_compact","id":"o-1","generation":%d,"session":"ses-1","instructions":"Keep the task."}`
-	const cancelled, compacted = `{"type":"launcher_cancel_turn_answer","id":"o-1",%s}`, `{"type":"launcher_compact_answer","id":"o-1",%s}`
+	const cancel, compact, start = `{"type":"launcher_cancel_turn","id":"o-1","generation":%d,"session":"ses-1","turn":"turn-1"}`,
+		`{"type":"launcher_compact","id":"o-1","generation":%d,"session":"ses-1","instructions":"Keep the task."}`,
+		`{"type":"launcher_controller_start","id":"o-1","generation":%d,"session":"ses-1"}`
+	const cancelled, compacted, started = `{"type":"launcher_cancel_turn_answer","id":"o-1",%s}`, `{"type":"launcher_compact_answer","id":"o-1",%s}`,
+		`{"type":"launcher_controller_start_answer",%s`
 	refused := func(code string) string { return `"error":{"code":"` + code + `","message":` }
 	for name, tc := range map[string]struct {
 		line       string
@@ -128,6 +138,10 @@ func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
 		"a compaction for another conversation": {line: compact, generation: 7, agent: toldOrders{err: agentrun.ErrStale}, told: "compact ses-1 Keep the task.", answer: compacted, says: refused("stale")},
 		"a compaction that did not start":       {line: compact, generation: 7, agent: toldOrders{err: errors.New("the disk is full")}, told: "compact ses-1 Keep the task.", answer: compacted, says: `"compacted":false,"reason":"the disk is full"`},
 		"a compaction for an older generation":  {line: compact, generation: 6, answer: compacted, says: refused("stale")},
+		"a controller start":                    {line: start, generation: 7, told: "start ses-1", answer: started, says: `"id":"o-1"}`},
+		"a controller start for another one":    {line: start, generation: 7, agent: toldOrders{err: agentrun.ErrStale}, told: "start ses-1", answer: started, says: `"id":"o-1",` + refused("stale")},
+		"a controller start not recorded":       {line: start, generation: 7, agent: toldOrders{err: errors.New("the disk is full")}, told: "start ses-1", answer: started, says: `"id":"o-1",` + refused("not-known")},
+		"a controller start for an older one":   {line: start, generation: 6, answer: started, says: `"id":"o-1",` + refused("stale")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -229,6 +243,8 @@ type heldOrders struct {
 func (heldOrders) CancelTurn(context.Context, string, string) (bool, error) { return false, nil }
 
 func (heldOrders) Taken(context.Context) bool { return true }
+
+func (heldOrders) ControllerStart(context.Context, string) error { return nil }
 
 func (o heldOrders) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	close(o.began)

@@ -49,6 +49,8 @@ func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID stri
 	return *answer.Compacted, answer.Reason, nil
 }
 
+func (a Agents) AgentControllerStart(context.Context, claim.Token, string, uint64) error { return nil }
+
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {
