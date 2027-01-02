@@ -910,8 +910,6 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = [
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     ],
 )
 

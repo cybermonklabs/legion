@@ -786,32 +786,32 @@ func mkStat(xs []float64) stat {
 }
 
 type resourcesSummary struct {
-	WindowS                 float64            `json:"window_s"`
-	CPUCoresMean            map[string]float64 `json:"cpu_cores_mean"`
-	CPUCoresPeak5s          map[string]float64 `json:"cpu_cores_peak_5s"`
-	RSSMiBMax               map[string]float64 `json:"rss_mib_max"`
-	SysBusyFrac             float64            `json:"sys_busy_frac"`
-	Goroutines              stat               `json:"goroutines"`
-	PoolAcquireGoroutines   stat               `json:"pool_acquire_goroutines"`
-	PGConnsTotal            stat               `json:"pg_conns_total"`
-	PGConnsByState          map[string]stat    `json:"pg_conns_by_state"`
-	HeapLiveMiB             stat               `json:"heap_live_mib"`
-	MemStatsHeapInuseMiB    *stat              `json:"heap_inuse_mib,omitempty"`
-	NATSOutMsgsPerS         *float64           `json:"nats_out_msgs_per_s"`
-	NATSInMsgsPerS          *float64           `json:"nats_in_msgs_per_s"`
-	NATSSlowConsumers       *float64           `json:"nats_slow_consumers"`
-	JSConsumersMax          *float64           `json:"js_consumers_max"`
-	JSConsumersLast         *float64           `json:"js_consumers_last"`
-	JSAPIPerS               *float64           `json:"js_api_per_s"`
-	Trends                  map[string]trend   `json:"trends"`
-	DispatchCPUSPerOp       *float64           `json:"dispatch_cpu_s_per_op"`
-	XIDsPerS                *float64           `json:"xids_per_s"`
-	XIDReadError            string             `json:"xid_read_error,omitempty"`
-	CPUThrottledPeriods     *int64             `json:"cpu_throttled_periods"`
-	CPUThrottledMs          *float64           `json:"cpu_throttled_ms"`
-	PGReadErrors            int                `json:"pg_read_errors"`
-	PprofReadErrors         int                `json:"pprof_read_errors"`
-	NATSReadErrors          int                `json:"nats_read_errors"`
+	WindowS               float64            `json:"window_s"`
+	CPUCoresMean          map[string]float64 `json:"cpu_cores_mean"`
+	CPUCoresPeak5s        map[string]float64 `json:"cpu_cores_peak_5s"`
+	RSSMiBMax             map[string]float64 `json:"rss_mib_max"`
+	SysBusyFrac           float64            `json:"sys_busy_frac"`
+	Goroutines            stat               `json:"goroutines"`
+	PoolAcquireGoroutines stat               `json:"pool_acquire_goroutines"`
+	PGConnsTotal          stat               `json:"pg_conns_total"`
+	PGConnsByState        map[string]stat    `json:"pg_conns_by_state"`
+	HeapLiveMiB           stat               `json:"heap_live_mib"`
+	MemStatsHeapInuseMiB  *stat              `json:"heap_inuse_mib,omitempty"`
+	NATSOutMsgsPerS       *float64           `json:"nats_out_msgs_per_s"`
+	NATSInMsgsPerS        *float64           `json:"nats_in_msgs_per_s"`
+	NATSSlowConsumers     *float64           `json:"nats_slow_consumers"`
+	JSConsumersMax        *float64           `json:"js_consumers_max"`
+	JSConsumersLast       *float64           `json:"js_consumers_last"`
+	JSAPIPerS             *float64           `json:"js_api_per_s"`
+	Trends                map[string]trend   `json:"trends"`
+	DispatchCPUSPerOp     *float64           `json:"dispatch_cpu_s_per_op"`
+	XIDsPerS              *float64           `json:"xids_per_s"`
+	XIDReadError          string             `json:"xid_read_error,omitempty"`
+	CPUThrottledPeriods   *int64             `json:"cpu_throttled_periods"`
+	CPUThrottledMs        *float64           `json:"cpu_throttled_ms"`
+	PGReadErrors          int                `json:"pg_read_errors"`
+	PprofReadErrors       int                `json:"pprof_read_errors"`
+	NATSReadErrors        int                `json:"nats_read_errors"`
 }
 
 func (r *resourcesSummary) failedReads() int { return r.PGReadErrors + r.PprofReadErrors }

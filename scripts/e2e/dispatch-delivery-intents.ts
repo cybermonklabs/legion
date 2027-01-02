@@ -1,43 +1,3 @@
-// The driver of dispatch-delivery-intents.sh: it owns the envoy-dispatch process (it starts it,
-// SIGKILLs it or stops it with SIGTERM, and starts it again), drives it over HTTP as one person,
-// and counts the copies of each write that the run's two sessions can read where a session reads
-// its mail: Envoy's log for what is sent to the session itself, and the mailbox of the role that
-// it holds, by the role service's call `catchup`.
-//
-//   DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> \
-//     DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json file> \
-//     DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> \
-//     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<keeper socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> \
-//     DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<nkey seed file> \
-//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> \
-//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> \
-//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SESSION_BIN=<fixturesessions> \
-//     DELIVERY_INTENTS_E2E_SESSION_LOG=<file> DELIVERY_INTENTS_E2E_SESSION_PID_FILE=<file> \
-//     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
-//     [DELIVERY_INTENTS_E2E_CASE=<case>] [DELIVERY_INTENTS_E2E_DECLARED_CASES=<cases>] \
-//     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url>
-//
-// The script holds every other process - NATS, the broker that answers its auth callout, the
-// listener, the OIDC issuer, the two sessions' presence - except Envoy's role service, which the
-// cases about a role stop and start again here, and the third session of a native case. It hands this
-// driver the environment Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
-// that process's environment. Dispatch is the driver's because every case kills it at a moment
-// only the driver knows: right after a write's answer, or once the server has logged that it holds
-// a write before its commit. Each start serves on a copy of the one listening socket the script's
-// keeper holds for the run (lib/held-port.py `exec --from`), so every server of the run serves the
-// port the script named before the first one started. The pid file names the process the driver
-// has running, with the start time the kernel gave it (record_pid_file, lib/process-tree.sh), so
-// the script's cleanup ends one a failed run left behind and signals no stranger that took the pid
-// since.
-//
-// Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
-// runs, a summary line follows, and the exit status is 1 when any case failed. With
-// DELIVERY_INTENTS_E2E_CASE set, the setup runs and then that one case alone, and a name that is no
-// case runs nothing and exits 1, so a misspelled name never passes. With
-// DELIVERY_INTENTS_E2E_DECLARED_CASES set, the run exits 1 unless it names exactly the driver's
-// cases, in order, so a case that Bazel declares no target for fails every target. A step
-// outside the cases that fails (a claim, the project, a process that will not start)
-// exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import { DeliverPolicy, jetstream } from "@nats-io/jetstream";
@@ -114,56 +74,27 @@ if (
   process.exit(2);
 }
 
-/** How long a copy may take to reach its session. A copy this process relays arrives
- *  within a second; one its successor relays waits for that successor to take the outbox hold the
- *  killed process still held, which it reports lost within six seconds of its last renewal
- *  (packages/envoy/internal/dispatch/outbox/lease.go), and then for its intent pass. */
 const copyWaitMs = 60_000;
-/** How long the run keeps listening once every copy it expects has arrived: the window a second
- *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
-/** How long a create waits for the relay before it answers pending. */
 const relayWaitMs = 1_000;
 const accessLineWaitMs = 10_000;
-/** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
-/** How long the run gives the server to report that it no longer publishes the outbox once the
- *  run has taken the publisher hold from it (`/healthz`'s `outbox_publisher`): its renewal, which
- *  runs every second, is what finds the hold another holder's. */
 const publisherHoldWaitMs = 30_000;
-/** How long a process has to answer /healthz once it is started: it migrates the database on its
- *  first boot. */
 const healthyWaitMs = 120_000;
-/** How long a process has to exit once it is sent SIGTERM: an idle server's shutdown hands its
- *  outbox hold back and closes its pools within seconds. */
 const stopWaitMs = 60_000;
-/** How long a request may take: a message create waits a second for the relay's outcome, and this
- *  is that and the margin a loaded machine needs. */
 const requestTimeoutMs = 30_000;
 const roleServiceWaitMs = 30_000;
 const sessionWaitMs = 30_000;
 const silenceMs = 10_000;
 const mailboxReadMs = 200;
 
-/** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
- *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
 const holdLine = "test hold: delivery write held before commit";
-/** The line an outbox writes once it takes the publisher hold (outbox/lease.go), the first thing
- *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
-/** The route of a person's send to one session, as its access line names it. */
 const agentMessageRoute = "/api/v2/agents/{session_id}/comments";
-/** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
-/** How many creates --timing measures one after another. */
 const timingCreates = 200;
-/** The bursts --timing sends after them: that many creates at once, all to one running session.
- *  The relay sends one session's intents one at a time, so a burst's later answers wait for the
- *  earlier sends, and past the wait's bound they read pending. */
 const burstSizes = [10, 40];
-/** What a create's attempt may answer: an outcome the relay settles a message's attempt with, or
- *  pending. */
 const answeredStates: Record<string, true> = {
   pending: true,
   sent: true,
@@ -183,7 +114,6 @@ const memberSession = "dintents-member";
 const asideSession = "dintents-aside";
 const asideRole = "dintents-aside-role";
 const privateProject = "DPV";
-/** What tells this run's writes from any other's in a stored message. */
 const run = Math.random().toString(36).slice(2, 8);
 
 type Json = Record<string, unknown>;
@@ -197,11 +127,6 @@ function setupFailed(step: string, error: unknown): never {
   process.exit(2);
 }
 
-// --- the sessions' mail --------------------------------------------------------------------------
-
-// What each session can read: a message of the log on one of the subjects that name the session, or
-// a copy in the mailbox of a role that it holds. `message` is the message's own name there, so one
-// stored message that is read twice counts once, and two stored copies of one write count twice.
 type Mail = { message: string; seq: number; text: string };
 const copies = new Map<string, Mail[]>();
 const nats = await connect({
@@ -238,7 +163,6 @@ for (const session of [sessionA, sessionB]) {
   );
 }
 
-/** The stored messages marked `marker` that the session read, in the order it read them. */
 function messagesOf(session: string, marker: string): Mail[] {
   const seen = new Map<string, Mail>();
   for (const mail of copies.get(session) ?? []) {
@@ -247,7 +171,6 @@ function messagesOf(session: string, marker: string): Mail[] {
   return [...seen.values()];
 }
 
-/** How many stored copies of the write marked `marker` the session read. */
 function countOf(session: string, marker: string): number {
   return messagesOf(session, marker).length;
 }
@@ -256,8 +179,6 @@ function countsLine(marker: string, sessions = [sessionA, sessionB]): string {
   return `stored copies: ${sessions.map((session) => `${session} received ${countOf(session, marker)}`).join(", ")}`;
 }
 
-/** Why `session` does not have the writes marked `markers` once each and stored in that order, or
- *  undefined when it does. */
 function orderFault(session: string, markers: string[]): string | undefined {
   const faults: string[] = [];
   let previous = -1;
@@ -277,17 +198,12 @@ function orderFault(session: string, markers: string[]): string | undefined {
   return faults.length === 0 ? undefined : faults.join("; ");
 }
 
-/** Waits until `enough` holds, for up to `copyWaitMs`, and `hold` more, so what arrives after the
- *  wait is counted too. A caller with nothing to wait for waits `hold` alone. */
 async function settledWithin(enough: () => boolean, hold: number): Promise<void> {
   const deadline = Date.now() + copyWaitMs;
   while (!enough() && Date.now() < deadline) await Bun.sleep(200);
   await Bun.sleep(hold);
 }
 
-/** Waits until every session holds the copies of `marker` that `want` names and `hold` more has
- *  passed, so a second copy of one write is counted too. A case that expects none has nothing to
- *  wait for and waits `hold` alone. */
 async function settledCopies(
   marker: string,
   want: Record<string, number>,
@@ -299,7 +215,6 @@ async function settledCopies(
   );
 }
 
-/** Why the copies of `marker` are not the ones `want` names, or undefined when they are. */
 function copiesDiffer(marker: string, want: Record<string, number>): string | undefined {
   const read = Object.fromEntries(
     Object.keys(want).map((session) => [session, countOf(session, marker)])
@@ -312,13 +227,9 @@ function copiesDiffer(marker: string, want: Record<string, number>): string | un
   return same ? undefined : `expected ${shown(want)}, read ${shown(read)}`;
 }
 
-// --- the stores ----------------------------------------------------------------------------------
-
 type Stored = { subject: string; text: string };
-/** The last sequence of each stream. */
 type Mark = Map<string, number>;
 
-/** The log, and the stream of role mail. */
 const streams = [logStream, "ENVOY_ROLE_MAILBOXES"];
 
 async function streamCall(call: string, stream: string, request: Json): Promise<Json> {
@@ -340,8 +251,6 @@ async function lastStored(): Promise<Mark> {
   return mark;
 }
 
-/** What the streams stored since `from`, without Dispatch's own topics, which name no session and
- *  no role. */
 async function copiesStoredSince(from: Mark): Promise<Stored[]> {
   const stored: Stored[] = [];
   for (const [stream, last] of from) {
@@ -418,8 +327,6 @@ function envelopeOf(text: string): Json {
   }
 }
 
-// --- the role service ----------------------------------------------------------------------------
-
 let roleService: Bun.Subprocess | undefined;
 
 async function awaitRoleService(): Promise<void> {
@@ -482,9 +389,6 @@ async function roleServiceFault(from: Mark): Promise<string | undefined> {
     : `the streams stored ${stored} of Dispatch's messages for a role, and the role service sent ${sent}`;
 }
 
-// --- the roles' holders --------------------------------------------------------------------------
-
-/** What a session of no project may do, in a token answer's words. */
 const sessionRights: CanonicalScope = {
   approve_only: false,
   binding_generation: 0,
@@ -516,7 +420,6 @@ async function roleCall(
 type Holding = { session: string; role: string; project: string; epoch: bigint; after: bigint };
 const holdings = new Map<string, Holding>();
 
-/** Takes the role for `session` from whoever holds it, and then reads the role's mailbox for it. */
 async function claimRole(session: string, claimed = role): Promise<void> {
   const project = roleProject(claimed);
   const request = encodeRoleClaimRequest({
@@ -589,8 +492,6 @@ void (async () => {
   }
 })();
 
-// --- the third session of a case ----------------------------------------------------------------
-
 type Standing = { topics?: string[]; projects?: string[]; capabilities?: string[] };
 const sessionCommand = [sessionBin, "-url", natsUrl];
 let caseSession: Bun.Subprocess | undefined;
@@ -647,16 +548,9 @@ async function beside(
   }
 }
 
-// --- the Dispatch process -----------------------------------------------------------------------
-
 const dispatchEnv = JSON.parse(readFileSync(dispatchEnvFile, "utf8")) as Record<string, string>;
 let dispatch: Bun.Subprocess | undefined;
 
-/** The start time the kernel recorded for `pid`: field 22 of /proc/<pid>/stat, the clock ticks
- *  since boot it was forked at, which an exec keeps. The script's cleanup holds its signal to the
- *  pid and this start (record_pid_file, lib/process-tree.sh), so a pid the kernel has given to
- *  another process since gets none. It is empty for a process that has already gone, which leaves
- *  the file one the cleanup refuses rather than a pid it signals blind. */
 function startTimeOf(pid: number): string {
   let stat: string;
   try {
@@ -664,9 +558,6 @@ function startTimeOf(pid: number): string {
   } catch {
     return "";
   }
-  // A process names itself between parentheses, and that name may hold both spaces and `) `, so
-  // the fields are read past the last `) `: field 22 is then the twentieth of them, as
-  // lib/process-tree.sh reads it.
   const fields = stat
     .slice(stat.lastIndexOf(") ") + 2)
     .trim()
@@ -730,7 +621,6 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   return started;
 }
 
-/** Starts Dispatch and waits until /healthz reports that NATS is up. */
 async function startDispatch(extra: Record<string, string> = {}): Promise<void> {
   const started = spawnDispatch(extra);
   const deadline = Date.now() + healthyWaitMs;
@@ -756,8 +646,6 @@ async function startDispatch(extra: Record<string, string> = {}): Promise<void> 
   }
 }
 
-/** SIGKILLs the running envoy-dispatch and waits for it to go, as the loss of its machine takes
- *  it: no shutdown, no hand-back of the outbox hold, no settle of what it was relaying. */
 async function killDispatch(): Promise<void> {
   if (dispatch === undefined) return;
   dispatch.kill(9);
@@ -766,9 +654,6 @@ async function killDispatch(): Promise<void> {
   rmSync(dispatchPidFile, { force: true });
 }
 
-/** Stops the running envoy-dispatch as a deploy does, with SIGTERM, and waits for it to exit: its
- *  shutdown hands the outbox's publisher hold back ("released the publisher hold", outbox's
- *  lease.go), so the next process takes the hold at once rather than once it lapses. */
 async function stopDispatch(): Promise<void> {
   if (dispatch === undefined) return;
   const stopping = dispatch;
@@ -791,8 +676,6 @@ async function restartDispatch(extra: Record<string, string> = {}): Promise<void
   await startDispatch(extra);
 }
 
-// --- the HTTP calls ---------------------------------------------------------------------------
-
 async function call(
   method: string,
   url: URL,
@@ -810,19 +693,11 @@ async function call(
   return text === "" ? undefined : JSON.parse(text);
 }
 
-/** A write or read as the person this run acts as: Dispatch runs with
- *  DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1, so the header
- *  names them with no sign-in. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, new URL(path, dispatchUrl), { "X-Dispatch-User": person }, body);
 }
 
-// --- the database ------------------------------------------------------------------------------
-
-/** The name the outbox's single publisher holds in `duty_holds` while it publishes and relays
- *  (`outbox.publisherHold`, migration 20261101143201_duty_holds). */
 const publisherHold = "dispatch-outbox";
-/** The holder this run records when it takes that hold for itself: a uuid no process draws. */
 const runHolder = "dddddddd-0000-4000-8000-000000000001";
 
 function sql(statement: string, doing: string): string {
@@ -831,17 +706,10 @@ function sql(statement: string, doing: string): string {
   return read.stdout.toString().trim();
 }
 
-/** How many delivery intents the database holds: a write that rolled back, and one a kill ended
- *  before its commit, leave this number where it was. */
 function intentsHeld(): number {
   return Number(sql("select count(*) from delivery_intents", "count the delivery intents"));
 }
 
-/** The rows a write marked `marker` left behind: the comments whose body carries it and the
- *  delivery attempts of those comments. A write that rolled back, and one a kill ended before its
- *  commit, leave neither. The copy counts alone would not see one that did commit: an attempt
- *  with no intent is sent by no path of this build until the relay's adoption takes it, a claim
- *  lease after the write, which is longer than a case that expects no copy listens. */
 function writeRowsOf(marker: string): { comments: number; attempts: number } {
   if (!/^[a-z0-9-]+$/.test(marker)) {
     throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
@@ -874,11 +742,6 @@ async function awaitSql(statement: string, what: string): Promise<void> {
   }
 }
 
-/** Takes the outbox's publisher hold for this run, from whichever process holds it: the running
- *  server's next renewal finds the row another holder's and gives the hold up, so its outbox
- *  publishes and relays nothing until releaseOutboxHold puts the name back. The statement is
- *  duty.TryHold's without its "absent, lapsed or already mine" guard, which is what lets it take
- *  a live hold. */
 function takeOutboxHold(): void {
   sql(
     `insert into duty_holds (name, holder, token, expires_at) values ` +
@@ -889,9 +752,6 @@ function takeOutboxHold(): void {
   );
 }
 
-/** Puts the publisher hold back, deleting only a row this run still holds, so the next server
- *  takes the name at once (duty.Release deletes its own row the same way). Sending it again
- *  deletes nothing. */
 function releaseOutboxHold(): void {
   sql(
     `delete from duty_holds where name = '${publisherHold}' and holder = '${runHolder}'`,
@@ -899,7 +759,6 @@ function releaseOutboxHold(): void {
   );
 }
 
-/** Whether any process holds the outbox's publisher hold: a row of its name, whoever's. */
 function outboxHoldRow(): boolean {
   return (
     sql(
@@ -909,11 +768,6 @@ function outboxHoldRow(): boolean {
   );
 }
 
-/** Waits until the running server reports `publishing` as its `/healthz` `outbox_publisher`, which
- *  is true only while it holds the outbox's publisher hold and that hold's deadline has not
- *  passed. It is the server's own word, so a case waits for a state rather than for a length of
- *  time: false once the hold this run took is in force, and a case that must not be relayed may
- *  write; true once a server just started has taken the hold, and a burst's relay runs. */
 async function awaitPublisher(publishing: boolean): Promise<void> {
   const deadline = Date.now() + publisherHoldWaitMs;
   for (;;) {
@@ -934,16 +788,9 @@ async function awaitPublisher(publishing: boolean): Promise<void> {
   }
 }
 
-/** What a server logs while a live process refuses its signing keys and it waits for that
- *  process's heartbeat to lapse (processes.waitForAdmission), and once the registry admits it
- *  (cmd/dispatch's joinRegistry). */
 const refusedLine = "a live server process refuses this one's signing keys";
 const registeredLine = "dispatch: registered this server process";
 
-/** Adds a live server process whose signing keys no server of this run holds, so the next server
- *  to start is refused and waits at admission until this row's heartbeat lapses (processes'
- *  LiveWindow, by the database's now()). It registers at this build's owner lock protocol
- *  (store.OwnerLockProtocol), so only the keys refuse. Answers the row's instance. */
 function addRefusingPeer(): string {
   return sql(
     "with peer as (insert into server_processes " +
@@ -979,14 +826,8 @@ function outboxHoldRowBeforeRegistration(known: string): boolean {
   );
 }
 
-/** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
- *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
- *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
 const refusedHeartbeat = "2s";
 
-/** Stamps the refusing peer's heartbeat `age` before the database's now(): 0 s keeps it live
- *  however slowly the server boots, and 4 s lets it lapse about 2 s later, well inside the 8 s
- *  that a server booted with refusedHeartbeat waits for it. */
 function stampRefusingPeer(peer: string, age: string): void {
   sql(
     `update server_processes set heartbeat_at = now() - interval '${age}' where instance = '${peer}'`,
@@ -994,12 +835,6 @@ function stampRefusingPeer(peer: string, age: string): void {
   );
 }
 
-/** Each pool's open and idle connections to the run's database, as pg_stat_activity reads them,
- *  one `<name> <open> open, <idle> idle` a pool: a separate pool's connections name themselves by
- *  its application_name (store's openPoolLocked, the relay's `dispatch-relay` among them), and the
- *  shared pool's carry none, so `(no name)` counts the shared pool with any other pool that names
- *  none. The server's identity, which ends each name, is cut off. The session that reads them is
- *  left out. */
 function poolCounts(): string {
   return sql(
     `select name || ' ' || open || ' open, ' || idle || ' idle' from (` +
@@ -1012,16 +847,10 @@ function poolCounts(): string {
     .join("; ");
 }
 
-// --- the writes ---------------------------------------------------------------------------------
-
-/** A marker no other write of this run carries, written at the head of the body, so a stored copy
- *  holds it however the body is clipped (model.EventBody). */
 function markerFor(name: string): string {
   return `dintents-${run}-${name}`;
 }
 
-/** The person's comment on the run's issue mentioning `target` (`session:<id>` or `role:<name>`),
- *  marked `marker`. */
 function comment(key: string, target: string, marker: string, ...more: string[]): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(key)}/comments`, {
     body: `${marker} - the delivery intents proof mentions ${[target, ...more].join(" and ")}.`,
@@ -1029,8 +858,6 @@ function comment(key: string, target: string, marker: string, ...more: string[])
   });
 }
 
-/** The person's send to one session, answered with the attempt as the relay settled it, or
- *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
   return asPerson("POST", `/api/v2/agents/${encodeURIComponent(session)}/comments`, {
     body: `${marker} - a direct message.`,
@@ -1066,7 +893,6 @@ function issueEvent(key: string, marker: string): Promise<unknown> {
   });
 }
 
-/** The person's broadcast to both sessions, marked `marker`. */
 function broadcast(marker: string): Promise<unknown> {
   return asPerson("POST", "/api/v2/broadcasts", {
     body: `${marker} - a broadcast to both sessions.`,
@@ -1084,8 +910,6 @@ function deliveryState(answer: unknown): string {
   return String(firstAttempt(answer).state);
 }
 
-/** The message's first attempt once the relay has settled it: the one its create answered, or,
- *  after an answer of pending, the one the message reads. */
 async function settledAttempt(created: unknown): Promise<Json> {
   let attempt = firstAttempt(created);
   const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
@@ -1100,8 +924,6 @@ async function settledAttempt(created: unknown): Promise<Json> {
 async function settledState(created: unknown): Promise<string> {
   return String((await settledAttempt(created)).state);
 }
-
-// --- the cases -----------------------------------------------------------------------------------
 
 const results: { name: string; ok: boolean }[] = [];
 const caseNames: string[] = [];
@@ -1126,8 +948,6 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
-// --- setup ---------------------------------------------------------------------------------------
-
 await startDispatch().catch((error: unknown) => setupFailed("the first envoy-dispatch", error));
 if (mode !== "timing") {
   await startRoleService().catch((error: unknown) => setupFailed("the role service", error));
@@ -1145,8 +965,6 @@ console.log(
   `setup: person ${person}; sessions ${sessionA} and ${sessionB}${mode === "timing" ? "" : `; role ${role} held by ${sessionA}`}; issue ${issueKey}`
 );
 
-// --- timing --------------------------------------------------------------------------------------
-
 if (mode === "timing") {
   const marker = markerFor("timing");
   const started = Date.now();
@@ -1156,8 +974,6 @@ if (mode === "timing") {
     );
   }
   const wall = Date.now() - started;
-  // The server's own time of each create, from the one line each served request writes after
-  // byte `from` of the log.
   const serverTimes = async (from: number, count: number): Promise<number[]> => {
     const deadline = Date.now() + accessLineWaitMs;
     for (;;) {
@@ -1176,7 +992,6 @@ if (mode === "timing") {
       await Bun.sleep(50);
     }
   };
-  // The nearest-rank percentile: the smallest time at or above the fraction of the run.
   const percentileOf = (sorted: number[], fraction: number): number => {
     const at = sorted[Math.max(1, Math.ceil(fraction * sorted.length)) - 1];
     if (at === undefined) throw new Error(`no percentile of ${sorted.length} times`);
@@ -1196,13 +1011,6 @@ if (mode === "timing") {
     `timing: ${timingCreates} direct messages to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
   );
   note(`${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}`);
-  // The bursts: each answer is the attempt the relay settled, or pending, and each copy reaches
-  // the session once, at any build; the server's time of each create is printed for the burst
-  // rule, which reads this build's p99 beside the base's. Each burst runs on a
-  // server started just before it, so a build's burst starts where the other build's does: its
-  // pools at their boot size and nothing warmed by the creates before it. The server before it is
-  // stopped with SIGTERM, which hands the publisher hold back, and the burst waits for the new one
-  // to report it holds the hold, so its relay runs from the burst's first create.
   const burstFaults: string[] = [];
   for (const size of burstSizes) {
     const burstMarker = (index: number) =>
@@ -1274,9 +1082,6 @@ if (mode === "timing") {
   process.exit(0);
 }
 
-// --- cases ---------------------------------------------------------------------------------------
-
-// A session a comment mentions gets that comment once, through the intent the write committed.
 await runCase("mention-session", async () => {
   const marker = markerFor("mention-session");
   const written = (await comment(issueKey, `session:${sessionA}`, marker)) as Json;
@@ -1286,8 +1091,6 @@ await runCase("mention-session", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// The same write with the process SIGKILLed the moment its answer arrives: the intent is
-// committed, its relay is the next process's, and that process sends it once.
 await runCase("mention-session-killed", async () => {
   const marker = markerFor("mention-session-killed");
   const written = (await comment(issueKey, `session:${sessionA}`, marker)) as Json;
@@ -1301,7 +1104,6 @@ await runCase("mention-session-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// A mention of a role that the first session holds.
 const mentionRole = async (name: string): Promise<string | undefined> => {
   const marker = markerFor(name);
   const written = (await comment(issueKey, `role:${role}`, marker)) as Json;
@@ -1311,12 +1113,6 @@ const mentionRole = async (name: string): Promise<string | undefined> => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 };
 
-// The role's claim moves between the write and its relay: the holder at delivery gets the copy, and
-// the holder at the write gets none. The window is not the kill's: the first
-// process's outbox wakes on the comment's own commit and would resolve the role and send while
-// the write's answer is still in flight, so the case takes the publisher hold from that process
-// first and waits for it to say it stood down. Nothing here rests on which of two things happens
-// sooner.
 const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
   const marker = markerFor(name);
   takeOutboxHold();
@@ -1337,8 +1133,6 @@ const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 };
 
-// A direct message to a running session: its attempt is sent, and its create answers so, or answers
-// pending once it has waited for the relay.
 await runCase("message-direct", async () => {
   const marker = markerFor("message-direct");
   const started = performance.now();
@@ -1358,11 +1152,6 @@ await runCase("message-direct", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// The first create is queued on the retained socket while the restarted process waits at
-// admission, refused by a live peer until that peer's heartbeat lapses: the wait where its outbox
-// already stands built and must not run. A message from before the restart gives the outbox work
-// at boot. Taking the publisher hold or sending before admission, or backing the send off when the
-// relay is not ready, all violate the startup order.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");
@@ -1451,7 +1240,6 @@ await runCase("message-direct-during-registration", async () => {
   );
 });
 
-// The same send with the process SIGKILLed on its answer: the copy it relayed is not sent again.
 await runCase("message-direct-killed", async () => {
   const marker = markerFor("message-direct-killed");
   const state = deliveryState(await agentMessage(sessionA, marker));
@@ -1467,7 +1255,6 @@ await runCase("message-direct-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// A broadcast to both sessions: one intent per copy, and one copy each.
 await runCase("broadcast", async () => {
   const marker = markerFor("broadcast");
   const sent = (await broadcast(marker)) as Json;
@@ -1494,10 +1281,6 @@ await runCase("broadcast-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 1 });
 });
 
-// The bursts that read the stream's order: a burst
-// of direct messages to one session, each sent once the one before it has answered, so the run
-// knows the order they committed in. The log must hold each once, in that order. The plain burst
-// runs with the server relaying as it writes.
 const orderBurstSize = 10;
 const burstMarkers = (name: string): string[] =>
   Array.from({ length: orderBurstSize }, (_, index) =>
@@ -1509,10 +1292,6 @@ const orderBurst = async (name: string): Promise<string[]> => {
   return markers;
 };
 
-/** The burst paced by commits: each create is sent once the one before it has committed, which
- *  its delivery intent row shows, so the run still knows the order they committed in without
- *  waiting out each create's one-second wait for the relay's outcome. Answers each create's
- *  delivery state, in the order they were sent. */
 const commitPacedBurst = async (name: string): Promise<{ markers: string[]; states: string[] }> => {
   const markers = burstMarkers(name);
   const before = intentsHeld();
@@ -1558,11 +1337,6 @@ await runCase("order-burst", async () => {
   return orderFault(sessionA, markers);
 });
 
-// The same burst with the process SIGKILLed once its last create has answered, before it relayed
-// any of them: the run holds the outbox's publisher hold while it writes, so the server relays
-// nothing and every create answers pending, and the next process relays the whole burst, its
-// intent pass and its event batches side by side. The burst is paced by commits, since each
-// create answers pending only after the relay's one-second wait.
 await runCase("order-burst-killed", async () => {
   takeOutboxHold();
   let markers: string[];
@@ -1601,10 +1375,6 @@ await runCase("order-burst-killed", async () => {
   return orderFault(sessionA, markers);
 });
 
-// A write that rolls back commits no intent, leaves no comment and no attempt of its own, and
-// nothing is ever sent for it. The rows are read as well as the copies and the intents,
-// because a comment and its attempt that committed without their intent would leave the counts
-// where they were and show in no copy count within this case's wait.
 await runCase("rolled-back", async () => {
   const marker = markerFor("rolled-back");
   const before = intentsHeld();
@@ -1640,11 +1410,6 @@ await runCase("rolled-back", async () => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 0 });
 });
 
-// A kill between a write's delivery intents and its commit leaves no comment, no attempt and no
-// intent, and sends nothing: the write is held inside its own transaction, the process is
-// killed there, and its successor finds nothing to relay. The rows are read as well as the
-// copies, because a write whose intents were not of its own transaction would leave the comment
-// and its attempt behind with no intent, which no copy count would show within this case's wait.
 await runCase("killed-before-the-commit", async () => {
   const marker = markerFor("killed-before-the-commit");
   const before = intentsHeld();
@@ -1696,9 +1461,6 @@ await runCase("mention-role-moved-service", () =>
   throughRoleService(() => mentionRoleMoved("mention-role-moved-service"))
 );
 
-// A send to a role has one way out: with the role service stopped, a comment that mentions the
-// role, a message to it and an event of an issue routed to it all wait, though the listener is up
-// and a session holds the role. Once the service runs, each arrives once.
 await runCase("role-held", async () => {
   await awaitPublisher(true);
   await startRoleService();
@@ -1748,8 +1510,6 @@ await runCase("role-held", async () => {
   return undefined;
 });
 
-// Nobody holds the role: its mailbox keeps each write, and the session that takes the role gets
-// each once, the two events of the issue in their order.
 await runCase("role-unheld", async () => {
   await awaitPublisher(true);
   const from = await lastStored();
@@ -1790,9 +1550,6 @@ await runCase("role-unheld", async () => {
   return faults.length > 0 ? faults.join("; ") : orderFault(sessionA, events);
 });
 
-// An event of the controller feed has no reader but a running controller: nothing keeps one for a
-// project without one, and the outbox's next try sends it to the session that took the role.
-// Nothing writes the feed yet, so the case puts the event into the database as the broker does.
 await runCase("controller-feed", async () => {
   await awaitPublisher(true);
   const from = await lastStored();
@@ -1824,7 +1581,6 @@ await runCase("controller-feed", async () => {
     );
   const before = tries();
   await claimRole(sessionA, controllerRole);
-  // The first try to end after the claim can have asked for the holder before it.
   const isOver = () => countOf(sessionA, marker) > 0 || tries() >= before + 2;
   await settledWithin(isOver, repeatWaitMs);
   note(`${sessionA} took ${controllerRole} after ${before} tries of the feed's event`);
