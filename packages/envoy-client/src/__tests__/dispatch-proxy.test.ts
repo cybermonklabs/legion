@@ -2241,6 +2241,12 @@ function refusedRequests(): readonly RefusedRequest[] {
       says: "does not write gated_steps",
     },
     {
+      what: "POST /api/v2/issues/CORE-1/node-operations",
+      send: sent("POST", "/api/v2/issues/CORE-1/node-operations", json, body),
+      names: ["requirement", "check"],
+      says: "does not write state or pointers",
+    },
+    {
       what: "OPTIONS /api/v1/issues",
       send: sent("OPTIONS", "/api/v1/issues"),
       names: "api",

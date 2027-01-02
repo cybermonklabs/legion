@@ -118,6 +118,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v2/issues/{key}/node-operations",
     commands: ["requirement", "check"],
     showAllProxyCommands: true,
+    fieldsNoCommandWrites: ["state", "pointers"],
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
