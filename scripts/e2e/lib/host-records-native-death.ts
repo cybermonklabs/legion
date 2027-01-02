@@ -136,11 +136,11 @@ const WATCH_MS = Number(process.env.HOST_RECORDS_WATCH_MS ?? "600000");
 export type WayBack = "in one program" | "in a new program for the newer one" | "in a new program for each";
 
 /**
- * The person clears and goes back to the older conversation before Envoy has answered the newer one. Mail comes there, and then the person opens the
+ * The person clears and goes back to the older conversation before Envoy has answered the newer one, or once it has. Mail comes there, and then the person opens the
  * newer one again: in the same program, in a new program, or each of the two in a new program. The older one's mail never shows in the newer one.
  * It waits, and shows once the person is back. What the newer one reads of a loss is noted and not judged.
  */
-export async function goesBackToTheLeft(session: NativeSession, how: WayBack): Promise<void> {
+export async function goesBackToTheLeft(session: NativeSession, how: WayBack, isAnswered = false): Promise<void> {
   const { relay } = session;
   const terminal: Switches | undefined = session.terminal ?? session.switches;
   if (terminal === undefined) throw new Refusal("In this host no person goes back");
@@ -167,6 +167,18 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack): P
   // Claude Code resumes no conversation that nobody has written in.
   await session.prompt(marker("typed-after-the-clear"));
   const namesTheOlder = async (): Promise<readonly string[]> => (await session.records(cleared.session)).filter((row) => JSON.stringify(row).includes(old)).map((row) => JSON.stringify(row).slice(0, 700));
+  const answerFor = async (): Promise<string | undefined> => {
+    const rows = (await session.records(cleared.session)).map((row) => JSON.stringify(row).replaceAll('\\"', '"'));
+    return rows.map((row) => new RegExp(`"session":"${old}","answer":"([a-z_]+)"`).exec(row)?.[1]).findLast((each) => each !== undefined);
+  };
+  const isNamed = async (): Promise<boolean> => (await session.records(cleared.session)).some((row) => new RegExp(`"replace[sd]":\\[[^\\]]*"${old}"`).test(JSON.stringify(row).replaceAll('\\"', '"')));
+  if (isAnswered) {
+    await terminal.registers(cleared.session);
+    await until("the newer conversation to save Envoy's answer for the older one", answerFor, MAIL_MS, session.log).catch((error: unknown) => {
+      throw new Refusal(`Envoy did not answer the newer conversation for the older one: ${String(error).slice(0, 900)}`);
+    });
+  }
+  const answerBeforeTheReturn = (await answerFor()) ?? null;
   const replacesBeforeTheReturn = await namesTheOlder();
   const returnsAfterMs = Date.now() - clearedAt;
   let back: Json;
@@ -178,7 +190,7 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack): P
   await arrives(session, again, AFTER_A_KILL_MS);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
-  await terminal.registers(cleared.session);
+  if (!isAnswered) await terminal.registers(cleared.session);
   const waits = marker("waits-for-the-older-one");
   let hasWaited = true;
   let forth: Json;
@@ -224,6 +236,8 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack): P
   await Bun.sleep(LATE_COPY_MS);
   const all: Readonly<Record<string, string>> = { handled, again, ...(hasWaited ? { waits } : {}), comesLater, own };
   const replaces = await namesTheOlder();
+  const hasNamedIt = await isNamed();
+  const answerAtTheEnd = (await answerFor()) ?? null;
   const places = async (): Promise<Record<string, readonly number[]>> =>
     Object.fromEntries(
       await Promise.all(
@@ -253,8 +267,9 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack): P
   const lossesInTheOlder = lossesIn(A_LOSS, said.inTheOlder);
   const saidOfALossInTheNewer = lossesIn(ANY_LOSS, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
-  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, old, cleared, returnsAfterMs, replacesBeforeTheReturn, replaces, hasWaited, back, forth, home, isInItsMailbox, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder, saidOfALossInTheNewer, said, frames });
-  if (!replacesBeforeTheReturn.some((row) => /\\?"replace[sd]\\?":/.test(row))) throw new Refusal("The newer conversation had not named the older one before the person went back, so nothing could take its mail");
+  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, isAnswered, old, cleared, answerBeforeTheReturn, answerAtTheEnd, hasNamedIt, returnsAfterMs, replacesBeforeTheReturn, replaces, hasWaited, back, forth, home, isInItsMailbox, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder, saidOfALossInTheNewer, said, frames });
+  if (!hasNamedIt) throw new Refusal("The newer conversation never named the older one as replaced, so nothing could take its mail");
+  if (!isAnswered && answerBeforeTheReturn !== null) throw new Refusal(`Envoy had answered before the person went back: ${answerBeforeTheReturn}`);
   assert.equal(cameInTheNewerAfterMs, null, "Mail of the older conversation comes in the newer one after the person went back");
   assert.deepEqual([inTheNewer.waits?.[1] ?? 0, inTheNewer.comesLater![1]], [0, 0], "Mail of the older conversation shows in the newer one");
   assert(readInTheNewer.every((count) => count === 0), `The newer conversation read mail of the older one: ${JSON.stringify(readInTheNewer)}`);

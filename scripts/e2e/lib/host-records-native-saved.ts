@@ -72,6 +72,11 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
   if (session.id() !== old) throw new Refusal(`The program did not go back to the old conversation: ${session.id()}`);
   const notes = async (): Promise<readonly string[]> => (await session.heldLines?.(old).catch(() => [])) ?? [];
   const cardsOf = async (words: string): Promise<readonly string[]> => (await session.rows(old)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
+  /** The program gave the message back to the service as the session moved, so the new path never brings it and the agent is told of it. */
+  const givenBackNow = async (): Promise<readonly boolean[]> => {
+    const rows = (await session.records(old).catch(() => [])).map((row) => JSON.stringify(row)).filter((row) => row.includes("takenBack"));
+    return all.map(({ words, id }) => rows.some((row) => row.includes(words) || row.includes(id)));
+  };
   const savedNow = async (): Promise<readonly boolean[]> => {
     const rows = (await session.records(old).catch(() => [])).map((row) => JSON.stringify(row)).filter((row) => /handledElsewhere|handled-elsewhere/.test(row));
     return all.map(({ words, id }) => rows.some((row) => row.includes(words) || row.includes(id)));
@@ -138,7 +143,7 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     const says = await Promise.all(all.map(async ({ words }) => (await cardsOf(words)).map((card) => (card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"))));
     const told = await Promise.all(all.map(({ id }) => attemptsOf(session, id)));
     const outcome = mark === undefined ? null : ((await relay.commandOutcome(old, all.at(-1)!.id).catch((error: unknown) => `unread: ${String(error).slice(0, 200)}`)) ?? null);
-    found = { then, old, fresh, all, inTheNew, readInTheNew, savedOnNative, moved: { code: end.code, tookMs: end.tookMs }, before, savedAtTheStop, waits, isSaved, toldAtTheStop, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late), lateFrames: relayFrames(session, [old], [late]) };
+    found = { then, old, fresh, all, inTheNew, readInTheNew, savedOnNative, givenBack: await givenBackNow(), moved: { code: end.code, tookMs: end.tookMs }, before, savedAtTheStop, waits, isSaved, toldAtTheStop, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late), lateFrames: relayFrames(session, [old], [late]) };
   } finally {
     goesOn();
     unwatch();
@@ -151,18 +156,26 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
   const told = found.told as Awaited<ReturnType<typeof attemptsOf>>[];
   const comes = ({ cards, held, readSince }: { cards: number; held: number; readSince: number }): boolean => cards > 0 || held > 0 || readSince > 0;
   const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
-  if (!isSaved.at(-1)) throw new Refusal(`The last message did not wait as a saved one once the program was on the relay, so the run shows nothing about one: ${JSON.stringify(found.before)}`);
+  const before = found.before as { held: number }[];
+  const givenBack = found.givenBack as boolean[];
+  if (!isSaved.at(-1) && !(waits.at(-1) === true && before.at(-1)!.held > 0)) throw new Refusal(`The last message did not wait as a saved one once the program was on the relay, so the run shows nothing about one: ${JSON.stringify(found.before)}`);
   assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
   if (Number(found.lateFrames) === 0) throw new Refusal("The relay did not carry the last message, so the program was not on it");
   assert.equal(found.ranAtTheEnd, found.ranInTheNew, "The saved command ran in the old conversation");
   if (then === "stop") {
     assert.equal((found.stopped as Json).outcome, "stopped", JSON.stringify(found.stopped));
-    const came = atTheEnd.flatMap((each, number) => (waits[number] === true && comes(each) ? [{ number: number + 1, isSaved: isSaved[number], isTakenBack: told[number]!.attempts.some(isTakenBack), ...each }] : []));
-    assert.deepEqual(came.filter((each) => each.isSaved || each.isTakenBack), [], "A saved message, or one that its person reads was taken back, shows after the person's Stop");
+    const says = found.says as string[][];
+    const isNotKnown = ({ error }: Json): boolean => /not known/i.test(String(error ?? ""));
+    const rowsOf = waits.flatMap((isWaiting, number) => (isWaiting ? [{ number: number + 1, last: told[number]!.attempts.at(-1) ?? {}, says: says[number]!, ...atTheEnd[number]! }] : []));
+    assert.deepEqual(rowsOf.filter((each) => comes(each) && (isTakenBack(each.last) || !isNotKnown(each.last))), [], "A message shows after the person's Stop, and its person does not read that its outcome is not known");
+    assert.deepEqual(rowsOf.filter((each) => each.cards > 1 || each.says.some((said) => said !== "handled")), [], "A message shows more than once after the Stop, or without the line that another session has handled it");
+    assert.deepEqual(rowsOf.filter((each) => !comes(each) && !isTakenBack(each.last) && !isNotKnown(each.last)), [], "A message never shows after the Stop, and its person is told nothing of it");
+    const grew = (found.after as { cards: number }[]).flatMap((each, number) => (each.cards > 0 && atTheEnd[number]!.cards > each.cards ? [number + 1] : []));
+    assert.deepEqual(grew, [], "A message shows once more after one more start");
     return;
   }
   assert.equal(found.probe, 1, "Another message does not show once");
-  assert(atTheEnd.every(({ cards, held }) => cards === 1 && held === 0), `A message does not show once: ${JSON.stringify(atTheEnd)}`);
+  assert(atTheEnd.every(({ cards, held }, number) => held === 0 && (cards === 1 || (cards === 0 && givenBack[number] === true) || (cards === 0 && mark !== undefined && number === atTheEnd.length - 1))), `A message does not show once: ${JSON.stringify(atTheEnd)}`);
   assert((found.says as string[][]).every((each, number) => each.every((said) => said === "handled" || (said === "maybe" && !isSaved[number]))), `A card does not say that another session has, or may have, handled it: ${JSON.stringify(found.says)}`);
   if (mark === undefined) return;
   const isNotRun = (words: string): boolean => /before it ran|did not run|not run/i.test(words);

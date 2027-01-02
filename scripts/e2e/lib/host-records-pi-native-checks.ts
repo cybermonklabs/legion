@@ -184,7 +184,7 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
   }
 }
 
-export const piGoesBackToTheLeft = (how: WayBack) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how));
+export const piGoesBackToTheLeft = (how: WayBack, isAnswered = false) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how, isAnswered));
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));

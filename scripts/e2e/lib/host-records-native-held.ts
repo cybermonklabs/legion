@@ -19,9 +19,16 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
   await asks(session);
   const from = Date.now();
   const seen: { afterMs: number; held: Json | null }[] = [];
+  const answers: { afterMs: number; path: string; status: number; body: string }[] = [];
+  const reads = async (path: string): Promise<{ readonly response: Response; readonly body: Json }> => {
+    const response = await fetch(`${rig.dispatch}${path}`, { headers: { "X-Dispatch-User": "host-records-proof" }, signal: AbortSignal.timeout(10_000) });
+    const text = await response.text();
+    const last = answers.findLast((each) => each.path === path);
+    if (last?.status !== response.status || last.body.length !== Math.min(text.length, 900)) answers.push({ afterMs: Date.now() - from, path, status: response.status, body: text.slice(0, 900) });
+    return { response, body: JSON.parse(text) as Json };
+  };
   const held = async (): Promise<number> => {
-    const response = await fetch(`${rig.dispatch}/api/v2/agents/states?id=${id}`, { headers: { "X-Dispatch-User": "host-records-proof" }, signal: AbortSignal.timeout(10_000) });
-    const body = (await response.json()) as Json;
+    const { response, body } = await reads(`/api/v2/agents/states?id=${id}`);
     if (!response.ok) throw new Error(`GET /api/v2/agents/states: HTTP ${response.status}: ${JSON.stringify(body).slice(0, 400)}`);
     const item = (body.items as Json[]).find(({ session_id }) => session_id === id);
     if (item === undefined) throw new Error("Dispatch does not list the session");
@@ -33,7 +40,18 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
     const since = Date.now();
     return until(`Dispatch to say that ${count} messages wait`, async () => ((await held().catch(() => undefined)) === count ? Date.now() - since : undefined), ms, log).catch(() => null);
   };
-  const now = (): Promise<number> => until("Dispatch to answer for the session", () => held().catch(() => undefined), 120_000, log);
+  const now = async (): Promise<number> => {
+    let last: unknown;
+    const answer = await until("Dispatch to answer for the session", () => held().catch(async (error: unknown) => {
+      last = error;
+      await Bun.sleep(500);
+      return undefined;
+    }), 120_000, log).catch(() => undefined);
+    if (answer !== undefined) return answer;
+    for (const path of ["/api/v1/agents", `/api/v1/agents/${id}`, "/api/v2/agents", "/api/v1/session"]) await reads(path).catch(() => undefined);
+    judged(session, "how-many-wait.jsonl", "native-how-many-wait-unanswered", { id, last: String(last), answers });
+    throw new Refusal(`Dispatch gives no state of the session: ${String(last).slice(0, 600)}; ${JSON.stringify(answers).slice(0, 2_500)}`);
+  };
   const before = await now();
   const ofAPerson = marker("of-a-person-in-the-silence");
   const ofAnAgent = marker("of-an-agent-in-the-silence");

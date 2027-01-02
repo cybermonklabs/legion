@@ -548,3 +548,91 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     unwatch();
   }
 }
+
+/** The stand-in model as a side question needs it: how often it was asked, and whether its answer is kept back. */
+export interface SideQuestions {
+  readonly asked: (mark: string) => number;
+  readonly hold: (words: string) => void;
+  readonly release: (words: string) => void;
+}
+
+/**
+ * A person sends one message two times on native, once as a side question. The side question runs beside a turn, and the other sending waits behind
+ * that turn. Then the person presses Stop, and only after it the side question gets its answer. The sending that waited is taken back and never shows.
+ * The side question is never told as taken back, since its answer comes.
+ */
+export async function stopsBesideAQuestion(session: NativeSession, model: SideQuestions, other: "steer" | "aside", questionFirst = false): Promise<void> {
+  servicesOf(session);
+  const { relay } = session;
+  await session.begin();
+  const first = marker("handled-before-the-stop");
+  await arrives(session, first);
+  const unwatch = relay.watchTurns(session.id());
+  const side = crypto.randomUUID();
+  const words = `HOST-RECORDS-SIDE:${side}`;
+  const answer = `HOST-RECORDS-SIDE-ANSWER-${side}`;
+  let goesOn = (): void => undefined;
+  model.hold(words);
+  try {
+    const turnFrom = Date.now();
+    goesOn = await session.heldTurn();
+    const { turnId } = (await relay.heldTurn({ id: session.id(), launchedAt: turnFrom })).frame;
+    const stores = await storesOf(session);
+    const runs = (): Promise<true> =>
+      until("the side question to run", () => (model.asked(side) > 0 ? true : undefined), 120_000, session.log).catch((error: unknown) => {
+        throw new Refusal(`The side question did not run beside the turn: ${String(error).slice(0, 900)}`);
+      }) as Promise<true>;
+    const waits = (copies: number): Promise<unknown> => until("the mailbox to hold the sending", async () => ((await stores.copies(words).catch(() => [])).length >= copies ? true : undefined), 120_000);
+    const order = questionFirst ? (["btw", other] as const) : ([other, "btw"] as const);
+    const { id } = await relay.person(session.id(), words, order[0]);
+    if (questionFirst) await runs();
+    else await waits(1);
+    await Bun.sleep(REACHES_MS);
+    const again = await relay.retryPerson(id, order[1]);
+    if (again.duplicate === true || again.attempt !== 2) throw new Refusal(`Dispatch made no second attempt: ${JSON.stringify(again).slice(0, 600)}`);
+    if (questionFirst) await waits(2);
+    else await runs();
+    await Bun.sleep(REACHES_MS);
+    const question = questionFirst ? 1 : 2;
+    const rows = async (): Promise<readonly string[]> => [...(await session.rows(session.id())), ...((await session.heldLines?.(session.id())) ?? [])].filter((row) => row.includes(side)).map((row) => row.slice(0, 500));
+    const before = { rows: await rows(), asked: model.asked(side), ...(await attemptsOf(session, id)) };
+    if (before.replies.some((reply) => reply.includes(answer))) throw new Refusal("The side question had its answer before the Stop");
+    const stopped = await relay.interrupt(session.id(), turnId);
+    goesOn();
+    await Bun.sleep(LATE_COPY_MS);
+    const atTheStop = { rows: await rows(), asked: model.asked(side), ...(await attemptsOf(session, id)) };
+    model.release(words);
+    const answeredAfterMs = await until("the side question's answer at Dispatch", async () => ((await relay.repliesTo(id)).some((reply) => reply.includes(answer)) ? Date.now() : undefined), 120_000, session.log).then((at) => at - turnFrom, () => null);
+    await asks(session);
+    await Bun.sleep(LATE_COPY_MS);
+    const after = { rows: await rows(), asked: model.asked(side), ...(await attemptsOf(session, id)) };
+    await session.capture("after-the-stop");
+    await session.kill();
+    await session.resume();
+    const late = marker("after-one-more-start");
+    await relay.agent(session.id(), late);
+    await shows(session, late, AFTER_A_MOVE_MS);
+    await Bun.sleep(LATE_COPY_MS);
+    await asks(session);
+    await session.capture("final-native");
+    const atTheEnd = { rows: await rows(), asked: model.asked(side), ...(await attemptsOf(session, id)) };
+    const isNamed = ((stopped.withdrawn ?? []) as string[]).includes(id);
+    const found = { order, question, id, isNamed, stopped, before, atTheStop, answeredAfterMs, after, atTheEnd, first: await rowsWith(session, session.id(), first), late: await rowsWith(session, session.id(), late) };
+    note(session, "native-stop-beside-a-question", found);
+    record(join(session.dir, "stop-beside-a-question.jsonl"), { at: Date.now(), ...found });
+    if (relay.failure) throw relay.failure;
+    assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
+    assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
+    const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
+    const of = (each: { readonly attempts: readonly Json[] }, number: number): Json => each.attempts.find(({ attempt }) => attempt === number) ?? {};
+    const told = [atTheStop, after, atTheEnd].map((each) => ({ question: of(each, question), other: of(each, 3 - question) }));
+    assert(told.every((each) => !isTakenBack(each.question)), `The person reads that the side question was taken back, and it was running: ${JSON.stringify({ told, answeredAfterMs })}`);
+    assert(told.slice(1).every((each) => isTakenBack(each.other) || /not known/i.test(String(each.other.error ?? ""))), `The person is not told what became of the sending that waited: ${JSON.stringify(told)}`);
+    if (isTakenBack(told.at(-1)!.other)) assert(!atTheEnd.rows.some((row) => !/The person withdrew /.test(row) && !row.includes(answer)), `The sending that was taken back shows. Read the rows by hand: ${JSON.stringify(atTheEnd.rows).slice(0, 2_000)}`);
+    if (answeredAfterMs === null) assert(/not known/i.test(String(told.at(-1)!.question.error ?? "")), `The side question has no answer, and its person is told nothing of it: ${JSON.stringify(told)}`);
+  } finally {
+    model.release(words);
+    goesOn();
+    unwatch();
+  }
+}

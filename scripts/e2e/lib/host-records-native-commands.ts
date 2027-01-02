@@ -143,7 +143,11 @@ export async function commandsOnTheRelay(session: NativeSession, model: Question
   const tells = async (body: string): Promise<Json> => {
     const { id } = await relay.person(old, body, "steer");
     // A slow command gets a first answer that it still runs, so only the outcome ends the wait.
-    const outcome = await until(`the outcome of ${body}`, () => relay.commandOutcome(old, String(id)), MAIL_MS, session.log).catch(() => null);
+    let last: unknown = null;
+    const outcome = await until(`the outcome of ${body}`, async () => {
+      last = (await relay.commandOutcome(old, String(id))) ?? null;
+      return typeof last === "string" && /^(?:ran|refused|not_sent)$/.test(last) ? last : undefined;
+    }, MAIL_MS, session.log).catch(() => last);
     return { outcome, replies: await relay.repliesTo(String(id)) };
   };
   const settings = { before: await asked("before-the-new-model"), model: await tells(`/model ${MODEL}`), effort: await tells(`/effort ${EFFORT}`), after: await asked("after-the-new-model") };

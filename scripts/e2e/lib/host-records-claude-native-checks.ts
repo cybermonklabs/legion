@@ -6,14 +6,14 @@ import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
-import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
+import { diesInTheClear, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { commandsAroundAClear, commandsOnTheRelay, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { tellsHowManyWait } from "./host-records-native-held";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { savedOnTheRelay } from "./host-records-native-saved";
-import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
+import { losesAProject, movesThereAndBack, stopsBesideAQuestion, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { heldNotes, type Json, hostRecords, jsonl, matching, Refusal, rowText, until } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
@@ -23,9 +23,9 @@ const ENDS_MS = 60_000;
 const TAKES_IT_MS = 2_000;
 
 /** Ends Claude Code itself by SIGTERM, and then clears what the case started beside it. Claude Code's own hook says that it ended in order. */
-async function stopsInOrder(host: Host, binary: string): Promise<Json> {
+async function stopsInOrder(host: Host, binary: string, hook = host.dir): Promise<Json> {
   const pid = claudeProcess(host.run, binary);
-  const before = sessionEndsOf(host.dir).length;
+  const before = sessionEndsOf(hook).length;
   const from = Date.now();
   try {
     process.kill(pid, "SIGTERM");
@@ -35,7 +35,7 @@ async function stopsInOrder(host: Host, binary: string): Promise<Json> {
     await until("the plugin's server to end by itself", () => (serversOf(host).length === 0 ? true : undefined), ENDS_MS).catch((error: unknown) => {
       throw new Refusal(`The plugin's server outlives Claude Code: ${String(error).slice(0, 600)}`);
     });
-    const ended = { ms: Date.now() - from, ends: sessionEndsOf(host.dir).slice(before) };
+    const ended = { ms: Date.now() - from, ends: sessionEndsOf(hook).slice(before) };
     console.log(`native-stop-in-order ${JSON.stringify(ended)}`);
     if (ended.ends.length === 0) throw new Refusal("Claude Code told its own hook of no end of the session, so it did not stop in order");
     return ended;
@@ -108,7 +108,7 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       const { ENVOY_NATIVE_NATS_URL: _named, ...kept } = host.environment;
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
     },
-    stopInOrder: () => stopsInOrder(program, rig.claude),
+    stopInOrder: () => stopsInOrder(program, rig.claude, host.dir),
     heldTurn: async (more = "") => {
       const busy = marker("holds-the-turn");
       model.hold(busy);
@@ -276,6 +276,7 @@ export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scena
 export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in one program");
 export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for each");
 export const claudeGoesBackInANewProgram = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for the newer one");
+export const claudeGoesBackOnceAnswered = (how: WayBack) => (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), how, true);
 
 const SETTLES_MS = 10_000;
 
@@ -401,6 +402,8 @@ const asksOf = ({ model }: Scenarios) => ({
   asked: (mark: string): number => model.asked(mark),
   requestWith: (words: string): Json | undefined => model.requests.findLast(({ input }) => ((input.tools as Json[] | undefined) ?? []).length > 0 && JSON.stringify(input.messages).includes(words))?.input as Json | undefined,
 });
+export const claudeStopsBesideAQuestion = (other: "steer" | "aside", questionFirst = false) => (scenarios: Scenarios, dir: string): Promise<void> =>
+  stopsBesideAQuestion(claudeNative(scenarios, dir), { asked: (mark) => scenarios.model.asked(mark), hold: (words) => scenarios.model.hold(words), release: (words) => scenarios.model.release(words) }, other, questionFirst);
 export const claudeCommandsOnTheRelay = (scenarios: Scenarios, dir: string): Promise<void> => commandsOnTheRelay(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string): Promise<void> => {
