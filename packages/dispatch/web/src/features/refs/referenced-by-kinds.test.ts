@@ -5,7 +5,12 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { compiledBlockSchema } from "../doc/schema";
 import { drawnKinds, drawsEdge } from "./referenced-by-kinds";
 
-const OLDER_NAMES: readonly GraphEdgeKind[] = ["child_of", "blocked_by", "attached_to", "depends_on"];
+const OLDER_NAMES: readonly GraphEdgeKind[] = [
+  "child_of",
+  "blocked_by",
+  "attached_to",
+  "depends_on",
+];
 
 const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
   "mentions",

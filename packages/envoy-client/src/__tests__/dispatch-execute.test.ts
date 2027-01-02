@@ -20856,9 +20856,7 @@ describe("executeDispatchTool", () => {
     };
     const issueReferences = (key: string): IssueLinks => {
       const issue = `dispatch://${key}`;
-      const related = edges.filter(
-        (edge) => edge.kind !== "part_of" && edge.kind !== "needs"
-      );
+      const related = edges.filter((edge) => edge.kind !== "part_of" && edge.kind !== "needs");
       const row = (ref: string, kind: string, via: ReferenceVia): ReferenceLinkRow => ({
         node: nodes[ref],
         name: ref,
