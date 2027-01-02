@@ -116,8 +116,8 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		return found
 	}
 
-	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	failed := d.runner.notice(ctx, leased, queued)
+	leased, _ := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	failed := d.runner.execute(ctx, leased)
 	if failed == nil {
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
 	}
@@ -128,8 +128,8 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
-	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if err := d.runner.notice(ctx, leased, queued); err != nil {
+	leased, _ = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	if err := d.runner.execute(ctx, leased); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		t.Fatalf("UNKNOWN: the first publish %+v states no spec at version 7, so a tree read again at the retry could state the same", sent)
 	}
 	sameEnvelopeAgain(t, "the catch-up", sent)
-	if err := d.runner.notice(ctx, leased, queued); err != nil {
+	if err := d.runner.execute(ctx, leased); err != nil {
 		t.Fatalf("retry the accepted notice before the row finishes: %v", err)
 	}
 	if got := listener.envelopes(); len(got) != 3 || got[2] != sent[0] {

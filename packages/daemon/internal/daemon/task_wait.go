@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -202,7 +203,14 @@ func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapsh
 	})
 }
 
-func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (bool, error) {
+type taskWaitDelivery struct {
+	client   dispatch.TaskWaitClient
+	snapshot dispatch.WorkflowSnapshot
+	wait     report.TaskWait
+	launch   store.SavedTaskLaunch
+}
+
+func (r *outbox) readTaskWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (*taskWaitDelivery, outboxkit.Verdict, error) {
 	native, err := store.ReadOnly(ctx, r.pool, "identify the task wait deadline", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var native bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'task-wait-deadline' and event_id = $1)`,
@@ -210,38 +218,46 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 		return native, err
 	})
 	if err != nil || !native {
-		return native, err
+		return nil, outboxkit.Verdict{}, err
 	}
 	client, ok := r.dispatch.(dispatch.TaskWaitClient)
 	if !ok {
-		return true, fmt.Errorf("cannot read Dispatch authority for task wait %s", due.ID)
+		return nil, outboxkit.Verdict{}, fmt.Errorf("cannot read Dispatch authority for task wait %s", due.ID)
 	}
 	snapshot, err := client.WorkflowSnapshot(ctx, cmp.Or(due.SourceIssue, row.Issue))
 	if dispatch.Missing(err) {
-		return true, nil
+		return nil, outboxkit.Verdict{Drop: "Dispatch reports no issue for the task wait"}, nil
 	}
 	if err != nil {
-		return true, err
+		return nil, outboxkit.Verdict{}, err
 	}
 	for _, taskWait := range snapshot.TaskWaits() {
-		if taskWait.ID == due.ID {
-			return true, r.deliverTaskWait(ctx, snapshot, taskWait, client)
+		if taskWait.ID != due.ID {
+			continue
 		}
+		if !taskWait.Current {
+			if err := taskWaitNotCurrent(snapshot, taskWait); err != nil {
+				return nil, outboxkit.Verdict{}, err
+			}
+			return nil, outboxkit.Verdict{Drop: "the task wait is no longer current"}, nil
+		}
+		if taskWait.WakeAt.After(r.now()) {
+			return nil, outboxkit.Verdict{}, wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
+		}
+		launch, found, err := store.TaskWaitLaunch(ctx, r.pool, snapshot.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
+		if err != nil {
+			return nil, outboxkit.Verdict{}, err
+		}
+		if !found || launch.Session != taskWait.Session {
+			return nil, outboxkit.Verdict{Drop: "the launch does not hold the task wait's session"}, nil
+		}
+		return &taskWaitDelivery{client: client, snapshot: snapshot, wait: taskWait, launch: launch}, outboxkit.Verdict{}, nil
 	}
-	return true, nil
+	return nil, outboxkit.Verdict{Drop: "Dispatch reports no task wait for the deadline"}, nil
 }
 
-func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
-	if !taskWait.Current {
-		return taskWaitNotCurrent(snapshot, taskWait)
-	}
-	if taskWait.WakeAt.After(r.now()) {
-		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
-	}
-	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, snapshot.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
-	if err != nil || !found || launch.Session != taskWait.Session {
-		return err
-	}
+func (r *outbox) deliverTaskWait(ctx context.Context, read *taskWaitDelivery) error {
+	snapshot, taskWait, client, launch := read.snapshot, read.wait, read.client, read.launch
 	// Nobody has to hear that the time came when the agent is gone, when a turn has started since, or when Dispatch refuses
 	// the launch for ever.
 	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over || err != nil {

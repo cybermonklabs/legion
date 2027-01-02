@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +81,15 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue, events []json.Raw
 	client := &outboxDispatch{issue: shown, events: events}
 	row := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, handOverCorrectionChild,
 		record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1), handOverCorrectionMoment))
-	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	logs, log := watchedLog()
+	executed := false
+	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner.beforeExecute = func(_ record.OutboxRow) {
+		if len(client.handOvers) != 0 {
+			r.t.Fatal("the hand-over wrote to Dispatch during validation")
+		}
+		executed = true
+	}
 	runner.prepareHandover = func(_ context.Context, handover intake.Handover, _ bool) (intake.Handover, error) {
 		if branch, ok := handOverCorrectionRepositories[handover.ResolvedRepo]; ok {
 			handover.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(handover.ResolvedRepo), DefaultBranch: branch}
@@ -89,6 +98,9 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue, events []json.Raw
 	}
 	if err := runner.execute(context.Background(), row); err != nil {
 		r.t.Fatalf("complete the hand-over: %v", err)
+	}
+	if len(client.handOvers) != 0 && (!executed || strings.Contains(logs.String(), "outbox row dropped by its validator")) {
+		r.t.Fatalf("the successful hand-over did not finish in the executor: executed=%t, log=%s", executed, logs.String())
 	}
 	return client
 }

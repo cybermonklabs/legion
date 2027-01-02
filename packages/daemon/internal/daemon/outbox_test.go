@@ -3240,6 +3240,7 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
+		body         string
 		retry        bool
 		queueAnother bool
 		want         []string
@@ -3247,6 +3248,9 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 		{name: "timeout retries", retry: true},
 		{name: "404 retires", status: http.StatusNotFound},
 		{name: "410 retires", status: http.StatusGone},
+		{name: "obsolete list retires", status: http.StatusOK, body: `{"issue":"LEGION-1","state":"open","verification":{"deliveries":[]}}`},
+		{name: "current list publishes", status: http.StatusOK, want: []string{saved},
+			body: `{"issue":"LEGION-1","state":"open","verification":{"deliveries":[{"repository":"acme/widgets","pull_request":42,"merge_commit":"1234","checks":[{"check":"merge-storage","result_id":"result-1"}]}]}}`},
 		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
 		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
 	} {
@@ -3255,6 +3259,11 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 			runner, id, topic := queueNoticeOn(t, listener, issue, record.Notice{
 				Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: saved,
 			}, supervise.StateWorking, "ses_live")
+			runner.beforeExecute = func(row record.OutboxRow) {
+				if row.ID == id && !slices.Contains(tc.want, saved) {
+					t.Errorf("the executor ran for verification notice %d without a current list of checks", row.ID)
+				}
+			}
 			var reads int
 			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
@@ -3264,7 +3273,7 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				if tc.status == 0 {
 					return nil, context.DeadlineExceeded
 				}
-				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			}))
 
 			now := runner.now()
@@ -3292,7 +3301,7 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				received = append(received, notice.Reason)
 			}
 			t.Logf("%d Dispatch reads, architect received %q", reads, received)
-			if reads == 0 || !slices.Equal(received, tc.want) {
+			if reads != cycles || !slices.Equal(received, tc.want) {
 				t.Errorf("after %d Dispatch reads, architect received %q, want %q", reads, received, tc.want)
 			}
 			if row, kept := outboxRowOf(t, runner.pool, id); kept != tc.retry || kept && row.Attempts != cycles {
@@ -4461,6 +4470,9 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
+	runner.beforeExecute = func(row record.OutboxRow) {
+		t.Errorf("the executor ran for a workspace removal of the former tree: %d", row.ID)
+	}
 
 	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: adopted.Key}, time.Now())); err != nil {
 		t.Fatalf("the former tree's removal = %v, want it finished without acting", err)
@@ -4468,6 +4480,7 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	if removals != 0 {
 		t.Fatalf("workspace removals after the former tree's row = %d, want none", removals)
 	}
+	runner.beforeExecute = nil
 	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: root.Key}, time.Now())); err != nil {
 		t.Fatalf("the new tree's removal: %v", err)
 	}

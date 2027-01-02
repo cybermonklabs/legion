@@ -751,11 +751,11 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 		"the stored notice that it expired":            stored(listenerwire.ReasonExpired),
 		"the stored notice that its reader refused it": stored(listenerwire.ReasonRecipientRefused),
 		"the answer to its next send": func(c *publishedCatchUp, ended chan error) func() error {
-			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			row, _ := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
 			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {
 				return notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}
 			}}
-			go func() { ended <- c.runner.notice(context.WithoutCancel(c.t.Context()), row, notice) }()
+			go func() { ended <- c.runner.execute(context.WithoutCancel(c.t.Context()), row) }()
 			return func() error { return <-ended }
 		},
 	} {

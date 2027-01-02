@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "outbox",
+    srcs = [
+        "descriptor.go",
+        "registry.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/outbox",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/record"],
+)
+
+go_test(
+    name = "outbox_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["registry_test.go"],
+    deadline = 60,  # keep
+    tags = ["x86_64"],
+    deps = [
+        ":outbox",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/wait",
+    ],
+)

@@ -166,6 +166,9 @@ func TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes(t *testing.T) {
 				t.Fatalf("the premise does not stand: wait %s is %+v, want it not current and not ended", taskWaitDeadlineID, standing)
 			}
 			g.now = g.deadline
+			g.runner.beforeExecute = func(row record.OutboxRow) {
+				t.Errorf("the executor ran for stale task wait deadline %d", row.ID)
+			}
 			if err := g.runner.run(t.Context(), row); err != nil {
 				t.Fatalf("the deadline of wait %s, which can never be current again because %s, returned %v, want nil: "+
 					"a deadline that waits here reads Dispatch for ever", taskWaitDeadlineID, tc.name, err)

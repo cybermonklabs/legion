@@ -207,6 +207,11 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 			runner, sup, pool, publisher, _ := unheldHookRunner(t)
 			tc.claim(t, runner, sup, pool)
 			hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
+			runner.beforeExecute = func(row record.OutboxRow) {
+				if tc.ended != "" && row.Kind == record.OutboxKindHookPrompt {
+					t.Errorf("the executor ran for a hook prompt whose recipient was gone: %d", row.ID)
+				}
+			}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("drain the hook prompt: %v", err)

@@ -583,7 +583,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
-  The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
+  The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`designGatesRefused` in `internal/daemon/outbox_descriptors.go`).
 
 - An authored `plan.md` is registered at a specific version and supplies the task graph.
   Each runnable task has one role.
@@ -1234,6 +1234,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).
   Moving an issue to Backlog in Dispatch stops its local team.
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro keeps.
+
+- Each outbox effect kind has one descriptor that declares how it runs and which failures it retries.
+  The validator drops stale work before the executor runs, and hands the executor the read it used.
+  If the decision must share a lock, transaction or runtime authorization with the action, the descriptor delegates both to the owner of that operation.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.

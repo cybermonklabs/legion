@@ -195,7 +195,7 @@ func (r *outbox) keepTaskEnd(ctx context.Context, row record.OutboxRow, notice r
 	switch {
 	case err == nil && outcome.settled:
 		return nil
-	case err != nil && !errors.As(err, &finished) && !permanentRefusal(row, err):
+	case err != nil && !errors.As(err, &finished) && !r.effects().Permanent(row, err):
 		return err
 	}
 	cause := "the attempt ended with no session taking it"

@@ -69,6 +69,9 @@ func TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 			waiting := make(chan string, 1)
 			locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
 			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			runner.beforeExecute = func(row record.OutboxRow) {
+				t.Errorf("the executor ran for the status write whose lease was lost: %d", row.ID)
+			}
 			release := locks.Accept(tc.key)
 			done := make(chan error, 1)
 			go func() { done <- runner.execute(context.Background(), leased) }()

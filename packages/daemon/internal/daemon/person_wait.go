@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -183,22 +184,22 @@ func currentPersonDelivery(ctx context.Context, client any, issue, id string, no
 	return false, err
 }
 
-func (r *outbox) personWaitDue(ctx context.Context, issue string, due record.WaitDue) error {
+func (r *outbox) validatePersonWaitDue(ctx context.Context, issue string, due record.WaitDue) (outboxkit.Verdict, error) {
 	waits, err := currentPersonWaits(ctx, r.dispatch, issue, r.now())
 	if err != nil {
-		return err
+		return outboxkit.Verdict{}, err
 	}
 	for _, p := range waits {
 		if p.ID != due.ID || p.Declared.EventID != due.DeclarationEvent || p.Deadline == nil {
 			continue
 		}
 		if p.source == 0 {
-			return wait.Until(*p.Deadline, "the person wait deadline has not arrived")
+			return outboxkit.Verdict{}, wait.Until(*p.Deadline, "the person wait deadline has not arrived")
 		}
 		if r.readAffectedIssue == nil {
-			return fmt.Errorf("cannot reconcile the person wait %s of %s", due.ID, issue)
+			return outboxkit.Verdict{}, fmt.Errorf("cannot reconcile the person wait %s of %s", due.ID, issue)
 		}
-		return r.readAffectedIssue(ctx, issue)
+		return outboxkit.Verdict{}, nil
 	}
-	return nil
+	return outboxkit.Verdict{Drop: "no current person wait matches the deadline"}, nil
 }

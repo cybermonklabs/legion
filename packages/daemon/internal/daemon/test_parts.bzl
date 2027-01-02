@@ -137,6 +137,32 @@ _ATTESTATION = {
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
+_OUTBOX_DESCRIPTOR_TESTS = [
+    "TestACapPromptToAnOverClaimEndsAtOnceHeldOrEvicted",
+    "TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes",
+    "TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent",
+    "TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue",
+    "TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker",
+    "TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue",
+    "TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead",
+    "TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce",
+    "TestAStaleRowIsDroppedByItsValidator",
+    "TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing",
+    "TestATaskEndTheListenerRefusesStaysQueued",
+    "TestATaskEndWhoseArchitectWillNotHoldItsRoleAgainStaysQueued",
+    "TestATaskEndWhoseReplyWasLostGoesAgainToTheArchitectItWasSentTo",
+    "TestATaskEndWhoseReplyWasLostKeepsItsPlaceAtTheArchitectItWasSentTo",
+    "TestATaskEndWhoseReplyWasLostWaitsWhileTheClaimItWasSentToDoesNotHoldItsSession",
+    "TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing",
+    "TestEveryEffectKindHasOneDescriptor",
+    "TestOutboxTaskEndReplaysToItsActualMailbox",
+    "TestPodUpdateAskForARoundTheClaimLeftPublishesNothing",
+    "TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline",
+    "TestTheDaemonEndsAnExpiredOrARefusedNotice",
+    "TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask",
+    "TestVerificationNoticeHandlesDispatchReadErrors",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -216,6 +242,24 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    go_test_part(
+        name = "daemon_outbox_descriptors_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_OUTBOX_DESCRIPTOR_TESTS),
+        ],
+        deadline = 60,
+        env = daemon_test_env,
+        images = [],
+        services = ["nats_jetstream_pool", "postgres"],
+        shared = True,
+        tags = ["manual", "x86_64"],
+        tools = ["git", "jj", "tmux"],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
