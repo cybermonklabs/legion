@@ -104,8 +104,7 @@ It gives the same bytes only where the line had the form `acp_roles: [implemente
 A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` whose program is not Oh My Pi, the default, Claude Code or the Go harness (`legion`), and it runs a role on `legion` only in `acp_roles`.
-So the program refuses to add a role whose program is neither Oh My Pi nor Claude Code, and to take out a role on `legion`.
+The candidate preserves the rest of the configuration. The running daemon decides which programs can use `acp_roles`.
 
 `project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
 It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
@@ -119,7 +118,7 @@ Both `project backend` and `project roles` take no issue argument.
 `project backend ROLE PROGRAM` sets the program of one role, starts the daemon again and returns when the new one serves.
 A run that uses it must be the only one in the project.
 It changes only the line `  ROLE: PROGRAM` of the block `worker_backends`, the form that the deployment writes, and leaves every other byte, so the old program written back gives the old file.
-It refuses a role that has no such line, a role or a program that is not lowercase letters, digits and dashes, a role of `acp_roles` on a program other than `claude`, `omp` and `legion`, and `legion` for a role outside `acp_roles` or in a file without the setting `harness:`.
+It refuses a role with no editable line and names containing characters other than lowercase letters, digits and dashes.
 Before either command writes, it runs `legion config check` on the candidate in the current daemon's container.
 
 ## The readings
@@ -139,15 +138,19 @@ Times are in Unix seconds.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, `legion-harness` for the executor of the Go harness, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `envoy-agent`, `legion-toolreap` and `legion-toolwrap` serve a program and are none.
-  `conversation` is its session in Envoy as Dispatch has it, or null.
+  `conversation` is the session of the matching claim on that pod and generation, or the session recorded by Dispatch when the claim supplies none.
   The reading fails when the owner of one process is hidden from it.
+
+- `executor ROLE` gives the current Go executor ID, incarnation, registration time, pod UID, generation and process identity.
+  It uses the harness database or the data source named by `LEGION_HARNESS_REGISTRATION_DSN_FILE`.
+  That login needs read access to the executor and incarnation metadata.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
   A call and its result have one `id`, and the text of a call is its input as JSON.
-  You can give an agent key that only one role used. Give the role when several roles used the same key. A name that is also a role means that role.
+  An agent key must belong to one role across Dispatch and the daemon's claims. Give a role name if the daemon cannot check the key or if several roles used it.
+  A name that is also a role means that role.
   Each session is read where it is, not by the role's backend now: a file of Claude Code on the disk of the pod, else Oh My Pi's database of the project's sessions, which the program reads from inside the pod, else the log of the Go harness's central harness.
-  So a role whose backend changed during the issue has the lines of both, and the reading needs no daemon.
   The workflow names the sessions, and while no launch of the role runs, the daemon's claims name more, such as the architect's; while the daemon is down, those of the workflow are read alone.
   A session that no store holds is named on standard error and left out, and the reading fails when it reads nothing.
   Where an agent had several sessions, their lines stand in the order of their times.
@@ -210,7 +213,8 @@ Times are in Unix seconds.
 
 ## Harness enrollment
 
-Use an isolated run with a claim name known before the claim starts. Set `AGENT_STAGING_BROKER_NAMESPACE` and `AGENT_STAGING_BROKER_URL`. Set `AGENT_STAGING_BROKER_IMAGE` to the exact deployed image reference after verifying that the release contains [the enrollment verifier](https://github.com/cybermonklabs/legion/pull/22893). The executor container defaults to `roles`. Set `AGENT_STAGING_EXECUTOR_CONTAINER` if the run uses a different container.
+Use an isolated run with a claim name known before the claim starts. Set `AGENT_STAGING_BROKER_NAMESPACE` and `AGENT_STAGING_BROKER_URL`. Set `AGENT_STAGING_BROKER_IMAGE` to the deployed image digest after verifying that the release contains [the enrollment verifier](https://github.com/cybermonklabs/legion/pull/22893).
+Set `AGENT_STAGING_HARNESS_READY_FILE` to the path from `legion-harness roles --ready-file`. The central container defaults to `roles` and can be set with `AGENT_STAGING_HARNESS_CONTAINER`.
 
 Before starting the claim, save the baseline to a file in the run's directory.
 
@@ -218,7 +222,7 @@ Before starting the claim, save the baseline to a file in the run's directory.
 bun scripts/e2e/agent-staging.ts read "$issue" enrollment-before "$claim" > "$run/enrollment-before.json"
 ```
 
-The baseline checks the deployment and every broker replica, requires no existing log or daemon record for the claim, and checks that the enrollment route returns `401` while an absent route returns `404`.
+The baseline checks the Deployment and the settings and image digest of each serving broker replica. It requires no existing log or daemon record for the claim and checks that the enrollment route returns `401` while an absent route returns `404`.
 
 Once the harness keeper has renewed its enrollment twice, read the evidence for the same claim.
 
@@ -226,7 +230,8 @@ Once the harness keeper has renewed its enrollment twice, read the evidence for 
 bun scripts/e2e/agent-staging.ts read "$issue" enrollment "$claim" "$harness_pod" --baseline "$run/enrollment-before.json"
 ```
 
-The reading checks the `AGENT_SECRETS_URL` of the running Go executor without printing its environment. It checks the keeper's lease expirations and matches the broker's two verified proofs to the claim, service accounts and pod UIDs. An incomplete broker log makes the result unknown. A broker refusal for the claim fails the reading.
+The reading checks the current roles container's readiness file against two increasing renewals of the same unexpired lease. It checks the current worker registration, the enrollment ID in the claim generation's enrollment directory and the injected `AGENT_SECRETS_URL` without printing the environment. The broker log must verify both exact enrollment IDs for the fresh claim, with the expected service accounts and pod UIDs.
+A broker refusal for the claim fails the reading. Missing runtime evidence or a changed replica, executor or enrollment makes the result `UNKNOWN`.
 
 ## The pass-through
 

@@ -9,16 +9,18 @@ harness_talk='
   def began_command($id): command_start($id).at;
   def follows($event): if .seq != null and $event.seq != null then .seq > $event.seq else .at > $event.at end;
   def open_command($id): command_start($id) != null and tool_result($id) == null;
-  def replacement_work($id; $after; $pod):
+  def belongs_to($registration):
+    .executor == $registration.id and .executorIncarnation == $registration.incarnation and
+    .at != null and (.at * 1000 | floor) >= ($registration.registeredAt * 1000 | floor);
+  def replacement_work($id; $before; $after):
     . as $log | command_start($id) as $original | tool_result($id) as $interrupted |
-    ($original.executor // "") != "" and ($original.executorIncarnation // "") != "" and
-    $interrupted != null and $after != null and ($pod // "") != "" and
-    any(.[]; select(.kind == "tool_started" and (.executor // "") != "" and
-      (.executorIncarnation // "") != "" and .executorIncarnation != $original.executorIncarnation and
-      .at >= $after and follows($interrupted)) as $start |
+    $before.pod != null and $after.pod != null and $before.pod != $after.pod and
+    $before.incarnation != null and $after.incarnation != null and $before.incarnation != $after.incarnation and
+    ($original | belongs_to($before)) and $interrupted != null and
+    any(.[]; select(.kind == "tool_started" and belongs_to($after) and follows($interrupted)) as $start |
       any($log[]; named_call("bash") and .id == $start.id) and
       ($log | tool_result($start.id) | .status == "ok" and follows($start) and
-        ((.text // "") | split("\n") | index("agent-restart-pod \($pod)") != null)));
+        ((.text // "") | split("\n") | index("agent-restart-pod \($after.name)") != null)));
   def harness_call($run):
     . as $log |
     (first(to_entries[] | select(.value |
@@ -137,7 +139,9 @@ self_test_harness_hung() {
        {kind: "tool_started", id: "new", executor: "a", executorIncarnation: "second", at: 121},
        {kind: "result", id: "new", status: "ok", text: "agent-restart-pod new-pod\n125\n", at: 125}];
     def replacement_check($want; change):
-      recovery | change | replacement_work("old"; 120; "new-pod") |
+      {pod: "old-pod", id: "a", incarnation: "first", registeredAt: 90} as $before |
+      {pod: "new-pod", name: "new-pod", id: "a", incarnation: "second", registeredAt: 120} as $after |
+      recovery | change | replacement_work("old"; $before; $after) |
       select(. != $want) | "Go replacement proof was \(.) and should be \($want)";
     replacement_check(true; .),
     replacement_check(false; del(.[4])),
@@ -145,6 +149,7 @@ self_test_harness_hung() {
     replacement_check(false; .[4].text = "agent-restart-pod old-pod"),
     replacement_check(false; .[3].executorIncarnation = "first"),
     replacement_check(false; del(.[3].executorIncarnation)),
+    replacement_check(false; .[3].executor = "other"),
     replacement_check(false; .[3].at = 119),
     (command_log | check("daemon-down"; "")),
     (command_log | .[3].status = "not_started" | check("daemon-down"; "expected timeout")),

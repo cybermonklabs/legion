@@ -26,6 +26,7 @@ alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon -
 agent-restart.sh --program legion-harness --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs-legion-harness.md
 alone agent-restart.sh --program legion-harness --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down-legion-harness.md
 agent-restart.sh --program legion-harness --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs-legion-harness.md
+agent-restart.sh --program legion-harness --case hung-call --run architect-hangs --spec-file agent-restart-texts/architect-hangs-legion-harness.md
 agent-restart.sh --program legion-harness --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs-legion-harness.md
 agent-restart.sh --program legion-harness --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model-legion-harness.md
 agent-restart.sh --program legion-harness --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline-legion-harness.md

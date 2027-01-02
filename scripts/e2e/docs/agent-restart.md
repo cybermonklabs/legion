@@ -71,7 +71,7 @@ The same agent process must work on in the same pod with the same launch, its co
 In `daemon-stops` and `daemon-cut` the message must reach it before the fault ends.
 In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
-For the Go harness, the judge requires a durable interruption result for the command and subsequent activity on the same session in a new pod.
+For the Go harness, the interruption must belong to the original live executor registration. A successful Bash call in the same session must name the replacement pod and carry its live executor ID and incarnation. The judge uses the registration time to check when recovery began.
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
 `hung-call` and `daemon-restart` accept `--program omp`, `--program claude-code` or `--program legion-harness`.
@@ -79,7 +79,7 @@ A Go harness run also needs the central harness settings listed by `agent-stagin
 `frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
 `AGENT_STAGING` is the absolute path of the staging side of these three cases, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those four.
+[`agent-restart.runs`](../agent-restart.runs) lists one run per line, including `architect-hangs` for the Go harness, and marks the runs that must run alone.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
@@ -88,8 +88,7 @@ It starts and ends the fault for one issue, and it reads what happened and who w
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
 It exits 3 when the project cannot show the run, or any run of the case, and says why.
-At the end of a run of any other case than `save-failure` on staging, it prints the readings that the judge had, or the last ones of a run that ended before the judge.
-It also prints the last messages that the daemon sent, each with the answer of Envoy: a notice that Envoy refused is not in the judge's readings.
+At the end of a staging run other than `save-failure`, the script prints timing and status fields from the judge's readings or the last observations. The run directory keeps the full readings for inspection.
 `scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
 Each run starts with the same check.
 

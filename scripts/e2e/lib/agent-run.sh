@@ -57,9 +57,11 @@ task_starts() {
   jq -c '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b")))] as $calls
     | [.[] | select(.kind == "result")] as $results
     | [$calls[] | .id as $id | .session as $session | first($results[] | select(.id == $id and .session == $session)) as $result
-        | {asked: .at, at: $result.at, command: (.text | fromjson | .command),
-           text: ($result.text | if $result.status == "ok" and . == "" then null else . end),
-           refused: ([$result.diagnostic // $result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}]'
+        | {id: $id, asked: .at, at: $result.at, command: (.text | fromjson | .command), status: $result.status,
+           text: ($result.text | if $result.status != null and ($result.status != "ok" or . == "") then null else . end),
+           refused: (if $result.status == null or ($result.status == "error" and ($result.exitCode // 0) > 0)
+             then ([$result.diagnostic // $result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)
+             else null end)}]'
 }
 got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' >/dev/null; }
 

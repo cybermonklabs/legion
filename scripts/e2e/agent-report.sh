@@ -563,6 +563,11 @@ self_test() {
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
   same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
+  local go_refusal='{"kind":"result","id":"1","at":3,"status":"error","exitCode":1,"text":null,"diagnostic":"dispatch task start: no task is ready"}'
+  same "a Go task refusal with no successful output" \
+    "$(task_starts <<<"[$ask,$go_refusal]" | jq -c '.[0] | {id, at, status, text, refused}')" \
+    '{"id":"1","at":3,"status":"error","text":null,"refused":"no task is ready"}'
+  same "a Go task refusal does not count as work" "$(start "$ask,$go_refusal")" no
   same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
