@@ -15,9 +15,9 @@ const (
 
 // TextVersionWords is the SQL expression of the words of the row of search_text_versions that the alias row names, read
 // from the one place that holds them: the title that the issue's newest event up to the row gives, the event of a
-// question, and the event of a comment. It names no column body, and runs with the rights of its caller. The row has its
-// columns kind, id, event_id, event_seq, body_from and search. A row of kind message is a version of the comment with its
-// id, whose events can be of both kinds (TextVersionKinds).
+// question, and the event of a comment. It runs with the rights of its caller. The row has its columns kind, id, event_id,
+// event_seq, body_from and search. A row of kind message is a version of the comment with its id, whose events can be of
+// both kinds (TextVersionKinds).
 //
 // An issue whose log does not hold its start has its present title until an event names another one. From then on nothing
 // holds the title before it, and the words are null.

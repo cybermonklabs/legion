@@ -2798,8 +2798,8 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 	}{
 		{"no row in either table", nil, keywordFillTablesEmpty},
 		{"a row of the keyword table", []string{`
-			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ('comment', 'a-comment', 'PROJ', 1, 1, now(), 'the signing keys rotate', 'event', to_tsvector('simple', 'the signing keys rotate'))`},
+			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			values ('comment', 'a-comment', 'PROJ', 1, 1, now(), 'event', to_tsvector('simple', 'the signing keys rotate'))`},
 			"search_text_versions_rows=some search_text_versions_fill_rows=none"},
 		{"the cursor's row alone", []string{
 			`delete from search_text_versions`,

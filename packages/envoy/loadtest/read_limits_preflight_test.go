@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -177,7 +178,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		}
 		var keyword string
 		if err := database.Pool.QueryRow(t.Context(), `
-			select v.body from search_text_versions v join events e on e.id = v.event_id
+			select `+store.TextVersionWords("v")+` from search_text_versions v join events e on e.id = v.event_id
 			where v.kind = 'ask' and v.id = $1 and e.type = 'ask.opened'`, ask.id).Scan(&keyword); err != nil {
 			t.Errorf("the keyword version of ask %s's opening: %v", ask.id, err)
 		} else if !strings.HasPrefix(keyword, ask.question+" ") {
