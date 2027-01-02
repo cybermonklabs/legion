@@ -5,9 +5,11 @@ package closes_test
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -37,6 +39,15 @@ func TestACloseReadsNoOrder(t *testing.T) {
 	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.RuntimeParams["jit"] = "off"
+		for name, value := range map[string]string{"session_preload_libraries": "auto_explain", "auto_explain.log_min_duration": "0", "auto_explain.log_analyze": "on",
+			"auto_explain.log_nested_statements": "on", "auto_explain.log_level": "notice", "client_min_messages": "notice", "auto_explain.log_timing": "off"} {
+			config.ConnConfig.RuntimeParams[name] = value
+		}
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			if strings.Contains(notice.Message, "Seq Scan on issues") {
+				t.Logf("SCAN %s", notice.Message)
+			}
+		}
 	})
 	closer, _ := otherProcess(t, single, docs.Deps{Settle: time.Hour})
 	for at, route := range routes {
@@ -46,7 +57,9 @@ func TestACloseReadsNoOrder(t *testing.T) {
 				for _, issue := range closing[project][at*closesUntilAPlanIsKept:][:closesUntilAPlanIsKept] {
 					before := apitest.TableRowsRead(t, single, "issues")
 					apitest.RequireTaken(t, "close "+issue, route.send(t, closer, issue, "done"), http.StatusOK)
-					read[project] = max(read[project], apitest.TableRowsRead(t, single, "issues")-before)
+					after := apitest.TableRowsRead(t, single, "issues")
+					t.Logf("CLOSE %s read %d", issue, after-before)
+					read[project] = max(read[project], after-before)
 				}
 			}
 			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many) > ceiling || max(few, many)-min(few, many) > spread {
