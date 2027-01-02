@@ -94,7 +94,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPost, personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -319,24 +319,15 @@ function listenerSend(
     dedupe_key: `agent.${recipient}.${messageId}:${mode}`,
     issued_at: 1_760_000_000_000,
     payload_summary: "Run the migration",
-    payload: JSON.stringify({
-      event: {
-        actor: { id: "alice", kind: "user" },
-        issue_key: issueKey,
-        payload: {
-          author: { id: "alice", kind: "user" },
-          body: direct?.body ?? "Run the migration",
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          id: messageId,
-          in_reply_to: null,
-          issue_key: issueKey,
-          target: `session:${recipient}`,
-        },
-        type: "message.created",
-      },
-      delivery: { attempt: 1, mode },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: recipient,
+        postId: messageId,
+        body: direct?.body ?? "Run the migration",
+        mode,
+        issue: issueKey,
+      }),
+    ),
     trace_id: `trace-${send}`,
   })
 }
@@ -405,8 +396,7 @@ async function paneSendHarness(
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
-  const takes: { commentId: string; request: unknown; handled: string[] }[] = []
-  const commentReplies: { path: string; query: string; request: unknown }[] = []
+  const replyPaths: string[] = []
   const sideTurns: string[] = []
   const pictureReads: string[] = []
   const writes: ChannelNotification[] = []
@@ -418,6 +408,7 @@ async function paneSendHarness(
   const idleWaiters: (() => void)[][] = []
   const answerWaits: number[] = []
   const routers: ClaudeUserTurnRouter[] = []
+  const openedRecords: ClaudeRecordRuntime[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -444,50 +435,36 @@ async function paneSendHarness(
           await options.pictureGate
           return new Response(null, { status: 404 })
         }
-        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
+        const repliedTo = /^\/api\/v1\/comments\/([^/]+)\/(?:direct-replies|reply)$/.exec(path)?.[1]
         if (request.method === "POST" && repliedTo !== undefined) {
+          replyPaths.push(path)
           replies.push({ messageId: repliedTo, query: search, request: read })
           const { replyGate } = options
           await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
           return Response.json({})
         }
-        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
-        if (request.method === "POST" && commentReplied) {
-          commentReplies.push({ path, query: search, request: read })
-          return Response.json({})
-        }
-        const commentId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
-        if (request.method === "PUT" && commentId !== undefined) {
-          const taken: unknown = await request.json()
-          const { handled } = await savedBy(optionsOn, stateDirectory, identity.id)
-          takes.push({ commentId, request: taken, handled })
-          return Response.json({
-            comment_id: commentId,
-            body: options.acceptedBody ?? `stored ${commentId}`,
-            delivery: options.takenAs ?? "steer",
-          })
-        }
-        const readId = /^\/api\/v1\/messages\/([^/]+)$/.exec(path)?.[1]
+        const readId = /^\/api\/v1\/comments\/([^/]+)$/.exec(path)?.[1]
         if (request.method === "GET" && readId !== undefined) {
           const accepted_at = "2026-12-28T00:00:00Z"
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
-          return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
+          return Response.json({ comment: { id: readId, body: "", deliveries: [delivery] } })
         }
-        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-        if (request.method !== "POST" || messageId === undefined) {
+        const messageId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method !== "PUT" || messageId === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
+        const taken: unknown = await request.json()
         const { handled } = await savedBy(optionsOn, stateDirectory, identity.id)
-        accepts.push({ messageId, request: read, handled })
+        accepts.push({ messageId, request: taken, handled })
         if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
         return Response.json({
-          message_id: messageId,
+          comment_id: messageId,
           body:
             options.acceptedBody ??
             (options.pictureGate === undefined
               ? `stored ${messageId}`
               : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
-          delivery: "steer",
+          delivery: options.takenAs ?? "steer",
         })
       },
       { judged: (response) => response.ok },
@@ -540,6 +517,7 @@ async function paneSendHarness(
         records?: ClaudeRecordRuntime,
       ) => {
         const takeHold = options.takeHold
+        if (records !== undefined) openedRecords.push(records)
         const router = createUserTurnRouter({
           ...NO_TRANSCRIPT,
           ...(records === undefined ? {} : { records }),
@@ -590,7 +568,7 @@ async function paneSendHarness(
     return {
       accepts,
       answerWaits,
-      commentReplies,
+      areRecordsClosed: () => openedRecords.every((records) => records.isClosed()),
       channel,
       firstWrite,
       nextIdleOf: (index: number): Promise<void> => {
@@ -604,11 +582,11 @@ async function paneSendHarness(
       pictureReads,
       registrations,
       replies,
+      replyPaths,
       secondWrite,
       sideTurns,
       takeLanded: takeLanded.promise,
       takeStarted: takeStarted.promise,
-      takes,
       stateDirectory,
       writes,
       async stop(stopping = channel.shutdown()) {
@@ -671,6 +649,7 @@ for (const first of ["Send", "card"] as const) {
         messageIds.map((messageId, i) => ({
           messageId,
           request: {
+            state: "accepted",
             actor: { id: recipient, kind: "session" },
             ...expectedRelayTiming(
               accepts[i]?.request,
@@ -720,7 +699,7 @@ const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
 for (const mode of ["steer", "aside"] as const) {
   // If this test fails because it is brittle, delete it.
   test(`a Claude Code session takes a person's direct post (${mode}) at the comment take route as its own turn`, async (optionsOn) => {
-    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness(optionsOn, {
+    const { accepts, firstWrite, nats, stop, writes } = await paneSendHarness(optionsOn, {
       takenAs: mode,
     })
     try {
@@ -738,13 +717,13 @@ for (const mode of ["steer", "aside"] as const) {
       )
       await waitFor(async () => writes.length === 1, "the post's write")
 
-      expect(takes).toEqual([
+      expect(accepts).toEqual([
         {
-          commentId: DIRECT_POST,
+          messageId: DIRECT_POST,
           request: {
             state: "accepted",
             actor: { id: "ses_claude", kind: "session" },
-            ...expectedRelayTiming(takes[0]?.request, storedAt),
+            ...expectedRelayTiming(accepts[0]?.request, storedAt),
           },
           handled: [handledAttemptKey(DIRECT_POST, 1)],
         },
@@ -767,7 +746,7 @@ for (const [name, frame, route] of [
 ] as const) {
   // If this test fails because it is brittle, delete it.
   test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async (optionsOn) => {
-    const { commentReplies, nats, stop } = await paneSendHarness(optionsOn)
+    const { nats, replies, replyPaths, stop } = await paneSendHarness(optionsOn)
     try {
       relayed(
         nats,
@@ -781,12 +760,10 @@ for (const [name, frame, route] of [
           ...frame,
         }),
       )
-      await waitFor(async () => commentReplies.length === 1, "the answer")
+      await waitFor(async () => replies.length === 1, "the answer")
 
-      expect(commentReplies.map(({ path }) => path)).toEqual([
-        `/api/v1/comments/${DIRECT_POST}/${route}`,
-      ])
-      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
+      expect(replyPaths).toEqual([`/api/v1/comments/${DIRECT_POST}/${route}`])
+      expect(replies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {
       await stop()
     }
@@ -1309,6 +1286,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: FIRST_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[0]?.request, preparedStoredAt),
         },
@@ -1317,6 +1295,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: SECOND_SEND,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: oldId },
           ...expectedRelayTiming(accepts[1]?.request, acceptingStoredAt),
         },
@@ -1325,6 +1304,7 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       {
         messageId: newSend,
         request: {
+          state: "accepted",
           actor: { kind: "session", id: nextId },
           ...expectedRelayTiming(accepts[2]?.request, newStoredAt),
         },
@@ -1458,25 +1438,17 @@ function messageFrame(
     dedupe_key: `agent.ses_claude.${messageId}:aside`,
     issued_at: 1_760_000_000_000,
     payload_summary: body.slice(0, 40),
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: issue,
-        payload: {
-          author: actor,
-          body,
-          ...(cut && { body_truncated: true }),
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          id: messageId,
-          in_reply_to: null,
-          issue_key: issue,
-          target: "session:ses_claude",
-        },
-        type: "message.created",
-      },
-      delivery: { attempt: 1, mode: "aside" },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: "ses_claude",
+        postId: messageId,
+        body,
+        isCut: cut,
+        mode: "aside",
+        author: actor,
+        issue,
+      }),
+    ),
     trace_id: `trace-${messageId}`,
   })
 }
@@ -1486,11 +1458,11 @@ function storedMessages(id: string, stored: string | undefined, editedAt: string
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString())
     reads.push(url.pathname)
-    if (stored === undefined || url.pathname !== `/api/v1/messages/${id}`) {
+    if (stored === undefined || url.pathname !== `/api/v1/comments/${id}`) {
       return Response.json({ code: "INTERNAL", error: "down" }, { status: 500 })
     }
     return Response.json({
-      message: {
+      comment: {
         author: { id: "alice", kind: "user" },
         body: stored,
         broadcast_id: null,
@@ -1500,7 +1472,7 @@ function storedMessages(id: string, stored: string | undefined, editedAt: string
         deliveries: [],
         edited_at: editedAt,
         id,
-        in_reply_to: null,
+        reply_to: null,
         issue_key: null,
         reply_block: null,
       },
@@ -1519,7 +1491,7 @@ function storedMessages(id: string, stored: string | undefined, editedAt: string
   }
 }
 
-it("a card of any Dispatch message names that message, whoever wrote it", async () => {
+it("a card of any direct post names that post, whoever wrote it", async () => {
   const notifier = new FakeNotifier()
   const delivery = createChannelDelivery({
     identity: new SessionIdentity("ses_claude", "/tmp"),
@@ -1528,7 +1500,7 @@ it("a card of any Dispatch message names that message, whoever wrote it", async 
     stderr: () => undefined,
   })
   const frames = [
-    messageFrame(FIRST_SEND, "A person's issue message", { id: "alice", kind: "user" }, "CORE-1"),
+    messageFrame(FIRST_SEND, "A person's message", { id: "alice", kind: "user" }, null),
     messageFrame(
       SECOND_SEND,
       "Another session's message",
@@ -1537,9 +1509,9 @@ it("a card of any Dispatch message names that message, whoever wrote it", async 
     ),
     messageFrame(
       "33333333-3333-4333-8333-333333333333",
-      "An issue's message",
+      "The system's message",
       { id: "legion", kind: "system" },
-      "CORE-1",
+      null,
     ),
   ]
   for (const raw of frames) {
@@ -1571,7 +1543,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
     for (const attempt of [1, 2]) {
       for (const raw of [
         personPostFrame({ ...post, postId: DIRECT_POST, attempt }),
-        personSendFrame({ ...post, messageId: FIRST_SEND, attempt }),
+        personPostFrame({ ...post, postId: FIRST_SEND, attempt }),
         personPostFrame({ ...post, postId: DIRECT_POST, attempt, owner: onIssue }),
         personPostFrame({
           ...post,
@@ -1649,7 +1621,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 }
 
 const WHOLE = "The whole stored body, past the cut."
-const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
+const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/comments/${FIRST_SEND}`
 const EDITED_AT = "2026-09-30T01:00:00Z"
 
 const CUT_READS = [
@@ -1671,7 +1643,7 @@ it.each(CUT_READS)("a cut card %s names its message", async (_, stored, editedAt
   const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
   expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-  expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+  expect(dispatch.reads).toEqual([`/api/v1/comments/${FIRST_SEND}`])
   const [card] = notifier.notifications
   expect(card?.dispatchMessageId).toBe(FIRST_SEND)
   const read = agentStreamCard(card?.content ?? "")
@@ -1699,7 +1671,7 @@ it.each(CUT_READS)(
     const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
     expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    expect(dispatch.reads).toEqual([`/api/v1/comments/${FIRST_SEND}`])
     const [card] = inbox
     expect(card?.cardDispatchMessageId).toBe(FIRST_SEND)
     const read = agentStreamCard(card?.content ?? "")
@@ -1936,6 +1908,7 @@ it("a closed Claude Code relay refuses an accepted slash command before settling
     )
     expect(accepts.map(({ request }) => request)).toEqual([
       {
+        state: "accepted",
         actor: { kind: "session", id: recipient },
         ...expectedRelayTiming(accepts[0]?.request, storedAt),
       },
@@ -2212,10 +2185,19 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
 
 test("shutdown unregisters while Dispatch holds an accept and starts no queued work", async (optionsOn) => {
   const accept = Promise.withResolvers<void>()
-  const { accepts, channel, firstWrite, nats, registrations, replies, stop, writes } =
-    await paneSendHarness(optionsOn, {
-      acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
-    })
+  const {
+    accepts,
+    areRecordsClosed,
+    channel,
+    firstWrite,
+    nats,
+    registrations,
+    replies,
+    stop,
+    writes,
+  } = await paneSendHarness(optionsOn, {
+    acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
+  })
   const recipient = "ses_claude"
   let shutdown: Promise<void> | undefined
   try {
@@ -2243,6 +2225,7 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
 
     accept.resolve()
     firstWrite.resolve()
+    await waitFor(async () => areRecordsClosed(), "the records to close after the moved reply")
     await queueRunsDry(channel, optionsOn === optionsWithRecords)
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
@@ -2630,9 +2613,14 @@ const rejectedFrameRaw = JSON.stringify({
       actor: { id: "alice", kind: "user" },
       issue_key: "CORE-1",
       payload: { body: "Can this ship?", id: "44444444-4444-4444-8444-444444444444" },
-      type: "message.created",
+      type: "comment.created",
     },
-    delivery: { attempt: 1, mode: "aside" },
+    delivery: {
+      attempt: 1,
+      mode: "aside",
+      comment_id: "44444444-4444-4444-8444-444444444444",
+      target: "session:ses_claude",
+    },
   }),
   trace_id: "dispatch-malformed",
 })
@@ -2680,11 +2668,11 @@ it("answers a rejected targeted frame on Dispatch instead of notifying the model
   expect(replies).toEqual([
     {
       target: {
-        resource: "message",
+        resource: "comment",
         id: "44444444-4444-4444-8444-444444444444",
         attempt: 1,
         mode: "aside",
-        replyFields: {},
+        replyFields: { target: "session:ses_claude" },
         issueKey: "CORE-1",
         body: "Can this ship?",
       },
@@ -2733,11 +2721,12 @@ it("the Codex server names itself to Dispatch as codex-envoy and its release", a
       new SessionIdentity("ses_codex", process.cwd()),
       configFile,
       {
-        resource: "message",
+        resource: "comment",
         id: "44444444-4444-4444-8444-444444444444",
         attempt: 1,
         mode: "btw",
-        replyFields: {},
+        replyFields: { target: "session:ses_claude" },
+        direct: true,
         issueKey: null,
         body: "A message Codex was not handed.",
       },
@@ -2749,7 +2738,7 @@ it("the Codex server names itself to Dispatch as codex-envoy and its release", a
     expect(sent).toEqual([
       { path: "/api/v2/me", userAgent: `codex-envoy/${codexPkg.version}` },
       {
-        path: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+        path: "/api/v1/comments/44444444-4444-4444-8444-444444444444/direct-replies",
         userAgent: `codex-envoy/${codexPkg.version}`,
       },
     ])
@@ -2818,11 +2807,12 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
       if (reply === undefined) throw new Error("the session built no router")
       await reply(
         {
-          resource: "message",
+          resource: "comment",
           id: "66666666-6666-4666-8666-666666666666",
           attempt: 1,
           mode: "btw",
-          replyFields: {},
+          replyFields: { target: "session:ses_claude" },
+          direct: true,
           issueKey: null,
           body: "A question the router took.",
         },
@@ -2831,17 +2821,18 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
 
       expect(sent).toEqual([
         {
-          path: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+          path: "/api/v1/comments/44444444-4444-4444-8444-444444444444/reply",
           userAgent: want,
           auth: `Bearer ${DISPATCH_TOKEN}`,
           body: {
             actor: { kind: "session", id: "ses_claude" },
             attempt: 1,
+            target: "session:ses_claude",
             error: "Invalid Dispatch targeted delivery frame",
           },
         },
         {
-          path: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
+          path: "/api/v1/comments/66666666-6666-4666-8666-666666666666/direct-replies",
           userAgent: want,
           auth: `Bearer ${DISPATCH_TOKEN}`,
           body: {
@@ -2952,11 +2943,12 @@ it("a replacement Claude session keeps the command outcome in the original sessi
       identity,
       sessionConfigFile("claude", process.env),
       {
-        resource: "message",
+        resource: "comment",
         id,
         attempt: 1,
         mode: "steer",
-        replyFields: {},
+        replyFields: { target: "session:ses_claude" },
+        direct: true,
         issueKey: null,
         body: "/context",
       },
@@ -2967,7 +2959,7 @@ it("a replacement Claude session keeps the command outcome in the original sessi
 
     expect(sent).toEqual([
       {
-        url: `/api/v1/messages/${id}/reply?follow_up=true`,
+        url: `/api/v1/comments/${id}/direct-replies?follow_up=true`,
         body: {
           actor: { kind: "session", id: "ses_claude" },
           attempt: 1,
@@ -3023,7 +3015,7 @@ it("a rejected frame's report that landed with no answer back is not said to be 
     ).toBe(false)
 
     const lines = written.mock.calls.map((call) => String(call[0]))
-    expect(replies).toEqual(["/api/v1/messages/44444444-4444-4444-8444-444444444444/reply"])
+    expect(replies).toEqual(["/api/v1/comments/44444444-4444-4444-8444-444444444444/reply"])
     expect(lines.filter((line) => line.includes("could not report"))).toEqual([])
     expect(
       lines.filter((line) =>

@@ -6,6 +6,7 @@ import {
   HandledIdentitySchema,
   heldAs,
   namesOf,
+  postOf,
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
@@ -184,7 +185,7 @@ const identityKeys = (identity: HandledIdentity): readonly string[] =>
     events: [identity.eventId, ...(identity.moreEventIds ?? [])],
     dedupe: identity.dedupeKey,
     publication: identity.publicationDigest,
-    person: identity.person?.id,
+    person: postOf(identity)?.id,
   });
 
 function moreEventIds(kept: unknown): readonly string[] {
@@ -203,7 +204,7 @@ function storedCardKeys(card: object): readonly string[] {
       ],
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
-      person: stringField(field(kept, "person"), "id"),
+      person: stringField(field(kept, "person") ?? field(kept, "lateMessage"), "id"),
     }),
     ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];

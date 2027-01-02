@@ -29,7 +29,8 @@ function person(id: string, binding = BINDING): HandledIdentity {
     source: "dispatch",
     eventId: `event-${id}`,
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id,
       target: `session:${binding.sessionId}`,
       mode: "steer",
@@ -81,7 +82,7 @@ function effect(id: string, binding = BINDING): DurableEffect {
 function answer(id: string): DispatchAnswer {
   return {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id,
     attempt: 1,
     target: `session:${BINDING.sessionId}`,
@@ -178,7 +179,8 @@ describe("handledMessages", () => {
       record("attribution", "person-row", {
         identity: attributed,
         attribution: {
-          resource: "message",
+          resource: "comment",
+          direct: true,
           id: "attributed",
           target: `session:${BINDING.sessionId}`,
           mode: "steer",
@@ -229,11 +231,12 @@ describe("handledMessages", () => {
     expect([...handledMessages(entries)]).toEqual(["neighbour", "late"]);
   });
 
-  test("a direct post is a person's words as a message is, and a comment that mentions the session is not", () => {
+  test("a direct post is a person's words, and a comment that mentions the session is not", () => {
     const comment = (id: string, post: { readonly direct?: true }): HandledIdentity => {
       const { person: base, ...identity } = person(id);
       if (base === undefined) throw new Error("the identity names no person");
-      return { ...identity, person: { ...base, resource: "comment", ...post } };
+      const { direct: _direct, ...named } = base;
+      return { ...identity, person: { ...named, ...post } };
     };
     const completed = (id: string, post: { readonly direct?: true }) =>
       record(`shown-${id}`, "completion", {
@@ -412,7 +415,7 @@ describe("typedInputReply", () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("isTargetedPost holds a direct post and a message, and no comment that mentions the session on an issue or a document", () => {
+test("isTargetedPost holds a direct post, and no comment that mentions the session on an issue or a document", () => {
   const delivery = (issue_key: string | null, artifact_id: string | null, direct: string | null) =>
     renderInbound(
       commentFrame({
@@ -423,11 +426,8 @@ test("isTargetedPost holds a direct post and a message, and no comment that ment
       }),
       "ses_reader"
     ).delivery;
-  const direct = delivery(null, null, "ses_reader");
-  if (direct === undefined) throw new Error("the direct post's frame must render a delivery");
-  const { direct: _direct, ...message } = { ...direct, resource: "message" as const };
 
-  expect([direct, message].map(isTargetedPost)).toEqual([true, true]);
+  expect(isTargetedPost(delivery(null, null, "ses_reader"))).toBe(true);
   expect(
     [
       delivery("INFRA-7", null, null),

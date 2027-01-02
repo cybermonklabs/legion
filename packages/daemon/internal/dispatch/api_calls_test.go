@@ -255,13 +255,6 @@ var documentedCalls = map[string]documentedCall{
 		answer:   map[string]any{"items.type": "comment.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
 		refusals: eventRefusals,
 	},
-	"NoticeBodiesSince of a message": {
-		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
-		},
-		answer:   map[string]any{"items.type": "message.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
-		refusals: eventRefusals,
-	},
 	"NoticeBodiesSince of a full page": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
@@ -686,12 +679,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 	},
-	"ReplyToMessage": {
-		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
-		},
-		dropsAnswer: true,
-	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -891,8 +878,6 @@ var ownStructs = map[string][]string{
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
-		"unnamed MessageReadV2",
-		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PatchIssueV2Input",
@@ -1352,6 +1337,11 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	}
 	if sent := slices.Sorted(maps.Keys(server.sent)); !slices.Equal(sent, slices.Sorted(slices.Values(routes))) {
 		t.Errorf("the call sends its requests to %q, and testdata/call-routes.json gives it %q", sent, routes)
+	}
+	for _, route := range slices.Sorted(maps.Keys(server.sent)) {
+		if strings.Contains(route, "/message") {
+			t.Errorf("the call sends to %s, a message route: every post is a comment", route)
+		}
 	}
 	if call.dropsAnswer && !server.dropped {
 		t.Error("the call reads each answer: delete its dropsAnswer")

@@ -236,6 +236,9 @@ func (s *Server) validateAndWrite(
 	if direct != nil {
 		delivery, parties, err = direct.mentions(input)
 	}
+	if err == nil {
+		err = commentNoteRefusal(owner, actor, input, parties)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -449,7 +452,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment.Note = onMessageRoute && actor.Kind == "session" && comment.ReplyTo == nil && len(comment.Mentions) == 0
+	comment.Note = input.Note || onMessageRoute && actor.Kind == "session" && comment.ReplyTo == nil && len(comment.Mentions) == 0
 	stored, err := QueueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads,
 		append(threadTarget.Under.tuples(graphstore.KindComment, rowID, actor, reads.CreatedAt), ranked...)...)
 	if err != nil {

@@ -23,11 +23,6 @@ write_dispatch_header_file() {
   (umask 077 && printf '%s\n' "$dispatch_auth_header" >"$output")
 }
 
-skip() {
-  printf 'SKIP: %s\n' "$*"
-  exit 0
-}
-
 case "$mode" in
   btw|steer) ;;
   *) fail "MODE must be btw or steer, got ${mode}" ;;
@@ -108,10 +103,10 @@ wait_for_session() {
 }
 
 wait_for_reply() {
-  local message_id="$1" deadline=$((SECONDS + answer_timeout)) output status
+  local comment_id="$1" deadline=$((SECONDS + answer_timeout)) output status
   output="$(mktemp)"
   while (( SECONDS < deadline )); do
-    status="$(http_status "$output" -H "@${dispatch_header_file}" "${dispatch_url}/api/v1/issues/${dispatch_issue}/messages/${message_id}")"
+    status="$(http_status "$output" -H "@${dispatch_header_file}" "${dispatch_url}/api/v1/comments/${comment_id}")"
     if [[ "$status" == "200" ]] && jq -e '.replies | length > 0' "$output" >/dev/null 2>&1; then
       rm -f "$output"
       return 0
@@ -172,7 +167,7 @@ if [[ -n "$bearer" ]]; then
   launch_env+=(-e "DISPATCH_TOKEN_FILE=${token_file}")
 fi
 readonly sleep_sentinel="${workdir}/sleep-started"
-readonly prompt="Run exactly this one bash command first, before anything else: touch ${sleep_sentinel} && sleep 45. When a Dispatch message arrives, follow its reply_with instruction exactly, running its dispatch command with bash; do not message any other session."
+readonly prompt="Run exactly this one bash command first, before anything else: touch ${sleep_sentinel} && sleep 45. When a Dispatch comment arrives, follow its reply_with instruction exactly, running its dispatch command with bash; do not message any other session."
 tmux new-session -d -s "$session" -x 220 -y 50 -c "$workdir" "${launch_env[@]}" "$omp_bin" "$prompt"
 session_created=1
 
@@ -186,22 +181,16 @@ wait_for_sleep_running || fail "session ${session} never started the sleep: $(tm
 request_file="$(mktemp)"
 response_file="$(mktemp)"
 jq -nc --arg body "$message" --arg target "session:${target_session}" --arg delivery "$mode" --arg actor "$actor_session" \
-  '{body: $body, target: $target, delivery: $delivery} + (if $actor == "" then {} else {actor: {kind: "session", id: $actor}} end)' >"$request_file"
+  '{body: $body, mentions: [{target: $target}], delivery: $delivery} + (if $actor == "" then {} else {actor: {kind: "session", id: $actor}} end)' >"$request_file"
 status="$(http_status "$response_file" -H "@${dispatch_header_file}" -X POST -H 'Content-Type: application/json' \
-  --data-binary "@${request_file}" "${dispatch_url}/api/v1/issues/${dispatch_issue}/messages")"
-if [[ "$status" == "404" ]]; then
-  skip "Dispatch does not expose the targeted message route for ${dispatch_issue}; use a server that supports targeted messages before running the live smoke"
-fi
-if [[ "$status" == "400" && -n "$bearer" ]] && jq -e '.code == "ACTOR_KIND"' "$response_file" >/dev/null 2>&1; then
-  skip "this Dispatch server requires a human-authenticated targeted message; use a server that accepts bearer-authored targets or set DISPATCH_AUTH_HEADER"
-fi
+  --data-binary "@${request_file}" "${dispatch_url}/api/v1/issues/${dispatch_issue}/comments")"
 [[ "$status" == "201" ]] || fail "targeted ${mode} POST returned ${status}: $(cat "$response_file")"
-message_id="$(jq -er '.id' "$response_file")" || fail "targeted ${mode} POST had no message id: $(cat "$response_file")"
-response_target="$(jq -er '.target' "$response_file")" || fail "targeted ${mode} POST had no target: $(cat "$response_file")"
+comment_id="$(jq -er '.id' "$response_file")" || fail "targeted ${mode} POST had no comment id: $(cat "$response_file")"
+response_target="$(jq -er '.deliveries[0].target' "$response_file")" || fail "targeted ${mode} POST had no target: $(cat "$response_file")"
 [[ "$response_target" == "session:${target_session}" ]] || fail "Dispatch targeted ${response_target}, not this session ${target_session}"
 
-printf 'waiting up to %ss for Dispatch reply to message %s\n' "$answer_timeout" "$message_id"
-wait_for_reply "$message_id" || fail "no ${mode} reply arrived for ${message_id}"
+printf 'waiting up to %ss for Dispatch reply to comment %s\n' "$answer_timeout" "$comment_id"
+wait_for_reply "$comment_id" || fail "no ${mode} reply arrived for ${comment_id}"
 
 printf 'killing isolated OMP session %s and checking Envoy teardown\n' "$session"
 tmux kill-session -t "$session" || fail "tmux kill-session -t ${session} failed"

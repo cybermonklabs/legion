@@ -221,13 +221,13 @@ func changed(t testing.TB, e listenerwire.Envelope, change func(event, message, 
 	return e
 }
 
-const personsMessage = "a person's message in the session's own conversation"
+const personsMessage = "a direct post: the post that starts the session's conversation"
 
 func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
 	t.Helper()
-	e := changed(t, dispatchFrame(t, personsMessage), func(event, message, _ map[string]any) {
-		event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
-		message["id"], message["body"] = id, text
+	e := changed(t, dispatchFrame(t, personsMessage), func(event, post, delivery map[string]any) {
+		event["actor"].(map[string]any)["id"], post["author"].(map[string]any)["id"] = person, person
+		post["id"], post["body"], delivery["comment_id"] = id, text, id
 	})
 	e.EventID, e.SourceEventID, e.DedupeKey, e.PayloadSummary = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer", text
 	return e
@@ -258,11 +258,11 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 			require.False(t, event.personsMessage(), name)
 			continue
 		}
-		direct := event.Type == "message.created" || post["direct_session_id"] != nil
+		direct := post["direct_session_id"] != nil
 		require.Equal(t, direct && post["author"].(map[string]any)["kind"] == "user", event.personsMessage(), name)
 		shown := cardText(e, e.Topic)
 		if post["payload_omitted"] == true {
-			command := "dispatch read --" + strings.TrimSuffix(event.Type, ".created") + " " + post["id"].(string)
+			command := "dispatch read --comment " + post["id"].(string)
 			require.Contains(t, shown, "\ncut: this is not all of it; read it with: "+command+"\n", name)
 			want := "(This is not all of it. Read it with: " + command + ")"
 			if strings.HasSuffix(name, ", which keeps its text") {
@@ -429,6 +429,7 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 	t.Parallel()
 	quoted := agentSent("m1", "")
 	quoted.Payload = dispatchFrame(t, personsMessage).Payload
+	const late = "dispatch: message.created by alice\n"
 	const post = "a direct post: a reply in the conversation"
 	toAnother := changed(t, dispatchFrame(t, post), func(_, comment, _ map[string]any) { comment["direct_session_id"] = "session-2" })
 	handedOn := toAnother
@@ -438,17 +439,13 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 		e            listenerwire.Envelope
 		writer, says string
 	}{
-		{"a message", dispatchFrame(t, personsMessage), "person:alice", ""},
-		{"a reply", dispatchFrame(t, "a reply in the session's own conversation"), "person:alice", ""},
-		{"a message to many sessions", dispatchFrame(t, "a broadcast's copy to the session"), "", "dispatch: message.created by alice\n"},
-		{"a message to another session", dispatchFrame(t, "a message on no issue aimed at another session"), "", "dispatch: message.created by alice\n"},
-		{"a post", dispatchFrame(t, post), "person:alice", ""},
+		{"a post", dispatchFrame(t, personsMessage), "person:alice", ""},
+		{"a reply", dispatchFrame(t, post), "person:alice", ""},
+		{"a message of before the posts were comments", dispatchFrame(t, "a person's message in the session's own conversation"), "", late},
 		{"a post to many sessions", dispatchFrame(t, "a direct post: a broadcast's copy to the session"), "", "dispatch: comment.created by alice\n"},
 		{"a post to another session", toAnother, "", "dispatch: comment.created by alice\n"},
 		{"a post to the session that held the role before", handedOn, "person:alice", ""},
 		{"a post of no person", dispatchFrame(t, "a direct post: an Ask Rewrite side question"), "", "dispatch: comment.created by dispatch-reviewer\n"},
-		{"a message on an issue", dispatchFrame(t, "targeted message: PRIV's issue's message"), "", "dispatch: message.created on PRIV-1 by alice\n"},
-		{"a program with the person's login", dispatchFrame(t, "a message that an agent wrote with a person's login"), "", "dispatch: message.created by a program with the login of alice\n"},
 		{"a comment of such a program", dispatchFrame(t, "a comment that an agent wrote with a person's login"), "", "dispatch: comment.created on PRIV-1 by a program with the login of alice\n"},
 		{"an agent that sends Dispatch's own text", quoted, "agent:session-2", "from: session-2\n"},
 	} {
@@ -464,6 +461,7 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 			}
 			require.Contains(t, text(put), row.says)
 			require.Contains(t, text(put), body)
+			require.Equal(t, row.says != late && row.e.ExpectsReply != listenerwire.ExpectsReplyNone, strings.Contains(text(put), "\nreply_with: "))
 		})
 	}
 }
@@ -472,11 +470,11 @@ func TestATextThatDispatchCutSaysHowToReadTheRest(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{"Look at the build.", ""} {
 		i := startMail(t)
-		e := changed(t, dispatchFrame(t, "a message whose body the event cut short"), func(_, message, _ map[string]any) { message["body"] = body })
+		e := changed(t, dispatchFrame(t, personsMessage), func(_, post, _ map[string]any) { post["body"], post["body_truncated"] = body, true })
 		i.Receive(frame(t, 1, e))
 		put := i.one()
 		require.Equal(t, "person:alice", put.Writer)
-		require.Equal(t, strings.TrimLeft(body+"\n\n", "\n")+"(This is not all of it. Read it with: dispatch read --message "+put.ID+")", text(put))
+		require.Equal(t, strings.TrimLeft(body+"\n\n", "\n")+"(This is not all of it. Read it with: dispatch read --comment "+put.ID+")", text(put))
 	}
 }
 
@@ -549,7 +547,7 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 			}
 			return nil
 		}
-		toMany := changed(t, dispatchFrame(t, "a broadcast's copy to the session"), func(_, message, _ map[string]any) { message["id"] = "d4" })
+		toMany := changed(t, dispatchFrame(t, "a direct post: a broadcast's copy to the session"), func(_, message, _ map[string]any) { message["id"] = "d4" })
 		i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "First.")))
 		i.Receive(frame(t, 2, agentSent("m2", "Between.")))
 		i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))

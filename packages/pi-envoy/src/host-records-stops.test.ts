@@ -187,7 +187,7 @@ describe("a Stop meets a person's message that waits as a card", () => {
       const held = Promise.withResolvers<void>();
       let sent = 0;
       dispatch.answer = (url, init) => {
-        if (!url.pathname.endsWith("/reply")) return answer(url, init);
+        if (!url.pathname.endsWith("/direct-replies")) return answer(url, init);
         sent += 1;
         return held.promise.then(() => answer(url, init) ?? Response.error());
       };
@@ -543,7 +543,6 @@ describe("a Stop says only what it knows", () => {
 
   test.each<readonly [string, PersonMail, PersonMail]>([
     ["a message", {}, {}],
-    ["a direct post", { post: true }, {}],
     ["a message whose Retry has new words", {}, { body: "Where is the new dashboard?" }],
   ])(
     "both attempts of %s are told once, when neither the store nor Dispatch took the first try at the Stop",
@@ -705,7 +704,7 @@ describe("a Stop says only what it knows", () => {
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
         const lost = end === UNANSWERED ? loseAccept(dispatch, 2) : undefined;
-        const held = lost === undefined ? holdRequest(dispatch, "/accept") : undefined;
+        const held = lost === undefined ? holdRequest(dispatch, "/state") : undefined;
         const answerTake = (): void => {
           lost?.lose();
           held?.letGo();
@@ -1062,7 +1061,7 @@ describe("a Stop says only what it knows", () => {
         const label = `stop-command-asked-${isKilled}`;
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
         await host.startTurn();
-        const held = holdRequest(dispatch, "/accept");
+        const held = holdRequest(dispatch, "/state");
         const inbox = host.relay(1, raw);
         await until("Dispatch to be asked for the command", rowProbe(held.isAsked));
 
@@ -1232,7 +1231,6 @@ describe("a Stop says only what it knows", () => {
 
   test.each([
     ["a message", {}, WORDS],
-    ["a direct post", { post: true }, WORDS],
     ["a shell command", { body: "!echo run >> runs" }, "!echo run >> runs"],
   ] as const satisfies readonly (readonly [string, PersonMail, string])[])(
     "a Stop says nothing of a copy of %s while Dispatch is asked for the same attempt, and the words show once",
@@ -1444,7 +1442,7 @@ describe("a Stop says only what it knows", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(withdrawn()).toEqual([]);
       expect(host.dispatch.replies.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+        `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
       ]);
 
       const again = host.relay(1, raw, { delivered: 2 });

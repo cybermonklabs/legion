@@ -31,7 +31,7 @@ import {
   sideCodex,
   threadWhoami,
 } from "./codex-shared-fixture"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 
@@ -120,33 +120,11 @@ describe("under Codex's shared app server", () => {
         subject: legacyAgentSubject(A),
         seq,
         reply: `_INBOX.card${seq}`,
-        payload: JSON.stringify({
-          event_id: `evt-card-${seq}`,
-          source: "dispatch",
-          source_event_id: `src-card-${seq}`,
-          topic: legacyAgentSubject(A),
-          dedupe_key: `agent.${A}.${messageId}:steer`,
-          issued_at: 1_760_000_000_000,
-          payload_summary: body,
-          payload: JSON.stringify({
-            event: {
-              actor: { id: "alice", kind: "user" },
-              issue_key: null,
-              payload: {
-                author: { id: "alice", kind: "user" },
-                body,
-                created_at: "2026-09-30T00:00:00Z",
-                deliveries: [],
-                id: messageId,
-                in_reply_to: null,
-                issue_key: null,
-                target: `session:${A}`,
-              },
-              type: "message.created",
-            },
-            delivery: { attempt: 1, mode: "steer" },
-          }),
-          trace_id: `trace-card-${seq}`,
+        payload: personPostFrame({
+          session: A,
+          eventId: `evt-card-${seq}`,
+          postId: messageId,
+          body,
         }),
       })
     const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
@@ -354,7 +332,7 @@ describe("under Codex's shared app server", () => {
     const run = await startSharedAppServer(1, {
       dispatch: async (request) => {
         const { pathname } = new URL(request.url)
-        if (pathname !== `/api/v1/messages/${messageId}/reply`) {
+        if (pathname !== `/api/v1/comments/${messageId}/direct-replies`) {
           return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 })
         }
         replies.push(await request.json())
@@ -371,10 +349,10 @@ describe("under Codex's shared app server", () => {
       subject: legacyAgentSubject(A),
       seq: 1,
       reply: "_INBOX.late_answer",
-      payload: personSendFrame({
+      payload: personPostFrame({
         session: A,
         eventId: "evt-late-answer",
-        messageId,
+        postId: messageId,
         body: "what changed?",
         mode: "btw",
       }),

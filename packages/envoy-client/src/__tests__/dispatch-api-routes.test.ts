@@ -7,8 +7,6 @@ import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-c
 
 const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryReply: "the plugins' answer to a delivery they took (src/delivery.ts)",
-  acceptMessageDelivery:
-    "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
   reportUnsubscribeRequest:
@@ -57,6 +55,15 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/restores",
   "POST /api/v1/markdown/round-trip",
   "POST /api/v1/markdown/file-round-trip",
+  "POST /api/v1/issues/{key}/messages",
+  "POST /api/v2/issues/{key}/messages",
+  "POST /api/v1/agents/{session}/messages",
+  "POST /api/v2/agents/{session}/messages",
+  "POST /api/v1/messages/{id}/reply",
+  "PATCH /api/v1/messages/{id}",
+  "PATCH /api/v2/messages/{id}",
+  "DELETE /api/v1/messages/{id}",
+  "DELETE /api/v2/messages/{id}",
 ]);
 
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
@@ -81,10 +88,6 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "PUT /api/v1/comments/{id}/followers/{session}": "PUT /api/v2/comments/{id}/followers/{session}",
   "DELETE /api/v1/comments/{id}/followers/{session}":
     "DELETE /api/v2/comments/{id}/followers/{session}",
-  "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",
-  "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
-  "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
-  "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
   "POST /api/v1/delivery-rank": "POST /api/v2/delivery-rank",
   "POST /api/v1/projects/{key}/delivery-rank": "POST /api/v2/projects/{key}/delivery-rank",
   "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
@@ -139,6 +142,27 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
       .filter((row) => !OLDER_FORMS.has(row))
       .sort()
   );
+});
+
+test("no method of DispatchClient calls a message route", async () => {
+  const called: string[] = [];
+  for (const [name, call] of Object.entries(CALLS)) {
+    const recording = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (/\/(?:messages|message-threads)(?:\/|$)/.test(pathname)) {
+        called.push(`${name}: ${init?.method ?? "GET"} ${pathname}`);
+      }
+      return Response.json({});
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(fixtureSecret("dsp")),
+      recording,
+      { sleep: async () => {} }
+    );
+    await call(client).catch(() => undefined);
+  }
+  expect(called).toEqual([]);
 });
 
 test("a change of an ask's state offers both commands that make one", () => {
@@ -201,7 +225,7 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
 
 test("a comment write at its old address names the command that sends it at /api/v2", () => {
   for (const [method, path, commands] of [
-    ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest", "issue-update"]],
+    ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest"]],
     ["PATCH", "/api/v1/comments/c-1", ["edit-comment"]],
     ["DELETE", "/api/v1/comments/c-1", ["delete-comment"]],
     ["POST", "/api/v1/comments/c-1/resolve", ["resolve-comment"]],
@@ -216,12 +240,12 @@ test("a comment write at its old address names the command that sends it at /api
   }
 });
 
-test("a message write at its old address names the command that sends it at /api/v2", () => {
+test("a write at a message's address names the command of comments that does it", () => {
   for (const [method, path, commands] of [
-    ["POST", "/api/v1/issues/CORE-1/messages", ["message"]],
-    ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
-    ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
-    ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],
+    ["POST", "/api/v1/issues/CORE-1/messages", ["comment"]],
+    ["POST", "/api/v2/agents/session-1/messages", ["comment"]],
+    ["PATCH", "/api/v1/messages/m-1", ["edit-comment"]],
+    ["DELETE", "/api/v2/messages/m-1", ["delete-comment"]],
   ] as const) {
     const named = writeRoute(method, path)?.commands;
     expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });

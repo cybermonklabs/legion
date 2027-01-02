@@ -513,16 +513,10 @@ run R12 "reply to the comment" comment --issue "$child" --reply-to "$head" \
   fail R12 "reply to the comment" "no comment id in: $(<"$work/out")"
 reply_ref="$child_ref/comment/${BASH_REMATCH[1]}"
 
-run R12 "message on $child" message --issue "$child" --body "The block graph check posted this."
-[[ "$(<"$work/out")" =~ Posted\ message\ ([0-9a-f-]{36}) ]] ||
-  fail R12 "message on $child" "no message id in: $(<"$work/out")"
-message="${BASH_REMATCH[1]}"
-message_ref="$child_ref/message/$message"
-run R12 "reply to the message" message --issue "$child" --in-reply-to "$message_ref" \
-  --body "The block graph check replied to its own message."
-[[ "$(<"$work/out")" =~ Posted\ message\ ([0-9a-f-]{36}) ]] ||
-  fail R12 "reply to the message" "no message id in: $(<"$work/out")"
-reply_message_ref="$child_ref/message/${BASH_REMATCH[1]}"
+run R12 "comment on $child itself" comment --issue "$child" \
+  --body "The block graph check posted this."
+posted R12 "comment on $child itself" comment
+on_issue_ref="$child_ref/comment/$posted"
 
 printf 'plain notes\n' >"$work/notes.txt"
 upload R12 notes.txt "$work/notes.txt" "$child"
@@ -545,9 +539,7 @@ node_facts "the anchored comment" "$head_ref" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec")" "$anchored_version")"
 node_facts "the reply" "$reply_ref" \
   "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref")" null)"
-node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
-node_facts "the reply message" "$reply_message_ref" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$message" "$child_ref/comment/$message")" null)"
+node_facts "the comment on the issue itself" "$on_issue_ref" "$(wanted "$me" "$me" "$of_child" null)"
 
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
@@ -768,55 +760,11 @@ if grep -q '^Re: block' "$work/out"; then
 fi
 pass A7 "dispatch read --ref <plain reply> quotes no block"
 
-run A7 "message M of two paragraphs" message --issue "$key" --body $'Gamma.\n\nDelta.'
-posted A7 "message M of two paragraphs" message
-mx="$posted"
-mx_ref="dispatch://$key/message/$mx"
-mx_b2="$mx_ref#b-b2"
-mx_comment_ref="dispatch://$key/comment/$mx"
-run A7 "message reply to M's block b2" message --issue "$key" --in-reply-to "$mx_b2" \
-  --body "On Delta alone."
-posted A7 "message reply to M's block b2" message
-message_block_reply="$posted"
-message_block_reply_ref="dispatch://$key/message/$message_block_reply"
-run A7 "message reply to the whole of M" message --issue "$key" --in-reply-to "$mx_ref" \
-  --body "On all of M."
-posted A7 "message reply to the whole of M" message
-message_plain_reply="$posted"
-
-get "/api/v1/references?to=$(q "$mx_b2")&kind=replies_to"
-want_status 200 A7 "?to=M#b-b2&kind=replies_to answers"
-expect A7 "?to=M#b-b2&kind=replies_to is the one message reply naming b2" \
-  "[\"$message_block_reply\"]" '[.edges[].node.id]'
-get "/api/v1/references?to=$(q "$mx_ref")&kind=replies_to"
-want_status 200 A7 "?to=M&kind=replies_to answers"
-expect A7 "?to=M&kind=replies_to lists the reply naming b2 once, under b2, and the plain reply" \
-  "$(jq -cn --arg b "$message_block_reply" --arg p "$message_plain_reply" \
-    '[[$b, "b2", "block"], [$p, null, "comment"]] | sort')" \
-  '[.edges[] | [.node.id, .block.block_id, .node.parent.kind]] | sort'
-get "/api/v1/messages/$mx"
-want_status 200 A7 "read M's thread"
-expect A7 "the message reply naming b2 carries reply_block b2, the plain one none" \
-  "$(jq -cn --arg r "$mx_comment_ref#b-b2" '[["b2", $r, "Delta.", false], null]')" \
-  --arg b "$message_block_reply" --arg p "$message_plain_reply" \
-  '[(.replies[] | select(.id == $b) | .reply_block | [.block_id, .ref, .text, .removed]),
-    (.replies[] | select(.id == $p) | .reply_block)]'
-run A7 "dispatch read --ref <message reply naming b2>" read --ref "$message_block_reply_ref"
-grep -qxF 'Re: block b2: Delta.' "$work/out" ||
-  fail A7 "dispatch read --ref <message reply naming b2> prints Re: block b2: Delta." \
-    "$(<"$work/out")"
-pass A7 "dispatch read --ref <message reply naming b2> prints Re: block b2: Delta."
-
 send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
   '{body: "On a block X lacks.", reply_to: $x, reply_to_block: "b9", actor: $a}')"
 want_status 400 A7 "a reply_to_block of b9"
 expect A7 "a reply_to_block of b9 answers 400 INVALID_COMMENT naming b9" true \
   '.code == "INVALID_COMMENT" and (.error | contains("reply_to_block b9 "))'
-send POST "/api/v1/issues/$key/messages" "$(jq -cn --arg m "$mx" --argjson a "$agent_actor" \
-  '{body: "On a block M lacks.", in_reply_to: $m, in_reply_to_block: "b9", actor: $a}')"
-want_status 400 A7 "an in_reply_to_block of b9"
-expect A7 "an in_reply_to_block of b9 answers 400 INVALID_MESSAGE naming b9" true \
-  '.code == "INVALID_MESSAGE" and (.error | contains("in_reply_to_block b9 "))'
 
 run "A10 comment" "comment citing the spec from its second paragraph" comment --issue "$key" \
   --body "$(printf 'This paragraph cites nothing.\n\nThis one cites %s' "$spec")"
@@ -838,12 +786,8 @@ node_facts "block b2 of comment X" "$cx_b2" \
   "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
-node_facts "block b1 of message M" "$mx_ref#b-b1" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$mx" "$mx_comment_ref")" 1)" A11
 node_facts "the reply naming b2 of X" "$block_reply_ref" \
   "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2")" null)" A11
-node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "comment/$mx#b2" "$mx_comment_ref#b-b2")" null)" A11
 
 node_of A11 "$cx_b2"
 get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
@@ -854,11 +798,6 @@ get "/api/v1/references?to=$(q "$cx_ref")&kind=part_of"
 want_status 200 A11 "?to=X&kind=part_of answers"
 expect A11 "?to=X&kind=part_of lists b2 as its own reference reads it" "[$node]" \
   "$defs"'[.edges[] | select(.node.block_id == "b2") | .node | same]'
-node_of A11 "$mx_ref#b-b1"
-get "/api/v1/references?to=$(q "$mx_ref")&kind=part_of"
-want_status 200 A11 "?to=M&kind=part_of answers"
-expect A11 "?to=M&kind=part_of lists b1 as its own reference reads it" "[$node]" \
-  "$defs"'[.edges[] | select(.node.block_id == "b1") | .node | same]'
 
 run A11 "dispatch read --ref <X#b-b2>" read --ref "$cx_b2"
 grep -qxF "Block b2 of comment $cx (changed in revision 1):" "$work/out" ||
@@ -866,9 +805,6 @@ grep -qxF "Block b2 of comment $cx (changed in revision 1):" "$work/out" ||
 pass A11 "dispatch read --ref <X#b-b2> names the block and its comment"
 node_line A11 "dispatch read --ref <X#b-b2> prints its facts" \
   "Node: block $cx_b2 · made by session $session" " at " " · part of $cx_ref (revision 1)"
-run A11 "dispatch read --ref <M#b-b1>" read --ref "$mx_ref#b-b1"
-node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
-  "Node: block $mx_comment_ref#b-b1 · made by session $session" " at " " · part of $mx_comment_ref (revision 1)"
 
 if [[ -n "$dev_login" ]]; then
   dev_signin A13
@@ -999,10 +935,6 @@ else
     '.comment.body'
 fi
 
-get "/api/v1/references?to=$(q "$mx_ref#b-b1@v1")"
-want_status 400 "A15 comment" "?to=<message block>@v1"
-expect "A15 comment" "a pinned message block on ?to= answers 400 INVALID_REFERENCE" \
-  '"INVALID_REFERENCE"' '.code'
 if [[ -z "$dev_login" ]]; then
   printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A15 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
 else
@@ -1343,14 +1275,6 @@ get "/api/v1/comments/$a8_comment"
 want_status 200 A8 "read the 48,000-character comment back"
 expect A8 "the comment reads back whole, every one of its 48,000 characters" '[48000,true]' \
   --rawfile want "$work/a8-body.md" '[(.comment.body | length), (.comment.body == $want)]'
-
-run A8 "a message of 48,000 characters" message --issue "$key" --body-file "$work/a8-body.md"
-posted A8 "a message of 48,000 characters" message
-a8_message="$posted"
-get "/api/v1/messages/$a8_message"
-want_status 200 A8 "read the 48,000-character message back"
-expect A8 "the message reads back whole, every one of its 48,000 characters" '[48000,true]' \
-  --rawfile want "$work/a8-body.md" '[(.message.body | length), (.message.body == $want)]'
 
 a8_over="$a8_paragraph"
 while ((${#a8_over} < 32001)); do a8_over+="$a8_paragraph"; done

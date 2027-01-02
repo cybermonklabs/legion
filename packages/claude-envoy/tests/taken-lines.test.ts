@@ -16,7 +16,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { openDelivery } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("taken-lines-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -90,13 +90,13 @@ async function comesAgain(
   })
   runtimes.add(runtime)
   const deliveries = [{ attempt, session_id: sessionId, state: "sent" }]
-  const thread = { message: { id: messageId, body: CORRECTED, deliveries }, replies: [] }
+  const thread = { comment: { id: messageId, body: CORRECTED, deliveries }, replies: [] }
   const delivery = createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => runtime,
     dispatch: async () =>
       ({
-        getMessageThread: async () => {
+        getComment: async () => {
           if (refusal !== undefined) throw refusal
           return thread
         },
@@ -115,7 +115,14 @@ async function comesAgain(
     stderr: () => undefined,
   })
   const eventId = `send-${attempt}-${mode}`
-  const raw = personSendFrame({ session: sessionId, eventId, messageId, body, attempt, mode })
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId,
+    postId: messageId,
+    body,
+    attempt,
+    mode,
+  })
   await delivery.enqueue({ subject, raw }, openDelivery)
   return { shown: shown.length, told }
 }

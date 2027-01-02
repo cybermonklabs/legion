@@ -103,9 +103,9 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
   });
 }
 
-function dispatchMessageEnvelope(
+function commentEnvelope(
   sid: string,
-  messageID: string,
+  postID: string,
   body: string,
   label: string,
   mode: "aside" | "btw" | "steer",
@@ -113,46 +113,7 @@ function dispatchMessageEnvelope(
 ): string {
   const actor = { id: "alice", kind: "user" };
   const issueKey = place.issueKey ?? null;
-  const kind = issueKey === null ? "send" : "message";
-  return JSON.stringify({
-    dedupe_key: `${kind}-${label}`,
-    event_id: `dispatch-${kind}-${label}`,
-    issued_at: Date.now(),
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: issueKey,
-        payload: {
-          author: actor,
-          body,
-          created_at: "2026-10-26T00:00:00Z",
-          deliveries: [],
-          id: messageID,
-          in_reply_to: null,
-          issue_key: issueKey,
-          target: place.target ?? `session:${sid}`,
-        },
-        type: "message.created",
-      },
-      delivery: { attempt: 1, mode },
-    }),
-    payload_summary: body,
-    source: "dispatch",
-    source_event_id: "1",
-    topic: `notifications.agent.${sid}`,
-    trace_id: `${kind}-${label}`,
-  });
-}
-
-function directPostEnvelope(
-  sid: string,
-  postID: string,
-  body: string,
-  label: string,
-  mode: "aside" | "steer"
-): string {
-  const actor = { id: "alice", kind: "user" };
-  const target = `session:${sid}`;
+  const target = place.target ?? `session:${sid}`;
   const createdAt = "2026-10-26T00:00:00Z";
   return JSON.stringify({
     dedupe_key: `post-${label}`,
@@ -163,7 +124,7 @@ function directPostEnvelope(
         id: 0,
         seq: 0,
         type: "comment.created",
-        issue_key: null,
+        issue_key: issueKey,
         artifact_id: null,
         project: "",
         actor,
@@ -171,10 +132,10 @@ function directPostEnvelope(
         created_at: createdAt,
         payload: {
           id: postID,
-          issue_key: null,
+          issue_key: issueKey,
           artifact_id: null,
           artifact_name: "",
-          direct_session_id: sid,
+          ...(issueKey === null && { direct_session_id: sid }),
           broadcast_id: null,
           author: actor,
           body,
@@ -468,18 +429,6 @@ async function startSession(
       }
       return new Response("unavailable", { status: 503 });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
-    if (accept !== null) {
-      const messageID = accept[1] as string;
-      const stored = sends.get(messageID);
-      return Response.json({
-        message_id: messageID,
-        body: stored?.body ?? "",
-        delivery: stored?.mode ?? "steer",
-        accepted_as: "user_turn",
-        attempt: Number(accept[2]),
-      });
-    }
     const take = url.pathname.match(/^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (take !== null && request.method === "PUT") {
       const postID = take[1] as string;
@@ -492,19 +441,27 @@ async function startSession(
         attempt: Number(take[2]),
       });
     }
-    const read = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)$/);
+    const read = url.pathname.match(/^\/api\/v1\/comments\/([^/]+)$/);
     if (read !== null && request.method === "GET") {
       const messageID = read[1] as string;
       return Response.json({
-        message: {
+        comment: {
           id: messageID,
           body: sends.get(messageID)?.body ?? "",
-          deliveries: [{ attempt: 1, session_id: sid, state: "sent", reply_id: null }],
+          deliveries: [
+            {
+              attempt: 1,
+              session_id: sid,
+              target: `session:${sid}`,
+              state: "sent",
+              reply_id: null,
+            },
+          ],
         },
         replies: [],
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v1\/comments\/[^/]+\/direct-replies$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     if (url.pathname === "/v1/messages/send") {
@@ -843,7 +800,7 @@ export default function (pi) {
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
-        dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
+        commentEnvelope(sid, message.id, message.body, label, mode),
         storedAt,
         stored(),
         isGivenAgain ? listener : connection
@@ -851,7 +808,7 @@ export default function (pi) {
       await until(
         `Dispatch's accept of Send ${label}`,
         () =>
-          requests.some((request) => request.path.includes(`/messages/${message.id}/deliveries/`))
+          requests.some((request) => request.path.includes(`/comments/${message.id}/deliveries/`))
             ? true
             : undefined,
         closed
@@ -862,7 +819,7 @@ export default function (pi) {
       sends.set(message.id, { body: message.body, mode: "steer" });
       await relayFrame(
         `the session to take post ${label}`,
-        directPostEnvelope(sid, message.id, `FRAME-${label}`, label, "steer")
+        commentEnvelope(sid, message.id, `FRAME-${label}`, label, "steer")
       );
       await until(
         `Dispatch's take of post ${label}`,
@@ -878,7 +835,7 @@ export default function (pi) {
       const { storedAt, issueKey = "CARD-1", target } = issueOptions;
       await relayFrame(
         `the session to take the message ${label} on ${issueKey}`,
-        dispatchMessageEnvelope(sid, message.id, message.body, label, "steer", {
+        commentEnvelope(sid, message.id, message.body, label, "steer", {
           issueKey,
           ...(target === undefined ? {} : { target }),
         }),
@@ -888,19 +845,23 @@ export default function (pi) {
     async btw(label, message) {
       await relayFrame(
         `the session to take BTW ${label}`,
-        dispatchMessageEnvelope(sid, message.id, message.body, label, "btw")
+        commentEnvelope(sid, message.id, message.body, label, "btw")
       );
     },
     async reply(messageID, what) {
       return until(
         what,
         () =>
-          requests.find((request) => request.path === `/api/v1/messages/${messageID}/reply`)?.body,
+          requests.find(
+            (request) => request.path === `/api/v1/comments/${messageID}/direct-replies`
+          )?.body,
         closed
       );
     },
     replied(messageID) {
-      return requests.some((request) => request.path === `/api/v1/messages/${messageID}/reply`);
+      return requests.some(
+        (request) => request.path === `/api/v1/comments/${messageID}/direct-replies`
+      );
     },
     async lateBtw(label) {
       const body = `BTW-${label}-${randomUUID().slice(0, 8)}`;
@@ -930,7 +891,7 @@ export default function (pi) {
       })();
       connection.publish(
         deliverSubject(sid),
-        encoder.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
+        encoder.encode(commentEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(
