@@ -118,9 +118,10 @@ under an issue's document shows every version's size.
 
 A document whose stored blocks break the editor's rules, such as a table cell without a paragraph,
 opens nowhere: the page shows this message, and a read or an edit answers `409 DOC_SCHEMA`. Its
-older versions still open. The answer of a document that is broken in this way holds the sentence "A
-person decides whether to replace the document". A `DOC_SCHEMA` without that sentence is a fault of
-the server (`500`): do not replace the document for it.
+older versions still open. On `/api/v2`, the answer names the block at fault, where the fault is one
+block's and the document stores an id for it. The answer of a document that is broken in this way
+holds the sentence "A person decides whether to replace the document". A `DOC_SCHEMA` without that
+sentence is a fault of the server (`500`): do not replace the document for it.
 
 **First try an ordinary edit with `dispatch doc-edit`.** It repairs a document whose only fault is a
 typed block with no id, and loses nothing (see

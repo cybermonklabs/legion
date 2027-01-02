@@ -105,8 +105,12 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	words, stored := core.StoredFaultWords(r, outside)
+	if !stored {
+		words = outside.Error()
+	}
 	core.WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
-		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: words}
 	})
 	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside.Cause)
 }

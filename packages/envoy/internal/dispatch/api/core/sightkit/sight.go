@@ -1,6 +1,7 @@
 package sightkit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
@@ -384,6 +387,47 @@ func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, 
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.Noun+" "+value)
+}
+
+// SelectedPlanFault is err, which the read of the document of an issue's selected plan met, as the caller of the
+// request may read it. A caller who does not see that document gets a refusal with the same code, in words that
+// hold nothing of the document.
+func SelectedPlanFault(ctx context.Context, q store.Queryer, plan workflowstore.PlanDocument, err error) error {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return err
+	}
+	refusal := unseenDocumentFault("it is the selected plan of an issue, and you cannot read it", err)
+	if refusal == nil {
+		return err
+	}
+	_, sees, sightErr := ReadSightRow(ctx, q, routing.ProjectPathArtifact, wirekit.StepPath{"id": plan.ArtifactID}, viewer)
+	if sightErr != nil {
+		return sightErr
+	}
+	if sees {
+		return err
+	}
+	return refusal
+}
+
+// IssueDocumentFault is err, which a write of the documents of issue met, as the caller of the request may read it.
+// A caller who does not see that issue gets a refusal with the same code, in words that hold nothing of its documents.
+func IssueDocumentFault(ctx context.Context, issue string, err error) error {
+	if IssueKeySeen(ctx)(issue) {
+		return err
+	}
+	return cmp.Or(unseenDocumentFault("it belongs to an issue that you cannot read", err), err)
+}
+
+func unseenDocumentFault(document string, err error) error {
+	switch fault := docs.StoredTextError(err); {
+	case errors.Is(fault, docs.ErrDocNewerContent):
+		return &docs.NewerContentError{Cause: errors.New(document)}
+	case errors.Is(fault, docs.ErrDocOutsideSchema):
+		return &docs.OutsideSchemaError{Cause: errors.New(document)}
+	}
+	return nil
 }
 
 func StatusProjectSeen(ctx context.Context) func(project string) bool {
