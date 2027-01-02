@@ -122,7 +122,6 @@ func (c *Checker) Watch(ctx context.Context, service Service, issued time.Time) 
 		}
 		c.clock.AfterFunc(recheck, step)
 	}
-	c.clock.AfterFunc(recheck, step)
 }
 
 func (r *request) watch() bool {
