@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -204,7 +205,7 @@ const everyMark = `select jsonb_build_object(
 	'agents', (select jsonb_agg(jsonb_build_array(session_id, read_through)) from user_agent_read where login = $1),
 	'cleared', (select jsonb_agg(jsonb_build_array(session_id, cleared_before)) from user_agent_state where login = $1),
 	'pins', (select jsonb_agg(session_id) from user_agent_pin where login = $1),
-	'snoozes', (select jsonb_agg(ask_id) from user_ask_snooze where login = $1),
+	'snoozes', (select jsonb_agg(thread_id order by thread_id) from user_threads where login = $1 and snoozed_until is not null),
 	'documents', (select jsonb_agg(jsonb_build_array(artifact_id, version)) from user_document_reads where login = $1),
 	'issues', (select jsonb_agg(jsonb_build_array(issue_key, pinned)) from user_issue_state where login = $1))::text`
 
@@ -293,17 +294,17 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			apitest.SeedExec(t, database, "set the person's marks back", `
 				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_threads where login = $1 and agent_session_id is not null),
 					agents as (delete from user_agent_read where login = $1), cleared as (delete from user_agent_state where login = $1),
-					pins as (delete from user_agent_pin where login = $1), snoozes as (delete from user_ask_snooze where login = $1),
+					pins as (delete from user_agent_pin where login = $1), snoozes as (delete from user_threads where login = $1 and read_through is null),
 					documents as (delete from user_document_reads where login = $1), issues as (delete from user_issue_state where login = $1)
-				update user_threads set read_through = now() - interval '1 day', dismissed_at = case when $2 then now() - interval '1 hour' end
-				where login = $1 and project_key is not null`,
+				update user_threads set read_through = now() - interval '1 day', dismissed_at = case when $2 then now() - interval '1 hour' end, snoozed_until = null
+				where login = $1 and project_key is not null and read_through is not null`,
 				login, write.dismissed)
 			if write.dismissed {
-				apitest.SeedExec(t, database, "dismiss the person's conversation and snooze their question", `
-					with conversation as (insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
-						select $1, id, 'comment', direct_session_id, created_at, now() - interval '1 hour' from comments where id = $2::uuid)
-					insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $3::uuid, now() + interval '1 day')`,
-					login, seeded[login].conversation, seeded[login].rows[question])
+				apitest.SeedExec(t, database, "dismiss the person's conversation",
+					`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+					select $1, id, 'comment', direct_session_id, created_at, now() - interval '1 hour' from comments where id = $2::uuid`,
+					login, seeded[login].conversation)
+				storetest.PutAside(t, database.Pool, login, seeded[login].rows[question], time.Now().Add(24*time.Hour))
 			}
 			encoded, err := json.Marshal(write.body(login))
 			if err != nil {

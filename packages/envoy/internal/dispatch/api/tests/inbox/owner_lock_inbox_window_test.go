@@ -355,17 +355,18 @@ func TestAnInboxPressThatMeetsTheEarlierLockOrderIsStoredOnce(t *testing.T) {
 	}
 }
 
-func TestAnAskMarkWaitsForItsProjectHoldingNoTransactionID(t *testing.T) {
+func TestAnAskMarkWaitsForItsProjectAndWhatItStandsOnHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
-	onIssue := func(_ *testing.T, fixture testserver.ItemRowFixture) string {
-		return "/api/v1/issues/" + fixture.IssueKey + "/asks"
+	onIssue := func(_ *testing.T, fixture testserver.ItemRowFixture) (string, store.Owner) {
+		return "/api/v1/issues/" + fixture.IssueKey + "/asks", store.IssueOwner(fixture.IssueKey)
 	}
-	onDocument := func(t *testing.T, fixture testserver.ItemRowFixture) string {
-		return "/api/v1/artifacts/" + testserver.CreateProjectDocument(t, fixture.Handler, "LOCK", "Snooze notes", "# Snooze notes\n").ID + "/asks"
+	onDocument := func(t *testing.T, fixture testserver.ItemRowFixture) (string, store.Owner) {
+		document := testserver.CreateProjectDocument(t, fixture.Handler, "LOCK", "Snooze notes", "# Snooze notes\n").ID
+		return "/api/v1/artifacts/" + document + "/asks", store.ArtifactOwner(document)
 	}
 	for _, row := range []struct {
 		name    string
-		asks    func(*testing.T, testserver.ItemRowFixture) string
+		place   func(*testing.T, testserver.ItemRowFixture) (asks string, stands store.Owner)
 		snoozed bool
 	}{
 		{"a snooze of an issue's ask", onIssue, false},
@@ -373,34 +374,45 @@ func TestAnAskMarkWaitsForItsProjectHoldingNoTransactionID(t *testing.T) {
 		{"an end of the snooze of an issue's ask", onIssue, true},
 		{"an end of the snooze of a project document's ask", onDocument, true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Ask snooze", "A spec.\n")
-			askID := apitest.CreateSnoozeAsk(t, fixture.Handler, row.asks(t, fixture), "When should this be considered?")
-			target := "/api/v2/me/marks/ask/" + askID
-			body, rows := map[string]any{
-				"snoozed_until": testserver.DatabaseNow(t, fixture.Database.Pool).Add(3 * time.Hour).UTC().Format(time.RFC3339),
-			}, int64(1)
-			if row.snoozed {
-				if seeded := apitest.DispatchRequest(t, fixture.Handler, http.MethodPatch, target, body, "alice"); seeded.Code != http.StatusOK {
-					t.Fatalf("snooze the ask: status=%d body=%s", seeded.Code, seeded.Body.String())
+		for _, held := range []string{"its project", "what it stands on"} {
+			t.Run(row.name+" held on "+held, func(t *testing.T) {
+				t.Parallel()
+				fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{}, "Ask snooze", "A spec.\n")
+				asks, stands := row.place(t, fixture)
+				askID := apitest.CreateSnoozeAsk(t, fixture.Handler, asks, "When should this be considered?")
+				target := "/api/v2/me/marks/ask/" + askID
+				body, rows := map[string]any{
+					"snoozed_until": testserver.DatabaseNow(t, fixture.Database.Pool).Add(3 * time.Hour).UTC().Format(time.RFC3339),
+				}, int64(1)
+				if row.snoozed {
+					if seeded := apitest.DispatchRequest(t, fixture.Handler, http.MethodPatch, target, body, "alice"); seeded.Code != http.StatusOK {
+						t.Fatalf("snooze the ask: status=%d body=%s", seeded.Code, seeded.Body.String())
+					}
+					body, rows = map[string]any{"snoozed_until": nil}, 0
 				}
-				body, rows = map[string]any{"snoozed_until": nil}, 0
-			}
-			testserver.AwaitSettledDocuments(t, fixture.Database)
-			after := apitest.LastEventID(t, fixture.Database)
-			write := markOverOneConnection(t, fixture.Deps, http.MethodPatch, target, body, func(t *testing.T, answer *httptest.ResponseRecorder) {
-				if answer.Code != http.StatusOK {
-					t.Fatalf("%s answered %d %s once the lock was released, want 200", row.name, answer.Code, answer.Body.String())
+				testserver.AwaitSettledDocuments(t, fixture.Database)
+				after := apitest.LastEventID(t, fixture.Database)
+				write := markOverOneConnection(t, fixture.Deps, http.MethodPatch, target, body, func(t *testing.T, answer *httptest.ResponseRecorder) {
+					if answer.Code != http.StatusOK {
+						t.Fatalf("%s answered %d %s once the lock was released, want 200", row.name, answer.Code, answer.Body.String())
+					}
+					if left := apitest.CountRows(t, fixture.Database, `select count(*) from user_threads where login = 'alice' and thread_id = $1 and snoozed_until is not null`, askID); left != rows {
+						t.Fatalf("alice holds %d snoozes of the ask, want %d", left, rows)
+					}
+					apitest.RequireOnlyEvent(t, fixture.Database, after, "user_state.updated", store.ProjectOwner("LOCK"),
+						map[string]any{"login": "alice", "changed": []string{"snoozed"}})
+				})
+				write.Owner = store.ProjectOwner("LOCK")
+				if held == "what it stands on" {
+					write.Owner = stands
+					write.Meanwhile = func(t *testing.T, holder pgx.Tx) {
+						if taken, err := store.TryLockOwners(t.Context(), holder, store.ProjectOwner("LOCK")); err != nil || len(taken) != 1 {
+							t.Fatalf("%s waits for %s and holds the lock of its project: took %v, %v", row.name, stands.LockKey(), taken, err)
+						}
+					}
 				}
-				if left := apitest.CountRows(t, fixture.Database, `select count(*) from user_ask_snooze where login = 'alice' and ask_id = $1`, askID); left != rows {
-					t.Fatalf("alice holds %d snoozes of the ask, want %d", left, rows)
-				}
-				apitest.RequireOnlyEvent(t, fixture.Database, after, "user_state.updated", store.ProjectOwner("LOCK"),
-					map[string]any{"login": "alice", "changed": []string{"snoozed"}})
+				apitest.HoldWriterBehindOwnerLock(t, row.name, write)
 			})
-			write.Owner = store.ProjectOwner("LOCK")
-			apitest.HoldWriterBehindOwnerLock(t, row.name, write)
-		})
+		}
 	}
 }

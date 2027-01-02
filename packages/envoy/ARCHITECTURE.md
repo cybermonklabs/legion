@@ -980,6 +980,15 @@ The six share one module, which pins their dependency versions, and one image; t
   Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
+- `internal/dispatch/marks` alone writes the tables `user_threads`, `user_issue_state` and `user_document_reads`, which hold what each person read, dismissed, put aside and pinned.
+  Beside it, the database's own triggers write the rows of a thread when somebody posts there.
+  `checks/marks` refuses a statement elsewhere that writes one of the three, and a read of `user_threads` that asks for no part in the thread and gives no reason in the list there.
+
+- For a build that does not know `user_threads.snoozed_until` and `user_issue_state.pinned_items`, the database keeps what such a build reads and writes: the table `user_ask_snooze` and the column `user_issue_state.dismissed`.
+  Triggers carry each snooze and each list of pinned items over with the statement that writes it, in both directions.
+  Each names the columns that it carries, so the key fill, which writes only keys, does not run it.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
@@ -2551,14 +2560,15 @@ The six share one module, which pins their dependency versions, and one image; t
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
-- A row of `user_threads` without `read_through` gives its person no part in the thread, and a row without `project_key` is a conversation with an agent.
-  Both columns are `not null`, so the schema refuses both kinds of row, and the rules below let a later schema permit them.
+- A row of `user_threads` without `read_through` holds a person's snooze of a question alone, which the constraint `user_threads_snooze_alone` asks for, and gives the person no part in the thread.
+  A row without `project_key` is a conversation with an agent: the column is `not null`, so the schema refuses such a row, and the rules below let a later schema permit it.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
-  A mention that an edit adds gives no part.
+  A mention that an edit adds gives no part, and neither does one in an agent's reply to a delivered comment or message.
+  The end of a snooze deletes a row that gives no part, and leaves in any other what the person read and dismissed, and its `version`.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.

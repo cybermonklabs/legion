@@ -3,17 +3,18 @@ package storetest
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LetThreadRowsLackAPart lets a row of user_threads in database stand without a read_through, which the migrated schema
-// refuses.
+// LetThreadRowsLackAPart lets a row of user_threads in database stand without a read_through on a comment or a message too,
+// which the migrated schema refuses.
 func LetThreadRowsLackAPart(t testing.TB, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `alter table user_threads alter column read_through drop not null`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table user_threads drop constraint user_threads_snooze_alone, drop constraint user_threads_snoozed_kind`); err != nil {
 		t.Fatalf("storetest: let the rows of user_threads lack a part: %v", err)
 	}
 }
@@ -38,12 +39,19 @@ func plantThreadRow(t testing.TB, database *store.Store, what, login, thread, in
 }
 
 // PlantSnoozeAlone gives login a row on thread, an ask, a comment or a message by kind, that gives no part in it. The row
-// replaces the one that login holds there.
+// replaces the one that login holds there, and keeps the time of its snooze. Where none stands, the time has passed, so the
+// row hides no question.
 func PlantSnoozeAlone(t testing.TB, database *store.Store, login, kind, thread string) {
 	t.Helper()
+	var until *time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select snoozed_until from user_threads where login = $1 and thread_id = $2)`, login, thread).Scan(&until); err != nil {
+		t.Fatalf("storetest: read the snooze of %s on thread %s: %v", login, thread, err)
+	}
 	plantThreadRow(t, database, "a snooze alone", login, thread, `
-		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id)
-		select $1, root.id, root.kind, coalesce(i.project_key, a.project_key), root.issue_key, root.artifact_id
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, snoozed_until)
+		select $1, root.id, root.kind, coalesce(i.project_key, a.project_key), root.issue_key, root.artifact_id,
+		       coalesce($4::timestamptz, now() - interval '1 day')
 		from (
 			select 'ask' as kind, id, issue_key, artifact_id from asks
 			union all select 'comment', id, issue_key, artifact_id from comments
@@ -51,7 +59,7 @@ func PlantSnoozeAlone(t testing.TB, database *store.Store, login, kind, thread s
 		) root
 		left join issues i on i.key = root.issue_key
 		left join artifacts a on a.id = root.artifact_id
-		where root.id = $2 and root.kind = $3`, kind)
+		where root.id = $2 and root.kind = $3`, kind, until)
 }
 
 // ThreadRowsOf are the rows of user_threads that login holds, each whole as JSON, in the order of their threads.
