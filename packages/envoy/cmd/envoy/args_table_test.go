@@ -92,7 +92,10 @@ func TestArgumentsTable(t *testing.T) {
 		{id: "D17 broadcast -X hello", args: []string{"broadcast", "-X", "hello"}, exit: 2, stdout: "empty"},
 		{id: "D17 broadcast --help", args: []string{"broadcast", "--help"}, exit: 2, stdout: "empty"},
 		{id: "D18 role --json R", args: []string{"role", "--json", "legion-example"}, exit: 2, contains: []string{"envoy role view ROLE --json"}},
-		{id: "D19 role --help", args: []string{"role", "--help"}, exit: 2, stdout: "empty", contains: []string{"envoy role view ROLE"}},
+		{id: "D19 role --help", args: []string{"role", "--help"}, exit: 0, check: roleGroupHelp},
+		{id: "D19 role -h", args: []string{"role", "-h"}, exit: 0, check: roleGroupHelp},
+		{id: "D19 role R", args: []string{"role", "legion-example"}, exit: 2, stdout: "empty", contains: []string{"envoy role view ROLE"}},
+		{id: "D19 role --json R", args: []string{"role", "--json", "legion-example"}, exit: 2, stdout: "empty", contains: []string{"envoy role view ROLE --json"}},
 		{id: "D20 role", args: []string{"role"}, exit: 2, stdout: "empty"},
 		{id: "D20 role R --json", args: []string{"role", "legion-example", "--json"}, exit: 2, stdout: "empty"},
 		{id: "D21 config-path extra", args: []string{"config-path", "extra"}, exit: 2, contains: []string{"envoy config view --fields path"}},
@@ -128,7 +131,7 @@ func TestArgumentsTable(t *testing.T) {
 		{id: "D37 agent send S hunter2", args: []string{"send", argsSession, "hunter2"}, agent: true, exit: 2, absent: []string{"hunter2"}},
 		{id: "D38 session send --message --message-file", args: []string{"session", "send", argsSession, "--message", "hi", "--message-file", "FIFO"}, exit: 2},
 
-		{id: "D41 session send", args: []string{"session", "send"}, exit: 2, check: stderrBegins("envoy session send was not called: "), contains: []string{"Name one SESSION."}},
+		{id: "D41 session send", args: []string{"session", "send"}, exit: 2, check: stderrBegins("envoy session send was not called: 2 problems\n"), contains: []string{"Name one SESSION."}},
 		{id: "D41 with a body: session send --message-file f", args: []string{"session", "send", "--message-file", "FIFO"}, exit: 2, check: stderrBegins("envoy session send was not called: 1 problem\n")},
 		{id: "D42 role view", args: []string{"role", "view"}, exit: 2, contains: []string{"envoy role view was not called"}},
 		{id: "D42 role view a b", args: []string{"role", "view", "a", "b"}, exit: 2, contains: []string{"envoy role view was not called"}},
@@ -156,9 +159,13 @@ func TestArgumentsTable(t *testing.T) {
 		{id: "D56 sesion list", args: []string{"sesion", "list"}, exit: 2},
 
 		{id: "D68 __complete session s", args: []string{"__complete", "session", "s"}, exit: 0, check: candidates([]string{"send"}, []string{"view", "list", "broadcast"})},
+		{id: "D68 __complete session", args: []string{"__complete", "session", ""}, exit: 0, check: onlyCandidates("list", "view", "send", "broadcast")},
 		{id: "D69 __complete --urgency", args: []string{"__complete", "session", "send", argsSession, "--urgency", ""}, exit: 0,
 			check: candidates([]string{"low", "med", "high", "blocking"}, nil)},
 		{id: "D70 __complete bogus", args: []string{"__complete", "bogus", ""}, exit: 0, check: candidates(nil, nil)},
+		{id: "D72 __complete session s", args: []string{"__complete", "session", "s"}, exit: 0},
+		{id: "D72 __complete --limit=abc", args: []string{"__complete", "session", "list", "--limit=abc", ""}, exit: 0},
+		{id: "D72 __complete --bogus", args: []string{"__complete", "session", "send", "--bogus", ""}, exit: 0},
 		{id: "D73 __complete root", args: []string{"__complete", ""}, exit: 0, check: candidates([]string{"session", "topic"}, retiredWords)},
 		{id: "D74 help --json", args: []string{"help", "--json"}, exit: 0, stdout: "some", check: catalogueHasNoRetiredPath},
 		{id: "D74 --help", args: []string{"--help"}, exit: 0, stdout: "some", check: helpListsNoRetiredWord},
@@ -217,6 +224,9 @@ func TestArgumentsTable(t *testing.T) {
 			if n := rig.connections.Load(); n != 0 {
 				t.Errorf("the agent socket saw %d connections, want none", n)
 			}
+			if _, err := os.Stat(rig.debugFile); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the call wrote BASH_COMP_DEBUG_FILE %s (stat: %v)", rig.debugFile, err)
+			}
 		})
 	}
 }
@@ -224,6 +234,7 @@ func TestArgumentsTable(t *testing.T) {
 type argsRig struct {
 	env         []string
 	fifo        string
+	debugFile   string
 	recorder    *clitest.Recorder
 	connections *atomic.Int64
 }
@@ -267,12 +278,13 @@ func newArgsRig(t *testing.T, settingsPipe bool) *argsRig {
 		}
 	}()
 	recorder := clitest.NewRecorder(t)
+	debugFile := filepath.Join(dir, "completion-debug.log")
 	env := []string{
 		"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(dir, "home"), "TMPDIR=" + dir,
 		"XDG_CONFIG_HOME=" + config, "XDG_STATE_HOME=" + filepath.Join(dir, "state"),
-		"ENVOY_URL=" + recorder.URL(), "ENVOY_AGENT_SOCKET=" + socket,
+		"ENVOY_URL=" + recorder.URL(), "ENVOY_AGENT_SOCKET=" + socket, "BASH_COMP_DEBUG_FILE=" + debugFile,
 	}
-	return &argsRig{env: env, fifo: fifo, recorder: recorder, connections: connections}
+	return &argsRig{env: env, fifo: fifo, debugFile: debugFile, recorder: recorder, connections: connections}
 }
 
 func runArgs(t *testing.T, bin string, env []string, args ...string) argsCall {
@@ -365,6 +377,27 @@ func candidates(want, not []string) func(*testing.T, argsCall) {
 				t.Errorf("candidates %q hold %q", got, name)
 			}
 		}
+	}
+}
+
+func onlyCandidates(want ...string) func(*testing.T, argsCall) {
+	return func(t *testing.T, c argsCall) {
+		t.Helper()
+		got := completionCandidates(c.stdout)
+		if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("candidates %q, want exactly %q", got, want)
+		}
+	}
+}
+
+func roleGroupHelp(t *testing.T, c argsCall) {
+	t.Helper()
+	var entries []string
+	for _, entry := range helpEntry.FindAllStringSubmatch(c.stdout, -1) {
+		entries = append(entries, entry[1])
+	}
+	if c.stderr != "" || !slices.Contains(entries, "view") || !slices.Contains(entries, "claim") || slices.Contains(entries, "session") {
+		t.Errorf("want the role group's help (entries view and claim, no session) and no stderr\nstdout:\n%s\nstderr:\n%s", c.stdout, c.stderr)
 	}
 }
 

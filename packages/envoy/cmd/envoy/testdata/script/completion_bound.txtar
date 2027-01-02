@@ -1,15 +1,8 @@
-# cases13-D rows D72 and D75. __complete session send '' against a listener that answers 25 sessions
-# sends one request with limit=20 and offers at most 20 candidates (S9). With BASH_COMP_DEBUG_FILE
-# set, no __complete call writes that file (S10 "never ... writes", S40 "writes nothing"); Cobra
-# writes it when its flag parse fails, as for --limit=abc.
+# cases13-D row D75. __complete session send '' against a listener that answers 25 sessions sends one
+# request with limit=20 and offers at most 20 candidates (S9). Row D72 (no BASH_COMP_DEBUG_FILE write)
+# is in TestArgumentsTable, which sets that variable for every call: envoy-exit passes only the
+# variables of scenarioVariables, so a check here could not see the write.
 env ENVOY_TEST_ANCESTRY=timer
-env BASH_COMP_DEBUG_FILE=$WORK/debug/completion.log
-mkdir $WORK/debug
-
-envoy-exit 0 __complete session s
-stdout '(?m)^send\t'
-envoy-exit 0 __complete bogus ''
-envoy-exit 0 __complete session list --limit=abc ''
 
 fake-start listener ENVOY_URL
 fake-route listener GET /v1/sessions sessions.route
@@ -18,7 +11,6 @@ cp stdout candidates.txt
 grep -count=20 '^[0-9a-f]{8}-[0-9a-f]{4}-' candidates.txt
 fake-count listener GET /v1/sessions 1
 fake-expect listener expect.json
-! exists $WORK/debug/completion.log
 
 -- sessions.route --
 [{"body_file":"sessions.json"}]
