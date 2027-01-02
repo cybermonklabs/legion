@@ -172,7 +172,7 @@ func TestAFoldKeepsEachKindOfList(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 	requireSameAnswers(t, db, id, `'rope'`, `'rope' <-> 'sail'`, `'rope' <2> 'sail'`, `'rope' & !'sail'`, `!'rope'`, `'rope' | 'last'`,
 		`'rope' <-> 'last'`, `'rope' & 'other'`, `'last' & 'other'`, `'folded'`, `'fold':*`, `'ro':* & !'sail'`, `'rope':A`, `'rope' <-> ('last' | 'sail')`,
-		`'it''s' <-> 'back\\slash'`, `'комната' & '* & | !'`, `'sp ace' | 'barnacle'`, `'w16383'`, `'w16382' <-> 'w16383'`, `'often' <-> 'often'`)
+		`'it''s' <-> 'back\\slash'`, `'комната' & '* & | !'`, `'sp ace' | 'barnacle'`, `'w2731'`, `'w2730' <3> 'w2731'`, `'often' <-> 'often'`)
 }
 
 func TestAnUnfoldedVersionsWordsAreReadWithoutACall(t *testing.T) {
