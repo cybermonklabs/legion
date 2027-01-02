@@ -361,6 +361,7 @@ path unsubscribe-requests/{event_id} none
 path waits/{id} none
 report.Binding agent_key none
 report.Binding binding_id none
+report.Binding branch none
 report.Binding pull_request none
 report.Binding readiness_revision none
 report.Binding repository none
