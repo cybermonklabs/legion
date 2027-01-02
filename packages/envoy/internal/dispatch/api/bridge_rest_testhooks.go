@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	apicontext "context"
-	"encoding/json"
 	"net/http"
 	apihttp "net/http"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -121,6 +121,10 @@ var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
+}
+
 var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
 	return (&conversations.Server{Server: s.Server}).KeptRoleHolder(arg0, arg1)
 }
@@ -149,7 +153,7 @@ var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 json.RawMessage) {
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 *apicore.StatusChangeRecovery) {
 	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
@@ -157,8 +161,8 @@ var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.Respo
 	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
 }
 
-var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 apiissues.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
-	return (&apiissues.Server{Server: s.Server}).RequireCIAbsence(arg0, arg1, arg2)
+var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 results.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
+	return results.Of(s.Server).RequireCIAbsence(arg0, arg1, arg2)
 }
 
 var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -195,10 +199,6 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerSocketCheckRefusalForTest = func(s *server, arg0 *apihttp.Request, arg1 error) error {
 	return (&apiaccess.Server{Server: s.Server}).SocketCheckRefusal(arg0, arg1)
-}
-
-var ServerStatusChangeKeyedRouteForTest = func(s *server) apicore.KeyedRoute {
-	return (&apiissues.Server{Server: s.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }

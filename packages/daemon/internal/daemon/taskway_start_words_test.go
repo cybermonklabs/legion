@@ -74,7 +74,7 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
-			configured := p.agentProgramRole(c.Role)
+			configured := p.agentProgramOf(c.Role) != ""
 			switch left := r.settingEnds.Load(); left {
 			case 0:
 			case 1:
@@ -104,7 +104,7 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 func (r *commandArchitect) takeTheImplementersTask() {
 	r.t.Helper()
 	m := r.architect()
-	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), claim.RoleImplementer, "the next task has another role"); err != nil {
+	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), supervise.EndsWithIssue, claim.RoleImplementer, "the next task has another role"); err != nil {
 		r.t.Fatalf("end the architect's session for its implementer task: %v", err)
 	}
 	testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
@@ -114,7 +114,7 @@ func (r *commandArchitect) startTheImplementersProcess() {
 	r.t.Helper()
 	m := r.architect()
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		r.t.Fatalf("start the process of the implementer's task: %v", err)
 	}
 	r.answerAs("ses-implementer")
@@ -778,7 +778,7 @@ func TestTheWordsOfAStartGoToTheSessionThatRuns(t *testing.T) {
 	r.refuse = nil
 
 	m := r.architect()
-	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), claim.RoleImplementer, "the next task needs a new session"); err != nil {
+	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), supervise.EndsWithIssue, claim.RoleImplementer, "the next task needs a new session"); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
@@ -788,7 +788,7 @@ func TestTheWordsOfAStartGoToTheSessionThatRuns(t *testing.T) {
 		t.Fatalf("while no process runs, the words were sent as %+v and the claim is at launch %d after %d; want them to wait and launch nothing", r.sent, m.Claim().Generation, launch)
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.answerAs("ses-second")

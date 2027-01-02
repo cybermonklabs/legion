@@ -29,8 +29,9 @@ func takeMail(request *native.HeartbeatRequest) {
 	request.Presence.Mail = &mail
 }
 
-func (s *Service) sendWithMail(p *logins, reply, sid string, request native.HeartbeatRequest, answer native.HeartbeatAnswer) (outcome string) {
+func (s *Service) sendWithMail(p *logins, reply, sid string, request native.HeartbeatRequest, answer native.HeartbeatAnswer, newer <-chan newerWord) (outcome string) {
 	mail, read, counted := s.mailStands(p, sid, request)
+	answer = (<-newer).in(answer)
 	answer.Mail = &mail
 	body, err := native.EncodeHeartbeatAnswer(answer)
 	if err != nil {
@@ -44,6 +45,7 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 	if read != nil {
 		p.underWay.Go(func() { s.followUp(p, read) })
 	}
+	s.watchOwed(p, sid, request, mail)
 	return outcome
 }
 

@@ -56,7 +56,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
@@ -83,6 +83,7 @@ import { IssueHistory } from "./IssueHistory";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
+import { NoTooltips } from "./NoTooltips";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -118,8 +119,11 @@ function handoffsRead(): Mock<typeof api.listHandoffs> {
 function HeldHistory(
   props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open">
 ): ReactNode {
+  const fold = useHandoffFold(props.issue.key);
   return (
-    <IssueHistory {...props} addressed={undefined} fold={useHandoffFold(props.issue.key)} open />
+    <NoTooltips>
+      <IssueHistory {...props} addressed={undefined} fold={fold} open />
+    </NoTooltips>
   );
 }
 
@@ -726,7 +730,7 @@ test("a failed refresh of the log keeps every entry the history holds, says so a
 
     down = false;
     const before = reads;
-    await user.click(within(line).getByRole("button", { name: REFRESH_RETRY }));
+    await user.click(screen.getByRole("button", { name: REFRESH_RETRY }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(reads, "the failed refresh's Retry did not read the log again").toBeGreaterThan(before);
     expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3);
@@ -971,6 +975,42 @@ function drawOverPages(pages: readonly (readonly DispatchEvent[])[]): {
     },
   };
 }
+
+test.each([
+  { offers: true, page: 503, refresh: 403 },
+  { offers: false, page: 403, refresh: 503 },
+])(
+  "an older page that fails with $page offers Retry by its own answer after a refresh fails with $refresh: $offers",
+  async ({ offers, page, refresh }) => {
+    const firstPage = pageOf(25, 400);
+    let first: (() => DispatchEvent[]) | undefined;
+    const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
+    const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+      if (options?.before !== undefined) throw failure(page);
+      return first === undefined ? [...firstPage] : first();
+    });
+    let unmount: (() => void) | undefined;
+
+    try {
+      const drawn = drawHistory(undefined);
+      unmount = drawn.unmount;
+      await userEvent.click(await screen.findByRole("button", { name: SHOW_MORE }));
+      const words = await screen.findByText(ANSWER_LINES.history_unreadable);
+      first = () => {
+        throw failure(refresh);
+      };
+      await act(() => drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG }));
+      expect(
+        within(words.parentElement as HTMLElement).queryAllByRole("button", {
+          name: CONTROL_LABELS.retry,
+        })
+      ).toHaveLength(offers ? 1 : 0);
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  }
+);
 
 test("the history reads older pages before it draws until it holds more than 20 entries, and draws the loading line meanwhile", async () => {
   const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(300 - index, 300 + index));
@@ -4325,10 +4365,12 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
   return (
     <FollowingReaderActsProvider>
       <MarginSlotProvider drawer={drawer}>
-        <DetailsHistory
-          issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
-        />
+        <NoTooltips>
+          <DetailsHistory
+            issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
+            state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          />
+        </NoTooltips>
       </MarginSlotProvider>
     </FollowingReaderActsProvider>
   );
@@ -5011,7 +5053,7 @@ test("after the connection is lost, the history draws no entry read before, keep
 
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
@@ -5044,7 +5086,7 @@ test("after the connection is lost, an entry that the read again does not bring 
     gap.first = pageOf(PAGE_SIZE, 600);
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
 
     await act(async () => answer());
@@ -5069,7 +5111,7 @@ test("after the connection is lost with the focus on Show more, the focus moves 
     expect(more).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
       name: CONTROL_LABELS.history,
@@ -5103,7 +5145,7 @@ test("after the connection is lost with the focus on the Retry of a page that fa
     expect(retry).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);

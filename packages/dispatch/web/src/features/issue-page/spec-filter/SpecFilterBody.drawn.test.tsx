@@ -1,4 +1,14 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  CheckBlock,
+  Decision,
+  DecisionLink,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {
@@ -26,16 +36,6 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type {
-  Actor,
-  CheckBlock,
-  Decision,
-  DecisionLink,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-} from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -58,6 +58,7 @@ import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
+import { NoTooltips } from "../NoTooltips";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -320,7 +321,7 @@ function drawBody(
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
-  const view = render(page(true));
+  const view = render(page(true), { wrapper: NoTooltips });
   return {
     client,
     read,

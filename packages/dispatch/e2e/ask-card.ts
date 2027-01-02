@@ -1,6 +1,5 @@
+import type { Actor, Ask, AskOption } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
 import {
   createAsk,
@@ -265,6 +264,10 @@ export async function openSurface(
 
 export function badgeOf(frame: Locator): Locator {
   return frame.locator("[data-ask-rewrite]");
+}
+
+export function badgeTipOf(frame: Locator): Locator {
+  return badgeOf(frame).locator("[title]");
 }
 
 export async function selectWords(scope: Locator, words: string): Promise<void> {

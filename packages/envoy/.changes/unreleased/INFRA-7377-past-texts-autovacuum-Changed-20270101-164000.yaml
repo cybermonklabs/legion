@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  PostgreSQL vacuums `search_text_versions`, the texts that a search at a past time reads, after fewer
+  changes: both autovacuum shares of the table are 2 %, and no longer the default of 20 %. So a read that an
+  index of the table can answer alone has to read the table less often. New rows count from 30,000 on, so that
+  a table whose pages are nearly all frozen is not vacuumed for every 1,000 of them. The migration
+  `20270101164000_search_text_versions_autovacuum` sets this. Each vacuum of the table reads its whole keyword
+  index, and the first one can start soon after the migration.
+time: 2027-01-01T16:40:00Z
+custom:
+  Issue: INFRA-7377

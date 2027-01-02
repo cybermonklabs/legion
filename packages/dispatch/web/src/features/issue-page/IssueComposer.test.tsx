@@ -172,13 +172,19 @@ async function editHoldingFrames(
   }
 }
 
-function kinds(): { kind: string | undefined; name: string | null; pressed: string | null }[] {
+interface DrawnKind {
+  readonly kind: string | undefined;
+  readonly pressed: string | null;
+  readonly sign: string | null | undefined;
+}
+
+function kinds(): DrawnKind[] {
   return [...composerBox().querySelectorAll<HTMLElement>("[data-composer-kind]")]
     .filter((chip) => chip.closest("[hidden]") === null)
     .map((chip) => ({
       kind: chip.dataset.composerKind,
-      name: chip.querySelector("[data-page-chrome]")?.textContent ?? null,
       pressed: chip.getAttribute("aria-pressed"),
+      sign: chip.querySelector('svg[aria-hidden="true"]')?.getAttribute("data-sign"),
     }));
 }
 
@@ -336,9 +342,13 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
   const page = renderPage();
 
   expect(kinds()).toEqual([
-    { kind: "comment", name: CONTROL_LABELS.composer_comment, pressed: "true" },
-    { kind: "ask", name: CONTROL_LABELS.composer_question, pressed: "false" },
+    { kind: "comment", pressed: "true", sign: "comment" },
+    { kind: "ask", pressed: "false", sign: "question" },
   ]);
+  const choice = (name: string) =>
+    within(composerBox()).getByRole("button", { name }).dataset.composerKind;
+  expect(choice(CONTROL_LABELS.composer_comment)).toBe("comment");
+  expect(choice(CONTROL_LABELS.composer_question)).toBe("ask");
   const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   for (const chip of composerBox().querySelectorAll("[data-composer-kind]")) {
     expect(chip.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

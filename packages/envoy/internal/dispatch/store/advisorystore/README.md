@@ -14,9 +14,7 @@ A test binary that imports `store/storetest` hands the variable's value to the r
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
-- a cycle of the graph that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them;
-
-- a listed cycle that no longer occurs;
+- a cycle of the graph;
 
 - an edge that runs against `Order`;
 
@@ -30,32 +28,22 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+A create and a board move only try the `issue-rank` key of each of their projects, after their last owner lock (`boardrank.Lock`).
+When another write holds such a key, they give every lock back, wait for the keys alone, keep them, and then only try their other locks.
+So they never wait for the key while they hold an owner lock, nor for an owner lock while they hold the key.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
 
-One cycle is known and listed in `KnownCycles`:
-
-- a create takes `owner-lock/project`, then `issue-rank`;
-
-- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
-
-- an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
-
-One project and one issue of it meet all three writes, so the cycle can deadlock.
-The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
-`Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
-
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
 A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
-Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
+Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
-`going-plan-writes` comes before the deploy, dependency, rank and owner locks.
+`going-plan-writes` comes before the deploy, dependency, owner and rank locks.
 A reversal takes it through `GoingRouteMutation.PrepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
@@ -72,18 +60,24 @@ The keys carry the repository's name: after a rename, a rerun of an earlier run 
 An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
-`dependency-tree` comes right after `deployment-issue-dependencies`, and before the rank and owner locks.
+`dependency-tree` comes right after `deployment-issue-dependencies`, and before the owner and rank locks.
 A write of the wait graph takes the deployment's lock once and keeps it to its commit, and takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
 A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
-A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
+A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
 One writer takes them the other way: a PATCH that reopens an issue under the parent-status rule.
 It first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
+
+`person-nodes-session` and then `person-nodes-person` come after `priority-members` and `command-bar-item`, which other deferred triggers take, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
+The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
+No trigger asks for another lock after them, and PostgreSQL's own lock for the notifications of a commit comes last of all, held by a transaction that waits for nothing more.
+So a save that holds a row or another key while it waits for a person never waits in a circle.
+`person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
 
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
@@ -111,6 +105,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
+- `pull-request-head-identity`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
@@ -156,8 +151,9 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vectors-owner`
 - `priority-members`
 - `command-bar-item`
+- `person-nodes-session`
+- `person-nodes-person`
 - `clickhouse-migration`
-- `deferred-index-build`
 - `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->
@@ -169,7 +165,8 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
-The registry times no take that goes through `store`.
+The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, and the tries of `issue-rank` that a create and a board move make (`Granted`, below).
+The lift of each of these waits, those that go through `store` included, also sets a `client_connection_check_interval` of 1 s where none is in force, for the wait alone (`LiftDefaultStatementTimeout`), so a wait whose client is gone and whose cancel is lost ends within a second of the close and gives back the locks its transaction took.
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
@@ -177,7 +174,7 @@ The registry times no take that goes through `store`.
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
-- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row, or of the three owner rows together, in one statement, and learns which key was busy.
+- A statement over keys of several takes, which only a `testhooks` build has: it tries, or waits for, the keys of several takes of one row, or of the three owner rows together, and its caller learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
   The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
   The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
@@ -210,6 +207,10 @@ A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBa
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
+A write that gives its locks back to wait for another one takes them again later, and each grant counts.
+
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.
 Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the write carrying that statement, and a server time T is the client time S + (T - T0).
@@ -226,7 +227,7 @@ Its wait runs from its start to its grant, and its hold starts at its grant, als
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
 
-A statement over keys (`Batch.QueueKeys`) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
+A statement over keys (`Batch.QueueKeys`, which only a `testhooks` build has) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
 `Batch.Send` places one probe of the registry's own right before it: the part's `select clock_timestamp()` in a part with takes, and `select 1` elsewhere.
 The probe goes out in the same pipeline as the statement over keys, so it costs no round trip of its own, save where pgx first prepares the probe on its own.
 It takes no lock and waits for none, and it runs under the statement_timeout in force, like the statement behind it.

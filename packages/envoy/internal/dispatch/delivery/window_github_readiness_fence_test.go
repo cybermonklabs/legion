@@ -919,7 +919,11 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p := readinessTestPull("MERGEABLE", "base")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
+	fake.mu.Lock()
 	fake.pulls[0] = p
+	// A rewrite of main left base outside its history, so the test merge on base answers nothing.
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
 		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
 	}
@@ -1536,8 +1540,23 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
+	// A test merge on a commit that GitHub does not place in main's history answers nothing.
+	fake.mu.Lock()
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
-		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+		t.Fatalf("a stale test merge outside main's history cleared the conflict invalidation: %v", err)
+	}
+	// base is in main's history, so GitHub's answer is its conflict result at base: the facts keep
+	// it there, marked as older than the tip that the read saw.
+	fake.mu.Lock()
+	fake.comparisonOf = nil
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the test merge on base, in main's history, left the sweep incomplete: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["base"] != "base" || got["base_behind_read"] != true {
+		t.Fatalf("the test merge on base, in main's history, was not kept at base: %v", got)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 	err := r.sweepGitHubReadiness(ctx)
@@ -1847,21 +1866,39 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
-func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
+func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 	t.Parallel()
-	e := readinessQueuedRun(t, 31, "pr-title", 15368)
-	raw, err := json.Marshal(e)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const topic = "notifications.github.acme.widgets.readiness"
-	msg := &natsgo.Msg{Subject: topic, Data: raw}
-	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
-	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
-		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)
-	}
-	if _, _, wanted := intakeKey(msg, []string{"acme/other"}, nil); wanted {
-		t.Fatal("the readiness intake accepted a delivery for a repository it does not read")
+	repository := map[string]any{"full_name": "acme/widgets"}
+	for _, tc := range []struct {
+		event  string
+		body   map[string]any
+		wanted bool
+	}{
+		{event: "check_run", body: map[string]any{"action": "created", "repository": repository,
+			"check_run": map[string]any{"id": 31, "name": "ci", "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": 15368}}}},
+		{event: "status", body: map[string]any{"repository": repository, "sha": "head-7", "context": "ci", "state": "pending"}},
+		{event: "repository_ruleset", body: map[string]any{"action": "edited", "repository": repository,
+			"repository_ruleset": map[string]any{"id": 71, "target": "branch"}}, wanted: true},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+			e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: tc.event, Delivery: tc.event, Body: tc.body})
+			if !ok || e.Topic != topic {
+				t.Fatalf("the listener's readiness envelope: made=%t, topic %q; want one on %s", ok, e.Topic, topic)
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantKey := ""
+			if tc.wanted {
+				wantKey = "readiness acme/widgets"
+			}
+			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}, nil); wanted != tc.wanted || key != wantKey {
+				t.Fatalf("the intake's key = %q, wanted=%t; want %q, %t", key, wanted, wantKey, tc.wanted)
+			}
+		})
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,13 +39,13 @@ func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.Re
 }
 
 // inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
-// one whose outbox records them once it sent, as the server's default has it.
+// one whose outbox records them once it sent.
 func inBothRecordings(t *testing.T, test func(t *testing.T, f *testserver.AnswersFixture)) {
 	t.Helper()
 	for name, atCommit := range map[string]bool{"recorded at the commit": true, "recorded at the send": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsAtCommit: atCommit})
+			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsByLookup: !atCommit})
 			test(t, f)
 			var marked bool
 			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients_written)`).Scan(&marked); err != nil {
@@ -750,6 +751,12 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 		`, askID, stamp); err != nil {
 			t.Fatalf("age ask %s: %v", askID, err)
 		}
+		held, err := f.Database.Pool.Exec(context.Background(), `
+			update graph_tuples set to_id = $2 where from_kind = $3 and from_id = $1 and kind = $4 and to_kind = $5 and asserted
+		`, askID, stamp, graphstore.KindAsk, graphstore.TupleAnsweredAt, graphstore.KindValue)
+		if err != nil || held.RowsAffected() != 1 {
+			t.Fatalf("age the answer that the node of ask %s holds: %d rows (%v), want one", askID, held.RowsAffected(), err)
+		}
 		aged, err := f.Database.Pool.Exec(context.Background(), `
 			with aged as (
 				update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
@@ -764,7 +771,7 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	}
 
 	item := f.Only(t, apitest.AnswersSession)
-	if item.ID != recent || item.Text != "Recent answer." {
+	if item.ID != recent || item.Text != "Recent answer." || !item.At.Equal(now.Add(-71*time.Hour)) {
 		t.Fatalf("item = %+v, want the 71-hour-old answer alone", item)
 	}
 }

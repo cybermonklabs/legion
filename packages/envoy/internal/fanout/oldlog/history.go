@@ -56,15 +56,18 @@ type Listed struct {
 	From   look.Known
 }
 
-// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer.
+// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer, except
+// ErrListUnreadable, which says that a value stands and cannot be read.
 type Stores interface {
 	// Row is a session's stored row, the zero one where none stands.
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
-	// Recorded are the finished entries in a session's record, and none where it has no record.
-	Recorded(ctx context.Context, session string) ([]Listed, error)
-	// Leads are the other sessions whose replacement chain can lead to a session, or could once.
+	// Recorded are the finished entries in a session's record that count in log, or the log's newest one where the record
+	// names entries and none counts. They are none where it has no record.
+	Recorded(ctx context.Context, session string, log look.Ancestry) ([]Listed, error)
+	// Leads are the other sessions whose replacement chain can lead to a session, or could once, and beside
+	// ErrListUnreadable those of them that it could read.
 	Leads(ctx context.Context, session string) ([]string, error)
-	// Marked reads the entry that a mark holds.
+	// Marked reads the entry that a mark holds, which does not say when the log stored it.
 	Marked(session string, mark native.FanoutBehind) (route.ListEntry, error)
 	// Entry reads the list entry at a log number, with nats.ErrMsgNotFound where no message stands.
 	Entry(ctx context.Context, seq uint64) (Listed, error)
@@ -86,9 +89,9 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 // there, which compares it with the one before it. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
-	names, err := w.stores.Leads(ctx, session)
-	if err != nil {
-		return nil, err
+	leads, unreadLeads := w.stores.Leads(ctx, session)
+	if unreadLeads != nil && !errors.Is(unreadLeads, ErrListUnreadable) {
+		return nil, unreadLeads
 	}
 	ancestry, err := w.stores.Ancestry(ctx)
 	if err != nil {
@@ -96,15 +99,37 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 	}
 	var entries []route.ListEntry
 	unread := &UnreadError{Session: session, Names: make(map[string]error)}
-	for _, name := range append([]string{session}, names...) {
+	if unreadLeads != nil {
+		unread.Names[session] = unreadLeads
+	}
+	ahead := []string{session}
+	for i := 0; i < len(ahead)+len(leads); i++ {
+		var name string
+		if i < len(ahead) {
+			name = ahead[i]
+		} else if name = leads[i-len(ahead)]; slices.Contains(ahead, name) {
+			continue
+		}
+		follow := func(entry route.ListEntry) {
+			if i < len(ahead) && entry.Kind == route.EntryHandover && !slices.Contains(ahead, entry.Successor) {
+				ahead = append(ahead, entry.Successor)
+			}
+		}
 		v := &walk{stores: w.stores, ancestry: ancestry, name: name, at: mark.LogSeq, logID: mark.LogID}
 		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && mark.ListCountFrom <= mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
 			entry, err := w.stores.Marked(session, mark)
 			if err != nil {
 				return nil, err
 			}
-			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
+			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+				return nil, err
+			}
+			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
+				entry.StoredAt = v.known[i].Entry.StoredAt
+			}
+			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
+			follow(entry)
 			continue
 		}
 		entry, err := v.find(ctx)
@@ -118,6 +143,7 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			return nil, err
 		case entry != nil:
 			entries = append(entries, *entry)
+			follow(*entry)
 		}
 	}
 	if len(unread.Names) > 0 {
@@ -187,7 +213,7 @@ func (w *walk) readKnown(ctx context.Context) error {
 	if w.row, err = w.stores.Row(ctx, w.name); err != nil {
 		return err
 	}
-	recorded, err := w.stores.Recorded(ctx, w.name)
+	recorded, err := w.stores.Recorded(ctx, w.name, w.ancestry)
 	if err != nil {
 		return err
 	}
@@ -262,7 +288,7 @@ func first(e Listed) uint64 { return cmp.Or(e.Entry.FirstSeq, e.Entry.Seq) }
 
 func inForce(e Listed, from uint64) *route.ListEntry {
 	entry := e.Entry
-	entry.FirstSeq = first(e)
+	entry.FirstSeq, entry.OwnSeq = first(e), e.Entry.Seq
 	entry.Seq = min(from, entry.FirstSeq)
 	return &entry
 }

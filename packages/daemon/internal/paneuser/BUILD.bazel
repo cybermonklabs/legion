@@ -64,6 +64,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/paneuser/paneuser_test.tsv",
     embed = [":paneuser"],
+    shards = 1,  # keep
     deps = [
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/procgroup",

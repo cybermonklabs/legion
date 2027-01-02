@@ -199,7 +199,7 @@ func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
 			t.Errorf("unexpected Pod snapshot request: %s %s", r.Method, r.URL)
 		}
 		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"collection-uid"},"items":[{"metadata":{"name":"p","uid":"uid-p","resourceVersion":"pod-version","labels":{"test.example/attempt":"selected"},"ownerReferences":[{"uid":"uid-w","controller":true}]},
-"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=ab\n"}}}],
+"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\n"}}}],
 "initContainerStatuses":[{"name":"postgres","state":{"terminated":{"exitCode":0}}}]}}]}`))
 	})
 	batch, err := k.ListWatch(t.Context(), mergebot.BuildWatchQuery{

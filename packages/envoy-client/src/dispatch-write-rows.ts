@@ -248,6 +248,59 @@ const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
   })
 );
 
+const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
+  writeObject({
+    id: z.string(),
+    name: z.string(),
+    order: z.number().refine(Number.isInteger),
+    tasks: z.array(z.string()),
+    missing_tasks: z.array(z.string()),
+    done_at: z.string().nullable(),
+    due_date: z.string().nullable(),
+    due_date_by: InboundActorSchema.nullable(),
+    due_date_set_at: z.string().nullable(),
+    updated_at: z.string(),
+    updated_by: InboundActorSchema,
+    issues: z.array(z.string()).optional(),
+    issue_details: z
+      .array(
+        z.looseObject({
+          key: issueFields.key,
+          title: issueFields.title,
+          status: issueFields.status,
+          closed_at: z.string().nullable(),
+          due_date: z.string().nullable(),
+        })
+      )
+      .optional(),
+    omitted_issues: z.number().int().nonnegative().optional(),
+    ask_details: z
+      .array(
+        z.looseObject({
+          id: z.string(),
+          title: z.string(),
+          state: z.string(),
+          recipient: z.string().nullable(),
+          issue_key: z.string(),
+        })
+      )
+      .optional(),
+    waits_for: z
+      .looseObject({
+        milestones: z.array(z.string()),
+        issues: z.array(z.string()),
+        omitted_issues: z.number().int().nonnegative(),
+        asks: z.array(z.string()).optional(),
+        omitted_asks: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    expected_at: z.string().nullable().optional(),
+    expected_first_at: z.string().nullable().optional(),
+    expected_set_at: z.string().nullable().optional(),
+    expected_set_by: InboundActorSchema.nullable().optional(),
+  })
+);
+
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
     writeObject({
@@ -279,6 +332,14 @@ export const WRITE_ROWS = {
   ),
   claimIssue: claimedIssue,
   releaseIssueClaim: claimedIssue,
+  putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
+    milestone.extend({
+      created: z.boolean(),
+      dropped_tasks: z.array(z.string()).optional(),
+      dropped_issues: z.array(z.string()).optional(),
+    })
+  ),
+  removeMilestone: milestone,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
       changed: z
@@ -529,6 +590,18 @@ export const WRITE_ROWS = {
       nodes: z.array(
         z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
       ),
+    })
+  ),
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
+    z.looseObject({
+      reminder: z.looseObject({
+        id: z.string(),
+        due_at: z.string(),
+        recorded_at: z.string(),
+        message: z.string(),
+      }),
+      next_due_at: z.string(),
+      now: z.string(),
     })
   ),
 } satisfies Record<string, z.ZodType>;

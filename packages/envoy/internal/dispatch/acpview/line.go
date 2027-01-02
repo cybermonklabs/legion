@@ -8,11 +8,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type line struct {
 	number  int64
 	at      int64
+	came    int64
 	size    int
 	session string
 	update  update
@@ -29,6 +31,7 @@ type update struct {
 	Status            string          `json:"status"`
 	RawInput          json.RawMessage `json:"rawInput"`
 	RawOutput         json.RawMessage `json:"rawOutput"`
+	Locations         []toolPlace     `json:"locations"`
 	Entries           []planEntry     `json:"entries"`
 	Plan              planContent     `json:"plan"`
 	Used              int64           `json:"used"`
@@ -53,6 +56,7 @@ type update struct {
 type updateMeta struct {
 	ActingFor  string `json:"dev.theorem.legion/actingFor"`
 	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
+	Turn       string `json:"dev.theorem.legion/turn"`
 	Model      string `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
@@ -60,6 +64,9 @@ type updateMeta struct {
 	Output *struct {
 		Data string `json:"data"`
 	} `json:"terminal_output_delta"`
+	Terminal struct {
+		Cwd string `json:"cwd"`
+	} `json:"terminal_info"`
 	Exit *struct {
 		Code *int `json:"exit_code"`
 	} `json:"terminal_exit"`
@@ -68,6 +75,14 @@ type updateMeta struct {
 type planEntry struct {
 	Content string `json:"content"`
 	Status  string `json:"status"`
+}
+
+func (u update) plan() ([]planEntry, bool) {
+	entries := u.Entries
+	if u.Kind == "plan_update" {
+		entries = u.Plan.Entries
+	}
+	return append([]planEntry{}, entries...), u.Kind == "plan" || u.Plan.Type == "items"
 }
 
 type planContent struct {
@@ -93,13 +108,18 @@ type command struct {
 }
 
 type block struct {
-	Type     string `json:"type"`
-	Text     string `json:"text"`
-	Data     string `json:"data"`
-	MimeType string `json:"mimeType"`
-	URI      string `json:"uri"`
-	Content  *block `json:"content"`
-	Path     string `json:"path"`
+	Type     string  `json:"type"`
+	Text     string  `json:"text"`
+	Data     string  `json:"data"`
+	MimeType string  `json:"mimeType"`
+	URI      string  `json:"uri"`
+	Content  *block  `json:"content"`
+	Path     string  `json:"path"`
+	OldText  *string `json:"oldText"`
+	NewText  string  `json:"newText"`
+	Meta     struct {
+		Kind string `json:"kind"`
+	} `json:"_meta"`
 }
 
 func readLine(params json.RawMessage) (line, bool) {
@@ -115,7 +135,7 @@ func readLine(params json.RawMessage) (line, bool) {
 	if err := json.Unmarshal(params, &wire); err != nil && !errors.As(err, &mismatch) || wire.Meta.Line < 1 {
 		return line{}, false
 	}
-	return line{number: wire.Meta.Line, at: wire.Meta.At, size: len(params), session: wire.SessionID, update: wire.Update}, true
+	return line{number: wire.Meta.Line, at: wire.Meta.At, came: wire.Meta.At, size: len(params), session: wire.SessionID, update: wire.Update}, true
 }
 
 func readBlocks(content json.RawMessage) []block {
@@ -205,10 +225,17 @@ func readToolOutput(u update, ended bool) (output toolOutput, words string) {
 		}
 		return output, words
 	}
-	if len(output.Content) == 0 && bytes.HasPrefix(u.RawOutput, []byte("{")) {
+	if len(output.Content) == 0 && bytes.HasPrefix(u.RawOutput, []byte("{")) && !exitCodeAlone(u.RawOutput) {
 		return output, indented(u.RawOutput)
 	}
 	return output, ""
+}
+
+func exitCodeAlone(raw json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &members)
+	_, code := members["exit_code"]
+	return code && len(members) == 1
 }
 
 func indented(raw json.RawMessage) string {
@@ -232,10 +259,7 @@ func (c *capped) add(text string, limit int) {
 	end := 0
 	for end < len(text) {
 		r, size := utf8.DecodeRuneInString(text[end:])
-		units := 1
-		if r > 0xffff {
-			units = 2
-		}
+		units := dispatchtext.RuneUnits16(r)
 		if c.units+units > limit {
 			c.over = true
 			break

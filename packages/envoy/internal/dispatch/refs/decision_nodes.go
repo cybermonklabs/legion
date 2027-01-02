@@ -29,19 +29,12 @@ const (
 )
 
 const (
-	TupleShaped            = "shaped"
-	TupleFromAsk           = "from_ask"
 	ValueUncertainty       = "uncertainty"
 	ValueUncertaintyReason = "uncertainty_reason"
 	ValueReplaced          = "replaced"
 )
 
-const (
-	TupleKeptBy      = "kept_by"
-	ValueKeptTextSum = "kept_text_sum"
-)
-
-var typedKinds = []string{graphstore.TupleDecidedBy, TupleFromAsk, TupleShaped}
+var typedKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, graphstore.TupleShaped}
 
 var typedSupertags = []string{DecisionSupertag, ReadingSupertag}
 
@@ -53,7 +46,7 @@ type TypedFacts struct {
 	unread        []pmdoc.BlockOffset
 	document      IndexedVersion
 	nodes         versionNodes
-	supertags     map[string]string
+	types         map[string]graphstore.NodeType
 	typed         []string
 	decisions     []decisionFact
 	readings      []string
@@ -89,8 +82,9 @@ type decisionFact struct {
 }
 
 type tieKey struct {
-	block, kind string
-	target      Target
+	block  string
+	kind   graphstore.LinkKind
+	target Target
 }
 
 type heldTie struct {
@@ -108,7 +102,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 	nodes := versionNodes{blocks: blocks, refKey: record.RefKey, repeated: repeatedBlockIDs(blocks)}
 	facts := TypedFacts{
 		read: true, document: record, nodes: nodes,
-		supertags: map[string]string{}, askBlocks: map[string]string{},
+		types: map[string]graphstore.NodeType{}, askBlocks: map[string]string{},
 	}
 	types := typedBlockTypes(nodes)
 	decisionAttributes, _ := pmdoc.BlockTypeAttributes(decisionType)
@@ -149,7 +143,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
+		if pointer.Kind != graphstore.LinkShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -166,7 +160,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		}
 	}
 	for _, decision := range facts.decisions {
-		facts.supertags[decision.id] = decisionType
+		facts.types[decision.id] = graphstore.TypeDecision
 	}
 	for _, reading := range readings {
 		if pmdoc.TypeWaitsOnPerson(reading.holderType) {
@@ -181,11 +175,11 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 				facts.askParents[reading.id] = ask.ID
 			}
 		}
-		facts.supertags[reading.id] = readingType
+		facts.types[reading.id] = graphstore.TypeReading
 		facts.readings = append(facts.readings, reading.id)
 	}
 	for position, block := range nodes.blocks {
-		if _, typed := facts.supertags[block.ID]; typed && nodes.node(position) {
+		if _, typed := facts.types[block.ID]; typed && nodes.node(position) {
 			facts.typed = append(facts.typed, block.ID)
 		}
 	}
@@ -248,21 +242,33 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	return fact
 }
 
+var tieTargets = map[pmdoc.BlockAttributeKind]func(written string) (text.Ref, bool){
+	pmdoc.BlockAttributeAsk: func(written string) (text.Ref, bool) {
+		ref, ok := text.ParseRef(written, text.Origins{})
+		return ref, ok && ref.Kind == askRefKind
+	},
+	pmdoc.BlockAttributeActor: func(written string) (text.Ref, bool) {
+		return text.Ref{Kind: graphstore.KindPerson, ID: model.CanonicalLogin(written)}, true
+	},
+}
+
+// TieFields are the fields of a decision, whose attributes these are, that name an ask or a person
+// and that its writer fills. Each makes a link of the decision's node, whose kind is the field's name.
+func TieFields(attributes pmdoc.BlockAttributes) pmdoc.BlockAttributes {
+	return slices.DeleteFunc(slices.Clone(attributes), func(attribute pmdoc.BlockAttribute) bool {
+		return attribute.Server || tieTargets[attribute.Kind] == nil
+	})
+}
+
 func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) []Pointer {
 	var ties []Pointer
-	for _, attribute := range attributes {
+	for _, attribute := range TieFields(attributes) {
 		written, _ := node.Attrs.Block[attribute.Name].(string)
-		if attribute.Server || written == "" {
+		if written == "" {
 			continue
 		}
-		switch attribute.Kind {
-		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askRefKind {
-				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
-			}
-		case pmdoc.BlockAttributeActor:
-			ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name,
-				Target: text.Ref{Kind: graphstore.KindPerson, ID: model.CanonicalLogin(written)}})
+		if target, ok := tieTargets[attribute.Kind](written); ok {
+			ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: graphstore.SchemaLink(attribute.Name), Target: target})
 		}
 	}
 	return ties
@@ -341,12 +347,12 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 				continue
 			}
 			address := blockNodeAddress(refKey, id)
-			if held, holds := facts.heldNodes[address]; holds && held.supertag == facts.supertags[id] && held.state != graphstore.StateGone {
+			if held, holds := facts.heldNodes[address]; holds && held.supertag == facts.types[id].Supertag() && held.state != graphstore.StateGone {
 				continue
 			}
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, facts.supertags[id], false))
+			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, facts.types[id], false))
 		}
-		unheld, err := unheldTypedNodes(ctx, q, artifactID, document, versionAt, facts.nodes, facts.supertags)
+		unheld, err := unheldTypedNodes(ctx, q, artifactID, document, versionAt, facts.nodes, facts.types)
 		if err != nil {
 			return DecisionIndexing{}, err
 		}
@@ -434,7 +440,7 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, types map[string]graphstore.NodeType) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	prefix := refKey + "#"
 	typed := store.QuoteLiterals(typedSupertags)
@@ -475,16 +481,22 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
 	}
-	held := map[string]string{}
+	held := map[string]graphstore.NodeType{}
 	for rows.Next() {
 		var address, supertag string
 		if err := rows.Scan(&address, &supertag); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan a decision or a reading the store places in %s: %w", refKey, err)
 		}
-		if strings.HasPrefix(address, prefix) {
-			held[address] = supertag
+		if !strings.HasPrefix(address, prefix) {
+			continue
 		}
+		nodeType, declared := graphstore.DeclaredType(BlockNodeKind, supertag)
+		if !declared {
+			rows.Close()
+			return nil, fmt.Errorf("the store places %s in %s with the undeclared type %q", address, refKey, supertag)
+		}
+		held[address] = nodeType
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -505,8 +517,10 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 		switch {
 		case !holds:
 			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateGone, held[address], false))
-		case supertags[id] == "":
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, BlockSupertag, false))
+		default:
+			if _, typed := types[id]; !typed {
+				nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, graphstore.TypeBlock, false))
+			}
 		}
 	}
 	return nodes, nil
@@ -537,13 +551,13 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 	}
 	var pairs []blockPair
 	for _, pair := range facts.typedPairs() {
-		if _, mine := own[pair.blockID]; mine && pair.kind == TupleShaped {
+		if _, mine := own[pair.blockID]; mine && pair.kind == graphstore.LinkShaped {
 			pairs = append(pairs, pair)
 		}
 	}
 	plan.blocks = BlockIndexing{
 		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at, form: versions.HeadForm,
-		pairs: pairs, scope: &pairScope{kinds: []string{TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
+		pairs: pairs, scope: &pairScope{kinds: []string{graphstore.TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
 	}
 	tuples, held, err := plan.blocks.planBlockRefs(ctx, q, index, facts.document.Writer)
 	if err != nil {
@@ -600,7 +614,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	written := blockPairs(nodes, located, nil)
 	cited := map[string]struct{}{}
 	for _, pair := range written {
-		if _, cites := opened[pair.target]; cites && pair.kind == "mentions" {
+		if _, cites := opened[pair.target]; cites && pair.kind == graphstore.LinkMentions {
 			cited[pair.blockID] = struct{}{}
 		}
 	}
@@ -632,7 +646,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	var pairs []blockPair
 	for _, pair := range written {
-		if _, own := cited[pair.blockID]; own && pair.kind == "mentions" {
+		if _, own := cited[pair.blockID]; own && pair.kind == graphstore.LinkMentions {
 			pairs = append(pairs, pair)
 		}
 	}
@@ -662,7 +676,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 			continue
 		}
 		address := blockNodeAddress(refKey, block.ID)
-		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.supertag(block.ID, block.Type), true))
+		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.nodeType(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
 	if err := b.planTextSince(ctx, q, index, nil); err != nil {
@@ -700,9 +714,9 @@ func (c QuestionCitations) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-func valueTuple(address, kind, value string, at time.Time, writer model.Actor, asserted bool) graphstore.Tuple {
+func valueTuple(address, attribute, value string, at time.Time, writer model.Actor, asserted bool) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: BlockNodeKind, FromID: address, Kind: kind,
+		FromKind: BlockNodeKind, FromID: address, Attribute: attribute,
 		ToKind: graphstore.KindValue, ToID: value,
 		At: at, Who: writer, Asserted: asserted,
 	}

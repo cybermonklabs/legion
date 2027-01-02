@@ -7,10 +7,7 @@ import {
 } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import {
-  blockedByControlName,
-  referencedByControlName,
-} from "../web/src/features/issue-page/details-names";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
@@ -517,13 +514,6 @@ test("every property with a value is visible in Details at every width @phone", 
           ),
         ],
         [
-          "Referenced by's control",
-          marginSection(page, "references").getByRole("button", {
-            exact: true,
-            name: referencedByControlName(undefined),
-          }),
-        ],
-        [
           "a document's link",
           marginSection(page, "references").getByRole("link", { name: /notes-01\.md/ }),
         ],
@@ -662,16 +652,10 @@ test("every property with a value is visible in Details at every width @phone", 
       "href",
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
-    const referencedBy = marginSection(page, "references").getByRole("button", {
-      name: /Referenced by/,
-    });
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
-    await referencedBy.click();
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "true");
-    const referencesPanel = page.locator(
-      `[id="${await referencedBy.getAttribute("aria-controls")}"]`
-    );
-    await expect(referencesPanel.getByRole("listitem").first()).toBeVisible();
+    await expect(
+      marginSection(page, "references").getByRole("button", { name: /^Referenced by/ }),
+      "Details still draws the list that stands at the page's foot"
+    ).toHaveCount(0);
 
     if (!desktopProject) return;
     await page.setViewportSize(viewportAt(1440));
@@ -2296,7 +2280,7 @@ test("the Legion block names the place, the wait and a failed read in each state
     live.refuse = false;
     const retry = block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
     const drawn = await retry.boundingBox();
-    expect(drawn?.height, "Retry is not as high as the page's other small buttons").toBeCloseTo(24);
+    expect(drawn?.height, "Retry is higher than a line of its words").toBeCloseTo(20);
     await retry.click();
     await expect(block.getByRole("alert")).toHaveCount(0);
     await expect(legionLine(page, "phase")).toHaveText(
@@ -2587,7 +2571,7 @@ test("at 390 px a refused change can be read and discarded in the corner while D
   });
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2595,10 +2579,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     const { two } = seeded.keys;
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
+      return route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 });
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);

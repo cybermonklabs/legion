@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -226,6 +227,39 @@ func TestNoReadTakesAnotherMessage(t *testing.T) {
 	}
 }
 
+func TestAMessageFromBeforeTheTimeIsPassedBy(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_passed_by"
+	uri, ctx := testnats.URL(t), testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var stored [2]StoredMessage
+	for i := range stored {
+		if _, err := owner.JS().Publish(topic, nil); err != nil {
+			t.Fatalf("publish on %s: %v", topic, err)
+		}
+		if stored[i], err = owner.LastStoredMessage(ctx, topic); err != nil {
+			t.Fatalf("read the newest message on %s: %v", topic, err)
+		}
+	}
+	early, since := stored[0], stored[1].Time
+	body, err := json.Marshal(map[string]any{"message": map[string]any{"subject": early.Subject, "seq": early.Sequence, "time": early.Time}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerer := nats.NewInbox()
+	testnats.RespondOn(t, testnats.Connect(t, uri), answerer, string(body))
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", Stream))
+	client := serverClient(t, relay.URL())
+	relay.Misdirect(0, 1, answerer)
+	if got, err := client.FirstStoredMessageSince(ctx, topic, since); err != nil || got.Sequence != stored[1].Sequence {
+		t.Fatalf("the first message since %s, after an answer with message %d of %s, is %d (%v); want %d", since, early.Sequence, early.Time, got.Sequence, err, stored[1].Sequence)
+	}
+}
+
 func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_stored_keys"
@@ -411,6 +445,56 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 			t.Fatalf("the list asked %d times, want a step back past the removed subject", asks)
 		}
 	})
+}
+
+func TestStoredKeysGivesEachPageTheLimitOfABucketRead(t *testing.T) {
+	t.Parallel()
+	const bucket, limit = "scripted", time.Second
+	want := []string{"a", "b", "c", "d", "e"}
+	_, url := testnats.StartConfig(t, "", nil, true)
+	hub, err := nats.Connect(url)
+	if err != nil {
+		t.Fatalf("connect the server by hand: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	fake, store := clocktest.New(time.Now()), newPagedStore(t, subjectsPrefix(bucket), 2, want...)
+	if _, err := hub.Subscribe(jsAPI("STREAM.INFO", "KV_"+bucket), func(request *nats.Msg) {
+		var asked struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(request.Data, &asked); err != nil {
+			t.Errorf("read the request %s: %v", request.Data, err)
+			return
+		}
+		fake.Advance(limit - time.Millisecond)
+		page, err := store.read(asked.Offset)
+		if err != nil {
+			t.Errorf("read the page at %d: %v", asked.Offset, err)
+			return
+		}
+		body, err := json.Marshal(page)
+		if err != nil {
+			t.Errorf("render the page at %d: %v", asked.Offset, err)
+			return
+		}
+		_ = request.Respond(body)
+	}); err != nil {
+		t.Fatalf("answer the list by hand: %v", err)
+	}
+	if err := hub.Flush(); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	streams, err := jetstream.New(serverClient(t, url, WithClock(fake), WithBucketReadTimeout(limit)).Connection())
+	if err != nil {
+		t.Fatalf("open the jetstream context: %v", err)
+	}
+	keys, err := NewKeyValue(namedBucket{name: bucket}, nil, streams).StoredKeys(context.Background(), ">", 3)
+	if err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("StoredKeys whose pages each take just under the limit = %v, %v after %d pages; want %v", keys, err, store.asks, want)
+	}
+	if store.asks < 2 {
+		t.Fatalf("the list took %d pages, want several", store.asks)
+	}
 }
 
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {

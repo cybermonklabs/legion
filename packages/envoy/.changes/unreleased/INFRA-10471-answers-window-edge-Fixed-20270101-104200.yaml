@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session's answers keep a person's comment whose own time is the start of the window. Before,
+  `GET /api/v2/agents/{session_id}/answers?from=` and `GET /api/v1/agents/{session_id}/answers?since=`
+  could leave out a comment made at that moment, or up to some milliseconds later, because they
+  compared the start with the time of the comment's event, which is slightly earlier.
+time: 2027-01-01T10:42:00Z
+custom:
+  Issue: INFRA-10471

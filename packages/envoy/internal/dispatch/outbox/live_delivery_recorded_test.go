@@ -159,7 +159,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 			answered, silent := targeted(), targeted()
 			broker.Committed(answered, silent)
 			delivery.SendLast(ctx, commitTimesTo{delivery})
-			topics := []string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
+			topics := []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
 			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`, silent.ID, topics); err != nil {
 				t.Fatalf("record the second event's topics as reached by an earlier batch: %v", err)
 			}
@@ -415,5 +415,55 @@ func TestAnEventSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 				t.Errorf("%v events are counted as untimed, want the routed one alone", got)
 			}
 		})
+	}
+}
+
+func TestAControllerFeedIsTimedFromTheCommitOfTheWriteThatCausedIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+		values ('TT', null, now(), 1, null)`); err != nil {
+		t.Fatalf("publish the project's controller record: %v", err)
+	}
+	fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+	registry, counter := publishedCounter()
+	broker := events.NewBroker()
+	delivery := events.NewLiveDelivery(registry, fake)
+	broker.TimeDeliveries(delivery)
+	write := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "issue.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: "T-1", Project: "TT", Title: "Test issue"}},
+	})
+	var feed int64
+	var feedCreated time.Time
+	if err := database.Pool.QueryRow(ctx, `select id, created_at from events where type = 'controller.feed'`).Scan(&feed, &feedCreated); err != nil {
+		t.Fatalf("read the feed that the write caused: %v", err)
+	}
+	if !feedCreated.Equal(write.CreatedAt) {
+		t.Errorf("the feed was created at %v and its write at %v, want one time: a feed is timed by its write's id and its own created_at", feedCreated, write.CreatedAt)
+	}
+	broker.Committed(write)
+	delivery.SendLast(ctx, commitTimesTo{delivery})
+	fake.Advance(3 * time.Second)
+
+	holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: newAcknowledgingPublisher(fake), Broker: broker, EventsPublished: counter, clock: fake.Now,
+	})).scan(ctx, unfenced{})
+	delivery.SendLast(ctx, commitTimesTo{delivery})
+
+	for _, event := range []int64{write.ID, feed} {
+		if publishedAt(t, database, event) == nil {
+			t.Fatalf("event %d is not recorded as published", event)
+		}
+	}
+	if got := metricValue(t, registry, events.LiveDeliveryUnstampedMetric+`{path="bus"}`); got != 0 {
+		t.Errorf("%v deliveries had no commit time, want 0", got)
+	}
+	count, sum := metricValue(t, registry, events.LiveDeliveryMetric+`_count{path="bus"}`), metricValue(t, registry, events.LiveDeliveryMetric+`_sum{path="bus"}`)
+	if count != 2 || sum != 6 {
+		t.Errorf("%v deliveries of %v s in all are observed, want the write's and its feed's, of 3 s each", count, sum)
 	}
 }

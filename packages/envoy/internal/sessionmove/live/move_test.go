@@ -78,7 +78,7 @@ func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
 			m.isServed(t, listenertest.Done, m.Follows)
 			first := m.mail(t, m.Follows, "first")
 			m.awaitConfirmed(t, first)
-			m.service.OldLogins = 12 * time.Minute
+			m.atSignIn(func() { m.service.OldLogins = 12 * time.Minute })
 			run := m.start(t)
 			testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
 				writes := m.writes()
@@ -94,9 +94,7 @@ func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
 			if now := m.client.Frames(); now != heard {
 				t.Errorf("the old side delivered %d messages while the move was open", now-heard)
 			}
-			m.service.Lock()
-			m.service.OldLogins = 0
-			m.service.Unlock()
+			m.atSignIn(func() { m.service.OldLogins = 0 })
 			if result, code := run.end(t); code != sessionmove.ExitDone {
 				t.Fatalf("the move ended with %d and\n%s", code, result)
 			}
@@ -410,8 +408,8 @@ func (m *mover) requireHandedOver(t *testing.T, stood *nats.ConsumerInfo) {
 	if now := m.consumer(t); now != nil {
 		t.Errorf("after the move the consumer %s stands, made at %s", now.Name, now.Created)
 	}
-	if m.service.Path != string(native.SideNative) {
-		t.Errorf("the sign-in says %s after the move", m.service.Path)
+	if m.signedInPath() != string(native.SideNative) {
+		t.Errorf("the sign-in says %s after the move", m.signedInPath())
 	}
 	m.isRefused(t, "after the move")
 	if stood == nil {
@@ -653,5 +651,5 @@ func upTo(t *testing.T, m *mover, length int) []string {
 }
 
 func inPieces(m *mover, topics []string) store.Interest {
-	return store.Interest{SessionID: m.ID, MachineID: "moves-a", Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
+	return store.Interest{SessionID: m.ID, MachineID: livetest.Machine, Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
 }

@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The first edit near the top of a long document that Dispatch numbered before the numbers of its blocks had gaps holds the issue's lock for less time.
 
-  - Such an edit gives every block another number, which took over a second in the largest documents. An edit that gives more than 5,000 blocks another number now leaves the document's index to the background pass, as one that changes over 500 blocks and links does, and `index_owed` names the document until the pass is done. The pass leaves gaps, so the next edit moves no other block.
+  - Such an edit gives every block another number, which took over a second in the largest documents. An edit that gives more than 5,000 blocks another number now leaves the document's index to the background pass, as one that changes over 500 blocks and links does, and `index_owed` names the document until the pass is done. The pass leaves gaps, so the next edit there usually moves no other block.
 time: 2027-01-01T15:30:00Z
 custom:
   Issue: INFRA-7364

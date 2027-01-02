@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,7 @@ type launchGatedStore struct {
 	supervise.Store
 	release     *projectRelease
 	check       func(context.Context, supervise.Claim) error
+	podTries    func(context.Context, supervise.Claim) error
 	codexIssues *codexIssuePolicy
 }
 
@@ -38,8 +40,11 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
 		return err
 	}
-	if s.check != nil {
-		if err := s.check(ctx, c); err != nil {
+	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
+		if check == nil {
+			continue
+		}
+		if err := check(ctx, c); err != nil {
 			return err
 		}
 	}
@@ -133,7 +138,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if readmission == nil {
 		return nil
 	}
-	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
 	root, err := w.dispatch.IssueRow(ctx, c.Issue)
@@ -143,11 +148,31 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.LastSeq < readmission.Seq ||
+	if root.Key != c.Issue || root.Project != w.dispatchProject || root.LastSeq < readmission.Seq ||
 		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
+	linked := issue.Parent != nil || root.Parent != nil
+	var snapshot dispatch.WorkflowSnapshot
+	if w.taskIssues != nil && w.taskIssues.client != nil {
+		snapshot, err = w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
+		if linked && err != nil {
+			return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+		}
+		snapshot = workflowReadmissionForIssue(snapshot, issue)
+		if fact := intake.TaskReadmissionFact(snapshot); err == nil && fact != nil && fact.Todo != nil &&
+			fact.Todo.Seq == readmission.Seq && snapshot.Issue == c.Issue && snapshot.Project == root.Project &&
+			snapshot.Revision == root.LastSeq && snapshot.Open && snapshot.Labeled && snapshot.Status == root.Status {
+			return nil
+		}
+	}
+	if linked && (snapshot.Issue != c.Issue || snapshot.Parent != nil || snapshot.Revision != root.LastSeq) {
+		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
+	if err == nil && !superseded && linked {
+		superseded, err = w.stoppedFromAbove(ctx, c.Issue, readmission.Seq, root.LastSeq)
+	}
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)
 	}
@@ -155,6 +180,11 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) stoppedFromAbove(ctx context.Context, root string, after, through int64) (bool, error) {
+	missed, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, root, after, through, intake.IssueHint{})
+	return slices.ContainsFunc(missed, func(event intake.TaskMissedEvent) bool { return event.Notice != nil }), err
 }
 
 func (w *workflowRuntime) wakeAdmittedArchitect(issue string) {

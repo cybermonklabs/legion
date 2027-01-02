@@ -457,7 +457,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 	}
 	var counted []apiinbox.SessionAskCountForTest
 	if len(want) > 0 {
-		counted = []apiinbox.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
+		counted = []apiinbox.SessionAskCountForTest{{SessionID: session, AskCounts: apiinbox.AskCounts{WaitingOnYou: waiting, IssueKeys: issueKeys}}}
 	}
 	bySession := read("/api/v2/me/asks/by-session")
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/by-session"), bySession)
@@ -579,7 +579,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	answer := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
 		"type": []string{"comment"}, "read_through": testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "bob")
-	storetest.WaitForStatementBehind(t, database, held.Tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`)
+	storetest.WaitForStatementBehind(t, database, held.Tx, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, hashtext($1))`, core.PersonMarksLockNamespaceForTest))
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := apitest.GetMyThreadsV2(t, handler, "bob", query)

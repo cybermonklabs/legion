@@ -58,7 +58,7 @@ type Reconcile struct {
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder
-	pushes          PushImports
+	pushes          ArchitectureImports
 	outcomes        *EventOutcomes
 	clock           reconcileClock
 	parentReadEvery time.Duration
@@ -95,7 +95,7 @@ func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
 }
 
 // ImportPushes supplies the architecture importer for replaying a kept push.
-func (r *Reconcile) ImportPushes(p PushImports) *Reconcile {
+func (r *Reconcile) ImportPushes(p ArchitectureImports) *Reconcile {
 	r.pushes = p
 	return r
 }
@@ -748,7 +748,7 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 		return fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
+	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole).withJobAttempts(fetchedJobs))
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

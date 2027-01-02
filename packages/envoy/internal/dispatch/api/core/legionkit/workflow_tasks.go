@@ -26,12 +26,13 @@ import (
 type IssueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	report.WorkflowIssueFacts
-	Plan               *model.PlanRecord                 `json:"plan"`
-	People             workflowstore.WorkflowPeople      `json:"people"`
-	Asks               []workflowIssueAsk                `json:"asks" nullable:"false"`
-	Approval           documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
-	LegacyMergedPulls  []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	Plan                 *model.PlanRecord                 `json:"plan"`
+	People               workflowstore.WorkflowPeople      `json:"people"`
+	Asks                 []workflowIssueAsk                `json:"asks" nullable:"false"`
+	Approval             documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
+	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
 
 func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
@@ -56,11 +57,12 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := core.PlanRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, caller != nil)
 		if err != nil {
 			return err
 		}
 		if caller != nil {
+			answer.MergeBindingRefusals = workflow.MergeBindingRefusals()
 			if caller.Kind == "session" && caller.Proven {
 				answer.LegacyMergedPulls, err = workflow.ReadLegacyMergedPulls(ctx, tx, caller.ID)
 				if err != nil {
@@ -103,6 +105,8 @@ func TaskWriteError(err error) error {
 		return core.Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return core.Errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskHandbackMismatch):
+		return core.Errorf(apicode.TaskHandbackMismatch, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	default:
@@ -116,13 +120,13 @@ func TaskWriteError(err error) error {
 // callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
 // started, except announced: the task whose change the caller's write announces itself. It also
 // returns the notices that tell the running dependents of that work which fix is active.
-func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
+func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	basis := workflow.TaskNoticeBasis()
-	tasks, err := workflow.SettleHeldCI(ctx, tx)
+	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}
@@ -137,7 +141,7 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 		}
 		events = append(events, event)
 	}
-	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, basis)
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, TaskWorkflowActor.After(actor), basis)
 	if err != nil {
 		return nil, err
 	}
@@ -147,13 +151,9 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
-		with lifecycle as (
-			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
-			union all
-			select id, seq, true from events where issue_key = $4 and
-				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled'
-					and seq > coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0))
-		)
+		with lifecycle_input(issue, cancelled_after) as (
+			select $4::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
+		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)
 		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
@@ -169,21 +169,28 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 	return nil
 }
 
+// AuthorizeTaskLaunchWorker admits the worker of one launch of attempt, and says nothing of whether the
+// launch is current.
+func AuthorizeTaskLaunchWorker(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
+	attempt *workflowstore.TaskAttempt) error {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
+		return core.ErrReportSession
+	}
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReportMissing
+	}
+	if err != nil {
+		return err
+	}
+	return core.AuthorizeTaskWorker(writer, attempt.TeamProject, launch.Session, launch.WorkerKey)
+}
+
 func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
 	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
-		return core.ErrReportSession
-	}
-	if session == "" && team == "" && binding == "" {
-		// The bound worker can still receive a notice that its inputs changed.
-		if latest.Session == "" || latest.Session != writer.Caller.ID {
-			return core.ErrReportSession
-		}
-		return nil
-	}
 	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
 		return core.ErrReportSession
@@ -232,8 +239,8 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
-func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
-	task := workflowstore.PlanTask(a.Definition)
+// A live test report at another commit is refused with both commits, so its tester can tell why.
+func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -265,14 +272,19 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		return core.TaskDecision{Decision: report.TaskDecision(facts.Verdict)}, nil
 	}
-	reviewing := report.IsReviewTaskRole(task.Role, task.Type)
-	if reviewing && placement.Revision != "" && facts.Commit == "" {
-		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
+	reviewing := task.ReviewsWork()
+	if (reviewing || len(task.Attests) > 0 && !task.Testing()) && placement.Revision != "" && facts.Commit == "" {
+		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a check task requires the commit it checked")
 	}
 	checking := reviewing || task.Checking()
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
+		}
+		if liveSubmission && !historical && task.Testing() {
+			return core.TaskDecision{}, core.Errorf(apicode.RunReportConflict,
+				"the test report names commit %s, and this launch is bound to commit %s: Dispatch judges a test only at the commit its launch is bound to",
+				facts.Commit, placement.Revision)
 		}
 		return core.TaskDecision{}, core.ErrReportStale
 	}

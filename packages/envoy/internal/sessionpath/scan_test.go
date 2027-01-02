@@ -235,7 +235,7 @@ func TestWhileTheLooksFailTheLastAnswerStands(t *testing.T) {
 	h.sides(map[string]sessionpath.Side{"ses_none": sessionpath.Old})
 	require.Equal(t, 2, h.lines("every record"), h.log)
 	h.fails(denied)
-	require.Equal(t, sessionpath.Answer{}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
 }
 
 func TestALookDoesNotReplaceANewerRead(t *testing.T) {
@@ -346,6 +346,18 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	h.look()
 	require.WithinDuration(t, morning, h.Measure().Oldest, 0)
 	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "the way back of a session that moves again")
+
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning.Add(3*time.Hour)), startsOnTheOldSide, func(r *native.Transfer) {
+		r.OpenedAt = morning.Add(-time.Hour)
+		r.Change.Start.Back = &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}
+	})
+	h.putRecord("ses_moves_again", went(native.SideLegacy, morning.Add(3*time.Hour)), startsOnTheOldSide, func(r *native.Transfer) {
+		r.To, r.Change.TransferID = native.SideNative, strings.Repeat("e", 32)
+	})
+	h.look()
+	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "a move to the old side that somebody ordered")
+	require.WithinDuration(t, morning.Add(-time.Hour), h.Measure().Oldest, 0, "a closed record that owes the end of the list on the new side")
+	require.Equal(t, 1, h.lines("is still owed\" session=ses_back "), h.log.String())
 }
 
 func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {

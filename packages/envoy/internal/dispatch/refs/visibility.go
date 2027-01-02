@@ -440,10 +440,11 @@ func unlikeStoredRows(kind, alias, param string) string {
 // UnlikeComments is what a read outside this package that lists comments by the thousand reads once
 // to answer the stored state and visibility of each, and to hold each to what the reader may see: the
 // SQL of a relation of every comment that is not live or not visible to its project, with its id, its
-// stored_state, its stored_visibility and seen, whether the reader may see it. A comment that the
-// relation leaves out is live and visible to every reader (StoredStateAndVisibility). param is the
-// placeholder VisibilityArg is bound at. The relation has as many rows as the store has such
-// comments, so it costs a short list more than a probe for each comment does.
+// stored_state, its stored_visibility and seen, whether the comment's own visibility lets the reader
+// see it. A comment that the relation leaves out is live and visible to its project
+// (StoredStateAndVisibility); who may read that project is a rule of its own (access.ProjectClause).
+// param is the placeholder VisibilityArg is bound at. The relation has as many rows as the store has
+// such comments, so it costs a short list more than a probe for each comment does.
 func UnlikeComments(param string) string {
 	return unlikeStoredRows("comment", "unlike_node", param)
 }
@@ -766,10 +767,10 @@ func authorIsOfRow(alias, param string) string {
 // storeAdmitsAuthor is the kinds the store takes a node reserved for its author of
 // (graphstore.AuthorOnlyKinds), the kinds this registry flags (nodeKind.authorOnly) and hands it at
 // init (graphstore.AdmitAuthorOnly), and those kinds as the literals of an `in` list, read once, by
-// the first read that gates a predicate on them (authorOnlyGate, gateKeeps): after every init has
-// run, so after this registry's own has handed them over. The gate reads the store's own list and
-// keeps none of its own, so the gate and the store's refusal are one definition and cannot drift
-// apart.
+// the first read that gates a predicate on them (authorOnlyGate, gateKeeps). That can be while
+// another package's variables are made, and this registry's init has handed the kinds over by then,
+// because Go initializes an imported package first. The gate reads the store's own list and keeps
+// none of its own, so the gate and the store's refusal are one definition and cannot drift apart.
 var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
 	kinds := graphstore.AuthorOnlyKinds()
 	return kinds, store.QuoteLiterals(kinds)
@@ -786,18 +787,19 @@ var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
 // every such node there is, so the gate spares the read visible's probe of `graph_nodes` for each
 // of them and changes no answer. This is the one statement of that reason, and every read that
 // binds a predicate only where its node can be reserved for its author binds it through this gate:
-// in SQL, here, for a node whose kind is a column of the read (gatedEnd), and in Go for one
-// whose kind is a literal of the build (gateKeeps). The staleness test of a standing kind
-// (staleOfKindSQL) is no visibility test, and no part of the gate: every caller keeps it beside
-// the gate.
+// in SQL, here, for a node whose kind is a column of the read (gatedEnd), and in Go (gateKeeps) for
+// one whose kind is a literal of the build, or a column of kinds that the read names
+// (VisibleEndGated). The staleness test of a standing kind (staleOfKindSQL) is no visibility test,
+// and no part of the gate: every caller keeps it beside the gate.
 func authorOnlyGate(kindExpr, idExpr, visible string) string {
 	_, admitted := storeAdmitsAuthor()
 	return `(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` not in (` + admitted + `) or ` + visible + `)`
 }
 
 // gateKeeps is the gate (authorOnlyGate) decided in Go, for the predicate of kind, a kind of the
-// registry a read writes as a literal (gatedKind): whether a read that binds its predicates
-// through the gate binds kind's.
+// registry that a read writes as a literal (gatedKind, VisibleKindGated) or names as one a column of
+// it can hold (VisibleEndGated): whether a read that binds its predicates through the gate binds
+// kind's.
 //
 // It keeps the predicate wherever a row the predicate reads can be one the store admitted
 // `author` on. The predicate reads the store's row under the kind the store keys kind by

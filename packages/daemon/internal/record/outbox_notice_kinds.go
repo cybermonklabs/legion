@@ -75,6 +75,9 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
 const MessageRefusedNotice NoticeKind = "message-refused"
 
+// ConversationsUnsavedNotice tells the controller that the conversations of many agents are not saved.
+const ConversationsUnsavedNotice NoticeKind = "conversations-unsaved"
+
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }

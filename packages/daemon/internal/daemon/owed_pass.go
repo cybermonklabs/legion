@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	clocks "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -223,6 +224,9 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
+	if w.admission.OwesReread() {
+		w.forgetUnreadableWaits(ctx)
+	}
 	ctx, err := w.readOwedTaskAdmission(ctx)
 	if err != nil {
 		return intake.Result{}, err
@@ -244,6 +248,7 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 	if err != nil {
 		return intake.Result{}, err
 	}
+	w.readOrderForPass(ctx, owedPassOrderLimit)
 	if work.PromoteMember {
 		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
 	}
@@ -317,7 +322,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						}
 						wait := owedPassBackoffCap
 						if !capped {
-							wait = owedPassBackoff(after.rest, failures)
+							wait = bootprobe.Retry{Initial: after.rest, Max: owedPassBackoffCap}.Delay(failures - 1)
 						}
 						if wait >= owedPassBackoffCap && !capped {
 							capped = true
@@ -358,14 +363,3 @@ const (
 	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
 	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
 )
-
-func owedPassBackoff(rest time.Duration, failures int) time.Duration {
-	wait := rest
-	for range failures - 1 {
-		if wait >= owedPassBackoffCap {
-			break
-		}
-		wait *= 2
-	}
-	return min(wait, owedPassBackoffCap)
-}

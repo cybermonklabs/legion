@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
@@ -40,7 +41,7 @@ const (
 )
 
 type agentRoutesFixture struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	stream  *agentstream.Memory
 	message string
 	files   map[string]string
@@ -79,13 +80,13 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 			privateAgent: {Pod: "private-pod", Owner: apitest.SightControl}, publicAgent: {Pod: "public-pod"},
 		}},
 	})
-	fixture.SightFixture = testserver.SightFixtureOn(t, rig, func(sight *testserver.SightFixture) { fixture.plant(t, sight) })
+	fixture.SightFixture = routedrives.SightFixtureOn(t, rig, func(sight *routedrives.SightFixture) { fixture.plant(t, sight) })
 	apitest.SeedExec(t, rig.Database, "tie the agents to their people", `insert into session_owners (session_id, login) values ($1, $2), ($3, $4)`,
 		privateAgent, apitest.SightControl, publicAgent, apitest.SightOutsider)
 	return fixture
 }
 
-func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture) {
+func (f *agentRoutesFixture) plant(t *testing.T, sight *routedrives.SightFixture) {
 	t.Helper()
 	rig := sight.Rig
 	apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -136,7 +137,7 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 	}, login, keyFor("block-reply", login))
 }
 
-func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
+func (f *agentRoutesFixture) deliver(t *testing.T, sight *routedrives.SightFixture, agent, message, reply string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
@@ -150,7 +151,7 @@ func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixtur
 		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
 }
 
-func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {
+func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.SightFixture, agent, issue, words string) {
 	t.Helper()
 	f.plantPosts(t, sight, agent, &issue, nil, words)
 	message := apitest.CreateIssueMessage(t, sight.Rig.Handler, issue, map[string]any{
@@ -159,7 +160,7 @@ func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightF
 	f.deliver(t, sight, agent, message.ID, words+" reply")
 }
 
-func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFixture, agent string, issue, artifact *string, words string) {
+func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *routedrives.SightFixture, agent string, issue, artifact *string, words string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, words+" posts delivered to "+agent, `
 		with answered as (
@@ -380,8 +381,10 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 
 	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
 		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
-		apitest.SeedExec(t, f.Rig.Database, "take the owners' times away", `alter table session_owners rename column first_at to first_at_taken`)
-		defer apitest.SeedExec(t, f.Rig.Database, "give the owners' times back", `alter table session_owners rename column first_at_taken to first_at`)
+		apitest.SeedExec(t, f.Rig.Database, "take the read of the owners away",
+			`alter function public.dispatch_session_of_another(text, text) rename to dispatch_session_of_another_away`)
+		defer apitest.SeedExec(t, f.Rig.Database, "give the read of the owners back",
+			`alter function public.dispatch_session_of_another_away(text, text) rename to dispatch_session_of_another`)
 		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
 			get := func(agent string) *httptest.ResponseRecorder {
 				t.Helper()

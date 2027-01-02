@@ -1,4 +1,4 @@
-import { KindGlyph } from "../ui/KindGlyph";
+import { Sign } from "../ui/Sign";
 import { initialsOf } from "./initials";
 import type { PersonValue } from "./types";
 
@@ -35,7 +35,7 @@ export function PersonAvatar({ value, size = "small", solid = false }: PersonAva
       data-person-avatar=""
     >
       {letters}
-      {letters === undefined && photo === undefined && <KindGlyph kind="agent" />}
+      {letters === undefined && photo === undefined && <Sign sign="agent" />}
       {photo !== undefined && <img alt="" className="size-full object-cover" src={photo} />}
     </span>
   );

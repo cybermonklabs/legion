@@ -17,9 +17,6 @@ func LeaveWritersToEvents(t testing.TB, database *store.Store, uncaused ...strin
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `alter table graph_tuples alter column who drop not null`); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `
 			with caused as (
 				insert into events (seq, type, actor, payload, notify)
@@ -93,6 +90,114 @@ func ReturnEverySecondWriter(t testing.TB, database *store.Store) {
 		where caused.id = t.source_event and t.who is null and t.seq % 2 = 0`)
 	if err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("write the writer back into every second tuple: %d rows, %v, want some", tag.RowsAffected(), err)
+	}
+}
+
+// PlacementRowsSQL reads the rows that graph_tuples leaves to the first part_of of a block of a document, each with the
+// seq of that part_of, its time, its event and its writer: the block's first state, live, and its join of the document.
+// They and the stored rows are what the block states. The join is left to the part_of where the state is, no in_document
+// of the block is stored before it, and the first one after it, if there is one, comes after a gone.
+var PlacementRowsSQL = `
+	select placed.seq, placed.from_kind, placed.from_id, given.kind, given.to_kind, given.to_id, placed.at,
+	       ` + store.TupleWriterSQL("placed") + ` as who, placed.source_event
+	from graph_tuples placed
+	cross join lateral (values
+		('state', 'value', 'live', true),
+		('in_document', 'artifact', split_part(placed.from_id, '#', 1), coalesce((
+			select joined.seq > placed.seq and exists (
+				select 1 from graph_tuples gone
+				where gone.from_kind = 'block' and gone.from_id = placed.from_id and gone.kind = 'state' and gone.to_id = 'gone'
+				  and gone.seq > placed.seq and gone.seq < joined.seq)
+			from graph_tuples joined
+			where joined.from_kind = 'block' and joined.from_id = placed.from_id and joined.kind = 'in_document'
+			order by joined.seq
+			limit 1
+		), true))
+	) as given(kind, to_kind, to_id, stands)
+	where placed.from_kind = 'block' and placed.kind = 'part_of'
+	  and placed.seq = public.dispatch_block_live_placement(placed.from_id) and given.stands`
+
+// SeenPlacementRowsSQL reads the rows of PlacementRowsSQL for a reader under row policies: those of each block whose node
+// the reader sees, and the join where it sees the document's node too. The reader need not see the part_of that holds
+// them, as where the block stands in one that is hidden from it, so LetReadersReadPlacements makes what it asks.
+const SeenPlacementRowsSQL = `
+	select given.* from graph_nodes block
+	cross join lateral public.test_placement_rows(block.id) given
+	where block.kind = 'block' and (given.kind <> 'in_document' or exists (
+		select 1 from graph_nodes document where document.kind = given.to_kind and document.id = given.to_id))`
+
+// LetReadersReadPlacements makes the function that SeenPlacementRowsSQL asks: PlacementRowsSQL for one block, with the
+// rights of the tables' owner.
+func LetReadersReadPlacements(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `
+		create function public.test_placement_rows(block text) returns table (
+			seq bigint, from_kind text, from_id text, kind text, to_kind text, to_id text, at timestamptz, who jsonb, source_event bigint
+		) language sql stable security definer set search_path = pg_catalog, public, pg_temp
+		as $$ select * from (`+PlacementRowsSQL+`) given where given.from_id = block $$;
+		grant execute on function public.test_placement_rows(text) to dispatch_app`)
+	return err
+}
+
+// StatedRowsSQL reads every row that graph_tuples states: each stored row with its writer, and each row that it leaves to
+// a part_of, at the seq of that part_of (PlacementRowsSQL). What it stated at a past time are the rows whose at is not later.
+// It is a read of the tables' owner. SeenStatedRowsSQL answers the same to a reader under row policies.
+var (
+	StatedRowsSQL     = statedRowsSQL(PlacementRowsSQL)
+	SeenStatedRowsSQL = statedRowsSQL(SeenPlacementRowsSQL)
+)
+
+func statedRowsSQL(placements string) string {
+	return `
+	select seq, from_kind, from_id, kind, to_kind, to_id, at, ` + store.TupleWriterSQL("stored") + ` as who, source_event, asserted
+	from graph_tuples stored
+	union all
+	select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, true from (` + placements + `) given`
+}
+
+// StatedValues reads the values that graph_tuples states for the attribute of a node, oldest first (StatedRowsSQL).
+func StatedValues(t testing.TB, database *store.Store, kind, id, attribute string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select to_id from (`+StatedRowsSQL+`) stated
+		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'value'
+		order by seq`, kind, id, attribute)
+	if err != nil {
+		t.Fatalf("read the %s of %s %s: %v", attribute, kind, id, err)
+	}
+	values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the %s of %s %s: %v", attribute, kind, id, err)
+	}
+	return values
+}
+
+// StoreRowsWhole writes each row of graph_tuples in full, as a build before the shorter rows stored it: who in each row
+// that leaves it to its event, and the rows that PlacementRowsSQL reads, each after the part_of that holds it. It gives
+// every row a new seq, in the order that the rows had. It fails the test where the store holds each row in full already.
+func StoreRowsWhole(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`update graph_tuples t set who = caused.actor from events caused where caused.id = t.source_event and t.who is null`,
+			`update graph_tuples set seq = -4 * seq`,
+			`update graph_tuples set seq = -seq`,
+			`insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			 select seq + case kind when 'in_document' then 1 else 2 end, from_kind, from_id, kind, to_kind, to_id, at, who, source_event
+			 from (` + PlacementRowsSQL + `) given`,
+		} {
+			tag, err := tx.Exec(ctx, statement)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				t.Errorf("no tuple is in a shorter form, so a comparison with the full rows proves nothing: %s", statement)
+			}
+		}
+		_, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('graph_tuples', 'seq'), max(seq)) from graph_tuples`)
+		return err
+	}); err != nil {
+		t.Fatalf("store the rows of graph_tuples in full: %v", err)
 	}
 }
 

@@ -1,8 +1,8 @@
-import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import {
   documentPagesDisagree,
   documentsIn,
@@ -10,7 +10,6 @@ import {
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
-import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -51,7 +50,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
+      <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link

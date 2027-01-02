@@ -4,12 +4,12 @@
 # must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/a_message_for_no_login_on_a_listener_that_reads_no_private_list
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -27,7 +27,7 @@
+@@ -34,7 +34,7 @@
  	if refusal := frame.Refusal(); refusal != "" {
  		return frameDrops(refusal)
  	}
--	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
-+	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) {
+-	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
++	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) {
  		return framePasses()
  	}
- 	held, private := m.privateScope(sessionID), m.private.visibilityList()
+ 	held, private := access(), p.visibilityList()

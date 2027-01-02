@@ -38,11 +38,18 @@ The first `package-part` job of the required check, or `ci` when the run has no 
 A pull request from a branch of this repository, other than Dependabot's, has no parts unless the repository variable `LEGION_PLAN_PULL_REQUESTS` is `true`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
+A pull request whose merge changes daemon migrations (`packages/daemon/internal/store/migrations`) or the rollback check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) also needs the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), the check that Release Packages runs after the merge.
+As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
+It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
+The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
+`ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
+On any other pull request `ci` waits for nothing.
+The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
-It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
-Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
+For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
+Where it signs in to the build service, it also runs there the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, and its log says `Judged here`.
+Elsewhere, as on a fork's pull request, it leaves them out, because one GitHub runner cannot finish them before its time limit: its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.

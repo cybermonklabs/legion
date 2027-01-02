@@ -14,14 +14,17 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   reportUnsubscribeRequest:
     "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportHeldMessages:
-    "the Oh My Pi plugin's report of the messages its session holds (src/host/held-messages.ts)",
+    "the plugins' report of the messages their session holds (src/host/held-messages.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
+  recordCheckInReminder:
+    "pi-envoy's check-in timer (pi-shared's check-in-timer.ts) records each reminder; no command does",
 };
 
 const UNSENT_V1_PROJECT_WRITES = [
   ["/api/v1/projects", "/api/v1/projects", "project"],
+  ["/api/v1/projects/CORE/related", "/api/v1/projects/{key}/related", "related"],
   [
     "/api/v1/projects/CORE/architecture-sources/sync",
     "/api/v1/projects/{key}/architecture-sources/sync",
@@ -44,6 +47,7 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/comments",
   "POST /api/v1/agents/{session}/artifacts",
   "PATCH /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/edits",
   "POST /api/v1/artifacts/{id}/plan-reviews",
   "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
   "POST /api/v1/issues/{key}/artifacts",
@@ -70,6 +74,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
+  "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -136,6 +141,7 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     ["POST", "/api/v1/artifacts/doc-1/comments", "/api/v2/artifacts/doc-1/comments"],
     ["POST", "/api/v1/agents/ses-1/artifacts", "/api/v2/agents/ses-1/artifacts"],
     ["PATCH", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/edits", "/api/v2/artifacts/doc-1/edits"],
     ["POST", "/api/v1/artifacts/doc-1/plan-reviews", "/api/v2/artifacts/doc-1/plan-reviews"],
     ["POST", "/api/v1/artifacts/doc-1/versions/2/reviews", "/api/v2/artifacts/doc-1/reviews"],
     ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],

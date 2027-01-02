@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -158,14 +159,14 @@ func appendTo(t *testing.T, path, text string) {
 func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	saved := "{\"n\":1}\n{\"n\":2}\n"
+	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
 	c.seed(c.transcript, saved, time.Now())
 	for generation, tc := range []struct {
 		name, local, want string
 	}{
 		{"a lost disk", "", saved},
-		{"a file holding part of the row", "{\"n\":1}\n", saved},
-		{"a file longer than the row", saved + "{\"n\":3}\n", saved + "{\"n\":3}\n"},
+		{"a file holding part of the row", "{\"type\":\"user\",\"n\":1}\n", saved},
+		{"a file longer than the row", saved + "{\"type\":\"user\",\"n\":3}\n", saved + "{\"type\":\"user\",\"n\":3}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.RemoveAll(filepath.Join(c.configDir, "projects"))
@@ -181,6 +182,101 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 			if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("after the stop's last save the table holds %q, want %q", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestAClaudeResumeNamedByTheLinkOfItsWorkspaceRestoresTheTranscriptOfTheRealDirectory(t *testing.T) {
+	t.Parallel()
+	real := realTempDir(t)
+	link := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
+	for generation, tc := range []struct {
+		name  string
+		saved bool
+	}{
+		{"a saved conversation", true},
+		{"a conversation no store holds", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			transcript := claudelaunch.TranscriptPath(c.configDir, real, claudeSession)
+			if tc.saved {
+				c.seed(transcript, saved, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			command := c.command(uint64(generation+1), seeing(transcript, told), false, "LEGION_WORKSPACE="+link)
+			command.ResumeFile = claudelaunch.TranscriptPath(c.configDir, link, claudeSession)
+			got := c.start(command)
+			if !tc.saved {
+				if got.OK || got.Session != shimwire.SessionGone {
+					t.Fatalf("the start that resumes %s, which no store holds = %#v, want its refusal as %q", command.ResumeFile, got, shimwire.SessionGone)
+				}
+				return
+			}
+			if !got.OK {
+				t.Fatalf("the start that resumes %s through the link %s of its workspace = %#v", command.ResumeFile, link, got)
+			}
+			if found := seen(t, told); semanticTranscript(found) != semanticTranscript(saved) {
+				t.Errorf("the child found %q at %s, where Claude Code reads the conversation of %s; want %q", found, transcript, real, saved)
+			}
+			c.stopSaving(uint64(generation + 1))
+			if row, _ := c.row(transcript); semanticTranscript(row) != semanticTranscript(saved) {
+				t.Errorf("after the stop's last save the table holds %q at %s, want %q", row, transcript, saved)
+			}
+		})
+	}
+}
+
+func TestAClaudeResumeWithoutALineThatClaudeCodeResumesIsGone(t *testing.T) {
+	t.Parallel()
+	const queued, user = "{\"type\":\"queue-operation\",\"n\":1}\n", "{\"type\":\"user\",\"n\":2}\n"
+	for name, tc := range map[string]struct {
+		saved, local string
+		gone         bool
+	}{
+		"a row with a message":                         {saved: queued + user},
+		"a row without one":                            {saved: queued, gone: true},
+		"a row without one, and a file without one":    {saved: queued, local: queued, gone: true},
+		"a row without one, and a file with a message": {saved: queued, local: queued + user},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			c.seed(c.transcript, tc.saved, time.Now())
+			if tc.local != "" {
+				write(t, c.transcript, tc.local, time.Now())
+			}
+			ran := filepath.Join(t.TempDir(), "ran")
+			got := c.start(c.command(1, seeing(c.transcript, ran), true))
+			if !tc.gone {
+				if !got.OK {
+					t.Fatalf("the start that resumes the conversation = %#v", got)
+				}
+				if found := seen(t, ran); semanticTranscript(found) != semanticTranscript(queued+user) {
+					t.Errorf("the child found the transcript %q at its start, want %q", found, queued+user)
+				}
+				c.stopSaving(1)
+				return
+			}
+			if got.OK || got.Session != shimwire.SessionGone || !strings.Contains(got.Error, c.transcript) {
+				t.Errorf("the start = %#v, want its refusal as %q, with %s named", got, shimwire.SessionGone, c.transcript)
+			}
+			if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused start ran its child: %v", err)
+			}
+			if row, _ := c.row(c.transcript); semanticTranscript(row) != semanticTranscript(tc.saved) {
+				t.Errorf("the refused start left the row %q, want %q", row, tc.saved)
+			}
+			next := c.command(2, seeing(c.transcript, ran), false)
+			if got := c.start(next); !got.OK {
+				t.Fatalf("the next start, of a new conversation = %#v", got)
+			}
+			c.stopSaving(2)
 		})
 	}
 }
@@ -231,7 +327,7 @@ func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
 	record := `{"state":"open","count":2,"reported":false}`
 	c.seed(c.record, record, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
@@ -251,7 +347,7 @@ func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *t
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
 	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".ndjson")
-	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
 	c.seed(records, "{\"r\":1}\n", time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, `printf '%s\n' "$LEGION_CLAUDE_SAVE_SOCKET" > `+told+`.socket; `+seeing(records, told), true)
@@ -993,7 +1089,7 @@ func TestAnOrderedConversationIsRestoredBeforeAnythingOfTheRunStartsAndNeverShor
 	if err != nil {
 		t.Fatal(err)
 	}
-	transcript := filepath.Join(r.state, agentConfigDir, "projects", projectOf(real), claudeSession+".jsonl")
+	transcript := claudelaunch.TranscriptPath(filepath.Join(r.state, agentConfigDir), real, claudeSession)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
@@ -1096,6 +1192,27 @@ func TestAnOrderedConversationIsNotGivenUpWhileTheDatabaseIsAway(t *testing.T) {
 			err = k.open(context.Background(), nil)
 			if err == nil || errors.Is(err, shimwire.SessionStoreUnreachable) != tc.away {
 				t.Fatalf("the opening without a database = %v, want an error that is %q: %t", err, shimwire.SessionStoreUnreachable, tc.away)
+			}
+		})
+	}
+}
+
+func TestClaudeCodeAndCodexHaveAKeeper(t *testing.T) {
+	t.Parallel()
+	for _, program := range agentPrograms {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			r := &runKeeperRig{t: t, state: t.TempDir(), directory: "/legion/work"}
+			command := r.order(claudeSession)
+			command.Agent.Program = program
+			env := []string{"XDG_STATE_HOME=" + r.state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			k, err := agentKeeper(command, env, "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer k.close()
+			if got, want := k != nil, program != shimwire.AgentProgramOhMyPi; got != want {
+				t.Errorf("a run of %s has a keeper of its conversation: %t, want %t", program, got, want)
 			}
 		})
 	}
@@ -1629,13 +1746,6 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	}
 }
 
-func TestClaudeCodesDirectoryOfAWorkingDirectory(t *testing.T) {
-	t.Parallel()
-	if got, want := projectOf("/legion/workspaces/acme_co/widget.js/ACME-208"), "-legion-workspaces-acme-co-widget-js-ACME-208"; got != want {
-		t.Errorf("the conversations of the working directory lie in %q, want %q", got, want)
-	}
-}
-
 func semanticTranscript(body string) string {
 	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
 }
@@ -1657,11 +1767,10 @@ func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
 		slot:     filepath.Join(realTempDir(t), "scratch", "state", "slot"),
 		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
 	s.configDir = filepath.Join(s.slot, agentConfigDir)
-	project := "-legion-workspaces-legion-208"
+	s.transcript = filepath.Join(s.configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl")
 	if ordered {
-		project = projectOf(directory)
+		s.transcript = claudelaunch.TranscriptPath(s.configDir, directory, claudeSession)
 	}
-	s.transcript = filepath.Join(s.configDir, "projects", project, claudeSession+".jsonl")
 	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
 	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
 	write(t, s.roleText, "the role", time.Now())
@@ -1703,7 +1812,7 @@ func TestAClaudeStartFollowsNoSymlinkOnTheWayToItsConversation(t *testing.T) {
 			t.Run(way+", a symlink at "+position, func(t *testing.T) {
 				t.Parallel()
 				s := newClaudeStarts(t, ordered)
-				s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+				s.seed(s.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
 				if refused := s.start(1); refused != "" {
 					t.Fatalf("the first start, in directories of its own, was refused: %s", refused)
 				}
@@ -2277,5 +2386,162 @@ func TestARestoreWithAClaimSyncsNoDirectory(t *testing.T) {
 	keeperOnDisk(t, old, dsnFile, 2)
 	if got := local(t, old.transcript); got != "{\"n\":1}\n\n" || len(*synced) != 0 {
 		t.Errorf("a start with a claim restored %q and synced %q, want the saved row with the claim's blank line and no directory synced", got, *synced)
+	}
+}
+
+const codexThread = "01a2c97f-6971-7421-a771-a933065b12fb"
+
+func (r *runKeeperRig) codexKeeper(conversation string, generation uint64) *claudeKeeper {
+	r.t.Helper()
+	k, err := r.openCodexKeeper(conversation, generation)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return k
+}
+
+func (r *runKeeperRig) openCodexKeeper(conversation string, generation uint64) (*claudeKeeper, error) {
+	r.t.Helper()
+	command := r.order(conversation)
+	command.Agent.Program, command.Claim, command.Generation = shimwire.AgentProgramCodex, "role-on-codex", generation
+	k, err := agentKeeper(command, r.env, "", r.log)
+	if err != nil || k == nil {
+		r.t.Fatalf("the keeper of a Codex run: %v, %v", k != nil, err)
+	}
+	k.own(command.Claim, generation, fmt.Sprintf("the launcher of generation %d", generation))
+	r.t.Cleanup(k.close)
+	return k, k.open(context.Background(), nil)
+}
+
+func TestACodexConversationIsSavedAndEachNewPodGoesOnWithIt(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	home := filepath.Join(r.state, codexHomeDir)
+	rollout := filepath.Join(home, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	k := r.codexKeeper("", 1)
+	r.opens(k)(codexThread)
+	r.save(k)
+	saved := "{\"n\":1}\n"
+	write(t, rollout, saved, time.Now())
+	write(t, filepath.Join(filepath.Dir(rollout), "rollout-2026-12-31T00-50-00-01a2c97f-7000-7421-a771-a933065b12fb.jsonl"), "{\"subagent\":1}\n", time.Now())
+	r.save(k)
+	r.wantRow(rollout, saved, "once Codex wrote the conversation in its first turn")
+	k.close()
+
+	for generation := uint64(2); generation <= 3; generation++ {
+		if err := os.RemoveAll(home); err != nil {
+			t.Fatal(err)
+		}
+		next := r.codexKeeper(codexThread, generation)
+		got := local(t, rollout)
+		if !slices.Equal(strings.Fields(got), strings.Fields(saved)) {
+			t.Fatalf("generation %d starts in an empty home with the conversation %q, want the lines of %q", generation, got, saved)
+		}
+		r.opens(next)(codexThread)
+		added := fmt.Sprintf("{\"n\":%d}\n", generation)
+		appendTo(t, rollout, added)
+		saved = got + added
+		r.save(next)
+		r.wantRow(rollout, saved, fmt.Sprintf("after generation %d went on", generation))
+		next.close()
+	}
+	if log := r.log.String(); log != "" {
+		t.Errorf("the keeper logged %q, want nothing", log)
+	}
+}
+
+func TestACodexConversationThatNoTurnHasWrittenIsLeftToTheProgram(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.codexKeeper("", 1)
+	r.opens(k)(codexThread)
+	r.save(k)
+	k.close()
+	r.codexKeeper(codexThread, 2)
+	if files, err := codex.Files(filepath.Join(r.state, codexHomeDir), codexThread); err != nil || len(files) != 0 {
+		t.Errorf("a conversation without a copy left %v (%v), want no file that Codex would take for it", files, err)
+	}
+}
+
+func TestTheKeeperOfCodexTakesOnlyAFileOfItsConversationInTheHomeOfCodex(t *testing.T) {
+	t.Parallel()
+	const name = "rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	for where, tc := range map[string]struct {
+		file  func(home, apart string) string
+		taken bool
+	}{
+		"in the home": {func(home, _ string) string { return filepath.Join(home, "sessions", "2026", "12", "31", name) }, true},
+		"outside it":  {func(_, apart string) string { return filepath.Join(apart, "sessions", "2026", "12", "31", name) }, false},
+		"of another conversation": {func(home, _ string) string {
+			return filepath.Join(home, "sessions", "2026", "12", "31", strings.ReplaceAll(name, codexThread, "01a2c97f-7000-7421-a771-a933065b12fb"))
+		}, false},
+		"where Claude Code keeps one": {func(home, _ string) string { return filepath.Join(home, "projects", "-work", codexThread+".jsonl") }, false},
+	} {
+		t.Run("a saved file "+where, func(t *testing.T) {
+			t.Parallel()
+			r, apart := newRunKeeperRig(t), realTempDir(t)
+			home := filepath.Join(r.state, codexHomeDir)
+			file := tc.file(home, apart)
+			state, err := json.Marshal(ompsessions.KeeperState{
+				Fence: ompsessions.KeeperFence{Claim: "role-on-codex", Session: codexThread},
+				Files: ompsessions.KeeperFiles{Transcript: file, Sources: ompsessions.KeeperSourcesPath(file),
+					Phase:   filepath.Join(home, "legion-phase-stall-"+codexThread+".json"),
+					Records: filepath.Join(home, "envoy-host-records-"+codexThread+".ndjson")},
+				TranscriptBytes: ompsessions.Absent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRow(t, r.dsnFile, ompsessions.KeeperMetadataPrefix+"role-on-codex/"+codexThread, state)
+			r.seed(file, "{\"n\":1}\n")
+			_, err = r.openCodexKeeper(codexThread, 2)
+			_, there := os.Lstat(file)
+			switch {
+			case tc.taken && (err != nil || there != nil):
+				t.Errorf("the start = %v, and the file is not there (%v), want the saved conversation in %s", err, there, file)
+			case !tc.taken && (!errors.Is(err, ompsessions.ErrKeeperFiles) || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "Codex")):
+				t.Errorf("the start = %v, want its refusal with %s and the name of Codex", err, file)
+			case !tc.taken && !errors.Is(there, os.ErrNotExist):
+				t.Errorf("the refused start made %s (%v)", file, there)
+			}
+		})
+	}
+}
+
+func TestTheKeeperNamesTheProgramOfTheOrder(t *testing.T) {
+	t.Parallel()
+	for program, name := range map[string]string{
+		shimwire.AgentProgramClaudeCode: "Claude Code",
+		shimwire.AgentProgramCodex:      "Codex",
+	} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			state, log := t.TempDir(), &lockedBuffer{}
+			r := &runKeeperRig{t: t, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208"}
+			env := []string{"XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			away := "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+			command := r.order(codexThread)
+			command.Agent.Program = program
+			k, err := agentKeeper(command, env, away, log)
+			if err != nil || k == nil {
+				t.Fatalf("the keeper of a run: %v, %v", k != nil, err)
+			}
+			defer k.close()
+			k.sessions.lookup = resumeLookup{timeout: 50 * time.Millisecond, backoff: []time.Duration{time.Millisecond}}
+			want := "keep " + name + " session " + codexThread + ": "
+			if err := k.open(context.Background(), nil); err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, shimwire.SessionStoreUnreachable) {
+				t.Errorf("the opening without a database = %v, want %q and an error that is %q", err, want, shimwire.SessionStoreUnreachable)
+			}
+			if err := k.startSocket(filepath.Join(state, "absent", "save.sock")); err == nil || !strings.Contains(err.Error(), name+" session "+codexThread) {
+				t.Errorf("the save socket without its directory = %v, want it to name %s", err, name)
+			}
+			k.logf("says something")
+			if said := log.String(); !strings.Contains(said, name+" session "+codexThread) {
+				t.Errorf("the keeper logged %q, want it to name %s", said, name)
+			}
+			command.Agent.Conversation = "no-session"
+			if _, err := agentKeeper(command, env, away, log); err == nil || !strings.HasPrefix(err.Error(), "keep "+name+" session no-session: ") {
+				t.Errorf("the keeper of a conversation that is no session id = %v, want a refusal that names %s", err, name)
+			}
+		})
 	}
 }

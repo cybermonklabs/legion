@@ -23,15 +23,16 @@ import {
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
+  forgetDialogOpener,
   registerDialogOpener,
   returnFromPlaceOf,
 } from "../../components/focus-place";
+import { PanelShown } from "../../components/KeptPanel";
 import {
   dialogOwnsFocus,
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../../components/panel-nesting";
-import { PanelShown } from "./KeptPanel";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -89,6 +90,8 @@ interface FocusRecord {
 }
 
 const focusRecords = new Map<HTMLElement, FocusRecord>();
+
+const dialogsWithoutPopup = new Set<(giveBackTo: ReturnTarget | null) => void>();
 
 export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   for (const layer of layers) {
@@ -267,6 +270,11 @@ function recordOpening(
   return record;
 }
 
+function forgetOpening(container: HTMLElement): void {
+  focusRecords.delete(container);
+  forgetDialogOpener(container);
+}
+
 function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
   if (!record.madeFocusable) return;
   container.removeAttribute("tabindex");
@@ -312,6 +320,10 @@ function giveFocusBack(
         ? null
         : returnTarget(override);
   if (handOverFocus(container, giveBackTo) || override === null) return;
+  if (dialogsWithoutPopup.size > 0) {
+    for (const take of dialogsWithoutPopup) take(giveBackTo);
+    return;
+  }
   if (override !== undefined) {
     focusReturnTarget(giveBackTo);
     return;
@@ -370,21 +382,36 @@ function useDialogFocus({
   namedFieldRef.current = initialFocusRef;
   const openerRef = useOpener(open);
   const focusRecord = useRef<FocusRecord | null>(null);
+  const takenOver = useRef<ReturnTarget | null>(null);
 
   useLayoutEffect(() => {
     if (!open) focusRecord.current = null;
   }, [open]);
+
+  const waitsForPopup = open && !away && shown === null;
+  useLayoutEffect(() => {
+    if (!waitsForPopup) return;
+    const take = (giveBackTo: ReturnTarget | null) => {
+      takenOver.current = giveBackTo;
+    };
+    dialogsWithoutPopup.add(take);
+    return () => {
+      dialogsWithoutPopup.delete(take);
+    };
+  }, [waitsForPopup]);
 
   useLayoutEffect(() => {
     if (!shown) return;
     const container = containerRef.current;
     const before = focusRecord.current;
     const record = recordOpening(container, openerRef.current, namedFieldRef.current);
-    if (before !== null) record.giveBackTo = before.giveBackTo;
+    const giveBackTo = before === null ? takenOver.current : before.giveBackTo;
+    if (before !== null || giveBackTo !== null) record.giveBackTo = giveBackTo;
+    takenOver.current = null;
     focusRecord.current = record;
     if (container === null) return;
     return () => {
-      focusRecords.delete(container);
+      forgetOpening(container);
     };
   }, [containerRef, openerRef, shown]);
 

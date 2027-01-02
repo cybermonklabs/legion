@@ -1,6 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
@@ -159,7 +160,7 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
         tags = ["block-network"],
         tools = [
@@ -328,12 +329,12 @@ _CI_REQUIRED_GUARDS_PARTS = 4
 
 # keep
 [tool_harness_test(
-    name = "ci_required_guards_test" + ("_shard_%d" % part if part > 1 else ""),
+    name = name,
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "--part",
-        "%d/%d" % (part, _CI_REQUIRED_GUARDS_PARTS),
+        "%d/%d" % (number, _CI_REQUIRED_GUARDS_PARTS),
         ".github/scripts",
         "ci_selector_guards_test",
     ],
@@ -343,10 +344,16 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     ],
     tags = ["block-network"],
     tools = ["git"],
-) for part in range(
+) for number, name in enumerate(
+    part_names("ci_required_guards_test", _CI_REQUIRED_GUARDS_PARTS),
     1,
-    _CI_REQUIRED_GUARDS_PARTS + 1,
 )]
+
+# keep
+parts_suite(
+    "ci_required_guards_test",
+    _CI_REQUIRED_GUARDS_PARTS,
+)
 
 # keep
 tool_harness_test(
@@ -428,11 +435,40 @@ tool_harness_test(
         "train_medium_pr_test",
     ],
     data = [
+        ".github/scripts/train-medium.sh",
         ".github/scripts/train-medium-pr.py",
         ".github/scripts/train_medium_pr_test.py",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -468,6 +504,7 @@ tool_harness_test(
         ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
+        "//bazel:check-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -763,6 +800,7 @@ tool_harness_test(
     data = [
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-rollback-target.sh",
     ],
@@ -770,6 +808,7 @@ tool_harness_test(
         "changie",
         "git",
         "jq",
+        "tar",
     ],
 )
 
@@ -1190,6 +1229,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//dispatch/internal:go.mod",
+        "//dispatch/internal:go.sum",
         "//packages/atefake:go.mod",
         "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
