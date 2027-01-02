@@ -182,6 +182,7 @@ create constraint trigger verification_flush_owed after insert on verification_o
 -- requests decide at a head (one opens, closes, moves, changes issue, or its head repository moves)
 -- owes each of them, whichever issue owns it: a pull request that left the head is no longer a head
 -- of its issue, and its issue's mark alone would not reach the head.
+-- It also marks a published head with a remaining open pull request, even if none has an owner.
 create function verification_owe_head(p_repo text, p_head text) returns void language plpgsql as $$
 begin
   if p_repo is null or coalesce(p_head, '') = '' then
@@ -191,6 +192,10 @@ begin
   from (select distinct verification_pr_issue(h.repo, h.number) as issue_key
         from pull_request_heads h
         where h.state = 'open' and lower(h.repo) = lower(p_repo) and h.head_sha = p_head) at_head;
+  insert into verification_owed_pending (repo, head_sha)
+  select v.repo, v.head_sha from check_run_verdicts v
+  where v.repo = lower(p_repo) and v.head_sha = p_head and v.check_name = 'Dispatch verification'
+    and exists (select from pull_request_heads h where lower(h.repo) = v.repo and h.head_sha = p_head and h.state = 'open');
 end $$;
 
 -- verification_owe_pull_request marks the issue of each open pull request at the head of a pull
@@ -396,13 +401,6 @@ begin
     if tg_op <> 'DELETE' then
       perform verification_owe(verification_pr_issue(new.repo, new.number));
       perform verification_owe_head(new.repo, new.head_sha);
-      if new.state = 'open' and (tg_op = 'INSERT' or
-          (old.state, old.repo, old.head_sha) is distinct from (new.state, new.repo, new.head_sha))
-        and verification_pr_issue(new.repo, new.number) is null and exists (
-          select from check_run_verdicts v where v.repo = lower(new.repo) and v.head_sha = new.head_sha
-            and v.check_name = 'Dispatch verification' and v.conclusion = 'success') then
-        insert into verification_owed_pending (repo, head_sha) values (lower(new.repo), new.head_sha);
-      end if;
     end if;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
