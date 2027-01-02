@@ -869,7 +869,8 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 // TestASearchAtACutTakesADocumentsProjectFromItsRow: a document's row says which project it is in, at a
 // past time too, because Dispatch moves no document to another project and records no such move. So a
 // document whose row was moved by hand after the cut is found in the project that its row names now,
-// by the view of documents at the cut as by the table that the search narrows with.
+// by the view of documents at the cut as by the table that the search narrows with. A document that no
+// project holds, because a session owns it, is found by no reader, who sees every project here.
 func TestASearchAtACutTakesADocumentsProjectFromItsRow(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{CutStatementBound: cutRoutedStatementBound}, "ASMV", "Stow the rigging", "The stowage notes.")
@@ -888,11 +889,14 @@ func TestASearchAtACutTakesADocumentsProjectFromItsRow(t *testing.T) {
 			}
 		}
 	}
+	found("before the move", "", true)
 	found("before the move", "ASMV", true)
 	found("before the move", "ASMW", false)
 	apitest.SeedExec(t, w.database, "move the document", `update artifacts set project_key = 'ASMW' where id = $1::uuid`, document)
 	found("after the move", "ASMV", false)
 	found("after the move", "ASMW", true)
+	apitest.SeedExec(t, w.database, "give the document to a session", `update artifacts set project_key = null, session_id = 'session-of-the-rigging' where id = $1::uuid`, document)
+	found("with a session as its owner", "", false)
 }
 
 const changedDocuments = `

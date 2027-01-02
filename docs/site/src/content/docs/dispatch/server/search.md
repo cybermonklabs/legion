@@ -789,6 +789,7 @@ It comes from the `generate_series` in the dear branch: PostgreSQL does not know
 PostgreSQL takes two plans within 1 % of each other for equal, so a dear join beside the choice would hide that price.
 The search therefore chooses the documents with the words in a part of its own, which `offset 0` closes (`searchAsOfDocumentsWithTheWords`), and joins them afterwards to the table `public.artifacts` in one pass (`asof.DocumentMayStand`).
 So a search for a common word goes over the rows of all documents with that word, in a small project too, but it reads the words of none of them.
+It reads once which projects the reader may see at the past time (`searchAsOfReadableProjects`), and looks no project up for a document.
 The view of documents at the past time, whose look-up PostgreSQL counts as dear, is opened at the end, for the documents that match.
 A search that only leaves words out finds nothing by the index, so that part tests no words: they are tested at the end, for the documents that pass the other filters.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.

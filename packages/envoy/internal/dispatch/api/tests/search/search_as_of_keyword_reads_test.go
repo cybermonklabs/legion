@@ -24,16 +24,18 @@ import (
 
 // TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain: a search at a past time tests the project, the author
 // and the time of each document with its words before it reads a word of it. For that it goes once over the whole table
-// artifacts. It must not look each document up there, or its project in projects, more often than the statement of an
-// earlier main that stands here in full, and the rest of it must read no more than that statement does.
+// artifacts and once over the projects, whatever the number of documents. At the end it looks each document up as it
+// stood at that time, once or as often as the statement of an earlier main that stands here in full. The rest of it must
+// read no more than that statement does.
 //
 // Every document of the fixture holds the word, so each look-up too many shows once for every document.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
-	type pass struct{ passes, pages float64 }
-	lookedUp := map[string]pass{"artifacts": {}, "projects": {}}
+	// A look-up in artifacts reads two pages of its index and one of the table.
+	lookUps := map[string]float64{"artifacts": 1, "projects": 0}
+	const pagesOfALookUp = 3
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
@@ -87,7 +89,7 @@ func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T)
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.Nodes, arm) {
 				node := tree.Nodes[at]
-				if _, counted := lookedUp[node.Relation]; !counted {
+				if _, counted := lookUps[node.Relation]; !counted {
 					continue
 				}
 				own := node.SharedHitBlocks + node.SharedReadBlocks
@@ -106,12 +108,14 @@ func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T)
 		}
 		return reads
 	}
-	var documents, pagesOfArtifacts float64
-	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from public.document_search where search @@ 'survey'),
-		pg_relation_size('public.artifacts') / current_setting('block_size')::int`).Scan(&documents, &pagesOfArtifacts); err != nil {
+	var documents float64
+	pagesOf := map[string]float64{}
+	if err := database.Pool.QueryRow(t.Context(), `select count(*), jsonb_build_object(
+		  'artifacts', pg_relation_size('public.artifacts') / current_setting('block_size')::int,
+		  'projects', pg_relation_size('public.projects') / current_setting('block_size')::int)
+		from public.document_search where search @@ 'survey'`).Scan(&documents, &pagesOf); err != nil {
 		t.Fatal(err)
 	}
-	lookedUp["artifacts"] = pass{1, pagesOfArtifacts}
 
 	for _, search := range []struct {
 		project  string
@@ -166,13 +170,13 @@ func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T)
 					baseline = old
 				}
 				reads, most := readsOf(live, (*searchkit.SearchKeywordScanForTest), target), baseline.total+boundBlocks
-				for table, once := range lookedUp {
-					if times := baseline.times[table] + once.passes; reads.times[table] > times {
-						t.Errorf("%s goes to %s %.0f times, over %.0f: its unchanged baseline, and %.0f pass over the table", target, table, reads.times[table], times, once.passes)
+				for table, each := range lookUps {
+					if times := max(baseline.times[table], each*documents) + 1; reads.times[table] > times {
+						t.Errorf("%s goes to %s %.0f times, over %.0f: %.0f look-ups of each of the %.0f documents with the word, or its unchanged baseline, and one pass over the table", target, table, reads.times[table], times, each, documents)
 					}
-					blocks := baseline.blocks[table] + once.pages
+					blocks := max(baseline.blocks[table], pagesOfALookUp*each*documents) + pagesOf[table]
 					if reads.blocks[table] > blocks {
-						t.Errorf("%s reads %.0f buffers of %s, over %.0f: its unchanged baseline, and the table's %.0f pages once", target, reads.blocks[table], table, blocks, once.pages)
+						t.Errorf("%s reads %.0f buffers of %s, over %.0f: %.0f look-ups of each of the %.0f documents with the word, or its unchanged baseline, and the table's %.0f pages once", target, reads.blocks[table], table, blocks, each, documents, pagesOf[table])
 					}
 					most += max(0, reads.blocks[table]-baseline.blocks[table])
 				}
