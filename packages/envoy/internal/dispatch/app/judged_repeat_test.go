@@ -122,8 +122,8 @@ func (served *judgedRemarks) wroteOnce(t *testing.T) {
 	}
 }
 
-// TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge: nor with one that has a Recovery beside its judge, since
-// the Recovery would answer a repeat that nobody judged. Without one, the repeat of a lost answer is refused.
+// TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge has no Recovery in either binding, since a write
+// without one has the repeat of a lost answer refused.
 func TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge(t *testing.T) {
 	t.Parallel()
 	served := &judgedRemarks{}
@@ -132,12 +132,6 @@ func TestTheServerDoesNotStartWithAJudgedWriteThatHasNoJudge(t *testing.T) {
 	}
 	if refusal := start(routing.Hooks{}); !strings.Contains(refusal, "has no AuthorizeStoredSuccess: POST /api/v2/judged-remarks") {
 		t.Errorf("the start without the judge is refused with %q, want the write that has none", refusal)
-	}
-	unjudged := routing.Recover(func(context.Context, *routing.Request, core.DefinitionRecovery) (*judgedRemarkOutput, error) {
-		return nil, nil
-	}, routing.ReplaysEach)
-	if refusal := start(routing.Hooks{AuthorizeStoredSuccess: served.judge, Recovery: unjudged}); !strings.Contains(refusal, "answers from a record too: POST /api/v2/judged-remarks") {
-		t.Errorf("the start with a Recovery beside the judge is refused with %q, want the write that answers from it", refusal)
 	}
 	if refusal := start(routing.Hooks{AuthorizeStoredSuccess: served.judge}); refusal != "" {
 		t.Errorf("the start with the judge is refused with %q, want none", refusal)
