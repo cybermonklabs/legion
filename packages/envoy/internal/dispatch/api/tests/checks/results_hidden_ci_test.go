@@ -73,7 +73,9 @@ func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 		refusal             string
 		fallbacks, ordinary int64
 	}{
-		{"CI's own run replaced the hidden result", "", true, int16(checkkit.CiSupersededFailureForTest), "CHECK_PROVED_BY_CI", 0, 0},
+		// INFRA-4843 R11a: a result of a CI job's check at a pull request head is taken whatever
+		// the CI record holds, so a hidden result that CI's run replaced refuses nobody's write.
+		{"CI's own run replaced the hidden result", "", true, int16(checkkit.CiSupersededFailureForTest), "", 4, 0},
 		{"no CI run replaced the hidden result", "", true, int16(checkkit.CiNeverSupersededForTest), "", 4, 0},
 		{"the hidden result did not wait for the job, which passed", "success", false, int16(checkkit.CiNeverSupersededForTest), "", 0, 4},
 		{"the hidden result did not wait for the job, which has no run", "", false, int16(checkkit.CiNeverSupersededForTest), "", 0, 4},
