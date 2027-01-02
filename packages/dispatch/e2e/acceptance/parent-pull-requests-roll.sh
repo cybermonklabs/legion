@@ -155,15 +155,23 @@ values (:'fork', 8, :'sha', :'ref', 'main', 'open', :'issue', 'branch', 'Fix the
 returning repo || '#' || number;
 SQL
 pass guard "stored $(<"$work/psql.out")"
-sleep 15
-db guard "the rows of pull request 8 after 15 s beside the old build" "$(heads_of 8)"
-printf 'OBSERVED: rows of pull request 8 after 15 s beside the old build: %s\n' "$answer"
+moves_that_waited() {
+  grep -c -F 'the parent pull requests move waits for the fleet to serve one build' "$work/the new server.log" || true
+}
+waited_before="$(moves_that_waited)"
+deadline=$((SECONDS + 90))
+until (($(moves_that_waited) > waited_before)); do
+  ((SECONDS < deadline)) ||
+    fail guard "the new server logs that the move waits for the fleet to serve one build" \
+      "it logged no such line in the 90 s after pull request 8 was stored"
+  sleep 1
+done
+pass guard "the new server logged that the move waits for the fleet to serve one build, after pull request 8 was stored"
+db guard "the rows of pull request 8 after the new server's pass beside the old build" "$(heads_of 8)"
+printf 'OBSERVED: rows of pull request 8 after the new server'"'"'s pass beside the old build: %s\n' "$answer"
 [[ "$answer" == "$fork#8 read_via= state=open issue=$key" ]] ||
   fail guard "pull request 8 stays under $fork while a process of another build lives" "read '$answer'"
 pass guard "pull request 8 stays under $fork while a process of another build lives"
-waits="$(grep -c -F 'the parent pull requests move waits for the fleet to serve one build' "$work/the new server.log" || true)"
-[[ "$waits" -ge 1 ]] || fail guard "the new server logs that the move waits for the fleet" "it logged it $waits times"
-pass guard "the new server logged $waits times that the move waits for the fleet to serve one build"
 
 baseline_stop_pid "$old_pid"
 server_pid="$new_pid"

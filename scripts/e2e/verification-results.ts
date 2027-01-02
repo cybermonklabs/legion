@@ -14,7 +14,6 @@ import {
   type DispatchRun,
   devSignIn,
   dispatchCall,
-  issuePath,
   type Json,
   note,
   psql,
@@ -107,11 +106,15 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
+function issuePath(key: string): string {
+  return `/api/v2/issues/${encodeURIComponent(key)}`;
+}
+
 async function checkOf(key: string, blockID: string, at?: string): Promise<CheckBlock> {
   const query = new URLSearchParams({ check: blockID, ...(at === undefined ? {} : { at }) });
   const body = (await asSession(
     "GET",
-    `/api/v2/issues/${encodeURIComponent(key)}/checks?${query}`
+    `${issuePath(key)}/checks?${query}`
   )) as { items: CheckBlock[] };
   const found = body.items.find((check) => check.block_id === blockID);
   if (found === undefined) throw new Error(`${key} has no check ${blockID}`);
@@ -159,7 +162,7 @@ async function awaitCommitStands(
 }
 
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
-  return (await asSession("POST", `/api/v2/issues/${encodeURIComponent(key)}/results`, {
+  return (await asSession("POST", `${issuePath(key)}/results`, {
     negative_control: "Broke what the check proves and the run failed.",
     verdict: "pass",
     ...input,
@@ -287,11 +290,29 @@ async function judgedRule(number: number): Promise<string> {
   );
 }
 
+async function issueOf(key: string): Promise<Json> {
+  return (await asSession("GET", `${issuePath(key)}?include=pull_request`)) as Json;
+}
+
+async function eventsOf<Payload>(key: string): Promise<{ type: string; payload: Payload }[]> {
+  const { items, total } = (await asSession("GET", `${issuePath(key)}/events?limit=200`)) as {
+    items: { type: string; payload: Payload }[];
+    total: number;
+  };
+  requireProof(
+    items.length === total,
+    `one page holds ${items.length} of ${key}'s ${total} events`
+  );
+  return items;
+}
+
 async function attributionMoves(key: string): Promise<string[]> {
-  const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
-    type: string;
-    payload: { number: number; from: string | null; to: string | null; source: string };
-  }[];
+  const events = await eventsOf<{
+    number: number;
+    from: string | null;
+    to: string | null;
+    source: string;
+  }>(key);
   return events
     .filter((event) => event.type === "issue.pull_request_attribution_changed")
     .map(
@@ -478,7 +499,7 @@ async function seedIssue(
     title,
   })) as Json;
   const key = String(issue.key);
-  await asSession("POST", issuePath(key, "/artifacts"), {
+  await asSession("POST", `${issuePath(key)}/artifacts`, {
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });
@@ -1342,10 +1363,7 @@ async function movePayloads(
   key: string,
   number: number
 ): Promise<IssuePullRequestAttributionEventPayload[]> {
-  const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
-    type: string;
-    payload: IssuePullRequestAttributionEventPayload;
-  }[];
+  const events = await eventsOf<IssuePullRequestAttributionEventPayload>(key);
   const moves = events
     .filter(
       (event) =>
@@ -1786,8 +1804,8 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   );
   await recordProof(quoted[0] as string, "p0", p0.head_sha);
   await asPerson("PATCH", `/api/v2/issues/${quoted[0]}`, { status: "done" });
-  const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
-  const quotedBefore = (await asSession("GET", issuePath(quoted[0] as string))) as Json;
+  const sweepBefore = await issueOf(sweep);
+  const quotedBefore = await issueOf(quoted[0] as string);
   note(`sweep before ${JSON.stringify(sweepBefore)}`);
   note(`quoted P0 before ${JSON.stringify(quotedBefore)}`);
   requireProof(
@@ -1873,7 +1891,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
       }
     }
     for (const key of quoted) {
-      const issue = (await asSession("GET", issuePath(key as string))) as Json;
+      const issue = await issueOf(key as string);
       note(
         `${path}: canonical quoted issue ${JSON.stringify({ key, pull_request: issue.pull_request, status: issue.status })}`
       );
@@ -1900,7 +1918,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     ) {
       failures.push(`${path}: P0's result lost standing: ${JSON.stringify(current)}`);
     }
-    const sweepNow = (await asSession("GET", issuePath(sweep))) as Json;
+    const sweepNow = await issueOf(sweep);
     note(
       `${path}: sweep links/canonical PR ${JSON.stringify({ external_links: sweepNow.external_links, pull_request: sweepNow.pull_request })}`
     );
