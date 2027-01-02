@@ -35,6 +35,17 @@ type dispatchStaging struct {
 	Left      []dispatchStagingLeft   `json:"left"`
 	Tester    string                  `json:"tester" enum:"github|build"`
 	MainRuns  []dispatchMainRun       `json:"main_runs,omitempty"`
+
+	LandingFailure string               `json:"landing_failure,omitempty"`
+	DiscardReason  string               `json:"discard_reason,omitempty"`
+	LandingWait    *dispatchLandingWait `json:"landing_wait,omitempty"`
+}
+
+type dispatchLandingWait struct {
+	closedObject
+	Reason string    `json:"reason"`
+	Member *int      `json:"member"`
+	Since  time.Time `json:"since"`
 }
 
 type dispatchStagingMember struct {

@@ -43,6 +43,16 @@ type mergeBotStagingV2 struct {
 	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
 	Tester    string                    `json:"tester" enum:"github,build"`
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
+
+	LandingFailure string                 `json:"landing_failure,omitempty"`
+	DiscardReason  string                 `json:"discard_reason,omitempty"`
+	LandingWait    *mergeBotLandingWaitV2 `json:"landing_wait,omitempty"`
+}
+
+type mergeBotLandingWaitV2 struct {
+	Reason string    `json:"reason"`
+	Member *int      `json:"member"`
+	Since  time.Time `json:"since"`
 }
 
 // mergeBotStagingPushV2 is one push of a staging. CompletedAt is the database time at which the bot
@@ -150,7 +160,7 @@ type mergeBotStagingCancelV2 struct {
 type mergeBotStagingLeftV2 struct {
 	Number  int    `json:"number"`
 	Head    string `json:"head"`
-	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left,check_not_proven"`
+	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left,check_not_proven,refused"`
 	Run     int64  `json:"run"`
 	Test    string `json:"test"`
 	Told    bool   `json:"told"`
@@ -259,6 +269,14 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeB
 			Retried: staging.Retried,
 			Left:    make([]mergeBotStagingLeftV2, 0, len(byStaging[staging.ID])),
 			Tester:  staging.Tester,
+
+			LandingFailure: staging.LandingFailure, DiscardReason: staging.DiscardReason,
+		}
+		if wait := staging.LandingWait; wait != nil {
+			row.LandingWait = &mergeBotLandingWaitV2{Reason: wait.Reason, Since: wait.Since.UTC()}
+			if wait.Member != 0 {
+				row.LandingWait.Member = &wait.Member
+			}
 		}
 		if row.Tester == "" {
 			row.Tester = mergebot.TesterGitHub
