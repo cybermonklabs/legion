@@ -2667,10 +2667,8 @@ async function sortHeadersByTab(table: Locator): Promise<void> {
   const { keyboard } = table.page();
   for (const [index, heading] of KEYBOARD_HEADERS.entries()) {
     await keyboard.press("Tab");
-    await expect(
-      table.getByRole("button", { exact: true, name: `Sort by ${heading}` }),
-      `Tab reaches Sort by ${heading}`
-    ).toBeFocused();
+    const sort = table.getByRole("button", { exact: true, name: `Sort by ${heading}` });
+    await expect(sort, `Tab reaches Sort by ${heading}`).toBeFocused();
     const key = index % 2 === 0 ? "Space" : "Enter";
     await keyboard.press(key);
     await expect(
@@ -2678,6 +2676,7 @@ async function sortHeadersByTab(table: Locator): Promise<void> {
       `${key} sorts ${heading}`
     ).toHaveAttribute("aria-sort", "ascending");
     await expect(table.locator("th[aria-sort]")).toHaveCount(1);
+    await expect(sort, `Sort by ${heading} stays focused after ${key}`).toBeFocused();
   }
 }
 
