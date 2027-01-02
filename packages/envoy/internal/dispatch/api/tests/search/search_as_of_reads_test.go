@@ -809,11 +809,11 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
-	waysToDocuments := func(statement explaintest.Statement) []string {
+	waysByWords := func(statement explaintest.Statement) []string {
 		t.Helper()
 		var ways []string
 		for _, scan := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, statement, nil, "costs off")) {
-			if scan.Relation == "document_search" && (scan.Node.Index != "" || strings.Contains(scan.Node.Filter+scan.Node.RecheckCond, "@@")) {
+			if scan.Relation == "document_search" && strings.Contains(scan.Node.IndexCond+scan.Node.Filter+scan.Node.RecheckCond, "@@") {
 				ways = append(ways, scan.Node.String())
 			}
 		}
@@ -841,7 +841,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 				}
 				return ""
 			})
-		if ways := waysToDocuments(sent); !slices.Equal(ways, search.ways) {
+		if ways := waysByWords(sent); !slices.Equal(ways, search.ways) {
 			t.Errorf("a search of project %q for %s finds its documents by %q, want %q", search.project, search.words, ways, search.ways)
 		}
 		var opened float64
@@ -860,7 +860,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		}
 		unpriced := sent
 		unpriced.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfPriceOfWordsForTest, "")
-		if ways := waysToDocuments(unpriced); slices.Equal(ways, byWords) {
+		if ways := waysByWords(unpriced); slices.Equal(ways, byWords) {
 			t.Errorf("a search of project %q with no price for the words finds its documents by the word index too, so this test shows nothing", search.project)
 		}
 	}
