@@ -1,0 +1,23 @@
+# Check-in for ACME-7: Each customer gets a report of their monthly usage by email on the 2nd of the month
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: 2 Jan 12:00Z. No forecast: the email task has no estimate, and the test send waits for it. 2 of 6 tasks done.
+Overall: Yes, the portal can hold the files on the 2nd, with a notice so customers look. Deadline at risk: the CSV is on time, but email is stuck. It must work by 2 Jan 06:00Z.
+# Finished since your last check-in (31 Dec 22:00Z), by Dispatch's record: backfill (1 Jan 02:05Z).
+Finished: The last 12 months of usage are loaded and match the old records exactly.
+Doing: The monthly CSV now matches the invoices to the cent for all 1,482 customers on November's data; through review by 07:30Z. The help page: by 06:00Z.
+# One line for each thing that waits: "Blocked <task or thing>: <what it waits for>". If nothing waits: "Blocked: nothing".
+# Dispatch records that mailer waits since 1 Jan 01:12Z.
+Blocked mailer: No test email has arrived. Either our domain lacks the records proving mail is ours (they are missing; ops must add them), or our mail system holds it (its admin must check). A 05:00Z test to an outside inbox shows which; then I page whoever must act.
+# What Pat must decide or do, with your recommendation; or "nothing".
+From you: Approve the portal backup: if email still fails then, the reports go in the portal on the 2nd with a notice, and emails follow. I recommend yes, if finance agrees.
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# export: "Make each customer's monthly CSV file from the table"
+#   implement, open since 1 Jan 02:40Z · 11.3 h of 6 h expected · sent back 2 times · PRs: #4410 open
+Task export: Both faults its review found, time zones and rounding, are fixed. December runs now; back to review at about 06:30Z.
+# mailer: "Email each customer their CSV file from billing@acme-usage.com"
+#   implement, open since 31 Dec 20:30Z · 8.0 h, no estimate · never sent back · waits since 1 Jan 01:12Z · PRs: #4433 open
+Task mailer: No estimate until I know why the emails do not arrive. Our sender reports all 14 delivered. Ops has not answered my 01:10Z request.
+# docs: "Write the help page that tells customers what the report shows"
+#   implement, open since 1 Jan 03:55Z · 0.6 h of 2 h expected · never sent back
+Task docs: It explains each column, time zones, rounding, and where to ask. Half written.

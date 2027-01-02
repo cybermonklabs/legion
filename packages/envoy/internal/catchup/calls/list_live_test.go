@@ -118,6 +118,41 @@ func TestEachTakenListHasANewNumber(t *testing.T) {
 	require.Equal(t, second.ListSeq, *entry.List.RestsOn)
 }
 
+// A library asks again and again for a topic that cannot be judged now, as long as the private projects are unread.
+func TestACallOfWhichNothingIsTakenWritesNoList(t *testing.T) {
+	r := startRig(t)
+	rows := []struct {
+		name             string
+		followed, topics []string
+		isTaken          bool
+	}{
+		{"only in later", nil, []string{publicTopic}, false},
+		{"on the list and in later", []string{publicTopic}, []string{publicTopic}, false},
+		{"in later beside one that is taken", []string{publicTopic}, []string{publicTopic, otherTopic}, true},
+	}
+	r.listsPrivate()
+	stand := make([]*native.SessionList, len(rows))
+	for i, row := range rows {
+		stand[i] = r.signIn(fmt.Sprintf("ses_%d", i), append([]string{ownTopic}, row.followed...)...)
+	}
+	r.unfinishesList()
+	for i, row := range rows {
+		session, call := fmt.Sprintf("ses_%d", i), native.SessionListRequest{Base: &stand[i].SessionListBase, Add: row.topics}
+		got := r.ask(session, native.SessionListStatusStored, call)
+		require.Equal(t, []string{publicTopic}, got.Later.Topics, row.name)
+		if row.isTaken {
+			require.Greater(t, got.List.ListSeq, stand[i].ListSeq, row.name)
+			older := r.ask(session, native.SessionListStatusChanged, native.SessionListRequest{Base: call.Base, Remove: row.followed})
+			require.Equal(t, got.List, older.List, row.name)
+			continue
+		}
+		require.Equal(t, stand[i], got.List, row.name)
+		require.Equal(t, got.List, r.ask(session, native.SessionListStatusStored, call).List, row.name)
+		seq, _ := r.entry(session)
+		require.Equal(t, stand[i].ListSeq, seq, row.name)
+	}
+}
+
 func TestTwoChangesOnOneBaseGiveOneStored(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"

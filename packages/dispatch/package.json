@@ -41,7 +41,7 @@
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun web/scripts/contributions/render.ts && bun x --no-install tsgo -b --clean && bun x --no-install tsgo -b",
     "typecheck:declarations": "bun ../contracts/scripts/gen-api.ts && bun run typecheck:declarations:emit",
-    "typecheck:declarations:emit": "bun x --no-install tsgo -b --clean web/tsconfig.test.json && bun x --no-install tsgo -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete",
+    "typecheck:declarations:emit": "bun web/scripts/contributions/render.ts && bun x --no-install tsgo -b --clean web/tsconfig.test.json && bun x --no-install tsgo -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete",
     "lint": "bunx biome check --max-diagnostics=none web/src e2e scripts",
     "lint:gate": "bun run lint --skip=plugin --error-on-warnings"
   },

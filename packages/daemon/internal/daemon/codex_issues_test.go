@@ -701,16 +701,19 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 			var rowID int64
 			var createdAt time.Time
 			var frozen []byte
-			var refusals int
-			testwait.Eventually(t, "the architect's first owner notice attempt to finish", func() bool {
-				err := pool.QueryRow(ctx, `select id, created_at, first_publish, refusals from outbox where issue = $1 and kind = 'notice'
-					and payload->>'kind' = $2 and lease_token = ''
-					and exists (select 1 from owner_notice_attempts where row_id = outbox.id)`,
-					key, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &refusals)
+			var refusals, firstSettledAttempts int
+			testwait.Eventually(t, "the first owner notice to settle after reaching Envoy when a send is expected", func() bool {
+				if correctAfterSend && !waiting.firstPublishSeen.Load() {
+					return false
+				}
+				err := pool.QueryRow(ctx, `select id, created_at, first_publish, refusals,
+					(select count(*) from owner_notice_attempts where row_id = outbox.id)
+					from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2 and lease_token = ''`,
+					key, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &refusals, &firstSettledAttempts)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatal(err)
 				}
-				return err == nil
+				return err == nil && firstSettledAttempts > 0
 			})
 			if queuedID != 0 && (rowID != queuedID || !createdAt.Equal(queuedAt)) {
 				t.Fatalf("after correction, owner notice %d created %v, want original row %d created %v", rowID, createdAt, queuedID, queuedAt)
@@ -777,7 +780,7 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 					if err := pool.QueryRow(ctx, `select count(*) from owner_notice_attempts where row_id = $1`, rowID).Scan(&attempts); err != nil {
 						t.Fatal(err)
 					}
-					return attempts >= 2
+					return attempts > firstSettledAttempts
 				})
 				var beforeRegistration []byte
 				if err := pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, rowID).Scan(&beforeRegistration); err != nil {
@@ -787,7 +790,17 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 					t.Errorf("before registration, refused attempts changed from %d to %d and first publish is %s, want no new send or saved envelope", len(refused), len(attempts), beforeRegistration)
 				}
 			}
-			r.registerOwner(t, c, receivingRepo, queuedStartID, waiting)
+			registration := r.registerOwner(t, c, receivingRepo, queuedStartID, waiting)
+			if tc.correctAfterRefusal {
+				status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
+					ClaimToken: c.Token, SessionID: c.Session, Secret: registration.Secret,
+					Generation: firstRegistration.Generation, Reason: "an exit from before the repository correction",
+				}, false)
+				var refusal claim.Refusal
+				if status != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || refusal.Message != claim.StaleGeneration.Message {
+					t.Fatalf("exit at the original generation after registering the replacement: HTTP %d, want a stale-generation refusal", status)
+				}
+			}
 			r.notices.holds(string(c.Token), c.Session)
 			waiting.registered.Store(true)
 			var accepted []listenerPublish
@@ -869,6 +882,7 @@ type waitingScopedOwner struct {
 	failureClock                    *hourClock
 	repo, destination               string
 	registered, retryBeforeRegister atomic.Bool
+	firstPublishSeen                atomic.Bool
 	allowedStart                    atomic.Int64
 }
 
@@ -992,10 +1006,9 @@ func (r *scopedCodexTaskRig) replaceQueuedOwnerPod(t *testing.T, c supervise.Cla
 	r.checkOwnerPlacement(t, c, false, false, repo)
 }
 
-func failFirstOwnerNoticePublish(listener *noticeListener, summary string, uncertain bool) http.Handler {
-	var sent atomic.Bool
+func failFirstOwnerNoticePublish(listener *noticeListener, summary string, waiting *waitingScopedOwner) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || sent.Load() {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || waiting.firstPublishSeen.Load() {
 			listener.ServeHTTP(w, r)
 			return
 		}
@@ -1006,7 +1019,7 @@ func failFirstOwnerNoticePublish(listener *noticeListener, summary string, uncer
 			return
 		}
 		_ = r.Body.Close()
-		if publish.Message != summary || !sent.CompareAndSwap(false, true) {
+		if publish.Message != summary || !waiting.firstPublishSeen.CompareAndSwap(false, true) {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			listener.ServeHTTP(w, r)
 			return
@@ -1015,7 +1028,7 @@ func failFirstOwnerNoticePublish(listener *noticeListener, summary string, uncer
 		listener.refused = append(listener.refused, publish)
 		listener.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if !uncertain {
+		if !waiting.uncertain {
 			writeUnclaimed(w, "no holder for role "+strings.TrimPrefix(publish.Topic, notify.RoleTopicPrefix))
 			return
 		}
@@ -1432,6 +1445,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			}
 			return row.Kind == record.OutboxKindSupervise && row.ID != waiting.allowedStart.Load() ||
 				row.Kind == record.OutboxKindNotice && !waiting.registered.Load() &&
+					(!(waiting.uncertain || waiting.refuseFirst) || waiting.firstPublishSeen.Load()) &&
 					(row.Attempts > 0 || waiting.correctAfterQueue && ownerStepOfRow(row) != nil) &&
 					(ownerStepOfRow(row) == nil || !waiting.retryBeforeRegister.CompareAndSwap(true, false))
 		}
@@ -1443,7 +1457,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	}
 	var publisher http.Handler = r.notices
 	if waiting != nil && (waiting.uncertain || waiting.refuseFirst) {
-		publisher = failFirstOwnerNoticePublish(r.notices, noticeSummary(record.OwnerStepNotice, target), waiting.uncertain)
+		publisher = failFirstOwnerNoticePublish(r.notices, noticeSummary(record.OwnerStepNotice, target), waiting)
 	}
 	listener := httptest.NewServer(publisher)
 	t.Cleanup(listener.Close)

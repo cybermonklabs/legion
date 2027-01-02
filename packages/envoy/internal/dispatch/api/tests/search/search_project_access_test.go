@@ -453,6 +453,7 @@ type vaultRead struct {
 	everyVaultItem bool
 	excludesVault  bool
 	public         bool
+	aliceHits      []string
 }
 
 func vaultReads(t *testing.T, held, absent testserver.ProjectAccessFixture) []vaultRead {
@@ -467,7 +468,7 @@ func vaultReads(t *testing.T, held, absent testserver.ProjectAccessFixture) []va
 		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true, public: true},
 		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage", public: true},
 		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message", public: true},
-		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
+		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1", aliceHits: held.Items["VAULT"][:1]},
 		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1", public: true},
 		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, public: true},
 		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true", public: true},
@@ -516,6 +517,12 @@ func requireNoReadAnswersVault(t *testing.T, held, absent testserver.ProjectAcce
 				return
 			}
 			alice := held.Search(t, read.target, "alice")
+			if read.aliceHits != nil {
+				if !slices.Equal(alice.Hits, read.aliceHits) || alice.Total != len(read.aliceHits) || alice.Degraded != "" {
+					t.Errorf("alice reads %v, a total of %d, degraded %q; want %v alone", alice.Hits, alice.Total, alice.Degraded, read.aliceHits)
+				}
+				return
+			}
 			if alice.Total <= never.Total || alice.Degraded != "" || !namesVault(alice.Named) {
 				t.Errorf("alice reads %v, a total of %d, degraded %q, and bob %d: want VAULT's items found and counted in a full read for the person who may read them",
 					alice.Hits, alice.Total, alice.Degraded, never.Total)
@@ -718,7 +725,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 	t.Run("an ask block's check", func(t *testing.T) {
 		spec := strings.TrimPrefix(held.Items["OPEN"][1], "document ")
 		for _, writer := range []string{"bob", "alice"} {
-			response := apitest.DispatchRequest(t, held.Handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits",
+			response := apitest.DispatchRequest(t, held.Handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits",
 				apitest.InsertAtEnd(":::ask{#asked-by-"+writer+"}\n"+apitest.ProjectAccessWord+"\n:::"), writer)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s adds an ask block to OPEN-1's spec: status=%d body=%s", writer, response.Code, response.Body.String())
