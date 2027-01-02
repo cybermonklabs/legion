@@ -396,7 +396,7 @@ func New(deps Deps) *Service {
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,

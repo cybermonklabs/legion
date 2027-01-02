@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,7 @@ type settledRoom struct {
 	started    time.Time
 	parent     context.Context
 	limit      *settlementLimit
+	place      *settlementPlace
 	stops      int
 }
 
@@ -151,7 +153,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	parent = store.WithRun(parent, "")
 	ctx, limit := s.limitSettlement(parent)
 	defer limit.close()
-	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent, limit: limit}}
+	place := &settlementPlace{service: s}
+	defer place.give()
+	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent, limit: limit, place: place}}
 	s.serviceSeams.runBeforeSettleStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
@@ -171,6 +175,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	defer func() {
 		settle.noteIfStopped(ended)
 		state.mu.Lock()
+		s.pauseOwedTryLocked(state)
 		state.settling--
 		s.unlockState(room, state)
 		if settle.gone && ended.next == settleEnded && ended.err == nil {
@@ -232,6 +237,8 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	}
 	next := settleRetry
 	switch {
+	case errors.Is(err, store.ErrStepWaited):
+		next = settleLater
 	case st.endedByTime(err):
 		next, err = settleStopped, st.limit.named(err)
 	case st.parent.Err() != nil:
@@ -245,46 +252,114 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	return settleOutcome{next: next, err: err, generation: st.generation}
 }
 
+func (st *settlement) awaitPlace(ctx context.Context) (settleStep, settleOutcome) {
+	defer st.limit.pause()()
+	switch err := st.place.await(ctx, settlementWaitOf(st.parent)); {
+	case err == nil:
+		return settleOn, settleOutcome{}
+	case errors.Is(err, errStoppedBeforeItsPlace):
+		return settleDone, settleOutcome{}
+	default:
+		return settleDone, st.stoppedShort(err)
+	}
+}
+
 func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
-	s, room := st.service, st.room
-	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
-	st.ledger = ledger
+	for {
+		step, outcome, err := st.try(ctx)
+		switch {
+		case err == nil:
+			return step, outcome
+		case errors.Is(err, errNoFreePlace):
+			if step, outcome := st.awaitPlace(ctx); step != settleOn {
+				return step, outcome
+			}
+		case st.place.taken && errors.Is(err, store.ErrStepWaited) && settlementWaitOf(st.parent).lasts():
+			st.place.give()
+		default:
+			return settleDone, st.stoppedShort(err)
+		}
+	}
+}
+
+func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleOutcome, err error) {
 	defer st.letRebuildClose()
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
-	st.cursor = s.cursorOf(st.doc)
-	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(ctx, ledger)), st.cursor))
-	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
-	tx, err = s.hooks.nameSettlement(ctx, s.store.Pool, tx, err)
-	if err != nil {
-		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
+	st.ledger, st.cursor = &Ledger{attempt: store.RoomAttemptFrom(st.parent)}, st.service.cursorOf(st.doc)
+	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(ctx), st.cursor))
+	wait := settlementWaitOf(st.parent)
+	waited := st.service.countWait(wait)
+	defer waited()
+	background := store.BackgroundStep{
+		Name: "settlement", Subject: st.room, Hold: -1,
+		Begin: func(ctx context.Context, tx pgx.Tx) error {
+			return st.service.hooks.nameSettlement(ctx, st.service.store.Pool, tx)
+		},
+		Opening: st.open,
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			defer tx.Rollback(ctx)
+			waited()
+			st.limit.hasLock(store.StepHeldFor(tx))
+			step, outcome = st.settleLocked(withLedger(ctx, st.ledger))
+			return nil
+		},
 	}
-	defer st.noteHold()
-	defer tx.Rollback(ctx)
-	ledger.openQueue(tx)
-	st.tx = tx
-	owner, open, err := lockArtifactOwner(ctx, tx, room)
-	if err != nil {
-		return settleDone, st.stoppedShort(err)
+	if st.isAwaited() {
+		background.GiveWay = -1
 	}
-	st.limit.hasLock()
+	if st.place.taken {
+		background.GiveWay, background.Wait = -1, settlePlaceTry
+	}
+	if wait != nil {
+		if wait.left <= 0 {
+			return settleDone, settleOutcome{}, store.ErrStepWaited
+		}
+		background.Wait = min(wait.left, cmp.Or(background.Wait, wait.left))
+	}
+	if err = st.service.store.Pool.InBackground(ctx, background); err != nil {
+		st.tx = nil
+	}
+	return step, outcome, err
+}
+
+func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
+	s := st.service
+	st.ledger.Discard()
+	st.ledger, st.tx = &Ledger{service: s, ownTx: true, attempt: st.ledger.attempt, pinned: true}, tx
+	ctx = withLedger(ctx, st.ledger)
+	st.ledger.openQueue(tx)
+	owner, open, err := lockArtifactOwner(ctx, tx, st.room)
+	if err != nil {
+		return err
+	}
 	st.owner, st.issueClosed = owner, !open
-	st.gone = owner.Removed || owner.Retired
-	if owner.Removed {
+	if st.copyLockFirst {
+		if err := lockProjectCopies(ctx, tx, owner); err != nil {
+			return err
+		}
+	}
+	if !st.place.takeFree() && !onPeerReadLoop(st.parent) {
+		return errNoFreePlace
+	}
+	return nil
+}
+
+func (st *settlement) settleLocked(ctx context.Context) (settleStep, settleOutcome) {
+	st.gone = st.owner.Removed || st.owner.Retired
+	if st.owner.Removed {
 		return settleDone, settleOutcome{}
 	}
 	if !st.holdRoomOpen() {
 		return settleRoomClosed, settleOutcome{}
 	}
-	if st.copyLockFirst {
-		if err := lockProjectCopies(ctx, tx, owner); err != nil {
-			return settleDone, st.stoppedShort(err)
-		}
+	if _, err := st.tx.Exec(ctx, store.StatementTimeoutConfig(wholeVersionStatementTimeout)); err != nil {
+		return settleDone, st.stoppedShort(fmt.Errorf("bound the settlement's statements: %w", err))
 	}
-	if err := lockSettlementFence(ctx, tx, room); err != nil {
+	if err := lockSettlementFence(ctx, st.tx, st.room); err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	ledger.schema = pmdoc.ServedSchema()
+	st.ledger.schema = pmdoc.ServedSchema()
 	ctx = withOwnerVerified(ctx)
 	if step, outcome := st.readLocked(ctx); step != settleOn {
 		return step, outcome
@@ -316,6 +391,9 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		return settleDone, settleOutcome{}
 	}
 	if s.srv.GetDoc(room) == nil {
+		if step, outcome := st.awaitPlace(ctx); step != settleOn {
+			return step, outcome
+		}
 		state.mu.Lock()
 		state.settleWarming++
 		reopens := state.opened
