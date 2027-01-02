@@ -106,7 +106,7 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		link(3, "mentions", "issue", "ACME-1", "3 hours"),
 		link(4, "mentions", "issue", "ACME-1", "2 hours"),
 		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
+		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "invented_blocks", "artifact", "ACME-1/own", "99 hours"),
 		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
@@ -328,6 +328,6 @@ func summaryCensusRows(t *testing.T, ctx context.Context, q store.Queryer) []lin
 	add(graphstore.KindIssue, "PUB-404")
 	add("supertag", "check")
 	add("attribute", "check/branches")
-	add("future_kind", "anything")
+	add("invented_future_kind", "anything")
 	return rows
 }

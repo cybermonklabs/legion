@@ -17,7 +17,7 @@ func TestTimelineCompletionRules(t *testing.T) {
 		return timelinePlannedTask{task: workflowstore.PlanTask{ID: "work", Steps: steps}, firstGeneration: 1, generation: 1}
 	}
 	run := func(place, attempt int, role, result string, started, ended *time.Time) model.StepRecord {
-		return model.StepRecord{Kind: workflowstore.StepKindStep, Step: place, Attempt: attempt, Role: role, Generation: 1,
+		return model.StepRecord{Kind: workflowstore.StepKindStep, Step: place, Attempt: attempt, Role: role, Generation: new(int64(1)),
 			Result: result, StartedAt: started, EndedAt: ended}
 	}
 	merge := func(result string, started, ended *time.Time) model.StepRecord {

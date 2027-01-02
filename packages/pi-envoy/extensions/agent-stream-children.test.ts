@@ -1256,6 +1256,53 @@ describe("a call whose work runs on in the background", () => {
     ]);
   });
 
+  test("a call whose work runs on reads incomplete at the session's end, as Oh My Pi cancels the work then, or the end its host list records for a job that settled just before; a restart reads the job as the host lists it then", async () => {
+    const { upTo } = bashRecord();
+    const job = running("bg_3", BASH_ANSWERED - 5);
+    const read: unknown[] = [];
+    for (const name of ["runs", "settled", "ends-later"] as const) {
+      const session = `ses_background_stop_${name}`;
+      const boot = (query: string, jobs: readonly AsyncJob[]) =>
+        booted(query, session, stored(session), () => upTo("a7ec86b4"), jobs);
+      const first = await boot(`background-stop-${name}`, [job]);
+      const replay = await replayAnswer(session, `inbox-background-stop-${name}`);
+      const live = status(replay.frames, BASH_CALL);
+      const hostEnd = Date.now() - 1;
+      if (name === "settled") {
+        first.host.running = [];
+        first.host.recent = [ended(job, "completed", hostEnd)];
+      }
+      const before = Date.now();
+      await first.fixture.handlers.get("session_shutdown")?.({}, first.context);
+      const after = Date.now();
+      const listedEnd = name === "settled" ? hostEnd : Date.now();
+      const when = (shown: { endedAt?: number; status: string } | undefined, hostSays: number) => {
+        const endedAt = shown?.endedAt ?? Number.NaN;
+        const at =
+          endedAt === hostSays
+            ? "its end"
+            : endedAt >= before && endedAt <= after
+              ? "at the stop"
+              : endedAt;
+        return shown?.status === "in_progress" ? [shown.status] : [shown?.status ?? "none", at];
+      };
+      const stopped = when(result([...replay.frames, ...published(session)], BASH_CALL), hostEnd);
+      const listed = name === "runs" ? [job] : [ended(job, "completed", listedEnd)];
+      const again = await boot(`background-stop-${name}-again`, listed);
+      try {
+        const next = await replayAnswer(session, `inbox-background-stop-${name}-again`);
+        read.push([name, live, stopped, when(result(next.frames, BASH_CALL), listedEnd)]);
+      } finally {
+        await again.fixture.handlers.get("session_shutdown")?.({}, again.context);
+      }
+    }
+    expect(read).toEqual([
+      ["runs", "in_progress", ["incomplete", "at the stop"], ["in_progress"]],
+      ["settled", "in_progress", ["completed", "its end"], ["completed", "its end"]],
+      ["ends-later", "in_progress", ["incomplete", "at the stop"], ["completed", "its end"]],
+    ]);
+  });
+
   test("after a restart each task call of one subagent ends with its own job, whatever order the host lists the jobs in, and the later call runs on while its job does", async () => {
     const start = Date.parse("2026-12-20T10:00:00.000Z");
     const entry = (

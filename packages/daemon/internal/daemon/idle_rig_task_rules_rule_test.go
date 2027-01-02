@@ -1137,6 +1137,30 @@ func TestTheIdleRigsDispatchFakeRecordsWhatDispatchRecords(t *testing.T) {
 		}
 	})
 
+	t.Run("a launch appends one task change when it gets its session and when it is retired", func(t *testing.T) {
+		t.Parallel()
+		_, w := fake(t, held)
+		launch := launchPath("a-1", "1")
+		for _, write := range []struct {
+			what, method, path string
+			body               any
+			changes            int
+		}{
+			{"the launch without a session", http.MethodPut, launch, report.Binding{TeamRun: team, BindingID: "b1", ReadinessRevision: 4}, 0},
+			{"the launch with its session", http.MethodPut, launch, report.Binding{TeamRun: team, BindingID: "b1", Session: "ses_1", ReadinessRevision: 4}, 1},
+			{"the same launch again", http.MethodPut, launch, report.Binding{TeamRun: team, BindingID: "b1", Session: "ses_1", ReadinessRevision: 4}, 1},
+			{"the retirement", http.MethodDelete, launch + "?cancel=true", nil, 2},
+			{"the same retirement again", http.MethodDelete, launch + "?cancel=true", nil, 2},
+		} {
+			if got := callTaskFake(t, w, write.method, write.path, write.body); got.Code != http.StatusOK {
+				t.Fatalf("%s answered %d %s, want 200", write.what, got.Code, got.Body)
+			}
+			if _, events := taskFakeChanges(t, w, issue); len(events) != 1+write.changes {
+				t.Errorf("the page of %s after %s holds %d events, want the filled event at 1 and %d task changes", issue, write.what, len(events), write.changes)
+			}
+		}
+	})
+
 	t.Run("an execution observation is stored once, ends the launch, and appends one task change", func(t *testing.T) {
 		t.Parallel()
 		_, w := fake(t, held)

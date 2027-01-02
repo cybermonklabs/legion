@@ -296,7 +296,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				if post.Path == "/v1/messages/publish" {
 					said := func(field string) string { return post.Body[field].(string) }
 					onListener = append(onListener, rolestandin.Send{Topic: said("topic"), Message: rolecaller.OneLineSummary(said("message")),
-						Payload: said("payload"), Key: said("dedupe_key")})
+						Payload: said("payload"), Key: said("dedupe_key"), Session: said("source_session")})
 				}
 			}
 			onService, key := r.service.Sends(), record.AnswerKeyPrefix+r.only().ID

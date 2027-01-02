@@ -80,13 +80,17 @@ go_library(
         "results_settled_check.go",
         "route_api_v1_issues_{key}+get.go",
         "route_api_v2_issues_{key}_status-writes+post.go",
+        "run_changed.go",
         "server_embedding.go",
         "status_change.go",
         "steps.go",
         "task_dependent_notices.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",

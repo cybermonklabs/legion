@@ -158,9 +158,15 @@ func TestASearchOfIssuesForOneKeyAnswersThatIssueAlone(t *testing.T) {
 
 				query.Add("kind", "message")
 				ranked := searchForIssueKey(t, w, "alice", issueKeySearchPath, query)
-				requireFullSearch(t, form+" among issues and messages", ranked)
+				if keywordsOnly == "false" && strings.Contains(form, "-") {
+					if ranked.record.Shape != searchkit.SearchShapeReferences {
+						t.Errorf("%s among issues and messages records the shape %q, want %q", form, ranked.record.Shape, searchkit.SearchShapeReferences)
+					}
+				} else {
+					requireFullSearch(t, form+" among issues and messages", ranked)
+				}
 				if len(alone.hits) == 0 || len(ranked.hits) == 0 || !reflect.DeepEqual(alone.hits[0], ranked.hits[0]) {
-					t.Errorf("%s among issues alone answers %+v, want the hit that heads the full search, %+v", form, alone.hits, ranked.hits)
+					t.Errorf("%s among issues alone answers %+v, want the hit that heads the list of issues and messages, %+v", form, alone.hits, ranked.hits)
 				}
 			})
 		}
@@ -180,7 +186,7 @@ func TestASearchOfEveryKindForOneKeyListsItsIssueThenItsMentions(t *testing.T) {
 	t.Parallel()
 	w, named, mention := newIssueKeyWorld(t)
 	comment := w.Comment(t, "The crane of INFRA-481 is back in service.")
-	for _, form := range []string{named, strings.ToLower(named)} {
+	for _, form := range []string{"INFRA 481", "infra 481"} {
 		answer := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {form}})
 		requireFullSearch(t, form+" among every kind", answer)
 		ids := answer.ids()
@@ -198,7 +204,7 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	for _, form := range everyIssueKeyFormOf(absent) {
 		requireAnsweredByKeyAlone(t, form, searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form)), 0)
 	}
-	every := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {absent}})
+	every := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {"INFRA 999"}})
 	if !slices.Contains(every.ids(), mention) {
 		t.Errorf("control: %s among every kind answers %v, want its mention %s, which the search of issues leaves out", absent, every.ids(), mention)
 	}

@@ -155,6 +155,11 @@ func (w knownWrite) rescoped(held KnownSession, now int64) KnownSession {
 	return next
 }
 
+func (k *KnownSession) takeRescopedBack(replaced KnownSession) {
+	k.Scope, k.Title, k.Capabilities, k.Topics = replaced.Scope, replaced.Title, replaced.Capabilities, replaced.Topics
+	k.takeStartsBack(replaced, replaced.Topics)
+}
+
 func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownSession) bool {
 	if scoped != held.ScopeRecorded() || scoped && !slices.Equal(projects, held.Scope.projects) {
 		return false

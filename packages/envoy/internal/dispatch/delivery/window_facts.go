@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -743,7 +743,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.CheckRuns = windowPullRequestCheckRuns(view)
 				f.NotPassedChecks = view.NotPassed
 			} else {
-				var view cistore.Summary
+				var view cirecord.Summary
 				if err := json.Unmarshal(settlement, &view); err != nil {
 					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 				}

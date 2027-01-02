@@ -1,0 +1,8 @@
+agent-kills.sh --program omp --case launcher --spec-file agent-kills-texts/kills.md
+agent-kills.sh --program omp --case envoy-agent --spec-file agent-kills-texts/kills.md
+agent-kills.sh --program omp --case agent --spec-file agent-kills-texts/kills.md
+alone agent-kills.sh --program omp --case daemon --spec-file agent-kills-texts/kills.md
+agent-kills.sh --program claude-code --case launcher --spec-file agent-kills-texts/kills.md
+agent-kills.sh --program claude-code --case envoy-agent --spec-file agent-kills-texts/kills.md
+agent-kills.sh --program claude-code --case agent --spec-file agent-kills-texts/kills.md
+alone agent-kills.sh --program claude-code --case daemon --spec-file agent-kills-texts/kills.md

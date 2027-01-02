@@ -34,6 +34,7 @@ export interface Move {
   readonly v1?: string;
   readonly under?: string;
   readonly query?: Readonly<Record<string, string>>;
+  readonly row?: (row: Json) => Json;
 }
 
 const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token" };
@@ -65,10 +66,10 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: answerOrReply },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
-  "/me/threads": { v1: "/me/replies", under: "rows" },
+  "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
@@ -724,9 +725,11 @@ function me(read: Read): Json {
     kind: who.kind,
     person: who.login ?? who.owner ?? null,
     ...Object.fromEntries(nullable.map((member) => [member, who[member] ?? null])),
-    scopes: who.scopes,
+    scopes: who.scopes ?? null,
     sign_in_required: who.sign_in_required ?? false,
     admin: STAND_INS.adminOfRun,
+    ...(who.project_lost === undefined ? {} : { project_lost: who.project_lost }),
+    ...(who.origins === undefined ? {} : { origins: who.origins }),
   };
 }
 
@@ -860,6 +863,21 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+function noLabelsOfNoIssue(row: Json): Json {
+  const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
+  const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
+  return ofNoIssue ? { labels: [], ...row } : row;
+}
+
+function answerOrReply(row: Json): Json {
+  const ofAnswer = { agreement: STAND_INS.agreementOfAnswer, through_token: null };
+  return {
+    waiting_on_person: null,
+    ...(row.kind === "answer" ? ofAnswer : {}),
+    ...noLabelsOfNoIssue(row),
+  };
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -901,14 +919,15 @@ function relatedCheckStats(read: Read, template: string): Json {
 }
 
 function movedRead(read: Read, template: string): Json {
-  const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
+  const { v1 = template, under, query, row = (held) => held }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
   if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
+  const shown = listed.map((held) => (isJson(held) ? row(held) : held));
+  return read.page(shown, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {

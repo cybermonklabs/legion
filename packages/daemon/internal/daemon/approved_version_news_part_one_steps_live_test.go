@@ -188,11 +188,11 @@ func (r *versionNewsLive) a3() {
 	r.openTree(implementing)
 
 	key := implementing.root().key
-	var asks []struct {
+	var asks wholeList[struct {
 		ID      string  `json:"id"`
 		BlockID *string `json:"block_id"`
-	}
-	r.dispatchAs(versionNewsPerson, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
+	}]
+	r.dispatchAs(versionNewsPerson, http.MethodGet, "/api/v2/issues/"+key+"/asks?state=all&limit=200", nil, &asks)
 	wave := ""
 	for _, ask := range asks {
 		if ask.BlockID != nil && *ask.BlockID == "wave" {
@@ -203,8 +203,8 @@ func (r *versionNewsLive) a3() {
 		r.fail("Dispatch lists no ask of the ask block wave on %s: %+v", key, asks)
 	}
 	mark := time.Now()
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/asks/"+wave+"/answer", map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}, nil)
-	r.note("POST /api/v1/asks/%s/answer as %s: Two", wave, versionNewsPerson)
+	r.dispatchAs(versionNewsPerson, http.MethodPut, "/api/v2/asks/"+wave+"/state", map[string]any{"state": "answered", "selected": []string{"Two"}, "expected_edited_at": nil}, nil)
+	r.note("PUT /api/v2/asks/%s/state as %s: Two", wave, versionNewsPerson)
 	r.awaitSteps(implementing, "the answer's version of "+key+"'s spec approved in the daemon's gate", func(views map[record.DesignStep]api.GatedStepView) bool {
 		view := views[record.DesignStepSpec]
 		return view.CurrentVersion == 2 && view.Status == api.GatedStepApproved
@@ -488,7 +488,7 @@ func (r *versionNewsLive) off() {
 	var listed struct {
 		LastSeq int64 `json:"last_seq"`
 	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &listed)
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key, nil, http.StatusOK, &listed)
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
 	r.approve(tree.spec, 2)
@@ -512,15 +512,15 @@ func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string
 	r.t.Helper()
 	var found string
 	r.await(fmt.Sprintf("the artifact.approved event of version %d of %s on %s", version, artifact, key), versionNewsWait, func() (bool, string) {
-		var events []struct {
+		var events pageRows[struct {
 			ID      int64  `json:"id"`
 			Type    string `json:"type"`
 			Payload struct {
 				ArtifactID string `json:"artifact_id"`
 				Version    any    `json:"version"`
 			} `json:"payload"`
-		}
-		r.dispatchAgent(http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=200", key, after), nil, http.StatusOK, &events)
+		}]
+		r.dispatchAgent(http.MethodGet, fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=200", key, after), nil, http.StatusOK, &events)
 		types := make([]string, len(events))
 		for i, event := range events {
 			types[i] = event.Type
