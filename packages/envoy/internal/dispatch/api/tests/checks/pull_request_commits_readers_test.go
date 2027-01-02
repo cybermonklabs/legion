@@ -27,14 +27,15 @@ func TestEachReaderKnowsTheEarlierCommitsOfAPullRequest(t *testing.T) {
 		write    apitest.HeadWrite
 		current  string
 		replaced []string
+		owes     bool
 		moved    bool
 	}{
-		{"the first push", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10), apitest.FormerB, []string{apitest.FormerA}, true},
-		{"the second push", apitest.PushOf(apitest.FormerB, apitest.FormerC, 20), apitest.FormerC, []string{apitest.FormerA, apitest.FormerB}, true},
-		{"the close", apitest.PrEventOf("closed", apitest.FormerC, 30), apitest.FormerC, nil, false},
-		{"the new opening", apitest.PrEventOf("reopened", apitest.FormerC, 40), apitest.FormerC, nil, false},
-		{"a push of the new open time", apitest.PushOf(apitest.FormerC, apitest.FormerD, 50), apitest.FormerD, []string{apitest.FormerC}, true},
-		{"the merge", apitest.PrEventOf("merged", apitest.FormerD, 60), apitest.FormerD, []string{apitest.FormerC}, false},
+		{"the first push", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10), apitest.FormerB, []string{apitest.FormerA}, true, true},
+		{"the second push", apitest.PushOf(apitest.FormerB, apitest.FormerC, 20), apitest.FormerC, []string{apitest.FormerA, apitest.FormerB}, true, true},
+		{"the close", apitest.PrEventOf("closed", apitest.FormerC, 30), apitest.FormerC, nil, false, false},
+		{"the new opening", apitest.PrEventOf("reopened", apitest.FormerC, 40), apitest.FormerC, nil, false, false},
+		{"a push of the new open time", apitest.PushOf(apitest.FormerC, apitest.FormerD, 50), apitest.FormerD, []string{apitest.FormerC}, true, true},
+		{"the merge", apitest.PrEventOf("merged", apitest.FormerD, 60), apitest.FormerD, []string{apitest.FormerC}, false, false},
 	} {
 		r.WriteHead(t, repo, number, apitest.CarryIssue, step.write)
 		replaced := map[string]bool{}
@@ -49,8 +50,8 @@ func TestEachReaderKnowsTheEarlierCommitsOfAPullRequest(t *testing.T) {
 			if err != nil || (shared == repo) != replaced[commit] {
 				t.Errorf("after %s, %.7s and %.7s share the repository %q (%v), want one: %t", step.name, commit, step.current, shared, err, replaced[commit])
 			}
-			if got := owed(commit); got != replaced[commit] {
-				t.Errorf("after %s, a CI run at %.7s owes the checks of the issue: %t, want %t", step.name, commit, got, replaced[commit])
+			if got, want := owed(commit), step.owes && replaced[commit]; got != want {
+				t.Errorf("after %s, a CI run at %.7s owes the checks of the issue: %t, want %t", step.name, commit, got, want)
 			}
 		}
 		moved, err := mergebotstore.New(r.Database.Pool).TopHeadMovedAfter(t.Context(), repo, number, step.current, apitest.FormerSecond(0))
