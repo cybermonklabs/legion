@@ -932,7 +932,7 @@ export function searchWordsLeftOutNotice(count: number): string {
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
 }
 
-/** The line a client shows under the results of a search that reads uploaded files
+/** The line a client shows beside the results of a search that reads uploaded files
  *  (`file_bytes_searched` of the answer), an empty result too. The dashboard and
  *  `dispatch search` word it once, here. */
 export function searchedFilesNotice(bytes: number): string {

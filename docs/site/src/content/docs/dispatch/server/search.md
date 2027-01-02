@@ -105,7 +105,7 @@ The rebuild runs in the worker's ordinary batches while searches remain availabl
 Search can omit an item whose row is missing until its batch finishes.
 The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
-For a file, wait until `file_text_search_owed` is empty too, which takes about six hours for 200,000 files on a database that is not busy; the newest file comes first.
+For a file, wait until `file_text_search_owed` is empty too, which takes about six hours for 200,000 files with 5 GB of text that a search reads, on a database that is not busy; the newest file comes first.
 Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows stay in `file_text_search_owed` until a server runs with `all`, so do not wait for that table.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.

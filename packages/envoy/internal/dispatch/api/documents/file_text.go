@@ -54,15 +54,16 @@ type FileTextWakes struct {
 // and the backlog's turn. With nothing owed it holds no timer and sends no statement; a wake that
 // owes it nothing costs one read.
 //
-// The backlog lane writes one file's text in a turn, or queues the items of several files whose text
-// is stored, and the turn that every process's backlog lane shares ends a pause ahead that keeps them
-// all together to 250,000 bytes of text a second (store.RunFileTextBacklogTurn). Before its next turn
-// it waits until the search items queue holds none of its own last files' items, for two minutes at
-// most, since an item that cannot be written stays queued, and then for pause, which returns once the
-// database is not busy. The worker writes the files' items under the lock every search write waits for
-// and holds it in proportion to the text, one to three seconds for each MiB of prose or of a log. It
-// writes other rows first and bounds a batch of files by its time (store.TryDrainSearchItemsQueue), so
-// a person's comment waits behind one such batch at most.
+// The backlog lane writes one file's text in a turn, or queues the items of several files whose
+// text is stored, and the turn that every process's backlog lane shares ends a pause ahead that
+// keeps them all together to 250,000 bytes a second of the text that a search reads, at most 64 KiB
+// of each file (store.RunFileTextBacklogTurn). Before its next turn it waits until the search items
+// queue holds none of its own last files' items, for two minutes at most, since an item that cannot
+// be written stays queued, and then for pause, which returns once the database is not busy. The
+// worker writes the files' items under the lock every search write waits for and holds it in
+// proportion to the text, one to three seconds for each MiB of prose or of a log. It writes other
+// rows first and bounds a batch of files by its time (store.TryDrainSearchItemsQueue), so a
+// person's comment waits behind one such batch at most.
 //
 // The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
 // and at its start and after each change of the registry's members it first owes, with

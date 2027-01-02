@@ -198,13 +198,13 @@ type FileTextBatchResult struct {
 
 // ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to 16 owed rows of
 // file_text on lane's side of its Since (FileTextLane), and one for the backlog lane, whose turn
-// pauses by the text of the file it read (RunFileTextBacklogTurn). It reads one file at a time, up to
-// 25 MiB each (files.MaxObjectSize), so 16 keep a batch well inside the claim's minute. For each
-// row it reads the version's bytes as serving the version reads them -
-// from the row where the row holds them, and otherwise from objects by the row's hash - applies
-// the text test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which
-// writes nothing where the row has moved to a newer version since the claim. It answers what the
-// batch claimed and wrote (FileTextBatchResult).
+// pauses by what a search reads of that file's text (RunFileTextBacklogTurn). It reads one file at
+// a time, up to 25 MiB each (files.MaxObjectSize), so 16 keep a batch well inside the claim's
+// minute. For each row it reads the version's bytes as serving the version reads them - from the
+// row where the row holds them, and otherwise from objects by the row's hash - applies the text
+// test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which writes
+// nothing where the row has moved to a newer version since the claim. It answers what the batch
+// claimed and wrote (FileTextBatchResult).
 //
 // No transaction is open, and no connection held, while it reads a file: the claim is a statement
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
