@@ -61,22 +61,17 @@ func heldByAReceipt(t *testing.T, pool *store.Pool, sha string) bool {
 	return slices.ContainsFunc(heads[0].Missing, func(gap cievents.Gap) bool { return gap.Reason == cievents.GapCICopyNotApplied })
 }
 
-// The listener stores a receipt before it publishes the copy, and within 11 seconds the receipt of the
-// accepted copy or a withdrawal. In its first minute in the record a first receipt with no accepted
-// copy (copy_seq 0) holds the stored runs as main's one receipt holds them at the same position of the
-// receipt stream, so OwnCI lists the runs from GitHub on each ask there, as main's does. After that
-// minute its listener is known to have ended between its two receipts, where main stores no receipt, so
-// the stored runs answer past it, as main's do: OwnCI lists nothing from GitHub for it, on any number
-// of asks. A later first receipt at the head holds for its own first minute. A receipt of an accepted
-// copy that the intake has not applied holds the runs at any age, as main's one receipt does, and OwnCI
-// lists them on each ask, as main does, until the copy applies.
+// The listener stores a receipt before it publishes the copy; main publishes its one receipt after the
+// broker accepts the copy. So a first receipt alone (copy_seq 0) holds nothing in the stored runs, at
+// any age: OwnCI answers from the record with no runs listing, on any number of asks, as main's does
+// with no receipt. A receipt of an accepted copy that the intake has not applied holds the runs, as
+// main's one receipt does, and OwnCI lists them on each ask, as main does, until the copy applies.
 // The store is read as cmd/dispatch/merge_bot.go reads it (cievents.WorkflowRunsAt).
-// Controls: the stuck head reads held in the record at every step (the check selection holds the
-// context); the accepted copy's receipt lists once on each ask (the counter sees each listing).
-// Mutants: the stored runs hold at a first receipt at any age (a listing on each ask after its minute;
-// fails); they hold at no first receipt (no listing in its first minute; fails); a receipt of an
-// accepted copy ends its hold after a minute (no listing for the old one; fails).
-func TestAFirstReceiptHoldsOwnCIOnlyInItsFirstMinuteInTheRecord(t *testing.T) {
+// Controls: the accepted copy's receipt holds the record and lists once on each ask (the hold check and
+// the counter see it).
+// Mutants: the view holds a first receipt (a listing on each ask; fails); a receipt of an accepted copy
+// holds nothing (no listing for it; fails).
+func TestAFirstReceiptAloneHoldsNoOwnCI(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	exec := func(sql string, args ...any) {
@@ -102,54 +97,41 @@ func TestAFirstReceiptHoldsOwnCIOnlyInItsFirstMinuteInTheRecord(t *testing.T) {
 			}
 		}
 	}
-	// receipt stores delivery's receipt row, the intake having stored its newest first receipt stored
-	// ago (first_receipt_stored_at).
-	receipt := func(delivery string, copySeq int64, stored string) {
+	// receipt stores delivery's receipt row, stored received ago.
+	receipt := func(delivery string, copySeq int64, received string, wantHeld bool) {
 		t.Helper()
 		exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			raw_stream, received_at, copy_seq, first_receipt_stored_at)
-			values ($1, 1, $2, 'workflow_run', 31, '', 3, $3, 700, 5, $4, now(), $5, now() - $6::interval)`,
-			repo, head, delivery, cievidence.CopiesStream, copySeq, stored)
-		if !heldByAReceipt(t, pool, head) {
-			t.Fatalf("control: the receipt of %s does not hold its context in the record", delivery)
-		}
-	}
-	aged := func(delivery string) {
-		t.Helper()
-		exec(`update ci_receipt_debts set first_receipt_stored_at = now() - interval '2 minutes' where delivery_guid = $1`, delivery)
-		if !heldByAReceipt(t, pool, head) {
-			t.Fatalf("control: after its first minute the receipt of %s does not hold its context in the record", delivery)
+			raw_stream, received_at, copy_seq)
+			values ($1, 1, $2, 'workflow_run', 31, '', 3, $3, 700, 5, $4, now() - $6::interval, $5)`,
+			repo, head, delivery, cievidence.CopiesStream, copySeq, received)
+		if held := heldByAReceipt(t, pool, head); held != wantHeld {
+			t.Fatalf("the receipt of %s holds its context in the record: %t, want %t", delivery, held, wantHeld)
 		}
 	}
 	ask("control: with no receipt", 1, 0)
-	receipt("stuck", 0, "0 seconds")
-	ask("in a first receipt's first minute in the record", 3, 1)
-	aged("stuck")
-	ask("after the stuck first receipt's first minute", 6, 0)
-	receipt("stuck-later", 0, "0 seconds")
-	ask("in the first minute of a later first receipt at the head", 2, 1)
-	aged("stuck-later")
-	ask("after the later first receipt's first minute", 3, 0)
-	exec(`delete from ci_receipt_debts where delivery_guid like 'stuck%'`)
-	receipt("accepted", 9, "2 minutes")
-	ask("control: while a receipt of an accepted copy that is not applied holds, two minutes old", 3, 1)
+	receipt("first", 0, "0 seconds", false)
+	ask("at a first receipt just stored", 3, 0)
+	receipt("first-old", 0, "2 minutes", false)
+	ask("at a first receipt two minutes old", 3, 0)
+	exec(`delete from ci_receipt_debts where delivery_guid like 'first%'`)
+	receipt("accepted", 9, "2 minutes", true)
+	ask("control: while a receipt of an accepted copy that is not applied holds", 3, 1)
 	exec(`insert into applied_deliveries (delivery_id, effect) values ('accepted', 'ci_workflow_run')`)
 	ask("once the accepted copy is applied", 2, 0)
 }
 
-// The listener commits a delivery's first receipt (R1) in one batch of the receipt intake and its
-// receipt of the accepted copy (R2) in the next. Between the two, the store holds the run's attempt 1,
-// passed. Main stores its one receipt where R1 stands in the receipt stream, and it holds the runs
-// there, so OwnCI lists the runs from GitHub on each ask. This release's R1 holds the runs the same way
-// in its first minute in the record: on each ask OwnCI answers as main does, with the same requests by
-// each credential, also where GitHub starts a re-run between two asks (attempt 1 passed, then attempt 2
-// in progress) and no receipt or copy has applied since.
-// Controls: main's answer changes from passed to unfinished (GitHub changed between the asks); each
-// arm's receipt holds the record.
-// Mutants: first receipts hold nothing in the stored runs (this release answers passed from the store
-// on the second ask where main answers unfinished; fails); the reads keep an answer of a held head
-// (the second ask answers passed with no listing; fails).
-func TestBetweenItsTwoReceiptsADeliveryHoldsOwnCIWhereMainsReceiptDoes(t *testing.T) {
+// The listener commits a delivery's first receipt (R1), then publishes the copy, then commits its
+// receipt of the accepted copy (R2). Main publishes the copy first and its one receipt after the
+// broker accepts it, where R2 stands. So between R1 and R2 neither record holds the runs, and OwnCI
+// answers from the store in both arms, with the same requests by each credential, also where GitHub
+// starts a re-run between two asks. From R2 (main's receipt in its arm) both hold the runs and list
+// them from GitHub, and both answer the re-run unfinished.
+// Controls: neither arm holds the record between the receipts, and both hold it after them; main's
+// answer changes from passed to unfinished once its receipt holds (GitHub changed between the asks).
+// Mutants: the view holds a first receipt (this release lists between the receipts where main does
+// not; fails); a receipt of an accepted copy holds nothing (this release answers passed after R2 where
+// main answers unfinished; fails).
+func TestBetweenItsTwoReceiptsADeliveryReadsOwnCIAsMainDoes(t *testing.T) {
 	t.Parallel()
 	const run int64 = 61
 	sha := fmt.Sprintf("%040x", 0xbead01)
@@ -207,29 +189,34 @@ func TestBetweenItsTwoReceiptsADeliveryHoldsOwnCIWhereMainsReceiptDoes(t *testin
 		}
 		arm.counts.take()
 	}
+	compare := func(phase string, wantHeld bool) []mergebot.OwnCI {
+		t.Helper()
+		for name, arm := range map[string]arm{"this release": branch, "main": main} {
+			if held := heldByAReceipt(t, arm.pool, sha); held != wantHeld {
+				t.Fatalf("control: %s, %s's record holds a receipt's context: %t, want %t", phase, name, held, wantHeld)
+			}
+		}
+		var answers []mergebot.OwnCI
+		for _, step := range []string{"before the re-run", "after GitHub started the re-run"} {
+			branch.rerun.Store(step != "before the re-run")
+			main.rerun.Store(step != "before the re-run")
+			got, want := branch.reads.OwnCI(t.Context(), repo, 7, sha, "main"), main.reads.OwnCI(t.Context(), repo, 7, sha, "main")
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: OwnCI answered %+v, main %+v", phase, step, got, want)
+			}
+			if gotCounts, wantCounts := branch.counts.take(), main.counts.take(); !maps.Equal(gotCounts, wantCounts) {
+				t.Errorf("%s, %s: OwnCI sent %v, main %v", phase, step, gotCounts, wantCounts)
+			}
+			answers = append(answers, want)
+		}
+		return answers
+	}
 	applyReceipts(t, branch.pool, []cievents.Raw{workflowRunReceipt(t, sha, run, "attempt-2", contracts.GitHubCIReceiptFirstForCopy, 30, 1)})
-	applyReceipts(t, main.pool, []cievents.Raw{workflowRunReceipt(t, sha, run, "attempt-2", contracts.GitHubCIReceiptForCopy, 31, 1)})
-	for name, arm := range map[string]arm{"this release": branch, "main": main} {
-		if !heldByAReceipt(t, arm.pool, sha) {
-			t.Fatalf("control: %s's receipt does not hold the record", name)
-		}
-	}
-	var answers []mergebot.OwnCI
-	for _, step := range []string{"before the re-run", "after GitHub started the re-run"} {
-		if step != "before the re-run" {
-			branch.rerun.Store(true)
-			main.rerun.Store(true)
-		}
-		got, want := branch.reads.OwnCI(t.Context(), repo, 7, sha, "main"), main.reads.OwnCI(t.Context(), repo, 7, sha, "main")
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s, between the two receipts OwnCI answered %+v, main %+v", step, got, want)
-		}
-		if gotCounts, wantCounts := branch.counts.take(), main.counts.take(); !maps.Equal(gotCounts, wantCounts) {
-			t.Errorf("%s, between the two receipts OwnCI sent %v, main %v", step, gotCounts, wantCounts)
-		}
-		answers = append(answers, want)
-	}
-	if answers[0].State != mergebot.OwnCIPassed || answers[1].State != mergebot.OwnCINotPassed || answers[1].Why != mergebot.OwnCIUnfinished {
-		t.Errorf("control: main answered %+v, then %+v; want passed, then the re-run unfinished", answers[0], answers[1])
+	between := compare("between the two receipts", false)
+	applyReceipts(t, branch.pool, []cievents.Raw{workflowRunReceipt(t, sha, run, "attempt-2", contracts.GitHubCIAcceptedCopy, 30, 2)})
+	applyReceipts(t, main.pool, []cievents.Raw{workflowRunReceipt(t, sha, run, "attempt-2", contracts.GitHubCIReceiptForCopy, 30, 1)})
+	after := compare("after the receipt of the accepted copy", true)
+	if between[1].State != mergebot.OwnCIPassed || after[1].State != mergebot.OwnCINotPassed || after[1].Why != mergebot.OwnCIUnfinished {
+		t.Errorf("control: main answered %+v between the receipts and %+v after its receipt; want passed, then the re-run unfinished", between[1], after[1])
 	}
 }

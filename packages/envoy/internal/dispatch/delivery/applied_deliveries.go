@@ -127,14 +127,11 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 // PruneAppliedDeliveries removes what the delivery intake and the CI intake keep of a delivery once
 // it is past its retention: the claims of deliveries applied before before, and the receipt rows and
 // withdrawals published more than 72 hours (contracts.GitHubCIReceiptTTL) before before's retention
-// ends. A receipt row goes once no row of its delivery is uncovered (ci_receipt_uncovered), and a
-// first receipt with no accepted copy (copy_seq 0) goes at 72 hours also where it still holds its
-// context: 72 hours makes such a row eligible, and the reconcile pass that next reaches this prune
-// ends its hold (20270101091002_ci_receipt_copy_proof); the commit marks the check states of each
-// head whose first receipt it removes owed, as the commit that ends such a hold by the one-minute
-// rule does (recordAppliedReceipts). The rolling-upgrade guard below keeps a row, of either kind,
-// whose status answer a status receipt of the same delivery and context in another stream epoch still
-// needs, while that receipt is uncovered; that receipt holds the same context, on main too.
+// ends. A receipt row goes once no row of its delivery is uncovered (ci_receipt_uncovered); a first
+// receipt with no accepted copy (copy_seq 0) holds no context, so it goes at 72 hours. The
+// rolling-upgrade guard below keeps a row, of either kind, whose status answer a status receipt of the
+// same delivery and context in another stream epoch still needs, while that receipt is uncovered; that
+// receipt holds the same context, on main too.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	tx, err := pool.Begin(ctx)
@@ -145,7 +142,7 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 	if err := cievents.SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return 0, err
 	}
-	var pruned, marked int64
+	var pruned int64
 	if err := tx.QueryRow(ctx, `with removed as (
 			delete from applied_deliveries a where a.applied_at < $1 and not exists (
 				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
@@ -156,10 +153,10 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				and d.delivery_guid = a.delivery_id and a.effect = 'ci_' || d.kind
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)
 		), discard as (
-			delete from ci_receipt_debts d where d.received_at < $2 and (d.copy_seq = 0 or not exists (
+			delete from ci_receipt_debts d where d.received_at < $2 and not exists (
 				select 1 from ci_receipt_uncovered u where
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
-					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)))
+					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
 				-- A rolling upgrade can still need this answer to settle its sibling.
 				and (d.answered_status_created_at is null or not exists (
 					select 1 from ci_receipt_debts sibling
@@ -171,18 +168,11 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and (d.answered_status_created_at > sibling.status_created_at
 							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
 								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
-			returning d.repo, d.head_sha, d.copy_seq, d.raw_seq, d.answered_through
-		), ended as (
-			select check_states_owe_commit(h.repo, h.head_sha) from (
-				select distinct repo, head_sha from discard where copy_seq = 0 and raw_seq > answered_through
-			) h
 		), withdrawals as (
-			-- A withdrawal goes 72 hours after its publish, as the receipt rows do: the first receipt it
-			-- names was published before it, so it has left ci_receipt_uncovered by then. The
-			-- statement's one snapshot judges the receipt rows above with these rows still in place.
+			-- A withdrawal goes 72 hours after its publish, as the receipt rows do.
 			delete from ci_receipt_withdrawals w where w.received_at < $2
 		)
-		select (select count(*) from removed), (select count(*) from ended)`, before, receiptBefore).Scan(&pruned, &marked); err != nil {
+		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err
 	}
 	return pruned, tx.Commit(ctx)

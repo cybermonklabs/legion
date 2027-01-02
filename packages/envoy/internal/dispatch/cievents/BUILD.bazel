@@ -11,7 +11,6 @@ go_library(
         "dispatch_checks.go",
         "doc.go",
         "facts.go",
-        "first_receipts.go",
         "handlers.go",
         "jobs.go",
         "lanestart.go",

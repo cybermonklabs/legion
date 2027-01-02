@@ -13,16 +13,11 @@ import (
 // listener stored a first receipt of the delivery, whose raw_sequence is a lower bound of its copy's
 // sequence in the copy stream of raw_epoch, and then stored no receipt of an accepted copy; main
 // stores no receipt at all there. It records the withdrawal in ci_receipt_withdrawals with its own
-// place in the receipt stream (the message's epoch and sequence), and ci_receipt_uncovered then holds
-// no row of the delivery in that stream whose newest first receipt stands before that place and whose
-// lower bound is at or below the withdrawal's while no receipt of the row names an accepted copy. A first receipt of a later attempt stands after the
-// withdrawal and holds again. It writes no ci_receipt_debts row: the intake can apply a withdrawal
-// before the receipt it withdraws (one handed back and delivered again), and that receipt's row then
-// holds nothing from its insert. A withdrawal that ends the hold of a stored row changes the head's
-// facts (Changed), so the batch marks the head's check states owed and raises its evidence generation
-// once (MarkOwed), as the commit that ends a hold by the one-minute rule does
-// (delivery.recordAppliedReceipts); any other changes nothing. It takes the object's lock, as
-// applyReceipt's writes of the same object do.
+// place in the receipt stream (the message's epoch and sequence). A first receipt alone holds no
+// context (ci_receipt_uncovered), so a withdrawal ends no hold and changes no head's facts: ended is
+// true only where an uncovered row of the delivery has no accepted copy, which the view never holds.
+// It writes no ci_receipt_debts row. It takes the object's lock, as applyReceipt's writes of the same
+// object do.
 func withdrawReceipt(ctx context.Context, tx pgx.Tx, msg Message, rawStream string, object lanerepair.Object) (Applied, error) {
 	r := msg.Receipt
 	if rawStream != cievidence.CopiesStream || r.RawEpoch <= 0 {

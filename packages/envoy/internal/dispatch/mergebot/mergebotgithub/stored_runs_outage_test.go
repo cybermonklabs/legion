@@ -194,20 +194,15 @@ func applyReceipts(t *testing.T, pool *store.Pool, raws []cievents.Raw) {
 }
 
 // In an outage of the copy stream, every copy publish fails: the listener stores a first receipt, the
-// copy is refused, and it withdraws the first receipt; main stores nothing. The merge bot's OwnCI of each
-// of N heads on each of P passes answers as main does, and sends at most main's requests by each
-// credential (REST and GraphQL, every answer counted), but for the race of condition 2: while a head's
-// first receipt stands (the intake committed it and not yet its withdrawal, in the first receipt's
-// first minute in the record), it holds the head's runs as main's receipt would at that position, and
-// each OwnCI ask lists the head's runs from GitHub once (the installation's token), as main's does at
-// its receipt. After the withdrawals no head holds its context, as main's record holds none, and OwnCI
-// sends at most main's requests.
-// Controls: each first receipt holds its context once committed (the hold check can see a hold); on the
-// first pass main reads each head's jobs (the counter sees the requests).
-// Mutants: the intake ignores withdrawals (a head stays held, and lists after them; fails). First
-// receipts that hold nothing in the stored runs pass here, within the race's allowance;
-// TestAFirstReceiptHoldsOwnCIOnlyInItsFirstMinuteInTheRecord and
-// TestBetweenItsTwoReceiptsADeliveryHoldsOwnCIWhereMainsReceiptDoes fail on them.
+// copy is refused, and it withdraws the first receipt; main stores nothing. A first receipt alone holds
+// nothing (main publishes its receipt only after the broker accepts the copy), so the merge bot's OwnCI
+// of each of N heads on each of P passes answers as main does, and sends at most main's requests by
+// each credential (REST and GraphQL, every answer counted), while the first receipts stand and after
+// the withdrawals.
+// Controls: no first receipt holds its context (the hold check reads the record); on the first pass
+// main reads each head's jobs (the counter sees the requests).
+// Mutants: the view holds a first receipt (a listing for each head on each ask while the first
+// receipts stand; fails).
 func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T) {
 	t.Parallel()
 	const passes = 3
@@ -217,10 +212,9 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 	_, mainReads := heads.store(t, &mainCounts)
 	var receiptSeq uint64
 	next := func() uint64 { receiptSeq++; return receiptSeq }
-	// ask asks OwnCI of each head in both arms and compares their requests: the head arm may send up
-	// to extra installation REST requests more than main (one listing per head and ask in the race),
-	// and no other request more.
-	ask := func(pass int, step string, extra int) {
+	// ask asks OwnCI of each head in both arms and compares their requests: the head arm sends no
+	// request more than main by any credential and API.
+	ask := func(pass int, step string) {
 		t.Helper()
 		for _, sha := range heads.shas {
 			got, want := headReads.OwnCI(t.Context(), repo, 7, sha, "main"), mainReads.OwnCI(t.Context(), repo, 7, sha, "main")
@@ -232,15 +226,12 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 		if pass == 1 && step == "while the first receipts stand" && want["installation rest"] < len(heads.shas) {
 			t.Errorf("control: on the first ask main sent %d installation reads, want at least the jobs read of each of %d heads", want["installation rest"], len(heads.shas))
 		}
-		keys := maps.Clone(want)
+		keys := map[string]int{}
+		maps.Copy(keys, want)
 		maps.Copy(keys, got)
 		for _, key := range slices.Sorted(maps.Keys(keys)) {
-			allowed := want[key]
-			if key == "installation rest" {
-				allowed += extra
-			}
-			if got[key] > allowed {
-				t.Errorf("pass %d, %s: %s requests %d, main %d, allowed %d", pass, step, key, got[key], want[key], allowed)
+			if got[key] > want[key] {
+				t.Errorf("pass %d, %s: %s requests %d, main %d", pass, step, key, got[key], want[key])
 			}
 		}
 	}
@@ -254,19 +245,19 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 		}
 		applyReceipts(t, headPool, firsts)
 		for _, sha := range heads.shas {
-			if !heldByAReceipt(t, headPool, sha) {
-				t.Fatalf("pass %d: control: the first receipt at %s holds nothing", pass, sha[34:])
+			if heldByAReceipt(t, headPool, sha) {
+				t.Errorf("pass %d: the first receipt at %s holds a context; main's record holds no receipt there", pass, sha[34:])
 			}
 		}
-		ask(pass, "while the first receipts stand", len(heads.shas))
-		ask(pass, "asked again while the first receipts stand", len(heads.shas))
+		ask(pass, "while the first receipts stand")
+		ask(pass, "asked again while the first receipts stand")
 		applyReceipts(t, headPool, withdrawals)
 		for _, sha := range heads.shas {
 			if heldByAReceipt(t, headPool, sha) {
 				t.Errorf("pass %d: after its withdrawal, %s still holds a context for a receipt; main's record holds none", pass, sha[34:])
 			}
 		}
-		ask(pass, "after the withdrawals", 0)
+		ask(pass, "after the withdrawals")
 	}
 }
 

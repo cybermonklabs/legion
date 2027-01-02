@@ -75,12 +75,7 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // newest attempt placed (its suite reads short otherwise), so the runs left out are earlier
 // attempts', which GitHub's default listing leaves out too. A head short of whole (a suite still
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
-// abbreviated SHA, since the record keys a head by its full SHA. A head whose only gaps are first
-// receipts with no accepted copy that the intake stored more than a minute ago reads whole here
-// (cievents.ReadPastStuckFirstReceipts): their listener ended before it stored a receipt of an
-// accepted copy, where main stores no receipt, so the proxy answers from the record as main does,
-// with no request to GitHub. In its first minute in the record such a receipt holds the head as
-// main's receipt holds it at the same position of the receipt stream, and the proxy reads GitHub.
+// abbreviated SHA, since the record keys a head by its full SHA.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
 	sha = strings.ToLower(sha)
 	if !commitid.Valid(sha) {
@@ -93,11 +88,12 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	view, whole, err := cievents.ReadPastStuckFirstReceipts(ctx, s.DB, repository, sha)
+	record, err := cievents.Read(ctx, s.DB, repository, sha)
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}
-	if !view.Known || !whole {
+	view := record.Checks()
+	if !view.Known || !view.Whole() {
 		return githubapi.Head{}, false, nil
 	}
 	head := githubapi.Head{
