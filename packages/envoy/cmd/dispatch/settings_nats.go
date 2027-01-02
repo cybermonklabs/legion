@@ -59,7 +59,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: "ENVOY_STREAMS_OPERATOR_MADE", Required: "no",
 			Description: "Set to `1` and Dispatch makes no stream or bucket: it opens the webhook redelivery bucket as the topology Job (`envoy-infra topology apply`) made it from its table, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and the topology Job; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. In either mode the writer of the private-projects bucket only opens the bucket the topology Job made; a missing one waits for it, and with `1` the wait names the bucket and the topology Job, at least once a minute. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup reads the notification stream. It first tries each server of its NATS address list for up to five seconds, and begins no new try once 12 seconds have passed; with `NATS_SERVICE_GOOGLE_AUDIENCE`, reading the Google credential can add up to ten seconds to a try. It then waits up to five more seconds for the connection and the read together: a confirmed missing stream refuses startup before any port binds, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream; an unavailable connection or read is logged and Dispatch serves. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
-			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
+			Description: "Set to `1` to run without NATS: no event is published, a message for a role fails, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
 				" The processes of a deployment coordinate their document rooms over NATS, so with it set run one Dispatch process on a database." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
@@ -69,19 +69,16 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" Set it only once every listener of the stack reads the project addresses when it hands a session's messages on, and applies the rule for a session with no record." +
 				" Every reader, and the build you would roll back to, must read the new subject too." +
 				" At `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "` what Dispatch sends to one session, such as a direct message or a mention, goes to the new subject also while this is unset."},
-		{Name: machineIDSetting, Required: "no",
+		{Name: machineIDSetting, Required: "unless `DISPATCH_NATS_DISABLED=1`",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
-				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +
 				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, refuses startup, and so does one whose durable name `listener-<machine id>` is over NATS's 255-byte limit or is `listener-ci-repairs`, which the CI repair reader owns." +
-				" At `" + roleDeliverySetting + "=" + roleDeliveryService + "` the id is required and is that of the broker's entry: Dispatch sends on `envoy.roles.v1.send.dispatch.<machine id>`, asks who holds a role on `envoy.roles.v1.read.dispatch.<machine id>` and who holds each on `envoy.roles.v1.holders.dispatch.<machine id>`, and takes the answers under `_INBOX_envoy.dispatch.<machine id>.roles`, where a slash in the id stands as `%2F` and a backslash as `%5C`." +
-				" The role service takes no dot in it, so an unset id or one with a dot then refuses startup, `config check` and `migrate`." +
-				" At `" + roleDeliverySetting + "=" + deliveryListener + "` a server with the `api` or the `worker` role asks the role service at its start, under this id, whether a group of roles has moved, and refuses startup where one has. Without the id it does not ask." +
-				" `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "` needs an id with no dot too, and takes its answers under `_INBOX_envoy.dispatch.<machine id>.endpoints` and `.publisher`."},
-		{Name: roleDeliverySetting, Default: "`" + deliveryListener + "`", Required: "no",
-			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
-				" At `service` the role service also says who holds a role, and a message that it does not take waits and is tried again; it never goes to the listener instead. " +
-				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
-				"Any other value refuses startup, `config check` and `migrate`."},
+				" Dispatch sends to roles on `envoy.roles.v1.send.dispatch.<machine id>`, asks who holds a role on `envoy.roles.v1.read.dispatch.<machine id>` and who holds each on `envoy.roles.v1.holders.dispatch.<machine id>`, and takes the answers under `_INBOX_envoy.dispatch.<machine id>.roles`, where a slash in the id stands as `%2F` and a backslash as `%5C`." +
+				" The role service takes no dot in it. Unless `DISPATCH_NATS_DISABLED=1`, an unset id or one with a dot refuses startup, `config check` and `migrate`." +
+				" `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "` takes its answers under `_INBOX_envoy.dispatch.<machine id>.endpoints` and `.publisher`."},
+		{Name: roleDeliverySetting, Required: "no",
+			Description: "Dispatch sends a comment, a message or an event to a role through Envoy's role service alone, on a NATS connection of its own, and the role service says who holds a role. So this takes `service`, which changes nothing, and any other value refuses startup, `config check` and `migrate`." +
+				" A message that the role service does not take waits and is tried again. " +
+				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes."},
 		{Name: sessionDeliverySetting, Default: "`" + deliveryListener + "`", Required: "no",
 			Description: "How Dispatch reads sessions and their follows, and sends each message to one session: `listener` through the Envoy listener's routes, or `envoy` through Envoy's public interfaces: the presence records, the endpoints for Dispatch that a listener serves at `ENVOY_DISPATCH_ENDPOINTS=on`, and the notification stream." +
 				" `envoy` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`. A process that runs `api` or `worker` then opens two more NATS connections." +
@@ -94,8 +91,8 @@ var natsSettings = declareSettingGroup(settingGroup{
 const (
 	machineIDSetting       = "ENVOY_MACHINE_ID"
 	deliveryListener       = envconf.DeliveryListener
-	roleDeliverySetting    = envconf.RoleDeliverySetting
-	roleDeliveryService    = envconf.RoleDeliveryService
+	roleDeliverySetting    = "DISPATCH_ROLE_DELIVERY"
+	roleDeliveryService    = "service"
 	sessionDeliverySetting = "DISPATCH_SESSION_DELIVERY"
 	sessionDeliveryEnvoy   = "envoy"
 )

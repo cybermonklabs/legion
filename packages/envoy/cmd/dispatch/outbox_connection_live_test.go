@@ -220,7 +220,7 @@ func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustes
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
-	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
+	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, boot: bootConfig{OutboxLaneWindow: window}, replyPath: path, natsClient: shared,
 		database: database, broker: broker, met: metrics.New(), serving: serving, listenerHub: &pglisten.Hub{}}
 	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
 	startup.configureLogWaker()

@@ -122,10 +122,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 
 	clk, logger := clock.Real(), slog.Default()
 	asksEnvoyOfSessions := boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess)
-	if boot.RoleDelivery == deliveryListener && !boot.NATSDisabled && runner.allows(jobNATSAccess) {
-		state.checkWhoServesRoles()
-	}
-	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobNATSAccess) {
+	if !boot.NATSDisabled && runner.allows(jobNATSAccess) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
 			slog.Error("dispatch: connect the role service", "error", err)
@@ -208,22 +205,13 @@ type outboxDial struct {
 
 func (state *startupState) startOutboxDial() <-chan outboxDial {
 	state.outboxRoundTrips = outbox.NewRoundTrips(state.met, outboxSendBuckets)
-	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
-	state.outboxLaneWindow = laneWindow
+	inbox := natsgrant.DispatchOutboxInbox(state.boot.MachineID)
 	dialed := make(chan outboxDial, 1)
 	go func() {
 		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsLogger(), state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
-}
-
-func outboxReplies(machineID string, laneWindow int) (inbox string, window int) {
-	if machineID != "" {
-		return natsgrant.DispatchOutboxInbox(machineID), laneWindow
-	}
-	slog.Warn("dispatch: " + machineIDSetting + " is unset, so the outbox takes NATS's answers under _INBOX. and sends one publish at a time, with no fast batch")
-	return bus.SharedInbox(), 1
 }
 
 func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(bus.AcknowledgedSend), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {

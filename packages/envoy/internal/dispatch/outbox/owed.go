@@ -50,9 +50,8 @@ type OwedDestination struct {
 
 // OldestOwed reads the oldest thing the outbox owes a destination, nil where it owes none, by the
 // rules that send it: no destination is taken from an earlier record. It reads through Store,
-// UnsentReads, TaskPlanDependents, RoleClaims and Sessions of deps, and writes nothing. RoleSender or
-// RolesAtService of deps says how the publisher sends to roles, and nothing is sent. It answers
-// an error, and nothing beside it, where any of its reads failed or it ran out of time.
+// UnsentReads, TaskPlanDependents, RoleClaims and Sessions of deps, and writes and sends nothing. It
+// answers an error, and nothing beside it, where any of its reads failed or it ran out of time.
 func OldestOwed(ctx context.Context, deps Deps) (*Owed, error) {
 	at := time.Now()
 	var oldest *Owed

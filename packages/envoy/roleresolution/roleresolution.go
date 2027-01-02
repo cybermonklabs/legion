@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -70,22 +69,10 @@ const GoneHorizon = session.GoneHorizon
 // ForwardFenceAge is how old a resolution may be before a forward made on it is fenced.
 const ForwardFenceAge = roles.ForwardFenceAge
 
-// RoleDeliverySetting says how Dispatch sends to a role. RoleDeliveryService is its value for the role service.
-const (
-	RoleDeliverySetting = envconf.RoleDeliverySetting
-	RoleDeliveryService = envconf.RoleDeliveryService
-)
-
 var ErrForwardStoredTooLate = roles.ErrForwardStoredTooLate
 
 func NewBuckets(reads KeyReads, windows Windows) *Buckets {
 	return roles.NewBuckets(reads, windows)
-}
-
-// WatchControllerClaims is internal/roles.WatchControllerClaims: wake gets each project whose
-// controller role names a holder.
-func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(project string)) error {
-	return roles.WatchControllerClaims(ctx, client, wake)
 }
 
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {
@@ -113,9 +100,4 @@ func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duratio
 // a holder by.
 func SessionWindows(logger *slog.Logger, environment func(string) (string, bool)) (live, horizon time.Duration, err error) {
 	return envconf.SessionWindows(logger, environment)
-}
-
-// RoleDelivery reads how Dispatch sends to a role: through the listener or through the role service.
-func RoleDelivery(environment func(string) (string, bool)) (string, error) {
-	return envconf.RoleDelivery(environment)
 }

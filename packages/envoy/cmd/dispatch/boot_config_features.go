@@ -125,40 +125,37 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 }
 
 func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {
-	var calls bool
-	if boot.RoleDelivery, calls = deliveryValue(env, roleDeliverySetting, roleDeliveryService, *boot, problems); calls {
-		requireCallerID(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
+	if value := env.get(roleDeliverySetting); value != "" && value != roleDeliveryService {
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s or unset): Dispatch sends to a role through Envoy's role service alone",
+			roleDeliverySetting, value, roleDeliveryService))
 	}
-	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
-		requireCallerID(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
+	if !boot.NATSDisabled {
+		requireCallerID(*boot, problems)
 	}
+	boot.SessionDelivery = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems)
 	if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
 		boot.RoleCaller = caller
 	}
 }
 
-func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
+func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) string {
 	value, err := envconf.Delivery(env.lookup, setting, native)
 	switch {
 	case err != nil:
 		problems.invalid(setting, err)
-		return value, false
-	case value == deliveryListener:
-		return value, false
-	case boot.NATSDisabled:
+	case value == native && boot.NATSDisabled:
 		problems.invalid(setting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", setting, native))
-		return value, false
 	}
-	return value, true
+	return value
 }
 
-func requireCallerID(choice, asked string, boot bootConfig, problems *settingProblems) {
+func requireCallerID(boot bootConfig, problems *settingProblems) {
 	if boot.MachineID == "" {
-		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s: Dispatch asks %s under that id", machineIDSetting, choice, asked))
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required: Dispatch asks Envoy's role service and sends its events under that id; set DISPATCH_NATS_DISABLED=1 to run without NATS", machineIDSetting))
 		return
 	}
 	if _, err := natsgrant.RoleDispatch(boot.MachineID); err != nil {
-		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot: %w", machineIDSetting, choice, err))
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for Envoy's role service, where it is one word with no dot: %w", machineIDSetting, err))
 	}
 }
 

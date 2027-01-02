@@ -48,29 +48,28 @@ type productConfig struct {
 type runtimeProvenance struct {
 	provenance
 	productConfig
-	EffectiveWindows      effectiveWindows `json:"effective_windows"`
-	EffectiveRoleDelivery string           `json:"effective_role_delivery"`
+	EffectiveWindows effectiveWindows `json:"effective_windows"`
 }
 
 // capturedSettings are the settings of the product whose publisher the sampler counts for: how long a role's
-// holder counts as live, and how it sends to roles.
-func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, roleDelivery string, err error) {
+// holder counts as live.
+func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return productConfig{}, roleresolution.Windows{}, "", errors.New("read -product-config failed")
+		return productConfig{}, roleresolution.Windows{}, errors.New("read -product-config failed")
 	}
 	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
-		return productConfig{}, roleresolution.Windows{}, "", errors.New("-product-config must identify this executable's product commit")
+		return productConfig{}, roleresolution.Windows{}, errors.New("-product-config must identify this executable's product commit")
 	}
-	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON", roleresolution.RoleDeliverySetting} {
+	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON"} {
 		value, present := config.ProductEnvironment[name]
 		if !present {
-			return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config has no captured value for %s", name)
+			return productConfig{}, roleresolution.Windows{}, fmt.Errorf("-product-config has no captured value for %s", name)
 		}
-		if value != nil && name != roleresolution.RoleDeliverySetting {
+		if value != nil {
 			duration, err := time.ParseDuration(*value)
 			if err != nil || duration <= 0 {
-				return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config has an invalid positive duration for %s", name)
+				return productConfig{}, roleresolution.Windows{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
 			}
 		}
 	}
@@ -81,11 +80,8 @@ func capturedSettings(path, commit string, stderr io.Writer) (config productConf
 		}
 		return *value, true
 	}
-	if roleDelivery, err = roleresolution.RoleDelivery(environment); err != nil {
-		return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config: %w", err)
-	}
 	windows.Live, windows.Horizon, err = roleresolution.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
-	return config, windows, roleDelivery, err
+	return config, windows, err
 }
 
 type destination struct {
@@ -165,14 +161,13 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	if *configPath == "" {
 		return refuse("needs -product-config with the run's captured product settings")
 	}
-	captured, windows, roleDelivery, err := capturedSettings(*configPath, commit, stderr)
+	captured, windows, err := capturedSettings(*configPath, commit, stderr)
 	if err != nil {
 		return refuse(err.Error())
 	}
 	runtimeProof := runtimeProvenance{
 		provenance: proof, productConfig: captured,
-		EffectiveWindows:      effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
-		EffectiveRoleDelivery: roleDelivery,
+		EffectiveWindows: effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
 	}
 	if *checkConfig {
 		if *pgFile != "" || *natsURL != "" || *out != "" {
@@ -225,8 +220,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	}
 	defer client.Close()
 	holders := roleresolution.NewBuckets(client, windows)
-	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders,
-		RolesAtService: roleDelivery == roleresolution.RoleDeliveryService}
+	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1

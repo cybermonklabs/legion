@@ -83,7 +83,6 @@ type startupState struct {
 	natsLog            *slog.Logger
 	natsClient         *bus.Client
 	replyPath          *bus.ReplyPath
-	outboxLaneWindow   int
 	outboxRoundTrips   *outbox.RoundTrips
 	presence           *streamPresence
 	agentStream        agentstream.Source

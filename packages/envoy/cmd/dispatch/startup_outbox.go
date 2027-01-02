@@ -66,11 +66,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
 		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
-		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
-		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
-		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
-		}
+		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.boot.OutboxLaneWindow
+		deps.RoleClaims, deps.Sessions = startup.roleHolders, holders
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
@@ -111,17 +108,10 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database, RolesAtService: startup.boot.RoleDelivery == roleDeliveryService}
-	if startup.natsClient != nil {
+	deps := outbox.Deps{Store: database}
+	if startup.natsClient != nil && startup.roleHolders != nil {
 		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
-		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
+		deps.RoleClaims, deps.Sessions = startup.roleHolders, holders
 	}
 	return deps
-}
-
-func (startup *startupState) roleClaims(bucket roleresolution.ClaimStore) roleresolution.ClaimStore {
-	if startup.roleHolders == nil {
-		return bucket
-	}
-	return startup.roleHolders
 }
