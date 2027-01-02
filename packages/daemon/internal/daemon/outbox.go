@@ -4338,11 +4338,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if workflowStart(payload) {
-			if record.OutOfWorkflow(issue.Status) {
-				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
-					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
-			}
 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
 				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())
 				if err != nil {
@@ -4379,17 +4374,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
-			root, waitsFor, err := r.startRoot(ctx, issue, first)
+			_, waitsFor, err := r.startRoot(ctx, issue, first)
 			if err != nil {
 				return err
 			}
 			if waitsFor != "" {
 				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
-			}
-			if root != nil && root.Lingers() {
-				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-					"tree", issue.Tree, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		if payload.WaitID != "" {

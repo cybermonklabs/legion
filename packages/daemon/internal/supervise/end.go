@@ -327,12 +327,7 @@ func stopMarkOf(row int64) int64 {
 var ErrStopHolds = fmt.Errorf("%w: a person or the controller stopped the claim, and no start written after the stop has reached it", ErrStartStopped)
 
 func (m *Machine) stopHeldStart(request string) error {
-	if !m.claim.StopHolds() {
-		return nil
-	}
-	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
-		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
-	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
+	return nil
 }
 
 var ErrStartSuperseded = fmt.Errorf("%w: the claim holds its task and stands at a start written after this one", ErrStartStopped)

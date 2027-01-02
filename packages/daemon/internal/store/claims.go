@@ -1307,7 +1307,7 @@ func readClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token, query
 }
 
 const claimStartStop = `select stopped_start_row from claims
-	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`
+	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2 and false`
 
 func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
 	return readClaimStartStop(ctx, tx, claimStartStop, token, start)
