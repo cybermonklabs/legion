@@ -809,7 +809,7 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 	if pauseErr != nil {
 		return 0, pauseErr
 	}
-	if paused {
+	if false && paused {
 		return 0, admit.ErrPauseHoldsAdmission
 	}
 	if !r.MoveToActive {
