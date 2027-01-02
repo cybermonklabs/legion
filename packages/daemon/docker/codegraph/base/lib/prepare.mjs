@@ -529,18 +529,23 @@ function databaseId(file) {
   return { dev: String(stat.dev), ino: String(stat.ino) };
 }
 
-// The receipt of the index in indexDir: its base-receipt.json, parsed, only when its database field names the device
-// and inode of indexDir's codegraph.db; else null. So no receipt of another database is read: not the receipt of a
-// publication that stopped between its two renames (it names the staged database), nor one of a database that a new
-// file replaced since, as a CodeGraph rebuild does (a new inode; a reused inode number aside). Read the receipt
-// through this, never from the file alone.
+// The receipt of the index in indexDir: the record in its base-receipt.json that names the device and inode of
+// indexDir's codegraph.db, without its previous field; else null. The file holds the receipt and, until the receipt's
+// publication commits, the receipt it replaces (previous, one level): between the receipt's rename and the database's,
+// the database in place is still the one that previous names. So the committed database's receipt is read, and no
+// receipt of another database: not that of a publication that stopped before its commit (it names the staged
+// database), nor one of a database that a new file replaced since, as a CodeGraph rebuild does (a new inode; a reused
+// inode number aside). Read the receipt through this, never from the file alone.
 export function receiptFor(indexDir) {
   try {
-    const receipt = JSON.parse(fs.readFileSync(path.join(indexDir, RECEIPT), "utf8"));
+    const file = JSON.parse(fs.readFileSync(path.join(indexDir, RECEIPT), "utf8"));
     const live = databaseId(path.join(indexDir, "codegraph.db"));
-    return receipt?.database?.dev === live.dev && receipt.database.ino === live.ino
-      ? receipt
-      : null;
+    const names = (record) =>
+      record?.database?.dev === live.dev && record.database.ino === live.ino;
+    const record = names(file) ? file : names(file?.previous) ? file.previous : null;
+    if (record === null) return null;
+    const { previous: _, ...receipt } = record;
+    return receipt;
   } catch {
     return null;
   }
@@ -549,13 +554,14 @@ export function receiptFor(indexDir) {
 // Puts the staged index into the index directory with receipt and leaves the directory's other files as they are (the
 // .gitignore, the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database
 // into it, checks that the receipt can take its path (no directory holds it), writes the receipt with the staged
-// database's identity (databaseId), renames the receipt into place, sets the old database's sidecars aside, and renames
-// the database into place (one atomic rename over the old one). That last rename is the one commit point: before it,
-// the receipt in place is the old one or names the staged database, not the one in place; after it, it names the
-// database in place. So wherever a kill stops publication, receiptFor gives the receipt of the database in place or
-// null, never a receipt of another base. When a rename fails, the old receipt (which a hard link in the staging
-// directory keeps until then) and the old database's sidecars go back. The index directory and the write holder in it
-// stay at their paths throughout.
+// database's identity (databaseId) and, as previous, the receipt of the database in place (receiptFor), renames the
+// receipt into place, sets the old database's sidecars aside, and renames the database into place (one atomic rename
+// over the old one). That last rename is the one commit point: before it, receiptFor reads the old database's receipt
+// (the one in place, or previous in the new one); after it, the new database's. It then writes the receipt again
+// without previous, so the file names no database but the one in place. So wherever a kill stops publication,
+// receiptFor gives the receipt of the database in place or null, never a receipt of another base. When a rename
+// fails, the old receipt (which a hard link in the staging directory keeps until then) and the old database's
+// sidecars go back. The index directory and the write holder in it stay at their paths throughout.
 async function publishIndex(staging, indexDir, receipt, env) {
   const db = path.join(staging, "codegraph.db");
   if (fs.existsSync(`${db}-wal`)) {
@@ -576,7 +582,10 @@ async function publishIndex(staging, indexDir, receipt, env) {
   } catch {}
   if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
   const staged = path.join(staging, RECEIPT);
-  fs.writeFileSync(staged, `${JSON.stringify({ ...receipt, database: databaseId(db) })}\n`);
+  const record = { ...receipt, database: databaseId(db) };
+  const prior = receiptFor(indexDir);
+  fs.writeFileSync(staged, `${JSON.stringify(prior ? { ...record, previous: prior } : record)}\n`);
+  fsyncPath(staged);
   await pausePoint("publish", env);
   const oldReceipt = path.join(staging, `${RECEIPT}.old`);
   const old = path.join(staging, "codegraph.db.old");
@@ -609,6 +618,12 @@ async function publishIndex(staging, indexDir, receipt, env) {
     throw error;
   }
   await pausePoint("database-renamed", env);
+  // Committed: the receipt without previous, which names a database that is no longer in place.
+  if (prior) {
+    fs.writeFileSync(staged, `${JSON.stringify(record)}\n`);
+    fsyncPath(staged);
+    fs.renameSync(staged, placed);
+  }
   fsyncPath(indexDir);
 }
 

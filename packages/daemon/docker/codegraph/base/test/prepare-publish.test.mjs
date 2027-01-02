@@ -379,17 +379,32 @@ for (const point of ["between-renames", "database-renamed"])
       `the receipt names generation ${receipt?.generation} beside the database of ${base} (earlier ${earlier}, newer ${newer})`
     );
     // Where each kill stops: between the renames, the new receipt is in place beside the earlier database, and
-    // receiptFor has it to refuse; just after the database's rename, both are the newer base's.
+    // receiptFor gives the earlier base's receipt, which it keeps as its previous one; just after the database's
+    // rename, both are the newer base's.
     if (point === "between-renames") {
       assert.equal(base, earlier, "CONTROL: the earlier database is still in place");
       assert.equal(file.generation, newer, "CONTROL: the newer receipt is in place");
-      assert.equal(receipt, null);
+      assert.equal(
+        receipt?.generation,
+        earlier,
+        "the earlier base's receipt is not read beside the earlier base's database"
+      );
     } else {
       assert.equal(base, newer, "CONTROL: the newer database is in place");
       assert.equal(receipt?.generation, newer, "the committed publication's receipt is not read");
     }
     assert.equal(indexReady(db), true);
   });
+
+test("a whole publication over an earlier base leaves the newer base's receipt alone in the file (review 4)", async () => {
+  const { e, checkout, indexDir, newer } = await reinstall();
+  const result = await start(["prepare", checkout], e).done;
+  assert.equal(result.code, 0, result.stdout);
+  const file = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
+  assert.equal(file.generation, newer);
+  assert.equal("previous" in file, false, "the receipt keeps its previous one after the commit");
+  assert.deepEqual(receiptFor(indexDir), file);
+});
 
 test("receiptFor gives the receipt only when it names the device and inode of the index directory's database (review 4)", () => {
   const dir = tmpdir();
@@ -402,8 +417,11 @@ test("receiptFor gives the receipt only when it names the device and inode of th
     const s = fs.statSync(f, { bigint: true });
     return { dev: String(s.dev), ino: String(s.ino) };
   };
-  const write = (database) =>
-    fs.writeFileSync(file, `${JSON.stringify({ state: "ready", generation: "g", database })}\n`);
+  const write = (database, previous) =>
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ state: "ready", generation: "g", database, previous })}\n`
+    );
   write(identity(db));
   assert.deepEqual(
     receiptFor(dir),
@@ -414,6 +432,21 @@ test("receiptFor gives the receipt only when it names the device and inode of th
   assert.equal(receiptFor(dir), null, "a receipt that names another inode");
   write(undefined);
   assert.equal(receiptFor(dir), null, "a receipt that names no database");
+  const earlier = { state: "ready", generation: "f", database: identity(db) };
+  write(identity(other), earlier);
+  assert.deepEqual(
+    receiptFor(dir),
+    earlier,
+    "a receipt of another database, whose previous names this one"
+  );
+  write(identity(other), { ...earlier, database: identity(other) });
+  assert.equal(receiptFor(dir), null, "a receipt and its previous, both of another database");
+  write(identity(db), earlier);
+  assert.deepEqual(
+    receiptFor(dir),
+    { state: "ready", generation: "g", database: identity(db) },
+    "a receipt of this database comes without its previous one"
+  );
   write(identity(db));
   // A rebuild writes a new file and renames it over the database: a new inode.
   fs.writeFileSync(`${db}.new`, "a rebuilt database\n");
