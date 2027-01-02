@@ -16,6 +16,7 @@ import { readAppStyles } from "../../../theme/read-app-styles";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KEPT_SEND_RESUME_MS } from "../../writes/write-storage";
+import { STOPPING_LABEL } from "../../writes/write-words";
 import { CONVERSATION_GONE } from "../history/history-route";
 import { openGoingRun } from "../open-ask";
 import {
@@ -1990,24 +1991,56 @@ test("a question Dispatch refuses to start is not asked again after a reload", a
   }
 });
 
-test("a question stopped before its run is named is not asked again after a reload", async () => {
+async function stoppedAtTheSide(): Promise<{
+  readonly keys: readonly (string | undefined)[];
+  readonly stored: ReadonlyMap<string, string>;
+}> {
   const first = openShell();
-  let stored: ReadonlyMap<string, string> = new Map();
   try {
     first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
     await askAtTheSide();
     await first.user.click(within(panel()).getByRole("button", { name: "Stop" }));
     await flush();
-    stored = storedTab();
+    return { keys: startKeys(first), stored: storedTab() };
   } finally {
     first.restore();
   }
-  expect(stored.get("dispatch.going-panel") ?? "").not.toContain(ASKED);
+}
+
+test("a question stopped before its run is named is started again under its key after a reload, and its run is stopped at once", async () => {
+  const { keys, stored } = await stoppedAtTheSide();
+  const shell = openShell({ tab: stored });
+  const stop = Promise.withResolvers<void>();
+  const stops = shell.answers.get("PUT /api/v2/going-runs/run-1/state");
+  shell.answers.set("PUT /api/v2/going-runs/run-1/state", async (body: unknown) => {
+    await stop.promise;
+    return stops?.(body);
+  });
+  try {
+    await flush();
+    await tick(300, 50);
+    expect(startKeys(shell)).toEqual(keys);
+    expect(shell.sent.filter((one) => one.method === "PUT").map((one) => one.path)).toEqual([
+      "/api/v2/going-runs/run-1/state",
+    ]);
+    expect(panel().textContent).toContain(STOPPING_LABEL);
+    await act(async () => stop.resolve());
+    await flush();
+    expect(panel().textContent).not.toContain(STOPPING_LABEL);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question stopped longer ago than a kept write resumes on its own is not started after a reload", async () => {
+  const { stored } = await stoppedAtTheSide();
+  setSystemTime(Date.now() + KEPT_SEND_RESUME_MS + 1_000);
   const shell = openShell({ tab: stored });
   try {
     await flush();
     expect(startsSent(shell)).toEqual([]);
   } finally {
+    setSystemTime();
     shell.restore();
   }
 });

@@ -19,6 +19,7 @@ export interface PanelAsk {
   readonly line: RunLine | undefined;
   readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
+  readonly stop?: boolean;
   readonly words: string;
 }
 
@@ -76,6 +77,7 @@ const storedShape = shape.record({
       login: shape.string,
       mode: shape.optional(shape.oneOf("ask", "auto_review")),
       place: placeShape,
+      stop: shape.optional(shape.boolean),
       words: shape.string,
     })
   ),
@@ -146,6 +148,12 @@ export function keepPanelAsk(ask: BarAsk): void {
   if (state.open) stored(state);
 }
 
+export function panelAskStopped(key: string): void {
+  if (asking?.key !== key || asking.stop === true) return;
+  asking = { ...asking, stop: true };
+  if (state.open) stored(state);
+}
+
 export function resumePanel(login: string): void {
   signedIn = login;
   if (resumed) return;
@@ -183,6 +191,7 @@ export function resumePanel(login: string): void {
             line: fresh.line,
             mode: fresh.mode,
             place: fresh.place,
+            stop: fresh.stop,
             words: fresh.words,
           }
         : run === undefined
