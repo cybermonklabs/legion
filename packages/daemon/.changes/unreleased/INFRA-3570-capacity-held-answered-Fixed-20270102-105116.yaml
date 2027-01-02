@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  During a provider capacity hold, the count of held admissions in `legion state` and in the `admission: pass` log line no longer drops when a controller tick has no fresh Dispatch read of an answered issue that holds no slot.
+  Before, that issue dropped out of the count until the next pass that read it.
+time: 2027-01-02T10:51:16Z
+custom:
+  Issue: INFRA-3570

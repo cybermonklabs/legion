@@ -2822,6 +2822,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.oweAnsweredRead(ctx, issue.Key, stale)
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at : at+1])
+						unjudged = append(unjudged, candidate)
 						continue
 					}
 					if kind != signals.PassTick {
@@ -2829,7 +2830,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					unjudged, stopped = line[at:], true
+					unjudged, stopped = append(unjudged, line[at:]...), true
 					break
 				}
 				current := read.facts
@@ -2904,7 +2905,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !stands {
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						unjudged, stopped = line[at:], true
+						unjudged, stopped = append(unjudged, line[at:]...), true
 						break
 					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
@@ -2930,7 +2931,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.fact.owes = true
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						unjudged, stopped = line[at:], true
+						unjudged, stopped = append(unjudged, line[at:]...), true
 						break
 					}
 					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
@@ -2962,7 +2963,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !stands {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					unjudged, stopped = line[at:], true
+					unjudged, stopped = append(unjudged, line[at:]...), true
 					break
 				}
 			}

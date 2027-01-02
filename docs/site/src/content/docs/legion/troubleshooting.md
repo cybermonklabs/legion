@@ -2836,7 +2836,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted`, `released` and `capacityHeld`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   `capacityHeld` is the count of waiting admissions that a provider capacity hold held at the end of the pass.
-  A pass that stopped before it judged those admissions again keeps the count of the last pass while the hold lasts.
+  A pass that did not judge one of those admissions again, because it had no fresh Dispatch read of the issue (as on a controller tick) or because it stopped before it, keeps that admission in the count while the hold lasts.
   `legion state` shows the count of the last pass as `capacityHold.heldAdmissions`.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
   An ordinary fact that wrote records the pass reads, the release of a boot catch-up hold, and a task confirmation (`intake.TaskConfirmed`, whatever it wrote), owe a pass and run none.
