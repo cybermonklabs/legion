@@ -67,7 +67,9 @@ type Observation struct {
 // delivery attempts on each read of the plan. A row that Carry carried from the
 // plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
 // sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
-// its item no longer holds what its person approved there; CallKey is the request key its call was
+// its item no longer holds what its person approved there. ChangedSinceApproval also marks a row that
+// its write put back to waiting, since its item no longer held what its person approved, so a read
+// of the plan says why it waits again. CallKey is the request key its call was
 // sent under there, which CallKey gives it again while it sends the same call. Tries is how many
 // times its approved change was sent in this plan.
 type Row struct {

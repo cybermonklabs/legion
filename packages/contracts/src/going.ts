@@ -110,6 +110,7 @@ export interface GoingEndEvent {
   readonly data: {
     readonly words: number;
     readonly items: number;
+    readonly given?: number;
     readonly text_tree?: DisplayTree;
   };
 }

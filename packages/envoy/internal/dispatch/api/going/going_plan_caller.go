@@ -305,7 +305,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(row, before, *plan, landings) {
+	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	if observe := a.S.AfterGoingObserve.Load(); observe != nil {
@@ -327,7 +327,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return nil
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
-		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+		if err != nil || goingplan.SameSinceShown(reader.Lookups.Catalogue, row, fresh, *plan, landings) {
 			return nil
 		}
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
@@ -718,7 +718,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		return refusal
 	}
 	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	plan.Rows[index].State, plan.Rows[index].Observation, plan.Rows[index].ChangedSinceApproval = "waiting", before, true
 	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
 		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
 		if err != nil {
