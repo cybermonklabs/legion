@@ -512,8 +512,47 @@ class ParserTest(ProofFixture):
                '<testsuite name="second"><testcase name="completes">'
                '<failure>AssertionError: example</failure></testcase></testsuite></testsuites>')
         observed = self.observe(xml=xml, go=False)
-        self.assertEqual(expected_cases(observed, ["completes"], control=True), "AMBIGUOUS_CASE")
+        self.assertEqual(expected_cases(observed, ["completes"], control=True), "ABSENT")
         self.assertIsNone(expected_cases(observed, ["second > completes"], control=True))
+
+    def test_bun_bare_name_cannot_match_a_case_in_a_suite(self):
+        self.proof(test="named")
+        self.output("base", "PASSED", "", xml='<testsuite name="intended"><testcase name="named"/></testsuite>')
+        xml = ('<testsuite name="unrelated"><testcase name="named">'
+               '<failure message="AssertionError: expected both"/></testcase></testsuite>')
+        self.output("fault", "FAILED", "", 3, xml=xml)
+        receipt = self.verify("ABSENT", "absent")
+        self.assertIn("intended > named", receipt["detail"])
+        self.assertTrue(any("unrelated > named" in issue["detail"] for issue in receipt["issues"]))
+        self.output("base", "PASSED", "", xml='<testsuite><testcase name="named"/></testsuite>')
+        self.output("fault", "FAILED", "", 3, xml='<testsuite><testcase name="named">'
+                    '<failure message="AssertionError: expected both"/></testcase></testsuite>')
+        self.verify()
+
+    def test_bun_expect_uses_only_the_assertion_text(self):
+        xml = ('<testsuite name="review"><testcase name="completes" assertions="1">'
+               '<failure type="{kind}" message="{message}">{body}</failure></testcase></testsuite>')
+        fixtures = (
+            ("AssertionError", "AssertionError: only attribute", "AssertionError: real text", "only attribute"),
+            ("AssertionError", "AssertionError: join start", "join end", r"join start\njoin end"),
+            ("AssertionError", "AssertionError: real text", "AssertionError: real text\n    at only_stack.ts:1:1", "only_stack"),
+            ("Error", "label&#10;- Expected - 1&#10;+ Received + 1",
+             "Error: label&#10;- Expected - 1&#10;+ Received + 1&#10;    at only_stack.ts:1:1", "only_stack"),
+        )
+        for kind, message, body, pattern in fixtures:
+            with self.subTest(kind=kind, pattern=pattern):
+                observed = self.observe(xml=xml.format(kind=kind, message=message, body=body), go=False)
+                reason = expected_cases(observed, ["review > completes"], control=True, expect=re.compile(pattern))
+                self.assertIn(reason, {"CONTROL_NO_OWN_FAILURE", "CONTROL_WRONG_FAILURE"})
+
+    def test_bun_plain_error_with_zero_assertions_is_not_an_assertion(self):
+        xml = ('<testsuite name="review"><testcase name="completes" assertions="0">'
+               '<failure type="Error" message="plain error">Error: plain error\n'
+               'mentions AssertionError\ninnocuous body marker</failure></testcase></testsuite>')
+        observed = self.observe(xml=xml, go=False)
+        expect = re.compile("innocuous body marker")
+        self.assertEqual(expected_cases(observed, ["review > completes"], control=True, expect=expect),
+                         "CONTROL_NO_OWN_FAILURE")
 
     def test_a_wrapper_line_in_the_log_never_passes_a_red_target(self):
         named = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\n"
@@ -623,9 +662,10 @@ class ParserTest(ProofFixture):
         title = "the command asks the launcher only who the agent is, and asks it for no permission"
         sibling = "reports a refused request"
         subtests = f"{title},{sibling}"
-        self.map(self.row(test=suite, subtests=subtests),
-                 self.row("control_case", test=suite, subtests=subtests), complete=True)
         file = "launcher.test.ts"
+        qualified = f"{file} > {suite}"
+        self.map(self.row(test=qualified, subtests=subtests),
+                 self.row("control_case", test=qualified, subtests=subtests), complete=True)
         xml = (f'<testsuites><testsuite name="{file}" file="{file}">'
                f'<testsuite name="{suite}" file="{file}">'
                f'<testcase name="{title}" file="{file}"/>'
@@ -634,7 +674,7 @@ class ParserTest(ProofFixture):
         self.output("base", "PASSED", "", xml=xml)
         receipt = self.verify()
         self.assertEqual([case["case"] for case in receipt["cases"]],
-                         [f"{suite} > {title}", f"{suite} > {sibling}"] * 2)
+                         [f"{qualified} > {title}", f"{qualified} > {sibling}"] * 2)
 
     def test_red_bun_target_names_its_first_failed_case(self):
         self.proof(test="review > completes")
@@ -657,7 +697,8 @@ class ParserTest(ProofFixture):
                 self.assertEqual(expected_cases(observed, ["review > completes"], control=True), "CONTROL_CRASH")
 
     def test_bun_control_accepts_a_native_named_matcher_failure(self):
-        self.proof(test="completes")
+        name = "review.test.ts > completes"
+        self.proof(test=name)
         self.expect("^named task return not counted$")
         report = ('<testsuites name="bun test"><testsuite name="review.test.ts" file="review.test.ts">'
                   '<testcase name="completes" file="review.test.ts" assertions="1">{}</testcase>'
@@ -671,7 +712,7 @@ class ParserTest(ProofFixture):
         ordinary_error = f'<failure type="Error" message="{label}">Error: {label}</failure>'
         for unproved in (report.format(ordinary_error), report.format(failure).replace('assertions="1"', 'assertions="0"')):
             observed = self.observe(xml=unproved, go=False)
-            self.assertEqual(expected_cases(observed, ["completes"], control=True), "CONTROL_NO_OWN_FAILURE")
+            self.assertEqual(expected_cases(observed, [name], control=True), "CONTROL_NO_OWN_FAILURE")
 
     def test_bun_control_matches_body_only_expectations(self):
         self.proof(test="review > completes")

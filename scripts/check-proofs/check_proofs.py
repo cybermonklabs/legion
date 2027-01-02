@@ -32,6 +32,7 @@ GO_FILTER_REJECTION = re.compile(
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
+BUN_STACK = re.compile(r"(?m)^[ \t]+at[ \t]+\S")
 ABSENCE = {"UNMAPPED", "ABSENT", "AMBIGUOUS_CASE", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED",
            "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 CASE_NAME_LIMIT = 300
@@ -199,18 +200,18 @@ def go_cases(log):
 
 
 def bun_failure_details(failure, assertion_count):
-    message = failure.get("message", "")
     body = "".join(failure.itertext())
-    words = f"{message}\n{body}"
-    if CRASH.search(words):
+    text = body if body.strip() else failure.get("message", "")
+    text = BUN_STACK.split(text, maxsplit=1)[0].rstrip()
+    if CRASH.search(text):
         return (), True
-    if (failure.get("type") == "Error" and re.fullmatch(r"[1-9][0-9]*", assertion_count)
-            and BUN_MATCHER_DIFF.search(message) and body.startswith(f"Error: {message}")):
-        return (message.split("\n", 1)[0], body.removeprefix("Error: ").rstrip("\n")), False
-    assertion = BUN_ASSERTION.search(words)
-    if assertion:
-        message = words[assertion.start():].rstrip("\n")
-        return (message.split("\n", 1)[0], message), False
+    if failure.get("type") == "Error":
+        if not re.fullmatch(r"[1-9][0-9]*", assertion_count):
+            return (), False
+        if BUN_MATCHER_DIFF.search(text):
+            return (text.removeprefix("Error: "),), False
+    if BUN_ASSERTION.search(text):
+        return (text,), False
     return (), False
 
 
@@ -243,13 +244,10 @@ def xml_cases(xml):
             result = ("skip", ())
         else:
             result = ("pass", ())
-        display_suites = suites[1:] if suites and suites[0] == node.get("file") else suites
-        display_name = " > ".join([*display_suites, name])
+        full_name = " > ".join([*suites, name])
         if first_failed is None and result[0] == "fail":
-            first_failed = display_name
-        titles = {name, display_name, " > ".join([*suites, name]), " ".join([*suites, name])}
-        for title in titles:
-            results[title].append(result)
+            first_failed = full_name
+        results[full_name].append(result)
 
     collect(root, [])
     ambiguous = {name for name, items in results.items() if len(items) > 1}
@@ -269,6 +267,7 @@ class TestRun:
     filter_rejected: bool = False
     unexpected_attempt: bool = False
     ambiguous_cases: set = field(default_factory=set)
+    bun: bool = False
 
     @property
     def cached(self):
@@ -283,7 +282,7 @@ def diagnostic_case_name(name):
 
 
 def read_attempts(events, target, go, code):
-    observed = TestRun(code, [], {}, False, False, None)
+    observed = TestRun(code, [], {}, False, False, None, bun=not go)
     cases = defaultdict(list)
     if not events.is_file():
         return observed
@@ -428,6 +427,8 @@ def expected_cases(observed, names, control, expect=None, *, matches=None):
     if any(not observed.cases[name][1] for name in names):
         return "CONTROL_NO_OWN_FAILURE"
     if expect is not None:
+        if observed.bun:
+            expect = re.compile(expect.pattern, expect.flags | re.MULTILINE)
         spans = [expect_match(observed.cases[name][1], expect) for name in names]
         if any(span is None for span in spans):
             return "CONTROL_WRONG_FAILURE"
@@ -550,6 +551,12 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                 detail += ": ambiguous Bun case. Use a suite-qualified case name."
             elif reason == "UNEXPECTED_ATTEMPT":
                 detail += ": expected Bazel run 1, attempt 1"
+            elif reason == "ABSENT" and observation.bun:
+                missing = set(names) - observation.cases.keys()
+                qualified = sorted({case for case in observation.cases.keys() | observation.ambiguous_cases
+                                    if any(case.endswith(f" > {name}") for name in missing)})
+                if qualified:
+                    detail += ": use the full Bun case name. Found " + ", ".join(map(diagnostic_case_name, qualified))
             elif reason == "ABSENT" and row.go and row.test in observation.cases:
                 missing = [name for name in names if name != row.test and case_end(observation, name) == "absent"]
                 if missing:
