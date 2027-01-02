@@ -410,8 +410,9 @@ func (r *existingRun) requireContributorRound(issue string, person composedPull)
 	reported.issue = issue
 	r.observe(r.gitOther, existingContributorRepo, 82, "opened", reported, existingWorker())
 	r.requireHead(existingContributorRepo, reported, "")
-	built := r.report(implementer, report.Facts{Summary: "The change is ready in the contributor repository", Commit: reported.head, Body: `{}`,
-		PullRequest: &report.ResultPullRequest{Repository: existingContributorRepo, Number: reported.number}})
+	built := r.submitWorkerReport(implementer, composedWorkerReportInput{AwaitNextTask: true, Facts: report.Facts{
+		Summary: "The change is ready in the contributor repository", Commit: reported.head, Body: `{}`,
+		PullRequest: &report.ResultPullRequest{Repository: existingContributorRepo, Number: reported.number}}})
 	r.reports = append(r.reports, built)
 	var round []dispatch.WorkflowPull
 	if !testwait.Holds(existingWait, existingPoll, func() bool {
