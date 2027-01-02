@@ -72,3 +72,58 @@ func TestAnEnforcingFrontNeedsItsPrincipalPrefix(t *testing.T) {
 		t.Errorf("Load(enforce, no BROKER_ROLE_PRINCIPAL_PREFIX) = %v, want a refusal naming it", err)
 	}
 }
+
+// TestUnderAnEnforcingFrontAListBesideTheRolesRefusesTheBoot: BROKER_POD_OPERATORS under the
+// services family, BROKER_PANE_REGISTRARS and BROKER_OIDC_ACCOUNTS under the exchange family, and
+// the two VM exchange lists under the vm family refuse the boot naming the setting and the family. With that family left out, or the front off,
+// each loads as it does today.
+func TestUnderAnEnforcingFrontAListBesideTheRolesRefusesTheBoot(t *testing.T) {
+	for _, c := range []struct {
+		setting string
+		family  identity.RoleFamily
+		other   string
+		set     map[string]string
+	}{
+		{setting: "BROKER_POD_OPERATORS", family: identity.RoleServices, other: "exchange", set: map[string]string{
+			"BROKER_SERVICE_LOGINS": adaLoginService + "=" + adaAccount, "BROKER_POD_OPERATORS": adaPodOperator}},
+		{setting: "BROKER_PANE_REGISTRARS", family: identity.RoleExchange, other: "services", set: map[string]string{
+			"BROKER_PANE_REGISTRARS": sharedWorkerAccount}},
+		{setting: "BROKER_OIDC_ACCOUNTS", family: identity.RoleExchange, other: "services", set: map[string]string{
+			"BROKER_OIDC_ISSUERS":  "actors=https://actors.example=https://cipher.example=/actor.example/space=/actor.example/uid",
+			"BROKER_OIDC_ACCOUNTS": "oidc:actors:team-a=EXAMPLE=ada@example.com"}},
+		{setting: "BROKER_VM_EXCHANGE_ACCOUNTS", family: identity.RoleVMs, other: "exchange", set: map[string]string{
+			"BROKER_GOOGLE_OIDC_AUDIENCE": "not-a-secret-broker", "BROKER_VM_SERVICES": "example-service=" + exampleVMServiceAccount,
+			"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMServiceAccount + "=EXAMPLE=ada@example.com"}},
+		{setting: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", family: identity.RoleVMs, other: "exchange", set: map[string]string{
+			"BROKER_GOOGLE_OIDC_AUDIENCE": "not-a-secret-broker", "BROKER_VM_SERVICES": "example-service=" + exampleVMServiceAccount,
+			"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": exampleVMServiceAccount + "=EXAMPLE"}},
+	} {
+		load := func(mode, families string) error {
+			e := withK8sIssuer()
+			for k, v := range roleFrontEnv(mode, families) {
+				if strings.HasPrefix(k, "BROKER_ROLE_") {
+					e[k] = v
+				}
+			}
+			for k, v := range c.set {
+				e[k] = v
+			}
+			_, err := Load(env(e))
+			return err
+		}
+		for _, families := range []string{"", string(c.family)} {
+			err := load("enforce", families)
+			if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), string(c.family)) {
+				t.Errorf("Load(enforce, BROKER_ROLE_FRONT_FAMILIES=%q, %s set) = %v, want a refusal naming %s and the %s family", families, c.setting, err, c.setting, c.family)
+			}
+		}
+		if err := load("enforce", c.other); err != nil {
+			t.Errorf("Load(enforce, BROKER_ROLE_FRONT_FAMILIES=%s, %s set) = %v, want a broker: the %s family is left out", c.other, c.setting, err, c.family)
+		}
+		for _, mode := range []string{"", "off"} {
+			if err := load(mode, ""); err != nil {
+				t.Errorf("Load(BROKER_ROLE_FRONT=%q, %s set) = %v, want a broker as today", mode, c.setting, err)
+			}
+		}
+	}
+}

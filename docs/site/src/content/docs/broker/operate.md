@@ -3402,6 +3402,12 @@ account lists decide today. Four settings turn it on:
   only under enforce. It is temporary: the change that removes the last family's list removes it
   too.
 
+Under enforce, five lists would still admit beyond the roles on a family's path, so the broker does
+not start while one of them is set and its family is on: `BROKER_POD_OPERATORS` under `services`,
+`BROKER_PANE_REGISTRARS` and `BROKER_OIDC_ACCOUNTS` under `exchange`, and
+`BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` under `vm`. The error names the
+setting and the family. Leave the list unset, or leave its family out.
+
 The front removes every copy of `X-Theorem-Roles`, `X-Theorem-Principal`,
 `X-Theorem-Subject-Roles` and `X-Theorem-Subject-Principal` that a client sends. It sets the first
 two from the caller's own token. On `POST /v1/oauth/token`, `POST /v1/launcher-credentials/token`,
