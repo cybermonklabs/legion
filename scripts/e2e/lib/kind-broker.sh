@@ -85,13 +85,11 @@ kind_broker_start() {
   kind_broker_lists
   dir=$work/broker
   mkdir -p "$dir/ca"
-  kind_sandbox_deadline 900 env -C "$root" bun install --frozen-lockfile --ignore-scripts >"$dir/bun-install.log" 2>&1 ||
-    fail "bun install failed; see $dir/bun-install.log"
-  kind_sandbox_deadline 300 bun build "$root/packages/dispatch/e2e/fake-broker.ts" --target=bun --minify --outfile "$dir/fake-broker.js" >"$dir/bun-build.log" 2>&1 ||
-    fail "bun could not bundle packages/dispatch/e2e/fake-broker.ts; see $dir/bun-build.log"
+  kind_sandbox_deadline 900 env CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$dir/cipher-fake" ./cmd/cipher-fake >"$dir/go-build.log" 2>&1 ||
+    fail "packages/envoy/cmd/cipher-fake did not build; see $dir/go-build.log"
   kind_broker_certificate "$dir" fake-broker-tls
-  kind_k_within 120 -n "$kind_broker_namespace" create configmap fake-broker --from-file=fake-broker.js="$dir/fake-broker.js" >/dev/null ||
-    fail "could not store the broker's bundle"
+  kind_sandbox_deadline 60 docker exec "$kind_node" mkdir -p /opt/kind-broker || fail "could not make the broker's directory on $kind_node"
+  kind_sandbox_deadline 300 docker cp "$dir/cipher-fake" "$kind_node:/opt/kind-broker/cipher-fake" >/dev/null || fail "could not copy the broker into $kind_node"
   kind_k_within 120 apply -f - >/dev/null <<YAML || fail "could not apply the broker's Deployment and Service"
 apiVersion: apps/v1
 kind: Deployment
@@ -107,7 +105,7 @@ spec:
         - name: broker
           image: $image
           imagePullPolicy: IfNotPresent
-          command: [bun, /broker/fake-broker.js]
+          command: [/opt/kind-broker/cipher-fake]
           env:
             - {name: FAKE_BROKER_HOSTNAME, value: 0.0.0.0}
             - {name: FAKE_BROKER_PORT, value: "8443"}
@@ -124,10 +122,10 @@ spec:
           readinessProbe: {httpGet: {path: /healthz, port: 8443, scheme: HTTPS}, periodSeconds: 2}
           resources: {requests: {cpu: 50m, memory: 64Mi}}
           volumeMounts:
-            - {name: bundle, mountPath: /broker, readOnly: true}
+            - {name: binary, mountPath: /opt/kind-broker, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
       volumes:
-        - {name: bundle, configMap: {name: fake-broker}}
+        - {name: binary, hostPath: {path: /opt/kind-broker, type: Directory}}
         - {name: tls, secret: {secretName: fake-broker-tls}}
 ---
 apiVersion: v1
