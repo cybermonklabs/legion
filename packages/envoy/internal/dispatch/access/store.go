@@ -565,7 +565,7 @@ func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string, proof S
 				select 1 from session_owners where session_id = $1 and login = $2))
 			returning 1
 		)
-		select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
+		select newest, (select `+events.AnnounceSessionAccess("$1::text")+`::text from written) from held
 	`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&newest, nil); err != nil {
 		return false, err
 	}

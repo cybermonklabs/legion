@@ -30,7 +30,7 @@ func TestSessionOwnerLocksExcludeThePreviousRelease(t *testing.T) {
 			select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
 		returning 1
 	)
-	select count(*), (select ` + events.AnnounceSessionAccess + ` from written limit 1) from written`
+	select count(*), (select pg_notify('` + events.SessionAccessChannel + `', '') from written limit 1) from written`
 	currentExclusive := func(ctx context.Context, tx pgx.Tx) error {
 		return accessrule.RecordReachedProjects(ctx, tx, []string{"PRIV"}, []string{carol})
 	}
