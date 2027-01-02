@@ -168,8 +168,11 @@ func (counting keyCounting) awaitReplay(ctx context.Context, conn *pgx.Conn) err
 }
 
 func (counting keyCounting) requireEndedFill(ctx context.Context, conn *pgx.Conn) error {
-	left, err := store.KeyFillsLeft(ctx, conn)
-	if counting.only != nil {
+	var left []string
+	var err error
+	if counting.only == nil {
+		left, err = store.KeyFillsLeft(ctx, conn)
+	} else {
 		left, err = store.KeyFillsLeftOf(ctx, conn, counting.only)
 	}
 	if err == nil && len(left) != 0 {

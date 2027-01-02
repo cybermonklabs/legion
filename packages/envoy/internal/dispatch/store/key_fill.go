@@ -468,19 +468,23 @@ func (s *Store) NameKeyFillSteps(ctx context.Context) error {
 	return nil
 }
 
+// keyFillStepsOpen says which of the steps $1 have not ended, and names each open row of key_fills that none of the fill's steps $2
+// writes. $3 is MovedPostWritersStep, which $4 asks for.
+const keyFillStepsOpen = `array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)
+		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
+			from public.key_fills where done_at is null and table_name <> all($2) and table_name <> $3 order by table_name)
+		|| array(select 'the release pass moved-post-writers-copy left something open (` + MovedPostWritersStep + ` in key_fills), and the next release runs it again'
+			from public.key_fills where done_at is null and table_name = $3 and $4)`
+
 func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
-		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)
-		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
-			from public.key_fills where done_at is null and table_name <> all($1) and table_name <> $2 order by table_name)
-		|| array(select 'the release pass moved-post-writers-copy left something open (` + MovedPostWritersStep + ` in key_fills), and the next release runs it again'
-			from public.key_fills where done_at is null and table_name = $2)`
+		|| ` + keyFillStepsOpen
 	for _, table := range RowSecurityOwedTables() {
 		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
 			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
 	var left []string
-	if err := q.QueryRow(ctx, statement, keyFillSteps(), MovedPostWritersStep).Scan(&left); err != nil {
+	if err := q.QueryRow(ctx, statement, keyFillSteps(), keyFillSteps(), MovedPostWritersStep, true).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fills are done: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil

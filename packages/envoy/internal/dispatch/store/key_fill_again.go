@@ -50,9 +50,9 @@ func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
 func KeyFillsLeft(ctx context.Context, q Queryer) ([]string, error) { return keyFillsLeft(ctx, q) }
 
 // KeyFillsLeftOf says what the key fill has still to do before every row of tables has the keys that it keeps. A row takes
-// them from its sources, and those from theirs, so the steps of all these tables count. Only the end of the whole fill counts
-// for graph_tuples, which the fill takes last. Nobody knows which table a step of another release fills.
-func KeyFillsLeftOf(ctx context.Context, q Queryer, tables []string) ([]string, error) {
+// them from its sources, and those from theirs, so the steps of all these tables count, and the release pass of the moved
+// posts where it writes to one of them. Nobody knows which table a step of another release fills.
+func KeyFillsLeftOf(ctx context.Context, q Queryer, tables []string) (left []string, err error) {
 	reached := map[string]bool{}
 	var reach func([]string)
 	reach = func(names []string) {
@@ -64,14 +64,8 @@ func KeyFillsLeftOf(ctx context.Context, q Queryer, tables []string) ([]string, 
 		}
 	}
 	reach(tables)
-	if reached[filledLast] {
-		return keyFillsLeft(ctx, q)
-	}
-	var left []string
-	if err := q.QueryRow(ctx, `select array(select 'the key fill of ' || step || ' has not ended' `+fromKeyFillStepsLeft+` order by place)
-		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
-			from public.key_fills where done_at is null and table_name <> all($2) order by table_name)`,
-		keyFillStepsOver(slices.Collect(maps.Keys(reached))), keyFillSteps()).Scan(&left); err != nil {
+	moved := reached["comments"] || reached["comment_deliveries"]
+	if err := q.QueryRow(ctx, `select `+keyFillStepsOpen, keyFillStepsOver(slices.Collect(maps.Keys(reached))), keyFillSteps(), MovedPostWritersStep, moved).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fill is done with %s: %w", strings.Join(tables, ", "), ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil

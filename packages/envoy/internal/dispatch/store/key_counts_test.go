@@ -947,8 +947,7 @@ func TestANamedTableIsCountedOnceItsKeysStay(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := keyCountConn(t, catalog.database)
-	type judgement struct{ after, keys, found string }
-	judge := func(name, after string) judgement {
+	keysOf := func(name string) string {
 		t.Helper()
 		var keys []json.RawMessage
 		if read := catalog.read(t, conn, name).keys; read != "" {
@@ -957,35 +956,47 @@ func TestANamedTableIsCountedOnceItsKeysStay(t *testing.T) {
 			}
 		}
 		slices.SortFunc(keys, func(a, b json.RawMessage) int { return bytes.Compare(a, b) })
-		return judgement{after, fmt.Sprintf("%s", keys), faultCount(t, conn, name).Found()}
+		return fmt.Sprintf("%s", keys)
 	}
-	early := map[string]judgement{}
+	type judgement struct {
+		after, keys string
+		count       KeyCount
+	}
+	early, waits := map[string]judgement{}, map[string][]string{}
+	for _, name := range catalog.tables {
+		waits[name] = nil
+	}
 	for _, fill := range rowSecurityKeyFills() {
 		step := cmp.Or(fill.progress, fill.table)
 		if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range catalog.tables {
-			if _, counted := early[name]; counted {
+		for name, left := range waits {
+			if left != nil && !slices.Contains(left, "the key fill of "+step+" has not ended") {
 				continue
 			}
 			left, err := KeyFillsLeftOf(t.Context(), conn, []string{name})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(left) == 0 {
-				early[name] = judge(name, step)
+			if waits[name] = left; len(left) == 0 {
+				early[name] = judgement{step, keysOf(name), faultCount(t, conn, name)}
+				delete(waits, name)
 			}
 		}
 	}
-	for _, name := range catalog.tables {
-		first, counted := early[name]
-		if !counted {
-			t.Errorf("%s cannot be counted after the whole fill", name)
+	for name, left := range waits {
+		t.Errorf("%s cannot be counted after the whole fill, because of %q", name, left)
+	}
+	for name, first := range early {
+		if last := keysOf(name); last != first.keys {
+			t.Errorf("%s could be counted after the step %s, and the fill has changed its keys since:\n%s\nthen\n%s", name, first.after, first.keys, last)
+		}
+		if !first.count.Wrong() {
 			continue
 		}
-		if last := judge(name, first.after); last != first {
-			t.Errorf("%s could be counted after the step %s, and the fill has changed it since:\n%s\n%s\nthen\n%s\n%s", name, first.after, first.keys, first.found, last.keys, last.found)
+		if last := faultCount(t, conn, name).Found(); last != first.count.Found() {
+			t.Errorf("%s was counted after the step %s with %s, and after the whole fill with %s", name, first.after, first.count.Found(), last)
 		}
 	}
 }
@@ -993,6 +1004,7 @@ func TestANamedTableIsCountedOnceItsKeysStay(t *testing.T) {
 func TestANamedTableWaitsForTheStepsOfItsKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	changeRow(t, database, `delete from key_fills`)
 	for _, c := range []struct {
 		name, left string
 		tables     []string
@@ -1002,14 +1014,15 @@ func TestANamedTableWaitsForTheStepsOfItsKeys(t *testing.T) {
 		{"another table's step", "table_name = 'comments'", []string{"issues", "issue_links"}, nil},
 		{"its own step", "table_name = 'issue_links'", []string{"issues", "issue_links"}, []string{"the key fill of issue_links has not ended"}},
 		{"the step of its source", "table_name = 'issues'", []string{"issue_links"}, []string{"the key fill of issues has not ended"}},
+		{"the release pass of the moved posts", "table_name = 'moved_post_writers'", []string{"issue_links"}, nil},
+		{"the release pass that writes to its source", "table_name = 'moved_post_writers'", []string{"comment_blocks", "issue_links"}, []string{"the release pass moved-post-writers-copy left something open (moved_post_writers in key_fills), and the next release runs it again"}},
 		{"a step that only another release knows", "table_name = 'a_later_step'", []string{"issue_links"}, []string{"the key fill of a_later_step, a step of another release, has not ended"}},
-		{"another table's step, for the last table", "table_name = 'asks'", []string{filledLast}, []string{"the key fill is paused", "the key fill of asks has not ended"}},
 	} {
 		if err := database.NameKeyFillSteps(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		changeRow(t, database, `update key_fill_control set paused = true`)
-		changeRow(t, database, `insert into key_fills (table_name) values ('a_later_step') on conflict (table_name) do nothing`)
+		changeRow(t, database, `insert into key_fills (table_name) values ('a_later_step'), ('moved_post_writers') on conflict (table_name) do nothing`)
 		changeRow(t, database, `update key_fills set started_at = now(), done_at = case when `+c.left+` then null else now() end`)
 		if left, err := KeyFillsLeftOf(t.Context(), database.Pool, c.tables); err != nil || !slices.Equal(left, c.want) {
 			t.Errorf("before %s has ended, %q wait for %q (%v), want %q", c.name, c.tables, left, err, c.want)
@@ -1017,25 +1030,32 @@ func TestANamedTableWaitsForTheStepsOfItsKeys(t *testing.T) {
 	}
 }
 
-// waitForTheirRule names the tables that need keys and have no active rule yet, by who brings it.
-var waitForTheirRule = map[string][]string{
-	"https://github.com/cybermonklabs/legion/pull/17900": {
-		"ask_block_refs", "block_refs", "branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs",
-		"ci_check_suites", "ci_commit_statuses", "ci_merged_head_runs", "ci_workflow_jobs", "ci_workflow_runs",
-		"comment_block_refs", "commit_holds", "commit_pull_reads", "delivery_changes", "delivery_pull_requests",
-		"delivery_run_jobs", "delivery_run_warnings", "delivery_runs", "delivery_session_group_members", "deploys",
-		"graph_nodes", "graph_tuples", "issue_resolved", "merge_bot_groups", "merge_bot_merges", "merge_bot_outcomes",
-		"merge_bot_pull_request_claims", "merge_bot_queue_reads", "merge_bot_run_causes", "merge_bot_staging_cancels",
-		"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_tells",
-		"merge_bot_tree_checks", "merge_window_code_owners", "merge_window_events", "merge_window_label_writes",
-		"merge_window_merge_groups", "merge_window_repositories", "merge_window_stack_lending", "message_block_refs",
-		"priority_members", "priority_nodes", "priority_tuples", "pull_request_event_window_checks",
-		"pull_request_former_heads", "pull_request_heads", "pull_request_link_reads", "pull_request_reviews",
-		"pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
-		"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
+// withoutRuleYet names the tables that need keys by their class and have no active rule, by what ends that.
+// It stops further ones: a name only ever leaves it.
+var withoutRuleYet = map[string][]string{
+	"https://github.com/cybermonklabs/legion/pull/17900 brings their keys": {
+		"graph_nodes", "graph_tuples", "issue_resolved", "merge_window_stack_lending", "message_block_refs",
+		"priority_members", "pull_request_heads", "repo_projects",
 	},
-	"the join of pull request 17900 with main, by a class without keys": {
-		"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_target_report_chunks",
+	"they become views": {
+		"priority_nodes", "priority_tuples", "workflow_nodes", "workflow_tuples",
+	},
+	"they are deleted": {
+		"ask_block_refs", "block_refs", "ci_merged_head_runs", "comment_block_refs", "delivery_changes",
+		"delivery_pull_requests", "delivery_run_jobs", "delivery_run_warnings", "delivery_runs",
+		"delivery_session_group_members", "merge_bot_pull_request_claims", "pull_request_former_heads", "refs",
+	},
+	"they become the server's own, closed to requests": {
+		"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites",
+		"ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "deploys",
+		"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_groups", "merge_bot_merges",
+		"merge_bot_outcomes", "merge_bot_queue_reads", "merge_bot_run_causes", "merge_bot_staging_cancels",
+		"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_target_report_chunks",
+		"merge_bot_tells", "merge_bot_tree_checks", "merge_window_code_owners", "merge_window_events",
+		"merge_window_label_writes", "merge_window_merge_groups", "merge_window_repositories",
+		"pull_request_event_window_checks", "pull_request_link_reads", "pull_request_reviews",
+		"pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
+		"pull_request_window_files",
 	},
 }
 
@@ -1050,11 +1070,11 @@ func TestANewTableBringsTheRuleOfItsKeys(t *testing.T) {
 			without = append(without, name)
 		}
 	}
-	for who, tables := range waitForTheirRule {
+	for end, tables := range withoutRuleYet {
 		waiting = append(waiting, tables...)
 		for _, table := range tables {
 			if !slices.Contains(without, table) {
-				t.Errorf("%s has its rule, or its class needs none any more: take it off waitForTheirRule, where it waits for %s", table, who)
+				t.Errorf("%s has its rule now, or its class needs none any more: take its name off withoutRuleYet in this same change (it stands there because %s)", table, end)
 			}
 		}
 	}

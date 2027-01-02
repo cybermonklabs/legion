@@ -159,7 +159,8 @@ To see a wrong row days before the fill ends, name tables behind the options, as
 That counts only these, also while the fill goes on with others or is paused, and its exit codes speak of these alone.
 It counts a table once the fill has ended the steps of this table and of every table that its keys come from, and otherwise names the steps that are left and ends with 4.
 Most tables are ready as soon as their own step has ended: in January 2027 that was 149 of 156, and three more, `artifacts`, `going_requests` and `going_request_posts`, a few steps later.
-Only `events` and the tables whose keys come from there (`outbox_role_copy_expiries`, `project_access_changes` and `word_questions`) wait for the last step but one, and `graph_tuples` for the whole fill.
+Only `events` and the tables whose keys come from there (`outbox_role_copy_expiries`, `project_access_changes` and `word_questions`) wait for the last step but one.
+A table whose keys no release judges yet, such as `graph_tuples`, cannot be named.
 Count all tables once the fill has ended, whatever you have counted before.
 
 Six numbers of each table have to be 0:
@@ -217,6 +218,7 @@ The last lines say how the count ended, and `N of M tables read` has to name the
 | --- | --- |
 | 0 | No key is wrong. This is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
 | 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. The count names it. |
+| 2 | The words of the command are wrong, or this release judges no keys of a named table. Nothing was read. |
 | 4 | Something is in the way: a server of another build, a migration, a lock, a step of the fill that is left, or a pause. |
 
 What to do next:
@@ -232,7 +234,7 @@ What to do next:
 - **After 4:** count again once the named thing has gone.
   A pause does not pass by itself: set `paused = false` in `key_fill_control` first.
 
-Every count ends with 1 until a release judges the last tables, the graph's among them.
+Every count of all tables ends with 1 until a release judges the last ones, the graph's among them.
 The key fill leaves `search_items` out, so the count names its rows as unfinished until a release takes the key columns of that table away, and such a line is no fault.
 A table that the database no longer has is passed over, and a line says so.
 A table whose keys come from one that is gone ends the count with 1, because nobody can judge its rows.
