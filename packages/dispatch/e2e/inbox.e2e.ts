@@ -1438,7 +1438,9 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
     const scrolledTo = (share: number | null) =>
       assigneeOptions(page).evaluate((list, to) => {
         let box = list.parentElement;
-        while (box !== null && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement;
+        while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
+          box = box.parentElement;
+        }
         if (box === null) return ["UNKNOWN: nothing scrolls"];
         if (to !== null) box.scrollTop = box.scrollHeight * to;
         const { left, top, width } = box.getBoundingClientRect();
