@@ -297,19 +297,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			require.NoError(t, conn.Flush())
 			testwait.Span(t, noAnswer, "a second answer comes as fast as the first")
 			for _, q := range asked {
-				got := q.want
-				for {
-					m, err := q.answers.NextMsg(1)
-					if errors.Is(err, natsgo.ErrNoResponders) {
-						continue
-					}
-					if err != nil {
-						break
-					}
-					t.Logf("%s: %s", q.subject, m.Data)
-					got++
-				}
-				require.Equal(t, q.want, got, "the answers to %s", q.subject)
+				require.Empty(t, drain(t, q.answers), "more than %d answers to %s", q.want, q.subject)
 			}
 			require.Empty(t, conn.errs.String(), "the server refused %s", program.name)
 		})
