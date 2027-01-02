@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Internal:   core.InternalAddress{Programs: []core.Program{core.SearchMeasure, core.CoverageProbe}},
-		Sight:      routing.SightFiltered,
+		Internal: core.InternalAddress{Programs: []core.Program{core.SearchMeasure, core.CoverageProbe}},
+		Sight:    routing.SightFiltered, OnRequestPool: true,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCoverage},
 		Read:       core.ReadNoHistory,
 		Description: "Meaning search's coverage: the configured " +
