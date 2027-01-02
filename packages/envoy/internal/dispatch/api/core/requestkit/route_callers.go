@@ -2,7 +2,7 @@ package requestkit
 
 import (
 	"net/http"
-
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -36,8 +36,14 @@ func CallerRuleScopes(rule routing.Caller) routing.Scopes {
 }
 
 // CallerNamesNoProject reports whether the scope gate of rule admits only credentials that name no
-// project. The secrets broker puts the settings scope on a person's own sign-in alone.
-func CallerNamesNoProject(rule routing.Caller) bool { return rule.Kind == routing.CallerSettings }
+// project. A token that names one holds at most one scope, legion-status or issue-create
+// (sightkit.BrokerSessionActor), and a rule with an alternative admits a project's controller too.
+func CallerNamesNoProject(rule routing.Caller) bool {
+	facts := core.CallerKindFactsOf(rule.Kind)
+	return facts.Alternative == routing.NoScopeRule && slices.ContainsFunc(facts.Scopes, func(scope string) bool {
+		return scope != model.ScopeLegionStatus && scope != model.ScopeIssueCreate
+	})
+}
 
 func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative

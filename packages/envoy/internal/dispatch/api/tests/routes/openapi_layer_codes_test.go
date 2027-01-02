@@ -360,3 +360,42 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 		})
 	}
 }
+
+// Each write of the /api/v2 document lists PROJECT_SCOPE_DEPLOYMENT where a recorded caller gets it
+// (testdata/caller_answers) and nowhere else. PATCH /projects/{key} names it in its own row, for the
+// members of its body that belong to the deployment, which no recorded request sends.
+func TestTheDeploymentsWritesListTheProjectCheckWhereACallerMeetsIt(t *testing.T) {
+	t.Parallel()
+	code := apicode.ProjectScopeDeployment.Name()
+	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	answered := map[string]string{"PATCH /api/v2/projects/{key}": "a body with a member of the deployment"}
+	for _, fragment := range readCallerAnswers(t) {
+		for _, mount := range fragment.Mounts {
+			for caller, answer := range mount.Answers {
+				if strings.Contains(answer, code) {
+					answered[mount.Method+" "+mount.Pattern] = caller
+				}
+			}
+		}
+	}
+	listing := 0
+	for pattern, operations := range document.Paths {
+		for method, operation := range operations {
+			if operation.TestHook {
+				continue
+			}
+			route := strings.ToUpper(method) + " " + pattern
+			_, listed := operation.RefusalCodes[code]
+			caller, meets := answered[route]
+			if listed {
+				listing++
+			}
+			if listed != meets {
+				t.Errorf("%s lists %s: %t, and a recorded caller meets it: %t (%s)", route, code, listed, meets, caller)
+			}
+		}
+	}
+	if listing < 2 {
+		t.Fatalf("%d operations list %s, want the writes that a project's credential meets it on", listing, code)
+	}
+}

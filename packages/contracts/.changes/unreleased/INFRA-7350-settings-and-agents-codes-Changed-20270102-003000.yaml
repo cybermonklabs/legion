@@ -4,10 +4,14 @@ body: |-
 
   - `GET /agents` lists `ACTOR_SESSION_MISMATCH` under 403. `include=asks` answers it for a `session`
     that the caller's credential may not use.
-  - The `PUT` and `DELETE` of `/projects/{key}/legion/daemon`, the `PUT` and `DELETE` of
-    `/settings/new-issue` and `PUT /settings/delivery` no longer list `PROJECT_SCOPE_DEPLOYMENT`. Only a
-    credential with the settings scope passes their first check, and none of those is scoped to a
-    project, so a project-scoped credential gets `OAUTH_SCOPE_REQUIRED`.
+  - Fifteen writes no longer list `PROJECT_SCOPE_DEPLOYMENT`. Their first check wants the person, the
+    approve or the settings scope, and no credential that is scoped to a project holds one, so a
+    project-scoped credential gets `OAUTH_SCOPE_REQUIRED`. They are the `PUT` and `DELETE` of
+    `/projects/{key}/legion/daemon`, the `PUT` and `DELETE` of `/settings/new-issue`,
+    `PUT /settings/delivery`, `POST /broadcasts`, `PUT /going-runs/{id}/state`,
+    `PUT /going-runs/{id}/plan-review`, `PUT /going-runs/{id}/reversal`, `PUT /members/{email}`,
+    `PUT /credential-requests/{id}/state`, `DELETE /credential-grants/{id}`,
+    `POST /machine-login-lookups`, `DELETE /machine-logins/{id}` and `DELETE /me/signins/{id}`.
 
   No answer changes.
 time: 2027-01-02T00:30:00Z
