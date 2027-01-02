@@ -530,6 +530,9 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 // of the issue holds or held as its head (TestReports.DeclaredAt), so a result at a former head keeps
 // the reason that a read at that commit gives it.
 func (c *ComparisonReader) markDeclaredResults(ctx context.Context, check *displaymodel.CheckBlock, held []*TestReportEvidence) error {
+	if len(held) > 0 {
+		return nil
+	}
 	declaredAt := make(map[string][]string, len(held))
 	for _, evidence := range held {
 		declaredAt[evidence.Head.Commit] = append(declaredAt[evidence.Head.Commit], evidence.Declared...)
