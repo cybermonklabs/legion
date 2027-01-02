@@ -665,7 +665,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
   On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
   A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
-  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
+  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds, or as soon as a read shows the retro withdrawn (`keepWaitingRetro` and `letWithdrawnRetrosGo` in `internal/daemon/task_launch.go`).
+  That read takes the over mark of the withdrawn retro's claim again, because a close that could not read it leaves the claim counted among those that wait for the issue's pod.
   Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
 

@@ -60,7 +60,7 @@ func (s *taskStart) readLeft() {
 	l.Slot = s.podPlacement != nil
 	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
 	l.StopHolds = c.StopHolds()
-	l.Over = supervise.ClaimOver(&over) && (s.kind != supervise.RetroAfterClose || c.Role != claim.RoleRetro)
+	l.Over = supervise.ClaimOver(&over) && s.kind != supervise.RetroAfterClose
 	l.SessionPassed = open && claimPassedLaunchSession(c, launch)
 	l.StartUnfinished = c.UnfinishedLaunch() || s.found && !l.StopHolds && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch})
 	l.OwnProcess = launch.ProcessGeneration == c.Generation

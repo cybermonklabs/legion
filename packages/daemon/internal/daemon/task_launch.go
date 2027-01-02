@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -252,9 +253,9 @@ func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
 	}
 }
 
-func (w *workflowRuntime) letWithdrawnRetrosGo(snapshot dispatch.WorkflowSnapshot) {
+func (w *workflowRuntime) letWithdrawnRetrosGo(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if snapshot.Open {
-		return
+		return nil
 	}
 	standing := make(map[string]bool)
 	for _, slot := range snapshot.Tasks {
@@ -262,7 +263,22 @@ func (w *workflowRuntime) letWithdrawnRetrosGo(snapshot dispatch.WorkflowSnapsho
 			standing[attempt.ID] = retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
 		}
 	}
-	w.letWaitingRetrosGo(snapshot.Issue, func(attempt string) bool { return !standing[attempt] })
+	withdrawn := func(attempt string) bool { return !standing[attempt] }
+	var unread error
+	w.waitingRetros.Range(func(key, _ any) bool {
+		retro := key.(waitingRetro)
+		if retro.issue != snapshot.Issue || !withdrawn(retro.attempt) {
+			return true
+		}
+		if machine, held := w.outbox.supervisor.Machine(retro.worker); held {
+			unread = errors.Join(unread, machine.Handle(ctx, supervise.OverMoved{Claim: retro.worker}))
+		}
+		return true
+	})
+	if unread == nil {
+		w.letWaitingRetrosGo(snapshot.Issue, withdrawn)
+	}
+	return unread
 }
 
 func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt string) bool) {
@@ -628,8 +644,6 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
-// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
-// names a slot of the pod's own.
 func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
 	contributors := make(map[string]bool)
 	var collect func(string, bool)
@@ -685,10 +699,16 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
 }
 
+var taskDigestName = regexp.MustCompile(`^task-[0-9a-f]{24}$`)
+
+func taskDigest(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return fmt.Sprintf("task-%x", sum[:12])
+}
+
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
-		sum := sha256.Sum256([]byte(agent))
-		return fmt.Sprintf("task-%x", sum[:12])
+		return taskDigest(agent)
 	}
 	return agent
 }
@@ -773,6 +793,9 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		return string(claim.RoleArchitect)
 	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
+	if taskDigestName.MatchString(key) {
+		key = taskDigest(key)
+	}
 	for prior := attempt.Previous; prior != ""; {
 		a, found := taskAttemptOf(snapshot, prior)
 		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
@@ -790,8 +813,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	if key != "" {
 		return key
 	}
-	sum := sha256.Sum256([]byte(attempt.TaskKey))
-	return fmt.Sprintf("task-%x", sum[:12])
+	return taskDigest(attempt.TaskKey)
 }
 
 func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
@@ -802,8 +824,7 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 	if podSlot != "" {
 		return podSlot
 	}
-	sum := sha256.Sum256([]byte(source + "/" + task + "/" + name))
-	return claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+	return claim.Agent(taskDigest(source + "/" + task + "/" + name))
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {

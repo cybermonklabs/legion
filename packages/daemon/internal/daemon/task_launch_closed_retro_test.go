@@ -646,26 +646,22 @@ func (p *pacedLaunchRig) theRootLeaves(leave rootLeave) {
 	}
 }
 
-func TestAPlansWorkerNamedLikeTheRetroStartsNoMoreOnceItsIssueCloses(t *testing.T) {
+func TestAPlansWorkerKeyedLikeTheRetroIsAnotherAgent(t *testing.T) {
 	t.Parallel()
-	for role, spawns := range map[claim.Role]int{claim.RoleImplementer: 0, claim.RoleRetro: 1} {
-		t.Run(string(role), func(t *testing.T) {
-			t.Parallel()
-			p := newRetroRig(t, "")
-			worker, err := claim.AgentToken(p.project, p.issue, claim.Agent(taskSlotName(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0]))))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := p.st.AdmitTaskClaim(p.ctx, supervise.Claim{Token: worker, Project: p.project, Issue: p.issue, Tree: p.issue,
-				Role: role, State: supervise.StateQueued}); err != nil {
-				t.Fatal(err)
-			}
-			p.closeTheIssue()
-			p.deliverSettled()
-			if got := len(p.rt.CallsOf("Spawn")); got != spawns {
-				t.Fatalf("after the close the stored %s with the retro's name got %d processes, want %d", role, got, spawns)
-			}
-		})
+	agent := func(task, role, key string) string {
+		return taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{ID: task, TaskKey: task,
+			Definition: dispatch.WorkflowTask{ID: task, Role: role, Agent: key}})
+	}
+	retro := agent("generated/retro/1/default/build", "retro", "")
+	worker := agent("default/build", "implementer", retro)
+	if worker == retro || worker == agent("default/build", "implementer", "") {
+		t.Fatalf("an implementer whose key is the retro's agent %s is the agent %s, want one of its own", retro, worker)
+	}
+	if again := agent("default/repair", "implementer", retro); again != worker {
+		t.Fatalf("two tasks with one key are the agents %s and %s, want one agent", worker, again)
+	}
+	if builder := agent("default/build", "implementer", "builder"); builder != "builder" {
+		t.Fatalf("an implementer with the key builder is the agent %s", builder)
 	}
 }
 
@@ -942,8 +938,9 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 			reported(p)
 			execute(p, `update claims set state = 'working' where token = $1`, p.launch().Claim)
 		}},
-		"the retro has reported and a production check is open": {kept: true, then: func(p *pacedLaunchRig) {
+		"the retro has reported, its team closed its plan and a production check is open": {kept: true, then: func(p *pacedLaunchRig) {
 			reported(p)
+			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
 			execute(p, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
 				select key, project, tree, $2, $3, $4, now(), now() + interval '1 day' from issues where key = $1`,
 				p.issue, pacedLaunchRepo, pacedLaunchPull, pacedLaunchHead)
