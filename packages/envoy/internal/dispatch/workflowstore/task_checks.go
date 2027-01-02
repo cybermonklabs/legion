@@ -767,7 +767,7 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		}
 	}
 	if kept && slot.Attempt != "" {
-		return w.releaseSlot(ctx, tx, slot, "")
+		return w.releaseSlot(ctx, tx, slot, "", "")
 	}
 	return nil
 }

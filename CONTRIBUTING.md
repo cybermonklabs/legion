@@ -343,6 +343,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
   A change to test-database template setup with no migration change runs none of them.
 
+- On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
+  Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
+  A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
+  A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
+  A candidate way back that fails, or a previous way back that still fails after the candidate's, fails the test on the candidate-migrated run only, and the check refuses it.
+  Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated.
+  A test that runs the chain on a database that the candidate migrated runs its later steps on the previous release's schema, as after an operator's rollback.
+  Every other previous test runs on the candidate-migrated schema as before.
+  A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
+  The replay refuses a previous release whose `testrollback.Run` it does not recognize.
+
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
   `go test -json` names for such a record whichever test wrote output last, so for each package the check compares the records of all its tests and of its package output as one collection, in any order.
