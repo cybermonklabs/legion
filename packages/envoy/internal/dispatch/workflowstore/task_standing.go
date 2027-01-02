@@ -611,7 +611,7 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 	inputs := make([]AttemptInput, 0, len(taskNeeds(task))+len(task.Attests))
 	add := func(p *PlanTask, attests bool) bool {
 		if p.ChildIssue != "" {
-			return w.dependencies[p.TaskKey()].delegated != nil
+			return true
 		}
 		slot := w.Slot(p.TaskKey())
 		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {

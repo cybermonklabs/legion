@@ -406,6 +406,9 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 	}
 	local := make(map[string]bool)
 	addChild := func(input *PlanTask) (bool, error) {
+		if input != nil && input.ChildIssue != "" {
+			return true, nil
+		}
 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
 			return true, nil
 		}
