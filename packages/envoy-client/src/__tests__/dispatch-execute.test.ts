@@ -10663,7 +10663,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     await expect(read({ ref: "dispatch://DSP-42/artifact/sweep-json@v3" })).rejects.toThrow(
-      "not found"
+      "sweep.json has no version 3"
     );
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",

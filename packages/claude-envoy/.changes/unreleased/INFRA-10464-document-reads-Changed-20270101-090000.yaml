@@ -3,6 +3,7 @@ body: |-
   The bundled `dispatch` command reads documents through Dispatch's `/api/v2`: a document's row, its live text and blocks, one of its versions, the check of the form of The Spec, and the check of a Markdown file before an upload. Before, it read them through `/api/v1`.
   `dispatch read` of a document now lists its five newest versions, each with its number, time, writer and summary, below the count of all. With `--as-of` it prints the count alone, as before.
   The sentence that says where a file's bytes are names `GET /api/v2/artifacts/{id}/versions/{number}`. `dispatch doc-read --version` and `dispatch spec-form --version` with a number above 2147483647 are refused with another code. `dispatch doc-read --version` prints a stored file that has no hash, where it refused it before.
+  A refusal of these reads has the code and the sentence of `/api/v2`: `VERSION_NOT_FOUND` where it was `NOT_FOUND`, `ARTIFACT_NOT_FOUND` for the live text of a document that is not there where it was `ARTIFACT_TEXT_NOT_FOUND`, `FILE_STORE_UNCONFIGURED` where it was `FILE_STORE_UNAVAILABLE`, and `INVALID_INPUT` for the form of The Spec of a file where it was `NOT_DOCUMENT`.
 time: 2027-01-01T09:00:00Z
 custom:
   Issue: INFRA-10464

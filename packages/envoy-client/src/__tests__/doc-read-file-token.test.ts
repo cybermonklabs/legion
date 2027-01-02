@@ -313,7 +313,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
     expect(problem.code).toBe("FILE_STORE_UNAVAILABLE");
     expect(headerOf(refusal, "Dispatch-As-Of")).toBeUndefined();
     expect(code, `${stdout}${stderr}`).toBe(1);
-    expect(`${stdout}${stderr}`).toContain(`${problem.code}: ${problem.error}`);
+    expect(`${stdout}${stderr}`).toContain(`FILE_STORE_UNCONFIGURED: ${problem.error}`);
     expect(documentRequests(calls)).toContain(`GET /api/v2/artifacts/${typeless.artifact}`);
     expect(calls.filter((call) => call.includes("/versions/"))).toEqual([]);
   });

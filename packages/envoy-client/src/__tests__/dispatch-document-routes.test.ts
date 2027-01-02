@@ -610,88 +610,12 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
     ],
   ];
 
-  test.each([
-    ["only a document holds texts of The Spec", "NOT_DOCUMENT"],
-    ["version must be an integer from 1 to 2147483647", "INVALID_INPUT"],
-  ])("the form of The Spec, refused because %s", async (error, printed) => {
-    answers.push((request) =>
-      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/spec-form"
-        ? problemAnswer(400, { code: "INVALID_INPUT", error })
-        : undefined
-    );
-
-    expect(await refusalOf(client().specForm("runbook-3"))).toBe(`${printed}: ${error}`);
-  });
-
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>
       request.method === "GET" ? undefined : problemAnswer(status, { code, error })
     );
 
     expect(await refusalOf(call(client()))).toBe(printed);
-  });
-
-  test.each([
-    [
-      "of a document that is not there",
-      () => problemAnswer(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }),
-      "ARTIFACT_TEXT_NOT_FOUND: This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
-    ],
-    [
-      "of a document whose bytes this server cannot read",
-      () =>
-        problemAnswer(503, {
-          code: "FILE_STORE_UNCONFIGURED",
-          error: "no file store is configured",
-        }),
-      "FILE_STORE_UNAVAILABLE: no file store is configured",
-    ],
-    [
-      "of a stored file, whose answer holds no text",
-      () => Response.json({ ...RUNBOOK, kind: "file" }),
-      "NOT_DOCUMENT: artifact is not a document",
-    ],
-  ])("a live text %s", async (_name, answer, printed) => {
-    answers.push((request) => (textReadOf(request) === undefined ? undefined : answer()));
-
-    expect(await refusalOf(client().docRead("runbook-3"))).toBe(printed);
-    expect(await refusalOf(client().docReadWithBlocks("runbook-3"))).toBe(printed);
-  });
-
-  test.each([
-    [
-      "that is not there",
-      () => problemAnswer(404, { code: "VERSION_NOT_FOUND", error: "runbook.md has no version 9" }),
-      "NOT_FOUND: not found",
-    ],
-    [
-      "whose bytes this server cannot read",
-      () =>
-        problemAnswer(503, {
-          code: "FILE_STORE_UNCONFIGURED",
-          error: "no file store is configured",
-        }),
-      "FILE_STORE_UNAVAILABLE: no file store is configured",
-    ],
-  ])("a version %s", async (_name, answer, printed) => {
-    answers.push((request) => (versionReadOf(request) === "runbook-3@9" ? answer() : undefined));
-
-    expect(await refusalOf(client().docRead("runbook-3", 9))).toBe(printed);
-  });
-
-  test("the bytes of a stored file that this server cannot read", async () => {
-    answers.push((request) =>
-      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
-        ? problemAnswer(503, {
-            code: "FILE_STORE_UNCONFIGURED",
-            error: "no file store is configured",
-          })
-        : undefined
-    );
-
-    expect(await refusalOf(client().fileVersion("runbook-3", 2))).toBe(
-      "FILE_STORE_UNAVAILABLE: no file store is configured"
-    );
   });
 
   test.each([
@@ -743,4 +667,82 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
     }
   );
+});
+
+describe("a refusal of a read is printed with the code and the words of /api/v2", () => {
+  test.each([
+    "only a document holds texts of The Spec",
+    "version must be an integer from 1 to 2147483647",
+  ])("the form of The Spec, refused because %s", async (error) => {
+    answers.push((request) =>
+      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/spec-form"
+        ? problemAnswer(400, { code: "INVALID_INPUT", error })
+        : undefined
+    );
+
+    expect(await refusalOf(client().specForm("runbook-3"))).toBe(`INVALID_INPUT: ${error}`);
+  });
+
+  test.each([
+    [
+      "of a document that is not there",
+      () => problemAnswer(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }),
+      "ARTIFACT_NOT_FOUND: artifact not found",
+    ],
+    [
+      "of a document whose bytes this server cannot read",
+      () =>
+        problemAnswer(503, {
+          code: "FILE_STORE_UNCONFIGURED",
+          error: "no file store is configured",
+        }),
+      "FILE_STORE_UNCONFIGURED: no file store is configured",
+    ],
+    [
+      "of a stored file, whose answer holds no text",
+      () => Response.json({ ...RUNBOOK, kind: "file" }),
+      "NOT_DOCUMENT: artifact is not a document",
+    ],
+  ])("a live text %s", async (_name, answer, printed) => {
+    answers.push((request) => (textReadOf(request) === undefined ? undefined : answer()));
+
+    expect(await refusalOf(client().docRead("runbook-3"))).toBe(printed);
+    expect(await refusalOf(client().docReadWithBlocks("runbook-3"))).toBe(printed);
+  });
+
+  test.each([
+    [
+      "that is not there",
+      () => problemAnswer(404, { code: "VERSION_NOT_FOUND", error: "runbook.md has no version 9" }),
+      "VERSION_NOT_FOUND: runbook.md has no version 9",
+    ],
+    [
+      "whose bytes this server cannot read",
+      () =>
+        problemAnswer(503, {
+          code: "FILE_STORE_UNCONFIGURED",
+          error: "no file store is configured",
+        }),
+      "FILE_STORE_UNCONFIGURED: no file store is configured",
+    ],
+  ])("a version %s", async (_name, answer, printed) => {
+    answers.push((request) => (versionReadOf(request) === "runbook-3@9" ? answer() : undefined));
+
+    expect(await refusalOf(client().docRead("runbook-3", 9))).toBe(printed);
+  });
+
+  test("the bytes of a stored file that this server cannot read", async () => {
+    answers.push((request) =>
+      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+        ? problemAnswer(503, {
+            code: "FILE_STORE_UNCONFIGURED",
+            error: "no file store is configured",
+          })
+        : undefined
+    );
+
+    expect(await refusalOf(client().fileVersion("runbook-3", 2))).toBe(
+      "FILE_STORE_UNCONFIGURED: no file store is configured"
+    );
+  });
 });

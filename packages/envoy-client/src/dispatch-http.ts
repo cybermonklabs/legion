@@ -209,17 +209,13 @@ import { type ApproveRoute, credentialDeadline, type RequestCredential } from ".
 import {
   DOCUMENT_SIZE_REFUSALS,
   EDIT_REFUSALS,
-  FILE_STORE_REFUSALS,
   inWords,
-  LIVE_TEXT_REFUSALS,
   missingIssueRefusal,
   missingMessageRefusals,
   PLAN_DOCUMENT_REFUSALS,
   type RefusalWording,
   ROUND_TRIP_REFUSALS,
-  SPEC_FORM_REFUSALS,
   UPLOAD_REFUSALS,
-  VERSION_REFUSALS,
 } from "./dispatch-refusal-words";
 import {
   type IssueNeedsAnswer,
@@ -3001,14 +2997,7 @@ export class DispatchClient {
     version: number,
     read: AsOfRead = {}
   ): Promise<ArtifactVersionRead> {
-    return this.#read(
-      ["api", "v2", "artifacts", id],
-      { version, include: "text" },
-      read,
-      undefined,
-      undefined,
-      VERSION_REFUSALS
-    );
+    return this.#read(["api", "v2", "artifacts", id], { version, include: "text" }, read);
   }
 
   async newestArtifactVersions(
@@ -3044,10 +3033,7 @@ export class DispatchClient {
     return this.#read(
       ["api", "v2", "artifacts", id, "spec-form"],
       version === undefined ? undefined : { version },
-      {},
-      undefined,
-      undefined,
-      SPEC_FORM_REFUSALS
+      {}
     );
   }
 
@@ -3066,8 +3052,7 @@ export class DispatchClient {
         { include },
         read,
         undefined,
-        { [DISPATCH_ASKS_HEADER]: "1" },
-        LIVE_TEXT_REFUSALS
+        { [DISPATCH_ASKS_HEADER]: "1" }
       )
     );
   }
@@ -3097,8 +3082,7 @@ export class DispatchClient {
         repeat
       );
       return this.#answerAtCut(url, response, read, async () => {
-        if (!response.ok)
-          return this.#response<never>(method, url, response, writes, FILE_STORE_REFUSALS);
+        if (!response.ok) return this.#response<never>(method, url, response, writes);
         return {
           mime: response.headers.get("Content-Type") ?? "application/octet-stream",
           bytes: new Uint8Array(await response.arrayBuffer()),
@@ -4056,10 +4040,9 @@ export class DispatchClient {
     query: object | undefined,
     read: RequestRead,
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>,
-    refusals?: readonly RefusalWording[]
+    headers?: Readonly<Record<string, string>>
   ): Promise<T> {
-    return await this.#json<T>("GET", path, undefined, query, signal, read, headers, refusals);
+    return await this.#json<T>("GET", path, undefined, query, signal, read, headers);
   }
 
   async #answerAtCut<T>(
