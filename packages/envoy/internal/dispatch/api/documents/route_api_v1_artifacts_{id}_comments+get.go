@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/artifacts/{id}/comments",
+	Pattern: "/api/v1/artifacts/{id}/comments", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "List a document's comments. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included; If-None-Match answers 304." +

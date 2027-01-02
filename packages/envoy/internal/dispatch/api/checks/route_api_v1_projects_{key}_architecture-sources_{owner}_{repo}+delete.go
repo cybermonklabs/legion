@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
-	Pattern:     "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	Pattern:     "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSettingsOrController},
 	Sight:       routing.SightProjectSettings,
 	Description: "Remove one architecture source of a project and the components it projected; every other source's components stay. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",

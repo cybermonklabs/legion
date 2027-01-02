@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/settings/architecture-sources",
+	Pattern:     "/api/v1/settings/architecture-sources", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightOpenOnly,
 	Description: "List the architecture sources of every project that the caller sees, by project and then in the order each project added them.",

@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/block-links",
+	Pattern: "/api/v1/block-links", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightOpenOnly,
 	Description: "Links from blocks of one document to blocks of another: ?from=<document ref>&to=<document ref>; both block nodes, the edge kind, and when and in which version the source wrote each, newest first." +

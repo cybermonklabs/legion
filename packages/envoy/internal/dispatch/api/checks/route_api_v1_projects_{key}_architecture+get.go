@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:        http.MethodGet,
-	Pattern:       "/api/v1/projects/{key}/architecture",
+	Pattern:       "/api/v1/projects/{key}/architecture", Ended: routing.EndedV1,
 	Caller:        routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:         routing.SightPath,
 	OnRequestPool: true,

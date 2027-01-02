@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/collaborators",
+	Pattern: "/api/v1/issues/{key}/collaborators", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:<PROJECT> writer left out), merged with every session that holds or held a role of the issue, which adds legion {role, role_token, started_at, replaced_by, replaced_at}." +

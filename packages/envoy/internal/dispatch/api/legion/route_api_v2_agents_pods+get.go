@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/agents/pods", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},

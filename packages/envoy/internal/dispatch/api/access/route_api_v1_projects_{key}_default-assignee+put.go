@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
-	Pattern: "/api/v1/projects/{key}/default-assignee",
+	Pattern: "/api/v1/projects/{key}/default-assignee", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
 	Sight:   routing.SightProjectSettings,
 	Description: "Move a project's default assignee to another person {assignee} (the email of a person who has signed in): who an issue created without unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question with no recipient on an issue nobody holds reaches. A project always names a person, so an assignee that is absent, null or blank is 400 INVALID_PROJECT and the default cannot be cleared. Needs the settings scope, as every write of a setting does: a credential the deployment configured, the shared token or a pod's, holds none." +

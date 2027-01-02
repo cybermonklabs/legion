@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:     http.MethodPost,
-	Pattern:    "/api/v1/issues/{key}/results/dry-run",
+	Pattern:    "/api/v1/issues/{key}/results/dry-run", Ended: routing.EndedV1,
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
 	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},

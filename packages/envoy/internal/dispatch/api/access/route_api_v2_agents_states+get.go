@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/agents/states", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+

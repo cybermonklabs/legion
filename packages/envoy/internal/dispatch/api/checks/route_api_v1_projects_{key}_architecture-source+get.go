@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/projects/{key}/architecture-source",
+	Pattern:     "/api/v1/projects/{key}/architecture-source", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Kept for dispatch clients older than this release, logged at warn: the project's first architecture source, or null when it has none. GET /api/v1/projects/{key}/architecture-sources replaces it.",

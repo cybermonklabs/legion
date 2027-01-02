@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/issues/{key}/subscribers",
+	Pattern:     "/api/v1/issues/{key}/subscribers", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Sessions subscribed to an issue's topics, and each session with an open unsubscribe request on the issue that Envoy still knows, for every authenticated caller that sees the issue's project. A session the caller may not see is not listed; an issue that does not exist, or is of a project the caller does not see, is 404 ISSUE_NOT_FOUND.",

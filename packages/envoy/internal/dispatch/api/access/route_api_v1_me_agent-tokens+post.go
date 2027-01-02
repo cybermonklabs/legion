@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:     http.MethodPost,
-	Pattern:    "/api/v1/me/agent-tokens",
+	Pattern:    "/api/v1/me/agent-tokens", Ended: routing.EndedV1,
 	Caller:     routing.Caller{Kind: routing.CallerPersonApprove},
 	Sight:      routing.SightOwn,
 	OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},

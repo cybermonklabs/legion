@@ -14,7 +14,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/me/agreements",
+	Pattern:     "/api/v1/me/agreements", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightOpenOnly,
 	OwnerRules:  []ownerrule.Rule{store.OwnerReadsOwnAgreementTokenNames},

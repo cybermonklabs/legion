@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/whoami",
+	Pattern: "/api/v1/whoami", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightOwn, OnRequestPool: true,
 	DeploysScope: true,

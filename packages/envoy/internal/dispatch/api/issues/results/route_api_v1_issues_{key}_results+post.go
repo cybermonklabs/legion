@@ -15,7 +15,7 @@ import (
 var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
 	Method:     http.MethodPost,
-	Pattern:    "/api/v1/issues/{key}/results",
+	Pattern:    "/api/v1/issues/{key}/results", Ended: routing.EndedV1,
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
 	Description: fmt.Sprintf("Record one result of one check: {check, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, request_id?, ran?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. "+

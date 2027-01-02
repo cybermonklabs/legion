@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/settings/new-issue",
+	Pattern: "/api/v1/settings/new-issue", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightFiltered, FullMembersOnly: true,
 	OwnerRules:  []ownerrule.Rule{store.OwnerReadsNewIssueSettings},

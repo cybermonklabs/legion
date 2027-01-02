@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
-	Pattern:      "/api/v1/issues/{key}/artifacts/{slug}/blocks",
+	Pattern:      "/api/v1/issues/{key}/artifacts/{slug}/blocks", Ended: routing.EndedV1,
 	Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:        routing.SightPath,
 	Description:  "An issue document's blocks and tokens, by slug or unambiguous filename.",

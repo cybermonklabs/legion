@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
-	Pattern: "/api/v1/issues/{key}/plans/{id}",
+	Pattern: "/api/v1/issues/{key}/plans/{id}", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
 	Sight:   routing.SightPath, FullMembersOnly: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},

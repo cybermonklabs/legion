@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/settings/project-default-assignees",
+	Pattern: "/api/v1/settings/project-default-assignees", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerPerson},
 	Sight:   routing.SightOpenOnly,
 	Description: "List every project that the caller sees with the person it defaults to, by project key: every project names one, and that person is the last step of the chain that decides who a question reaches. Needs the person scope, as the default names a person: a credential the deployment configured, the shared token or a pod's, holds none." +

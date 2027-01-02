@@ -23,7 +23,7 @@ var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", check
 var _ = core.DeclareRoute(core.RouteDecl{
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodGet,
-	Pattern:    "/api/v1/issues/{key}/results",
+	Pattern:    "/api/v1/issues/{key}/results", Ended: routing.EndedV1,
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +

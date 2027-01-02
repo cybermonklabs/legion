@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/agents",
+	Pattern: "/api/v1/agents", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightOpenOnly,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, the number of open asks that the caller can open, and "+

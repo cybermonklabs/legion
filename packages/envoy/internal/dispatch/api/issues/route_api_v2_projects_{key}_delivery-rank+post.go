@@ -25,7 +25,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:    routing.SightPath,
 		Resource: "delivery-rank", Kind: routing.KindComputation, DelegationRead: true,
 		NoRequestKey: true,

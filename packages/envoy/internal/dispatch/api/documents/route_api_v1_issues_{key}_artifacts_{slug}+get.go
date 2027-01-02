@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/artifacts/{slug}",
+	Pattern: "/api/v1/issues/{key}/artifacts/{slug}", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Read an issue document by slug or unambiguous filename. " + DocumentRetiredText +

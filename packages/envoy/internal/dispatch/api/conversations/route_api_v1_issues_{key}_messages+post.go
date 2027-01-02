@@ -10,7 +10,7 @@ import (
 
 var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/issues/{key}/messages",
+	Pattern: "/api/v1/issues/{key}/messages", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Post an issue message; target and delivery address a session or role. A reply names the message it answers in in_reply_to, and one block of it in in_reply_to_block. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + " A reply to a deleted message is 409 POST_DELETED: a withdrawn post takes no new text." +

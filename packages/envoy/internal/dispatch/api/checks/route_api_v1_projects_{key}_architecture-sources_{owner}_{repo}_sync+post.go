@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+	Pattern:     "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Import one architecture source's model now; 200 carries its updated row (last_error set when the import failed), 409 SOURCE_ACCESS a credential or branch problem.",

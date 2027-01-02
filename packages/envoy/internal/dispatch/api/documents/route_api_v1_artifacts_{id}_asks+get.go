@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/artifacts/{id}/asks",
+	Pattern: "/api/v1/artifacts/{id}/asks", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "List a document's asks." +

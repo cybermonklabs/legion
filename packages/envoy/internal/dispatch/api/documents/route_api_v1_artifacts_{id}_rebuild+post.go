@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/artifacts/{id}/rebuild",
+	Pattern: "/api/v1/artifacts/{id}/rebuild", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerPerson},
 	Sight:   routing.SightPath, FullMembersOnly: true,
 	Description: "Rebuild a document history ygo cannot load; a live document, unless only an agent's edit keeps it open, and one that a process of another build may hold, is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS, whether or not it is retired. A retired document whose history does not load, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; it is 409 DECISIONS_ARE_NODES instead where it is an issue's decisions document: a decision is a `decision` block in the spec." +

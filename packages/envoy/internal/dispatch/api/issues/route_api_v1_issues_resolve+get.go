@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/issues/resolve",
+	Pattern:     "/api/v1/issues/resolve", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightOpenOnly,
 	Description: "Resolve ?ref=<KEY | owner/repo#n> to an issue key.",

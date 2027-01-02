@@ -11,7 +11,7 @@ import (
 
 var RoutePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/comments/{id}/resolve",
+	Pattern:     "/api/v1/comments/{id}/resolve", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Resolve a comment thread.",

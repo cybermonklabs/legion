@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record"},
+		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record"},
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
 		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +

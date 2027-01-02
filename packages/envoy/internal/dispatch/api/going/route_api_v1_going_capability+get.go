@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/going/capability",
+	Pattern:     "/api/v1/going/capability", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightDeployment,
 	Description: "Whether this deployment has a text model configured, {model_configured}, and the card's answer apart, {answer: {configured, model}}, which names the model the command bar's model group asks so an operator compares deployments. can_change says whether this server plans the changes a going run asks for. No endpoint or credential can appear in it. Any caller Dispatch admits reads it, a pod's own agent token included.",

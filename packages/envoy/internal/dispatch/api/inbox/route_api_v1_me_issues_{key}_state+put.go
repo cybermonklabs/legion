@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
-	Pattern:     "/api/v1/me/issues/{key}/state",
+	Pattern:     "/api/v1/me/issues/{key}/state", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightPath,
 	ProjectOf:   routing.ProjectPathIssue,

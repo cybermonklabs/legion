@@ -17,7 +17,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/asks/{id}/answer",
+	Pattern: "/api/v1/asks/{id}/answer", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerThePerson},
 	Sight:   routing.SightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +

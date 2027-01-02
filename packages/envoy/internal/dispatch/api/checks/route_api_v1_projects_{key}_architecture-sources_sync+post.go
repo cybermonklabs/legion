@@ -10,7 +10,7 @@ import (
 
 var RoutePostV1ProjectsKeyArchitectureSourcesSync = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/projects/{key}/architecture-sources/sync",
+	Pattern:     "/api/v1/projects/{key}/architecture-sources/sync", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Import every architecture source of a project now, each whatever another's import did; 200 carries every updated row in the order the sources were added, each with its own last_error (an access failure included).",

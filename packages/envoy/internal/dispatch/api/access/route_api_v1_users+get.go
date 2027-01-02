@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/users",
+	Pattern: "/api/v1/users", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightOpenOnly,
 	Description: "Everyone who has signed in, by lowercase email: the assignee picker's options. Every authenticated caller reads it: it belongs to no project." +

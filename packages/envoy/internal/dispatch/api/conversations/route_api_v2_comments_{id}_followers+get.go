@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "List the sessions a person's later reply in a comment's thread reaches: " +

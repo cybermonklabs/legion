@@ -9,7 +9,7 @@ import (
 
 var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: routing.ProjectPathSession,
+	Pattern: "/api/v1/agents/{session_id}/artifacts", Ended: routing.EndedV1, ProjectOf: routing.ProjectPathSession,
 	Caller: routing.Caller{Kind: routing.CallerOwnSession},
 	Sight:  routing.SightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +

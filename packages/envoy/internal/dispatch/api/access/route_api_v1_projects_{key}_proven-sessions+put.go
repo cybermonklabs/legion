@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
-	Pattern: "/api/v1/projects/{key}/proven-sessions",
+	Pattern: "/api/v1/projects/{key}/proven-sessions", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
 	Sight:   routing.SightProjectSettings,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +

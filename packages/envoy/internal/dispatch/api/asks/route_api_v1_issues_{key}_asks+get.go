@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/asks",
+	Pattern: "/api/v1/issues/{key}/asks", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "List an issue's asks, each with its newest reply; ?state= filters, and ?thread=1 adds each ask's thread (replies, edits, answers, followers, claimant, route, route_holder). " + core.ThreadPageDescription(

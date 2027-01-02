@@ -15,7 +15,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/search",
+	Pattern: "/api/v1/search", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightFiltered,
 	Describe: func(s *core.Server) string {

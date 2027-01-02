@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: routing.Caller{Kind: routing.CallerProjectController},
+		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerProjectController},
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
 		Sight:    routing.SightProjectSettings, FullMembersOnly: true,
 		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. " +

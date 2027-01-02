@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/me/state",
+	Pattern:     "/api/v1/me/state", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightOpenOnly,
 	Description: "The caller's per-issue read state, without the issues of a project that the caller does not read.",

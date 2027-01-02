@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/messages",
+	Pattern: "/api/v1/issues/{key}/messages", Ended: routing.EndedV1,
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:   core.SightPathForAPI,
 	Description: "List an issue's message threads: every root message, oldest first, each with its deliveries and its replies. It holds a post that was a message, a post to a recipient that came through a message route, and a person's comment on the issue that names one recipient alone, with a delivery; every other comment is on GET /api/v1/issues/{key}/comments alone. " + core.ThreadPageDescription(
