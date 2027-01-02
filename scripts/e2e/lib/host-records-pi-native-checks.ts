@@ -9,6 +9,8 @@ import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheL
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { losesItsRecord } from "./host-records-native-lost-record";
 import { type Compaction, keepsItsOrderAtACompaction } from "./host-records-native-compaction-order";
+import { keepsItsOrderAtASilentDispatch } from "./host-records-native-silent-dispatch";
+import { openDispatchGate } from "./host-records-dispatch-gate";
 import { keepsItsOrderAtARefusal, type SaveRefusal } from "./host-records-native-refusal";
 import { keepsItsOrder } from "./host-records-native-server-stops";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
@@ -242,6 +244,20 @@ export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios:
 export const piWorksAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "works"));
 export const piIsStoppedAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "is stopped"));
 export const piNeverSeesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), neverSeesAProject);
+export const piKeepsItsOrderAtASilentDispatch = (path: "native" | "relay") => async (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const gate = await openDispatchGate(scenarios.rig, scenarios.selection.placement, dir);
+  const session = piNative(scenarios, dir, UNHURRIED);
+  session.host.reachDispatchBy(gate);
+  const other = piNative(scenarios, join(dir, "another-session"), UNHURRIED);
+  await savesItsLog(session, (opened) =>
+    keepsItsOrderAtASilentDispatch(opened, other, path, {
+      isSilent: () => gate.become("silent"),
+      speaks: () => gate.become("open"),
+      askedFor: (message) => gate.acceptReads.filter((read) => read.message === message).map(({ at }) => at),
+      read: (words) => scenarios.door.requests(words).map((request) => JSON.stringify(request.input.messages)),
+    })
+  );
+};
 /** Well over the limit together with what the program itself always sends, and well under it without. */
 const COMPACTS_AT_TOKENS = 80_000;
 const FILLS_THE_CONVERSATION = "An earlier turn says this. ".repeat(9_000);
@@ -273,6 +289,11 @@ export const piKeepsItsOrderAtACompaction = (path: "native" | "relay") => (scena
     keepsItsOrderAtACompaction(session, path, {
       begins,
       ended: async () => piEntries(await host.journal()).filter((entry) => entry.type === "compaction").map((entry) => Date.parse(entry.timestamp)),
+      handedOver: async (words) =>
+        piEntries(await host.journal()).flatMap((entry) => {
+          const found = entry.type === "custom_message" ? [...new Set(JSON.stringify(entry.content).match(words) ?? [])] : [];
+          return found.map((each) => ({ words: each, at: Date.parse(entry.timestamp), as: String(entry.details?.handOver ?? "none") }));
+        }),
       read: (words) => door.requests(words).filter((request) => !asksForASummary(request)).map((request) => JSON.stringify(request.input.messages)),
       rests: async () => {
         const { streaming, settled, queued } = await host.state();

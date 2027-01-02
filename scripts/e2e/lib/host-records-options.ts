@@ -207,6 +207,8 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "relay-order-when-the-log-server-stops", placement: ["local"] },
   { case: "follows", name: "native-order-at-a-compaction", placement: ["local"] },
   { case: "follows", name: "relay-order-at-a-compaction", placement: ["local"] },
+  { case: "follows", name: "native-order-at-a-silent-dispatch", placement: ["local"] },
+  { case: "follows", name: "relay-order-at-a-silent-dispatch", placement: ["local"] },
   { case: "follows", name: "native-order-at-a-refusal", placement: ["local"] },
   { case: "follows", name: "relay-order-at-a-refusal", placement: ["local"] },
   { case: "follows", name: "native-server-dies-in-the-clear", placement: ["local"] },

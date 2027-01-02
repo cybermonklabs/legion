@@ -14,6 +14,22 @@ const brief = (value: Json): Json =>
     })
   );
 
+/** Each wait that an answer names, at any depth. */
+const waitsIn = (value: unknown): readonly number[] => {
+  if (Array.isArray(value)) return value.flatMap(waitsIn);
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([name, held]) => (name === "retry_after_ms" ? [Number(held)] : waitsIn(held)));
+};
+
+/** A text that is no JSON is noted as such, and ends nothing. */
+const read = (text: string): Json => {
+  try {
+    return JSON.parse(text) as Json;
+  } catch {
+    return { unreadable: text.slice(0, TEXT_MAX) };
+  }
+};
+
 /**
  * Notes each call of a session to the read service, each answer with the wait that it names, and the first live copy of each message that `words` finds.
  * One connection stands at each server and goes to no other, so a stopped server ends one of them alone. A row is the first sight of its message.
@@ -31,8 +47,9 @@ export async function watchesTheAnswers(
   const notes = (key: string, row: () => Json): void => {
     if (seen.has(key)) return;
     seen.add(key);
-    const noted = { at: Date.now(), ...row() };
-    counts.set(noted.what, (counts.get(noted.what) ?? 0) + 1);
+    const noted: Json = { at: Date.now(), ...row() };
+    const what = String(noted.what);
+    counts.set(what, (counts.get(what) ?? 0) + 1);
     record(file, noted);
   };
   const connections = await Promise.all(
@@ -50,6 +67,9 @@ export async function watchesTheAnswers(
     )
   );
   for (const [place, connection] of connections.entries()) {
+    void (async () => {
+      for await (const { type } of connection.status()) record(file, { at: Date.now(), what: "watcher", server: place + 1, type });
+    })().catch(() => undefined);
     const follows = (subject: string, takes: (subject: string, text: string) => void): void =>
       void connection.subscribe(subject, {
         callback: (error, message) => {
@@ -59,13 +79,13 @@ export async function watchesTheAnswers(
       });
     follows("envoy.catchup.v1.>", (subject, text) => {
       if (!subject.includes(session)) return;
-      const call = JSON.parse(text) as Json;
+      const call = read(text);
       const verb = subject.split(".")[3];
-      notes(`call ${call.request_id}`, () => ({ what: `call-${verb}`, server: place + 1, ...brief(call) }));
+      notes(`call ${verb} ${call.request_id ?? text}`, () => ({ what: `call-${verb}`, server: place + 1, id: call.request_id, said: brief(call) }));
     });
     follows(`_INBOX_envoy.session.${session}.>`, (subject, text) => {
-      if (!text.startsWith("{")) return;
-      notes(`answer ${subject}`, () => ({ what: "answer", server: place + 1, bytes: text.length, ...brief(JSON.parse(text) as Json) }));
+      const answer = read(text);
+      notes(`answer ${subject} ${text}`, () => ({ what: "answer", server: place + 1, subject: subject.split(".").slice(4).join("."), bytes: text.length, id: answer.request_id, waits: waitsIn(answer), said: brief(answer) }));
     });
     follows(`envoy.live.session.${session}.>`, (_subject, text) => {
       const found = text.match(words)?.[0];

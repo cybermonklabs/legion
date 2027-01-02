@@ -26,6 +26,8 @@ export interface Compacts {
   readonly begins: (round: string) => Promise<Compaction>;
   /** When the conversation got the line of each compaction. */
   readonly ended: () => Promise<readonly number[]>;
+  /** When the plugin handed each message with these words to the program, and how the program was then. */
+  readonly handedOver: (words: RegExp) => Promise<readonly { readonly words: string; readonly at: number; readonly as: string }[]>;
   /** The messages of each request to the model that names the words, in the order of the requests. */
   readonly read: (words: string) => readonly string[];
   /** Whether no turn runs and nothing waits. */
@@ -60,15 +62,17 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     /** The request that held each message first. A later compaction takes messages out of the requests after it, and that says nothing of their order. */
     const firstRead = new Map<string, number>();
     for (const [place, names] of requests.entries()) for (const words of names) if (!firstRead.has(words)) firstRead.set(words, place);
-    const readLate = entries
-      .filter(({ words, seq }) => entries.some((other) => other.seq > seq && firstRead.has(words) && firstRead.has(other.words) && firstRead.get(other.words)! < firstRead.get(words)!))
-      .map(({ words }) => words);
+    // A Map keeps the order of its first entries, which is the order of the requests and of the places in each.
+    const readLate = lateIn([...firstRead.keys()], placeOf);
+    const readTwice = [...firstRead.keys()].filter((words) => compacts.read(words).some((messages) => messages.split(words).length > 2));
     return {
       shown: shown.length,
       missing: entries.filter(({ words }) => !shown.includes(words)).map(({ words }) => words),
       twice: [...new Set(shown.filter((words, place) => shown.indexOf(words) !== place))],
       late,
       readLate,
+      readTwice: readTwice.length,
+      requests: requests.filter((names) => names.length > 0).length,
       unread: entries.filter(({ words }) => !requests.some((names) => names.includes(words))).map(({ words }) => words),
     };
   };
@@ -100,21 +104,24 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     entriesIn.set(round, await entriesOf(manager, LOG, from, new RegExp(pattern(round).source), `notifications.agent.${id}`));
     const wanted = entriesIn.get(round)!;
     await until("the conversation to show every message of the log", async () => {
-      const shown = new Set(await shownIn(round));
-      return wanted.every(({ words }) => shown.has(words)) && (await compacts.rests()) ? true : undefined;
+      const shown = new Set(await shownIn(round).catch(() => []));
+      return wanted.every(({ words }) => shown.has(words)) && (await compacts.rests().catch(() => false)) ? true : undefined;
     }, SHOWN_MS).catch(() => undefined);
     const ended = (await compacts.ended()).slice(before);
-    const found = { round, sent, inTheLog: wanted.length, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), ...(await judgedRound(round)) };
+    const handed = await compacts.handedOver(pattern(round));
+    const inTheHold = handed.filter(({ at }) => at >= beganAt && at < releasedAt);
+    const found = { round, sent, inTheLog: wanted.length, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), handedInTheHold: inTheHold.length, handedAs: handed.slice(0, DURING + 4).map(({ at, as }) => `${as} ${at - releasedAt}`), ...(await judgedRound(round)) };
     rounds.push(found);
     record(join(session.dir, "compaction-order-rounds.jsonl"), { at: Date.now(), ...found, entries: wanted, rows: await shownIn(round) });
     console.log(`native-compaction-order-round ${JSON.stringify(found)}`);
-    if (ended.length !== 1 || found.whileHeld.compactions !== 0 || sent !== wanted.length) throw new Refusal(`The round has not one compaction that was held: ${JSON.stringify(found).slice(0, 900)}`);
+    if (ended.length !== 1 || found.whileHeld.compactions !== 0 || inTheHold.length !== DURING || sent !== wanted.length) throw new Refusal(`The round has not one compaction that was held: ${JSON.stringify(found).slice(0, 900)}`);
   };
   let endedBy: unknown;
   for (let number = 1; number <= ROUNDS && endedBy === undefined; number += 1) await plays(number).catch((error: unknown) => void (endedBy = error ?? "unknown"));
   if (rounds.length === 0) throw endedBy;
   await Bun.sleep(LATE_COPIES_MS);
-  for (const each of rounds) Object.assign(each, await judgedRound(each.round));
+  const inAll = (await compacts.ended()).length;
+  for (const each of rounds) Object.assign(each, { unreadAtFirst: each.unread, ...(await judgedRound(each.round)) });
   await session.capture("final-native");
   const lines = await told(session, id);
   const sum = (of: (each: Json) => number): number => rounds.reduce((all, each) => all + of(each), 0);
@@ -122,6 +129,10 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     path,
     rounds: rounds.length,
     compactions: sum((each) => each.compactions),
+    compactionsInAll: inAll,
+    requests: sum((each) => each.requests),
+    unreadAtFirst: sum((each) => each.unreadAtFirst.length),
+    readTwice: sum((each) => each.readTwice),
     inTheLog: sum((each) => each.inTheLog),
     shown: sum((each) => each.shown),
     late: sum((each) => each.late.length),
@@ -139,5 +150,7 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
   assert.deepEqual([found.missing, found.unread], [0, 0], `The conversation lacks ${found.missing} messages, and the model never read ${found.unread}`);
   assert.equal(found.twice, 0, `${found.twice} messages show more than once`);
   assert.deepEqual([found.late, found.readLate], [0, 0], `${found.late} messages stand behind a later one, and the model read ${found.readLate} after a later one, in ${found.roundsWithALateOne.length} of ${found.rounds} rounds`);
+  assert.deepEqual([found.unreadAtFirst, found.readTwice], [0, 0], `${found.unreadAtFirst} messages were not read in their own round, and ${found.readTwice} stand twice in a request`);
   if (endedBy !== undefined) throw endedBy;
+  if (inAll !== ROUNDS) throw new Refusal(`The program compacted ${inAll} times in ${ROUNDS} rounds`);
 }
