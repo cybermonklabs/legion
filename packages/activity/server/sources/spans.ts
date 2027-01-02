@@ -114,7 +114,6 @@ export function spanExperimentQuery(
   WHERE start_time >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')
     AND start_time < fromUnixTimestamp64Milli({to:Int64}, 'UTC')${arrivedFrom}
     AND created_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
-    AND session_id != ''
     AND match(experiment, '${experimentId}')
   GROUP BY session_id, experiment
   ORDER BY sessionId, experimentId`;

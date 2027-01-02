@@ -86,10 +86,14 @@ test("streams separate host-qualified rows and binds the legacy and observation 
   expect(form.get("param_observedAt")).toBe(String(cut.observedAt));
 });
 
-test("rejects an invalid membership row without returning its fields in the error", async () => {
-  await expect(
-    Array.fromAsync(collectHttp([{ ...modernRow, evidence: "title" }], []))
-  ).rejects.toThrow("The activity store returned an invalid experiment membership row.");
+test("a membership row with an empty session or an unknown evidence is left out, and the read goes on", async () => {
+  const rows = [
+    { ...modernRow, sessionId: "", state: "exact" },
+    { experimentId: "", host: modernRow.host, sessionId: "", state: "rowless" },
+    { ...modernRow, evidence: "title", state: "exact" },
+    { ...modernRow, state: "exact" },
+  ];
+  expect(await Array.fromAsync(collectHttp(rows, []))).toEqual([modernRow]);
 });
 
 test("returns the first membership before the HTTP response ends", async () => {

@@ -200,15 +200,14 @@ const unprovenMembership = z.object({
 
 function decodeMembership(
   raw: unknown
-): { member: ExperimentMembership } | { note: SessionRowNote } {
+): { member: ExperimentMembership } | { note: SessionRowNote } | null {
   const unproven = unprovenMembership.safeParse(raw);
   if (unproven.success) {
     const { host, sessionId, state } = unproven.data;
     return { note: { host, sessionId, state } };
   }
   const decoded = membership.safeParse(raw);
-  if (!decoded.success)
-    throw new Error("The activity store returned an invalid experiment membership row.");
+  if (!decoded.success) return null;
   const { state, ...row } = decoded.data;
   return { member: state === "approximate" ? { ...row, approximate: true } : row };
 }
@@ -234,6 +233,7 @@ export async function* readExperimentMemberships(
   for (const part of parts) {
     const { sql, params } = experimentMembershipQuery(part, legacy);
     for await (const result of store(sql, params, decodeMembership, signal)) {
+      if (result === null) continue;
       if ("note" in result) onSessionRow?.(result.note);
       else yield result.member;
     }

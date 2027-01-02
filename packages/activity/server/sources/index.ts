@@ -446,10 +446,20 @@ export function createSources(
   // and a coverage the writer gives no account says the window's links are unknown.
   let lastLinks: LinkCoverage | undefined;
 
+  async function* readValid<S extends z.ZodType>(
+    sql: string,
+    params: Params,
+    schema: S,
+    signal: AbortSignal
+  ): AsyncIterable<z.output<S>> {
+    for await (const row of read(sql, params, (raw) => schema.safeParse(raw), signal))
+      if (row.success) yield row.data;
+  }
+
   async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
     const keys: AsyncIterable<SessionKey> | readonly SessionKey[] =
-      cut.sessions ?? read(queries.sessionKeys, params, decoder("session key", session), signal);
+      cut.sessions ?? readValid(queries.sessionKeys, params, session, signal);
     let hosts: string[] = [];
     let sessions: string[] = [];
     for await (const row of keys) {
@@ -766,29 +776,28 @@ export function createSources(
       );
     },
     async *markers(cut, signal) {
-      const decode = decoder("marker", marker);
       const params = parameters(cut);
       const changes = since(cut, params.observedAt);
       const includePulls = cut.includePullMarks !== false;
       if (changes.previous > 0)
-        yield* read(
+        yield* readValid(
           includePulls ? queries.changedMarkers : queries.changedDispatchMarkers,
           { ...params, ...changes },
-          decode,
+          marker,
           signal
         );
       else
-        yield* read(
+        yield* readValid(
           includePulls ? queries.markers : queries.dispatchMarkers,
           params,
-          decode,
+          marker,
           signal
         );
       if (cut.sessions === undefined) {
-        yield* read(queries.allCompactions, parameters(cut), decode, signal);
+        yield* readValid(queries.allCompactions, parameters(cut), marker, signal);
       } else {
         for await (const params of batches(cut, signal))
-          yield* read(queries.compactions, params, decode, signal);
+          yield* readValid(queries.compactions, params, marker, signal);
       }
     },
     async *stageMarkers(cut, project, signal, onRefused) {
@@ -847,14 +856,13 @@ export function createSources(
     },
     changedSessions(cut, signal) {
       const params = parameters(cut);
-      if (cut.previous === null)
-        return read(queries.sessionKeys, params, decoder("session key", session), signal);
+      if (cut.previous === null) return readValid(queries.sessionKeys, params, session, signal);
       if (!Number.isSafeInteger(cut.previous) || cut.previous > params.observedAt)
         throw new RangeError("Use valid source checkpoints in observation order.");
-      return read(
+      return readValid(
         queries.changes,
         { previous: visibleSince(cut.previous) },
-        decoder("changed session", session.extend({ host: text })),
+        session.extend({ host: text }),
         signal
       );
     },
@@ -884,7 +892,6 @@ export function createSources(
       }
     },
     async *intervalRevisions(cut, signal) {
-      const decode = decoder("interval revision", revision);
       // One read of every member's revisions ran into the store's 30 s limit on a busy store, and
       // it grows with the members. So it is read in parts, each far below that limit. A part that
       // the store stops (time or memory limit) is cut in half down to the smallest part, which is
@@ -895,7 +902,7 @@ export function createSources(
       // The rows of one part, or null when the store stopped it at its time or memory limit.
       const readPart = async (sql: string, params: Params) => {
         try {
-          return await Array.fromAsync(read(sql, params, decode, signal));
+          return await Array.fromAsync(readValid(sql, params, revision, signal));
         } catch (cause) {
           signal.throwIfAborted();
           const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
@@ -924,9 +931,7 @@ export function createSources(
         }
       } else {
         const params = parameters(cut);
-        const keys = await Array.fromAsync(
-          read(queries.sessionKeys, params, decoder("session key", session), signal)
-        );
+        const keys = await Array.fromAsync(readValid(queries.sessionKeys, params, session, signal));
         // The members between keys[start] and keys[end - 1], both included, in the store's order.
         const readRange = async function* (
           start: number,
@@ -996,12 +1001,7 @@ export function createSources(
       );
       if (run === null) return null;
       const changes = await Array.fromAsync(
-        read(
-          queries.revisionChanges,
-          { ...bound, run },
-          decoder("classifier change", revisionChange),
-          signal
-        )
+        readValid(queries.revisionChanges, { ...bound, run }, revisionChange, signal)
       );
       return changes.map(({ revision, ...key }) =>
         revision === null ? key : { ...key, revision }
@@ -1066,9 +1066,8 @@ export function createSources(
       return historicalIntervals({ ...cut, sessions: revisions }, signal, true);
     },
     async *transcriptSpans(cut, signal, onSessionRow) {
-      const decode = decoder("transcript span", span);
       async function* spans(sql: string, params: Params) {
-        for await (const row of read(sql, params, decode, signal)) {
+        for await (const row of readValid(sql, params, span, signal)) {
           const { host, sessionId } = row;
           if (row.state !== "exact") onSessionRow?.({ host, sessionId, state: row.state });
           if (row.from !== null) yield { host, sessionId, from: row.from, to: row.to };

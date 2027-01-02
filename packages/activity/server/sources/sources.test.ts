@@ -963,18 +963,101 @@ test("keeps per-session certification distinct from host lag", async () => {
   );
 });
 
-test("refuses an interval revision without a certification decision", async () => {
+test("an interval revision row with no session or no certification decision is left out, and the read goes on", async () => {
   await fixture(
     async (source) => {
       const revisions = source.intervalRevisions;
       if (!revisions) throw new Error("The source does not report interval revisions.");
-      await expect(collect(revisions(cut, new AbortController().signal))).rejects.toThrow(
-        "The activity store returned an invalid interval revision row."
-      );
+      expect(await collect(revisions(cut, new AbortController().signal))).toEqual([
+        { host, sessionId, revision: "12", certified: true, refused: false },
+      ]);
     },
     [],
-    [{ host, sessionId, revision: "10" }]
+    [
+      { host, sessionId, revision: "10" },
+      { host, sessionId: "", revision: "11", certified: 1, refused: 0 },
+      { host, sessionId, revision: "12", certified: 1, refused: 0 },
+    ]
   );
+});
+
+test("a member key with an empty session is left out, and the reads of every member go on", async () => {
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql === queries.sessionKeys) {
+      yield decode({ host, sessionId: "" });
+      yield decode({ host, sessionId });
+    } else if (sql === queries.memberRangeIntervalRevisions) {
+      expect([params.lowSession, params.highSession]).toEqual([sessionId, sessionId]);
+      yield decode({ host, sessionId, revision: "7", certified: 1, refused: 0 });
+    } else throw new Error("Unexpected query.");
+  };
+  const source = createSources({}, read);
+  const signal = new AbortController().signal;
+  expect(await Array.fromAsync(source.changedSessions?.(cut, signal) ?? [])).toEqual([
+    { host, sessionId },
+  ]);
+  expect(await Array.fromAsync(source.intervalRevisions?.(cut, signal) ?? [])).toEqual([
+    { host, sessionId, revision: "7", certified: true, refused: false },
+  ]);
+});
+
+test("a changed session row with an empty session is left out, and the change read goes on", async () => {
+  const read: StoreReader = async function* (sql, _params, decode) {
+    expect(sql).toBe(queries.changes);
+    yield decode({ host, sessionId: "" });
+    yield decode({ host: "", sessionId });
+    yield decode({ host, sessionId });
+  };
+  const changed = createSources({}, read).changedSessions?.(
+    incremental,
+    new AbortController().signal
+  );
+  expect(await Array.fromAsync(changed ?? [])).toEqual([
+    { host: "", sessionId },
+    { host, sessionId },
+  ]);
+});
+
+test("a classifier change row with an empty session is left out, and the change read goes on", async () => {
+  const read: StoreReader = async function* (sql, _params, decode) {
+    if (sql === queries.epochChanges) yield decode({ n: "0" });
+    else if (sql === queries.revisionRunFloor) yield decode({ run: "5" });
+    else if (sql === queries.revisionChanges) {
+      yield decode({ host, sessionId: "", revision: "6" });
+      yield decode({ host, sessionId, revision: null });
+    } else throw new Error("Unexpected query.");
+  };
+  const source = createSources({}, read);
+  expect(await source.revisionChanges?.(incremental, "7", new AbortController().signal)).toEqual([
+    { host, sessionId },
+  ]);
+});
+
+test("a transcript span row with an empty session or no span is left out, and the span read goes on", async () => {
+  const read: StoreReader = async function* (sql, _params, decode) {
+    expect(sql).toBe(queries.allTranscriptSpans);
+    yield decode({ host, sessionId: "", from: cut.from, to: cut.from + 1, state: "exact" });
+    yield decode({ host, sessionId: "same-ms", from: cut.from, to: cut.from, state: "exact" });
+    yield decode({ host, sessionId, from: cut.from, to: cut.from + 1, state: "exact" });
+  };
+  const spans = createSources({}, read).transcriptSpans?.(cut, new AbortController().signal);
+  expect(await Array.fromAsync(spans ?? [])).toEqual([
+    { host, sessionId, from: cut.from, to: cut.from + 1 },
+  ]);
+});
+
+test("a compaction mark with an empty session is left out, and the mark read goes on", async () => {
+  const mark = { issueKey: "DEMO-1", at: cut.from, label: "Context compacted", href: null };
+  const read: StoreReader = async function* (sql, _params, decode) {
+    if (sql === queries.markers)
+      yield decode({ ...mark, id: "dispatch-1", kind: "issue.created", label: "issue.created" });
+    else if (sql === queries.allCompactions) {
+      yield decode({ ...mark, id: "compaction-a", kind: "compaction", host, sessionId: "" });
+      yield decode({ ...mark, id: "compaction-b", kind: "compaction", host, sessionId });
+    } else throw new Error("Unexpected query.");
+  };
+  const marks = await collect(createSources({}, read).markers(cut, new AbortController().signal));
+  expect(marks.map(({ id }) => id)).toEqual(["dispatch-1", "compaction-b"]);
 });
 
 test("T15 prior interval reads bind an exact revision for each host-qualified session", async () => {

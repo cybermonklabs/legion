@@ -59,7 +59,6 @@ test.each(views)(
     expect(lines).toContain("WHERE start_time >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')");
     expect(lines).toContain("AND start_time < fromUnixTimestamp64Milli({to:Int64}, 'UTC')");
     expect(lines).toContain("AND created_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')");
-    expect(lines).toContain("AND session_id != ''");
     expect(lines).toContain("AND match(experiment, '^[a-z][a-z0-9-]{0,28}[a-z0-9]$')");
     expect(sql).not.toContain("createdFrom");
     expect(sql).not.toContain("*");

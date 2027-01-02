@@ -268,6 +268,7 @@ A row whose claim periods name it is a claim row even with no kind, and belongs 
 A claim-only row with no stored period belongs from its recorded start to its recorded end, inside the session's observed span, while a row that also holds `other` belongs for the whole observed span.
 No live row is claim-only today, so this moves no hours yet; it starts to matter with the first row whose kind is `claim` or whose claim periods the store fills.
 A row the reader cannot read at all is dropped, counted and named in the issue-link coverage, so one row never stops a refresh; a read that drops more than a thousand rows fails instead, because that is a change of the answer, not a bad row.
+The session key, session change, classifier revision, classifier change, transcript span, mark, experiment membership and span membership reads leave out a row they cannot read, so one such row never stops a refresh either; the span membership line counts the rows it left out.
 A title, folder, or parent link does not say when work belonged to an issue.
 The writer keeps experiment membership separate from issue links.
 Both populations use the same host-qualified activity and interval facts.
