@@ -150,6 +150,18 @@ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 			want:     Range{From: 6, To: 12},
 		},
 		{
+			name:     "hard line break",
+			markdown: "First line\\\nsecond line.\n",
+			quote:    "First line\\\nsecond",
+			want:     Range{From: 1, To: 18},
+		},
+		{
+			name:     "hard line break sent with a carriage return",
+			markdown: "First line\\\nsecond line.\n",
+			quote:    "First line\\\r\nsecond",
+			want:     Range{From: 1, To: 18},
+		},
+		{
 			name:     "escaped underscore inside bold text",
 			markdown: "The **foo\\_bar** flag.\n",
 			quote:    `foo\_bar`,
@@ -231,7 +243,7 @@ func TestFindQuoteWithBackslashesCountsEachPlace(t *testing.T) {
 
 func TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("Other words.\n\nfoo\\_bar stays.\n")
+	doc, err := Parse("foo is a word.\n\nfoo\\_bar stays.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +251,7 @@ func TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads(t *testing.T) {
 	if _, err := FindQuote(doc, `foo\_bar is gone`, nil); !errors.As(err, &missing) {
 		t.Fatalf("FindQuote = %v, want *ErrQuoteNotFound", err)
 	}
-	if want := []string{"foo_bar stays.", "Other words."}; !reflect.DeepEqual(missing.Nearest, want) {
+	if want := []string{"foo_bar stays.", "foo is a word."}; !reflect.DeepEqual(missing.Nearest, want) {
 		t.Fatalf("nearest = %q, want %q", missing.Nearest, want)
 	}
 }
