@@ -136,9 +136,11 @@ test("a poll that read an older head and answers after a query recorded a newer 
   );
   assert.equal(lastHead(), c3);
   assert.equal(preparing(c3)?.state, "queued", JSON.stringify(q.service.status().preparing));
+  const { queues } = q.service.status().builds;
   assert.deepEqual(
-    q.service.status().builds.queues.default.map((p) => p.commit),
-    [c3]
+    [...queues.defaultFirst, ...queues.default].map((p) => p.commit),
+    [c3],
+    "c3, the one queued default-branch build"
   );
 });
 
@@ -178,9 +180,11 @@ test("a request that started first but reached GitHub after the branch moved rec
     assert.equal(head2(), c3, "the newer head c3 that the first request read was not recorded");
     assert.equal(answered.status, 202, JSON.stringify(answered.body));
     assert.equal(answered.body.requestedCommit, c3);
+    const { queues } = q2.service.status().builds;
     assert.deepEqual(
-      q2.service.status().builds.queues.default.map((p) => p.commit),
-      [c3]
+      [...queues.defaultFirst, ...queues.default].map((p) => p.commit),
+      [c3],
+      "c3, the one queued default-branch build"
     );
   } finally {
     await q2.stop();
