@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -383,4 +384,82 @@ func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
 	require("while the role's project is private", false)
 	testserver.SeedMember(t, rig.database, deps, login, "full", "OTHER")
 	require("once they are on its list", true)
+}
+
+// TestTheCommentOnAnUndeliveredSendNamesARoleThatItsDaemonsTokenSpells ends deliveries to roles of TEST-1, each caused by, or of a
+// post written by, a restricted member listed on TEST alone. TEST's Legion daemon reports the project token e2elegion (e2e-legion),
+// which names no project Dispatch holds. The reviewer of TEST-1 spelt with that token is a role of TEST's (legion.HeldRoleProject), so
+// the member reads what became of a delivery to it (core.RoleSights), and Dispatch comments on each end, naming the role as the post
+// spelt it. Controls: the reviewer spelt with TEST's key, a role of TEST by its name, gets the same comment, and the reviewer spelt with
+// acme, a token no daemon reports and so no role Dispatch holds, whose name gives ACME, a project the member does not read, gets none.
+func TestTheCommentOnAnUndeliveredSendNamesARoleThatItsDaemonsTokenSpells(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	const login, sender = "alias-sender@example.com", `{"kind":"user","id":"alias-sender@example.com"}`
+	testserver.SeedMember(t, rig.database, *api.ServerDepsForTest(rig.server), login, "restricted", "TEST")
+	apitest.SeedExec(t, rig.database, "TEST's Legion daemon", `insert into legion_settings (project, state_url, created_by)
+		values ('TEST', 'http://legion-daemon.invalid', '{"kind":"user","id":"alice"}'::jsonb)`)
+	apitest.SeedLegionObservation(t, rig.database, "TEST", legion.AdmissionKey, legion.FieldSettings, `{"project":"e2e-legion"}`, time.Now())
+	issuePart := strings.ToLower(rig.issue)
+	known := rolesend.TellExpiry("", false)
+	seen := errors.New("the comments are read")
+	for index, row := range []struct {
+		name, role string
+		told       bool
+	}{
+		{"the reviewer spelt with the token that TEST's daemon reports", "legion-e2elegion-" + issuePart + "-reviewer", true},
+		{"control: the reviewer spelt with TEST's key", "legion-test-" + issuePart + "-reviewer", true},
+		{"control: the reviewer spelt with a token that no daemon reports", "legion-acme-" + issuePart + "-reviewer", false},
+	} {
+		written := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, listenerwire.DispatchPostComment, "role:"+row.role).Post
+		sent := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, listenerwire.DispatchPostMessage, "role:"+row.role).Post
+		rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
+		rig.Exec(t, `update messages set author = $2::text::jsonb where id = $1`, sent.ID, sender)
+		var event int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+			values ($1, $2, 'issue.updated', $3::text::jsonb, '{}', false) returning id`, rig.issue, 2000+index, sender).Scan(&event); err != nil {
+			t.Fatalf("record an event of the sender: %v", err)
+		}
+		for _, ended := range []struct {
+			what string
+			end  rolesend.End
+		}{
+			{"an event of theirs", rolesend.End{Role: row.role, Known: known, EventID: event}},
+			{"a mention of theirs", rolesend.End{Role: row.role, Known: known, Post: written, Attempts: []int{1}}},
+			{"a message of theirs", rolesend.End{Role: row.role, Known: known, Post: sent, Attempts: []int{1}}},
+		} {
+			t.Run(row.name+", "+ended.what, func(t *testing.T) {
+				tx, err := rig.database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin the end: %v", err)
+				}
+				defer tx.Rollback(t.Context())
+				commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx, ended.end)
+				if err != nil || commit == nil {
+					t.Fatalf("the end leaves its caller to commit: %t, %v, want a commit of its own", commit == nil, err)
+				}
+				var bodies []string
+				_, err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					rows, err := tx.Query(ctx, `select body from comments where author ->> 'kind' = 'system'`)
+					if err != nil {
+						return err
+					}
+					if bodies, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+						return err
+					}
+					return seen
+				})
+				if !errors.Is(err, seen) {
+					t.Fatalf("the end: %v, want it undone once the comments are read", err)
+				}
+				named := "to the role `" + row.role + "`"
+				switch {
+				case row.told && (len(bodies) != 1 || !strings.Contains(bodies[0], named)):
+					t.Errorf("the end leaves the comments %q, want one that says %s", bodies, named)
+				case !row.told && len(bodies) != 0:
+					t.Errorf("the end leaves the comments %q, want none", bodies)
+				}
+			})
+		}
+	}
 }

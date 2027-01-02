@@ -4,6 +4,7 @@ package sight_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,10 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -180,18 +183,23 @@ func TestAWriterReadsItsRefusedSendToALegionRoleAsFailed(t *testing.T) {
 // message to, the reviewer of an issue of SEEN spelt with e2elegion, a project part that names no project Dispatch holds. SEEN names
 // no Legion daemon, so Dispatch checks no project part of its roles and takes the spelling for a role of SEEN's. An agent of SEEN
 // holds the role, and each attempt is sent to it. The outsider reads each attempt sent to that agent, in each read of the two posts
-// and in the answer to each write sent again under its key. Controls, from the same outsider on the same issue, with the same agent
-// holding each role: the role spelt with SEEN's key reads sent, and a role of the same alias whose name is none of Legion's six and
-// which no daemon recorded, which Dispatch does not take for a role of SEEN's, reads kept for the role, though it was sent too.
+// and in the answer to each write sent again under its key, and reads each receipt of what became of a delivery in the event
+// history as the store holds it, in the event log, in the issue's event lists and on an open socket (requireRoleEventsRead).
+// Controls, from the same outsider on the same issue, with the same agent holding each role: the role spelt with SEEN's key reads
+// sent, and a role of the same alias whose name is none of Legion's six and which no daemon recorded, which Dispatch does not take
+// for a role of SEEN's, reads kept for the role, though it was sent too, with no receipt of it in the log or on the socket and a row
+// that tells nothing in its place in the issue's lists.
 func TestAWriterReadsItsSendToAnAcceptedAliasOfALegionRoleAsSent(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
+	server := httptest.NewServer(w.Rig.Handler)
+	testcleanup.Add(t, server.Close)
 	writer := personReader(t, apitest.SightOutsider)
 	unnamed := func(session any) bool { return session == nil || session == "" }
 	key := apitest.CreatedIssue(t, "file an issue of its own", w.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": w.Seen.Key, "title": "Who takes this?", "force": true})).Key
 	onIssue, issuePart := "/api/v1/issues/"+key, strings.ToLower(key)
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name, role string
 		shown      bool
 	}{
@@ -200,6 +208,11 @@ func TestAWriterReadsItsSendToAnAcceptedAliasOfALegionRoleAsSent(t *testing.T) {
 		{"the role spelt with the alias", "legion-e2elegion-" + issuePart + "-reviewer", true},
 	} {
 		target := "role:" + row.role
+		after := apitest.EventHead(t, w.Rig.Database)
+		var seq int
+		if err := w.Rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&seq); err != nil {
+			t.Fatalf("read the event sequence of %s: %v", key, err)
+		}
 		w.roles.Hold(row.role, agentOfSeen)
 		mention := map[string]any{"body": "A word to who holds it.", "mentions": []map[string]any{{"target": target}}, "delivery": "btw"}
 		note := map[string]any{"body": "A word to who holds it.", "target": target, "delivery": "btw"}
@@ -259,7 +272,99 @@ func TestAWriterReadsItsSendToAnAcceptedAliasOfALegionRoleAsSent(t *testing.T) {
 					row.name, what, asJSON(t, recipients), agentOfSeen, row.shown, !row.shown)
 			}
 		}
+		marker := []plantedEvent{{name: "an event after the posts to " + row.role, issue: key, kind: "issue.updated", seq: 9000 + index, payload: map[string]any{}}}
+		plantEvents(t, w.SightFixture, marker)
+		requireRoleEventsRead(t, w, server, writer, roleEventsRead{
+			name: row.name, issue: key, target: target, after: after, seq: seq, marker: marker[0], shown: row.shown,
+		})
 	}
+}
+
+type roleEventsRead struct {
+	name, issue, target string
+	after               int64
+	seq                 int
+	marker              plantedEvent
+	shown               bool
+}
+
+// requireRoleEventsRead requires of reader each event after read.after that tells what became of a delivery to read.target (a
+// receipt), in the event log, in the issue's event lists (after its event sequence number read.seq, with and without the rows that
+// tell nothing) and on an open socket through read.marker. Where read.shown, reader reads each receipt as the store holds it: of its
+// type, for the target and the session that the store holds. Where not, it reads none in the log or on the socket, and a row that
+// tells nothing in its place in the issue's list. It fails where the store holds no receipt of a delivery to the target, so it
+// cannot pass on an empty set.
+func requireRoleEventsRead(t *testing.T, w *recipientWorld, server *httptest.Server, reader eventReader, read roleEventsRead) {
+	t.Helper()
+	type storedReceipt struct{ kind, session string }
+	rows, err := w.Rig.Database.Pool.Query(t.Context(), `
+		select e.id, e.type, coalesce(e.payload->>'session_id', '') from events e
+		where e.id > $1 and e.type = any($2::text[]) and e.payload->>'target' = $3`,
+		read.after, contracts.DispatchReceiptEventTypes(), read.target)
+	if err != nil {
+		t.Fatalf("%s: read the stored receipts of the deliveries to %s: %v", read.name, read.target, err)
+	}
+	held := map[int64]storedReceipt{}
+	for rows.Next() {
+		var id int64
+		var receipt storedReceipt
+		if err := rows.Scan(&id, &receipt.kind, &receipt.session); err != nil {
+			t.Fatalf("%s: scan a stored receipt of the deliveries to %s: %v", read.name, read.target, err)
+		}
+		held[id] = receipt
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: read the stored receipts of the deliveries to %s: %v", read.name, read.target, err)
+	}
+	if len(held) == 0 {
+		t.Fatalf("control: %s: the store holds no receipt of a delivery to %s, want some", read.name, read.target)
+	}
+	check := func(where string, given map[int64]string, withheld bool) {
+		t.Helper()
+		for id, stored := range held {
+			row, present := given[id]
+			var event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Target  string  `json:"target"`
+					Session *string `json:"session_id"`
+				} `json:"payload"`
+			}
+			if present {
+				if err := json.Unmarshal([]byte(row), &event); err != nil {
+					t.Fatalf("%s: %s as %s gives event %d as %s: %v", read.name, where, reader.name, id, row, err)
+				}
+			}
+			session := ""
+			if event.Payload.Session != nil {
+				session = *event.Payload.Session
+			}
+			switch {
+			case read.shown && (!present || event.Type != stored.kind || event.Payload.Target != read.target || session != stored.session):
+				t.Errorf("%s: %s as %s gives the %s %d as %q, want it whole", read.name, where, reader.name, stored.kind, id, row)
+			case !read.shown && withheld && (!present || event.Type != contracts.DispatchWithheldEvent):
+				t.Errorf("%s: %s as %s gives the %s %d as %q, want a row that tells nothing", read.name, where, reader.name, stored.kind, id, row)
+			case !read.shown && !withheld && present:
+				t.Errorf("%s: %s as %s gives the %s %d as %s, want none", read.name, where, reader.name, stored.kind, id, row)
+			}
+		}
+	}
+	for _, path := range []string{fmt.Sprintf("/api/v1/events/log?after=%d", read.after), fmt.Sprintf("/api/v2/events?after=%d", read.after)} {
+		_, given := eventRows(t, w.SightFixture, path, reader)
+		check("GET "+path, given, false)
+	}
+	for _, base := range []string{"/api/v1", "/api/v2"} {
+		path := fmt.Sprintf("%s/issues/%s/events?after=%d", base, read.issue, read.seq)
+		_, given := eventRows(t, w.SightFixture, path, reader)
+		check("GET "+path, given, true)
+		path += "&exclude_types=" + contracts.DispatchWithheldEvent
+		_, given = eventRows(t, w.SightFixture, path, reader)
+		check("GET "+path, given, false)
+	}
+	socket := openEventSocket(t, w.SightFixture, server, reader)
+	since := read.after
+	testserver.SubscribeEvents(t, socket.SocketClient, "events", &since)
+	check(socket.reader, socket.rowsThrough(t, read.marker), false)
 }
 
 func answeredRoleAttempts(t *testing.T, body, target string) []map[string]any {
