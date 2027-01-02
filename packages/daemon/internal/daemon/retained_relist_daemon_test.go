@@ -79,6 +79,7 @@ func (b *relistBoard) serve(t *testing.T) string {
 		if r.Method == http.MethodGet {
 			v1 := strings.TrimPrefix(path, "/api/v1/issues/")
 			v2 := strings.TrimPrefix(path, "/api/v2/issues/")
+			work := strings.TrimPrefix(path, "/api/internal/issues/")
 			switch {
 			case path == "/api/v1/issues":
 				body = b.rows
@@ -96,8 +97,8 @@ func (b *relistBoard) serve(t *testing.T) string {
 				if key := strings.TrimSuffix(v2, "/events"); b.row(key) != nil {
 					body = dispatchtest.Page(r.URL.Query(), b.page(key, r.URL.Query()))
 				}
-			case v2 != path && strings.HasSuffix(v2, "/workflow"):
-				if row := b.row(strings.TrimSuffix(v2, "/workflow")); row != nil {
+			case work != path && strings.HasSuffix(work, "/workflow"):
+				if row := b.row(strings.TrimSuffix(work, "/workflow")); row != nil {
 					body = b.snapshot(row)
 				}
 			case v2 != path && !strings.Contains(v2, "/"):
@@ -542,7 +543,7 @@ func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *test
 		case path == "/api/v2/issues/"+r.moved || path == "/api/v1/issues/"+r.moved:
 			issueReads++
 			served = r.board.row(r.moved)["last_seq"].(int64)
-		case !commented && path == "/api/v2/issues/"+r.moved+"/workflow":
+		case !commented && path == "/api/internal/issues/"+r.moved+"/workflow":
 			commented, readsAtComment, servedAtComment = true, issueReads, served
 			r.board.row(r.moved)["last_seq"] = int64(5)
 			r.board.events[r.moved] = append(r.board.events[r.moved], relistCommented(r.board.project, r.moved, 9205, 5))

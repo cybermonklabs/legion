@@ -249,7 +249,8 @@ func runOutDispatch(t *testing.T, project string) string {
 	held, failed := project+"-1", project+"-2"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		issuePath, isIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		issue, isWorkflow := strings.CutSuffix(issuePath, "/workflow")
+		workPath, isWork := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
+		issue, isWorkflow := strings.CutSuffix(workPath, "/workflow")
 		stepIssue, stepID, isStep := strings.Cut(issuePath, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
@@ -258,7 +259,7 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && isIssue && isWorkflow && (issue == held || issue == failed):
+		case r.Method == http.MethodGet && isWork && isWorkflow && (issue == held || issue == failed):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
 				"issue": issue, "project": project, "revision": 1, "open": true, "labeled": false, "status": "in_progress",

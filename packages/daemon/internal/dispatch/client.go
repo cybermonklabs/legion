@@ -388,7 +388,7 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	if holders == nil {
 		holders = []RoleHolder{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
+	return c.request(ctx, http.MethodPut, internalIssuePath(key)+"/role-holders", roleHoldersWrite{
 		Holders: holders,
 		Actor:   c.actor(key),
 	}, nil)
@@ -457,7 +457,7 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan report.Pl
 }
 
 func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error {
-	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", workflowIssuePath(issue), key.Generation,
+	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", internalIssuePath(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
 	return c.request(ctx, http.MethodPut, path, struct {
 		report.AttestationWrite
