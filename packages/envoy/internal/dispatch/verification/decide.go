@@ -265,7 +265,7 @@ func (d *decider) checks() error {
 		for _, result := range check.Results {
 			record := Record{Kind: KindCheck, ID: check.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
 			if result.CarriedFrom != "" {
-				record.Carried = &Carry{From: result.CarriedFrom, Answer: CarryAgent}
+				_ = result.CarriedFrom
 			}
 			d.count(record)
 		}
