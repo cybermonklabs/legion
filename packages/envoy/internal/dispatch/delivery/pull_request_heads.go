@@ -321,6 +321,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := lockObservedPullHead(ctx, tx, head); err != nil {
 		return headWritten{}, err
 	}
+	if head.IssueKey != nil {
+		var stopped bool
+		if err := tx.QueryRow(ctx, `select coalesce((select stops_work from workflow_task_issue_lifecycle
+			where issue_key = $1 order by seq desc limit 1), false)`, *head.IssueKey).Scan(&stopped); err != nil || stopped {
+			return headWritten{repo: head.Repo}, err
+		}
+	}
 	if head.eventOnly {
 		if claimed, err := effectClaimed(ctx, tx, effectPullRequestHead); err != nil || claimed {
 			if err != nil {
