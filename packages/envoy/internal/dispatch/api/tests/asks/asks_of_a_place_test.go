@@ -75,7 +75,7 @@ func TestTheListOfAsksKeepsThoseOfAnIssueOrOfADocument(t *testing.T) {
 	if own, listed := inOrder(t, "/api/v2/artifacts/"+file+"/asks", "alice"), inOrder(t, "/api/v2/asks?artifact="+file, "alice"); !slices.Equal(own, []string{onFile}) || !slices.Equal(listed, own) {
 		t.Errorf("artifact= lists %v of a file of the project, and its own list %v, want %s", listed, own, onFile)
 	}
-	ofConversation := apitest.AsOfUpload(t, world.Handler, "/api/v1/agents/"+session, "brief.txt", "Which day?\n").ID
+	ofConversation := apitest.AsOfUpload(t, world.Handler, "/api/v1/agents/"+session, "numbers.csv", "day,hour\n1,2\n").ID
 	apitest.RequireRefused(t, read(t, "/api/v2/asks?artifact="+ofConversation, "alice"), http.StatusBadRequest, "ARTIFACT_AGENT_OWNED")
 	places := []struct {
 		filter, own, missing, code string
