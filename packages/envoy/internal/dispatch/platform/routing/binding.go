@@ -186,6 +186,11 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // whether the server's decoder reads the address (ReadByDecoder) or Huma does (ReadByHuma). A sensitive body is not
 // there: where Huma reads it, the hook has request.Raw alone, for ReadJSON, and a body that it cannot read selects
 // nothing, since Huma refuses the request next.
+//
+// The server asks the hooks of a keyed write in this order: AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey,
+// KeyedFor, BeforeClaim, and for the repeat of a stored success WithholdsStoredSuccess and AuthorizeStoredSuccess. A
+// hook that answers the request is the last one asked. A request that takes no key is not answered from a decision:
+// BeforeClaim is not asked, and one whose run is over, or is another person's, is refused.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)

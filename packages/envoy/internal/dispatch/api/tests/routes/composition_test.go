@@ -1094,6 +1094,101 @@ func TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps(t *testing.T) {
 	}
 }
 
+// TestAnOperationAsksItsHooksForAKeyedWriteInOrder gives one operation each hook for a keyed write. A write that names
+// a run that is not its caller's asks KeepsDecision where the server holds no answer under its key. A kept decision goes
+// out before the stored answer is judged. A request that KeyedFor takes out of its key gets neither. BeforeClaim is asked
+// again once the key is stored, and its refusal there gives the key back, so the repeat runs as a first request.
+func TestAnOperationAsksItsHooksForAKeyedWriteInOrder(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	rules := map[string]routing.KeyedRule{"blue": {Unkeyed: true}, "green": {Unkeyed: true, KeyedInInvocation: true}}
+	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
+	var asked []string
+	var kept, withheld, refusedLate bool
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		asked = append(asked, "the handler")
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeBeforeRun: func(context.Context, *routing.Request) error {
+			asked = append(asked, "AuthorizeBeforeRun")
+			return nil
+		},
+		KeepsDecision: func(context.Context, *routing.Request, string, string) (bool, error) {
+			asked = append(asked, "KeepsDecision")
+			return kept, nil
+		},
+		AuthorizeRequestKey: func(context.Context, *routing.Request) error {
+			asked = append(asked, "AuthorizeRequestKey")
+			return nil
+		},
+		KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
+			asked = append(asked, "KeyedFor")
+			rule, selected := rules[request.Body.(testserver.Paint).Colour]
+			return rule, selected
+		},
+		BeforeClaim: func(context.Context, *routing.Request, string, string, string) (routing.Recovered, bool, error) {
+			again := slices.Contains(asked, "BeforeClaim")
+			asked = append(asked, "BeforeClaim")
+			if again && refusedLate {
+				return routing.Recovered{}, false, refusal
+			}
+			return routing.Recovered{Body: testserver.Paint{Colour: "dim"}}, kept, nil
+		},
+		WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) {
+			asked = append(asked, "WithholdsStoredSuccess")
+			return withheld, nil
+		},
+		AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
+			asked = append(asked, "AuthorizeStoredSuccess")
+			return stored, nil
+		},
+	}))
+	for _, sent := range []struct {
+		why, key, colour string
+		kept, withheld   bool
+		refusedLate      bool // BeforeClaim refuses it once its key is stored
+		step             bool // it is a step of an invocation
+		run              bool // it names a run that is not its caller's
+		asked            string
+		status           int
+		says             string
+	}{
+		{why: "with a new key", key: "one", colour: "red", asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, BeforeClaim, the handler", status: http.StatusOK, says: `"red"`},
+		{why: "again", key: "one", colour: "red", asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, WithholdsStoredSuccess, AuthorizeStoredSuccess", status: http.StatusOK, says: `"red"`},
+		{why: "again, its answer withheld", key: "one", colour: "red", withheld: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, WithholdsStoredSuccess", status: http.StatusOK, says: apicode.AnswerNotKept.Name()},
+		{why: "again, a decision kept", key: "one", colour: "red", kept: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusOK, says: `"dim"`},
+		{why: "that takes no key, a decision kept", key: "two", colour: "blue", kept: true, asked: "AuthorizeRequestKey, KeyedFor, the handler", status: http.StatusOK, says: `"blue"`},
+		{why: "that takes no key, again", key: "two", colour: "blue", kept: true, asked: "AuthorizeRequestKey, KeyedFor, the handler", status: http.StatusOK, says: `"blue"`},
+		{why: "refused once its key is stored", key: "five", colour: "red", refusedLate: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, BeforeClaim", status: http.StatusForbidden, says: refusal.Message},
+		{why: "again after that refusal", key: "five", colour: "red", asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, BeforeClaim, the handler", status: http.StatusOK, says: `"red"`},
+		{why: "that takes its key as a step", key: "three", colour: "green", step: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, the handler", status: http.StatusOK, says: `"green"`},
+		{why: "that takes its key as a step, again", key: "three", colour: "green", step: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, WithholdsStoredSuccess, AuthorizeStoredSuccess", status: http.StatusOK, says: `"green"`},
+		{why: "for a run that is not its caller's, its key held by another write", key: "one", colour: "red", run: true, asked: "AuthorizeBeforeRun, AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusUnprocessableEntity, says: apicode.KeyReused.Name()},
+		{why: "for such a run, a decision kept", key: "four", colour: "red", run: true, kept: true, asked: "AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusOK, says: `"dim"`},
+		{why: "for such a run, a decision kept, that takes no key", key: "four", colour: "blue", run: true, kept: true, asked: "AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey, KeyedFor", status: http.StatusNotFound, says: apicode.GoingRunNotFound.Name()},
+	} {
+		asked, kept, withheld, refusedLate = nil, sent.kept, sent.withheld, sent.refusedLate
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
+		request.Header.Set(contracts.IdempotencyKeyHeader, sent.key)
+		if sent.step {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, "paint-green")
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		}
+		if sent.run {
+			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if got := strings.Join(asked, ", "); got != sent.asked {
+			t.Errorf("a write sent %s asked %s, want %s", sent.why, got, sent.asked)
+		}
+		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.says) {
+			t.Errorf("a write sent %s answered %d %s, want %d that says %s", sent.why, response.Code, response.Body, sent.status, sent.says)
+		}
+	}
+}
+
 // TestATypedWriteRunsAgainAfterAConflict: a typed handler returns the error that Postgres ended its
 // statement with, and Huma writes the answer. The attempts of a write still learn of the conflict.
 func TestATypedWriteRunsAgainAfterAConflict(t *testing.T) {
