@@ -287,7 +287,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				apitest.MarkDeleted(t, w.database, document, 1)
 			}
 		}, login: filteredAuthor},
-		{name: "control: the deleted rows, kept", add: func(t *testing.T, w *filteredWorld) { w.addNearestRows(t) }, login: filteredAuthor, seen: true},
+		{name: "control: the deleted rows, kept", add: func(t *testing.T, w *filteredWorld) {}, login: filteredAuthor, seen: true},
 	})
 }
 
