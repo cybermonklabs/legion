@@ -22,7 +22,7 @@ var CallerDaemonMounts = []string{
 }
 
 var CallerIssuePlanMounts = []string{
-	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/internal/issues/{key}/plan", "PUT /api/v1/issues/{key}/plans/{id}",
 }
 
 type CallerMount struct {
