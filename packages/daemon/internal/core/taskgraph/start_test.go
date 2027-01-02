@@ -105,6 +105,18 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live process is confirmed by its key", keyed(func(*StartFacts) {}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
 		{"a live process waits until its key is registered", keyed(func(f *StartFacts) { f.Worker.KeyRegistered = false }), StartStep{Do: StartWaits, Missing: MissingKey}},
 		{"a worker in its turn is given its next task by its key", keyed(func(f *StartFacts) { f.Worker.State = WorkerInTurn }), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a worker in its turn is given the launch that its process was started for", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Launch.Generation, f.Launch.Prepared = WorkerInTurn, 3, true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a worker in its turn is given the launch that holds its process", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Launch.Generation, f.Launch.Process, f.Worker.OwnsLaunch = WorkerInTurn, 3, true, true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a worker in its turn is given no launch of an earlier process", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Launch.Generation = WorkerInTurn, 2
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"a worker in its turn is given no launch that holds another process", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Launch.Generation, f.Launch.Process = WorkerInTurn, 3, true
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a worker in its turn without a registered key is given no task", keyed(func(f *StartFacts) { f.Worker.State, f.Worker.KeyRegistered = WorkerInTurn, false }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a launch bound to a key waits for that key", keyed(func(f *StartFacts) {
 			f.RunsWithKey, f.Worker.KeyRegistered, f.Dispatch = false, false, DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
@@ -237,7 +249,8 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	}
 	walk(WorkerInTurn, func(f StartFacts, step StartStep) {
 		attaches := step.Do == AttachProcess || step.Do == ConfirmLaunch && step.Way == AttachProcess
-		unbound := f.Launch.Session == "" && f.Launch.Generation == 0 && !f.Launch.Process && !f.Launch.Prepared
+		own := f.Launch.Generation != 0 && f.Launch.Generation == f.Worker.Generation && (!f.Launch.Process || f.Worker.OwnsLaunch)
+		unbound := f.Launch.Session == "" && (own || f.Launch.Generation == 0 && !f.Launch.Process && !f.Launch.Prepared)
 		knownBySession := f.Dispatch.ReportRoute && f.Dispatch.Session == f.Worker.Session
 		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
 		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)

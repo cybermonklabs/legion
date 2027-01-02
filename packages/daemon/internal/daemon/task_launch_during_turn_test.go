@@ -768,15 +768,18 @@ func TestANextTaskThatNeedsAnotherProcessWaitsForTheEndOfTheTurn(t *testing.T) {
 }
 
 // TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain: no launch stays bound to the process that ended. The task
-// gets one new process, and its message goes to that one alone.
+// gets one new process, and its message goes to that one alone, also when that process goes on with its old turn at once.
 func TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		withText bool
+		resumes  bool
 	}{
 		{name: "before the text of the task"},
 		{name: "with the text of the task", withText: true},
+		{name: "before the text of the task, and the new process goes on with its turn", resumes: true},
+		{name: "with the text of the task, and the new process goes on with its turn", withText: true, resumes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -834,6 +837,9 @@ func TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain(t *testing.T) {
 				if err := r.machine.Handle(t.Context(), ev); err != nil {
 					t.Fatalf("%T: %v", ev, err)
 				}
+			}
+			if tc.resumes {
+				r.startsTurn("turn-1-again")
 			}
 			r.looks()
 			r.wantNextBound("when the new process is ready", r.machine.Claim())
