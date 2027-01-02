@@ -661,6 +661,108 @@ func TestReadTaskTeamRequiresASlotAndAnInFlightStatus(t *testing.T) {
 	}
 }
 
+func TestAnArchitectsTakeGivesItsRunToTheTeamOnlyFromARunWithNoWork(t *testing.T) {
+	t.Parallel()
+	const issue, run = "LEGION-209", "7b0e2f9a-4c3d-4e5f-8a6b-1c2d3e4f5a6b"
+	const attempt, basis = "2f4e6a8c-1b3d-4f5e-9a7c-0b2d4f6a8c1e", `{"team_issue":"LEGION-209","capability":{"repository":"example/project","role":"implementer"}}`
+	ownTake := func(t *testing.T, st *Store) SavedTaskTake {
+		take, err := st.ReserveTaskTake(t.Context(), issue, "default/plan", 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return take
+	}
+	for _, tc := range []struct {
+		name                   string
+		custody, noSlot, moved bool
+		seed                   func(t *testing.T, st *Store, held string) error
+	}{
+		{name: "the team has no custody", moved: true},
+		{name: "the team holds the run", custody: true, moved: true, seed: func(t *testing.T, st *Store, held string) error {
+			_, err := st.Pool().Exec(t.Context(), `update task_issue_custody set team_run = $2::uuid where issue = $1`, issue, run)
+			return err
+		}},
+		{name: "the team's run holds only an unanswered take of its own", custody: true, moved: true, seed: func(t *testing.T, st *Store, held string) error {
+			ownTake(t, st)
+			return nil
+		}},
+		{name: "the team's run holds only a refused take of its own", custody: true, moved: true, seed: func(t *testing.T, st *Store, held string) error {
+			return st.RefuseTaskTake(t.Context(), ownTake(t, st))
+		}},
+		{name: "the team's run holds an answered take of its own", custody: true, seed: func(t *testing.T, st *Store, held string) error {
+			return st.RecordTaskTake(t.Context(), ownTake(t, st), attempt)
+		}},
+		{name: "the team's run holds an unanswered outside take", custody: true, seed: func(t *testing.T, st *Store, held string) error {
+			_, err := st.ReserveOutsideTaskTake(t.Context(), issue, held, "SOURCE-7", "default/build", 2, basis)
+			return err
+		}},
+		{name: "the team's run holds an outside grant", custody: true, seed: func(t *testing.T, st *Store, held string) error {
+			return st.RememberOutsideTaskGrants(t.Context(), []OutsideTaskGrant{{Issue: "SOURCE-7", Task: "default/build", Attempt: attempt, TeamRun: held, Team: issue}})
+		}},
+		{name: "the team holds no slot", noSlot: true},
+		{name: "another issue holds the run", seed: func(t *testing.T, st *Store, held string) error {
+			_, err := st.Pool().Exec(t.Context(), `insert into task_issue_custody (issue, team_run) values ('LEGION-210', $1::uuid)`, run)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			seedTaskCustodyIssue(t, st)
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue); err != nil {
+				t.Fatal(err)
+			}
+			var held string
+			if tc.custody {
+				var err error
+				if held, err = st.EnsureAdmittedTaskTeamRun(ctx, "LEGION", issue); err != nil || held == "" {
+					t.Fatalf("create the team's custody: %q, %v", held, err)
+				}
+			}
+			if tc.seed != nil {
+				if err := tc.seed(t, st, held); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if current, err := st.TaskTeamRun(ctx, issue); err != nil || current != held && current != run {
+				t.Fatalf("the team's custody before the take over = %q, %v; want %q or %q", current, err, held, run)
+			} else if current == run {
+				held = ""
+			}
+			if tc.noSlot {
+				if _, err := st.Pool().Exec(ctx, `delete from slots where issue = $1`, issue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var before int
+			if err := st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where team_run::text = $1`, held).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			adopted, err := st.AdoptTaskTeamRun(ctx, "LEGION", issue, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			custody, err := st.TaskTeamRun(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var left int
+			if err := st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where team_run::text = $1`, held).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			want, wantLeft := held, before
+			if tc.moved {
+				want, wantLeft = run, 0
+			}
+			if adopted != tc.moved || custody != want || left != wantLeft {
+				t.Fatalf("the take over = %t, the team's custody %q with %d of %d takes of the old run left; want %t, %q and %d",
+					adopted, custody, left, before, tc.moved, want, wantLeft)
+			}
+		})
+	}
+}
+
 func TestTaskCustodyRosterReadsThroughTheLeaderGate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

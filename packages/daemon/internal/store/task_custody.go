@@ -104,6 +104,69 @@ func (s *Store) EnsureAdmittedTaskTeamRun(ctx context.Context, project, issue st
 	return run, err
 }
 
+// AdoptTaskTeamRun makes run, the team run of a take that the issue's architect made in Dispatch,
+// the task team run of the admitted issue. Where the issue has no custody it saves run. Where its
+// custody names another run that holds no attempt, no launch, no outside grant and no unanswered
+// outside take, it replaces that custody, and the other run's unanswered takes go with it. It
+// answers whether the issue's custody names run; it changes nothing where the issue is not admitted,
+// the other run holds work, or another issue holds run.
+func (s *Store) AdoptTaskTeamRun(ctx context.Context, project, issue, run string) (bool, error) {
+	var adopted bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var admitted bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from issues i join slots s on s.issue = i.key where i.key = $1 and i.project = $2
+			and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro'))`, issue, project).Scan(&admitted); err != nil || !admitted {
+			return err
+		}
+		var held string
+		err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, issue).Scan(&held)
+		if err == nil && held == run {
+			adopted = true
+			return nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from task_issue_custody where team_run = $1::uuid)`, run).Scan(&taken); err != nil || taken {
+			return err
+		}
+		if held != "" {
+			if busy, err := taskTeamRunHoldsWork(ctx, tx, issue, held); err != nil || busy {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `delete from task_issue_custody where issue = $1`, issue); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `insert into task_issue_custody (issue, team_run) values ($1, $2::uuid)`, issue, run)
+		adopted = err == nil
+		return err
+	})
+	return adopted, err
+}
+
+func taskTeamRunHoldsWork(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+	rows, err := tx.Query(ctx, `select attempt is not null or issue <> $2 and not refused from task_take_requests
+		where team_run = $1::uuid for update`, run, issue)
+	if err != nil {
+		return false, err
+	}
+	answered, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, err
+	}
+	for _, busy := range answered {
+		if busy {
+			return true, nil
+		}
+	}
+	var used bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where team_run = $1::uuid)
+		or exists (select 1 from task_outside_grants where team_run = $1::uuid)`, run).Scan(&used)
+	return used, err
+}
+
 func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, error) {
 	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside task custody for a lifecycle release", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select r.issue from task_take_requests r
@@ -152,17 +215,22 @@ func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideT
 
 func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskGrant, releaseID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
-			select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
-			where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
-			on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
-			where g.release_id is null or g.release_id = excluded.release_id`,
-			grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrTaskCustodyChanged
-		}
-		return err
+		return RecordOutsideTaskReleaseIn(ctx, tx, grant, releaseID)
 	})
+}
+
+// RecordOutsideTaskReleaseIn is RecordOutsideTaskRelease inside the caller's transaction.
+func RecordOutsideTaskReleaseIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, releaseID string) error {
+	tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
+		select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
+		where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
+		on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
+		where g.release_id is null or g.release_id = excluded.release_id`,
+		grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrTaskCustodyChanged
+	}
+	return err
 }
 
 // OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
@@ -193,6 +261,48 @@ func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run stri
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	})
+}
+
+// OutsideTaskReceived reports whether the daemon knows the take of the grant: it sent that take itself,
+// it recorded the take that the team's architect made in Dispatch, or it has started the task.
+func (s *Store) OutsideTaskReceived(ctx context.Context, grant OutsideTaskGrant) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether an outside take is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var received bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_take_requests
+				where issue = $1 and task_key = $2 and team_run = $3::uuid and not refused and (attempt is null or attempt = $4::uuid))
+			or exists (select 1 from task_agent_launches
+				where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $4::uuid)`,
+			grant.Issue, grant.Task, grant.TeamRun, grant.Attempt).Scan(&received)
+		return received, err
+	})
+}
+
+// ReceiveOutsideTask records a take that the team's architect made in Dispatch like one the daemon
+// made, so that the team keeps its slot until the task's first launch. A second call for the same
+// attempt records nothing more.
+func (s *Store) ReceiveOutsideTask(ctx context.Context, grant OutsideTaskGrant, revision int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return ReceiveOutsideTaskIn(ctx, tx, grant, revision)
+	})
+}
+
+// ReceiveOutsideTaskIn is ReceiveOutsideTask in the caller's transaction.
+func ReceiveOutsideTaskIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, revision int64) error {
+	err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody
+		where issue = $1 and team_run = $2::uuid and issue <> $3 for update`, grant.Team, grant.TeamRun, grant.Issue).Scan(new(string))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskCustodyChanged
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into task_take_requests
+		(issue, task_key, team_run, readiness_revision, attempt, reserved_outbox_row)
+		select $1, $2, $3::uuid, greatest($4::bigint, 1), $5::uuid, nextval(pg_get_serial_sequence('outbox', 'id')::regclass)
+		where not exists (select 1 from task_take_requests
+			where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $5::uuid and not refused)`,
+		grant.Issue, grant.Task, grant.TeamRun, revision, grant.Attempt)
+	return err
 }
 
 const beforeFirstTaskReservation = `not exists (
