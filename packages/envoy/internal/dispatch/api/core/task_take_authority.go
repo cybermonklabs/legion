@@ -31,10 +31,10 @@ func (writer IssueWriter) provesArchitect(architect, project string) bool {
 		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(project)
 }
 
-// NearestTaskArchitect answers the current architect of issue or, where Dispatch recorded none for it, of the nearest
+// nearestPlanArchitect answers the current architect of issue or, where Dispatch recorded none for it, of the nearest
 // issue above it in its project that has one, and the issue that the architect works for. The session is empty where the
 // project's daemon did not prove it, and both are empty where no issue on the way up has an architect.
-func NearestTaskArchitect(ctx context.Context, q Queryer, issue string) (session, of string, err error) {
+func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session, of string, err error) {
 	var proven bool
 	err = q.QueryRow(ctx, `with recursive c as (
 		select key, parent_key, project_key, 0 as depth from issues where key = $1
@@ -59,7 +59,7 @@ func NearestTaskArchitect(ctx context.Context, q Queryer, issue string) (session
 // architectSelectsUntakenPlan reports whether the request's own login may select the plan of issue, whose plan task no
 // team holds: the issue's current architect while the issue runs, or, before it runs, the nearest architect above it.
 func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWriter, issue, project string) (bool, error) {
-	architect, of, err := NearestTaskArchitect(ctx, q, issue)
+	architect, of, err := nearestPlanArchitect(ctx, q, issue)
 	if err != nil || architect == "" || !writer.provesArchitect(architect, project) {
 		return false, err
 	}
