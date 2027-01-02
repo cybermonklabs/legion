@@ -40,7 +40,7 @@ import (
 )
 
 const myRepliesDismissedCursor = `
-	  and (u.dismissed_at, u.thread_id) < ($6::text::timestamptz, $7::uuid)`
+	  and (u.dismissed_at, u.thread_id) < ($6::timestamptz, $7::uuid)`
 
 const myRepliesCount = `
 	with matched as materialized (
@@ -106,7 +106,7 @@ const (
 
 func dismissedAbove(markColumn, idColumn string, first int) string {
 	return fmt.Sprintf(`
-	  and (%s, %s) > ($%d::text::timestamptz, $%d::uuid)`, markColumn, idColumn, first, first+1)
+	  and (%s, %s) > ($%d::timestamptz, $%d::uuid)`, markColumn, idColumn, first, first+1)
 }
 
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
@@ -146,11 +146,11 @@ var myDismissedReachesQuery = `
 	select exists (
 		select 1 from user_threads u
 		where u.login = $1 and u.dismissed_at is not null
-		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
+		  and (u.dismissed_at, u.thread_id) >= ($2::timestamptz, $3::uuid)
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
 		select 1 from user_agent_comment_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::timestamptz, $3::uuid)
 		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.comment_id", "$4") + ` end
 	)`
 
@@ -232,7 +232,7 @@ func parseMyRepliesState(r *http.Request) (state string, err error) {
 }
 
 type myRepliesCursor struct {
-	at     string
+	at     time.Time
 	thread string
 }
 
@@ -246,13 +246,14 @@ func parseMyRepliesCursor(raw string) (*myRepliesCursor, error) {
 	if !found {
 		return nil, refusal
 	}
-	if _, err := time.Parse(time.RFC3339, at); err != nil {
+	when, err := time.Parse(time.RFC3339, at)
+	if err != nil {
 		return nil, refusal
 	}
 	if _, err := uuid.Parse(thread); err != nil {
 		return nil, refusal
 	}
-	return &myRepliesCursor{at: at, thread: thread}, nil
+	return &myRepliesCursor{at: when, thread: thread}, nil
 }
 
 func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, cursor *myRepliesCursor, err error) {

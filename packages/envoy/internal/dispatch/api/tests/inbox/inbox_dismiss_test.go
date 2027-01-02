@@ -500,6 +500,10 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 		"?state=dismissed&before=" + from: {threads[1], threads[0]},
 		"?state=dismissed&limit=1":        {threads[2]},
 		"?state=dismissed&offset=1":       {threads[1], threads[0]},
+
+		"?state=dismissed&before=9999-12-31T23:59:59Z," + threads[0]: {threads[2], threads[1], threads[0]},
+		"?state=dismissed&before=0000-01-01T00:00:00Z," + threads[0]: {},
+		"?state=dismissed&after=0000-01-01T00:00:00Z," + threads[0]:  {threads[0], threads[1], threads[2]},
 	} {
 		got := []string{}
 		for _, row := range apitest.GetMyThreadsV2(t, handler, "alice", query).Items {
@@ -510,8 +514,17 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 		}
 	}
 
+	old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?state=dismissed&cursor=0000-01-01T00:00:00Z,"+threads[0], nil, "alice")
+	if old.Code != http.StatusOK {
+		t.Fatalf("the old address answers a cursor in the year 0: status=%d body=%s, want 200", old.Code, old.Body.String())
+	}
+
 	for query, code := range map[string]string{
-		"?state=dismissed&before=x":   "POSITION_INVALID",
+		"?state=dismissed&before=x": "POSITION_INVALID",
+
+		"?state=dismissed&before=9999-12-31T23:59:59-01:00," + threads[0]:  "POSITION_INVALID",
+		"?state=dismissed&after=0000-01-01T00:00:00%2B01:00," + threads[0]: "POSITION_INVALID",
+
 		"?state=inbox&before=" + from: "INVALID_QUERY",
 		"?before=" + from:             "INVALID_QUERY",
 	} {

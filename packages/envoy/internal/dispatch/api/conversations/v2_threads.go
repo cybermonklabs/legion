@@ -355,14 +355,14 @@ func readCorrectionPosition(name string, raw *string) (*postHistoryPosition, err
 		return nil, nil
 	}
 	refusal := core.Errorf(apicode.PositionInvalid,
-		"%s reads a post's corrections' %s, an RFC3339 time and a correction's id joined by a comma; %q is none",
+		"%s reads a post's corrections' %s, an RFC3339 time in the years 0 to 9999 in UTC and a correction's id joined by a comma; %q is none",
 		name, correctionPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
 	if !found {
 		return nil, refusal
 	}
 	when, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil {
+	if err != nil || !routing.JSONHoldsTime(when) {
 		return nil, refusal
 	}
 	number, err := strconv.ParseInt(id, 10, 64)
