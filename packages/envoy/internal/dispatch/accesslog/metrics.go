@@ -156,7 +156,7 @@ func NewObserver(registry *metrics.Registry, timed []TimedRoute) *Observer {
 // serves it, are the mounted ones: a request of every other method is timed under OtherMethod.
 // ServerErrorsMetric starts at 0 for each method and route that a request can be timed under, which
 // for a route of every method is each mounted one and OtherMethod. A server that listens before its
-// router is built, as cmd/dispatch's step-on server does while its readiness gate is shut, makes its
+// router is built, as cmd/dispatch's server does while its readiness gate is shut, makes its
 // observer with no routes and mounts them before the gate hands a request to a route. Mount may run
 // concurrently with observations; each observation uses one complete method-set snapshot, stored
 // once the series of its methods are at 0.

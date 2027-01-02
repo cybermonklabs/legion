@@ -53,7 +53,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown, nil)}, publisher, nil, "", nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown, nil)}, publisher, nil, "", nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()

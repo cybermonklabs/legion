@@ -95,15 +95,13 @@ type startupState struct {
 	roleSender         rolesend.Sender
 	roleHolders        *dispatchenvoy.RoleReader
 
-	database, requests        *store.Store
-	mergeWindow               []string
-	attributor                *delivery.Attributor
-	webDistDir                string
-	release                   readiness.Build
-	dashboardEntry            string
-	releaseEnv                releasePassEnv
-	fileStore                 files.Store
-	searchIndexesInBackground bool
+	database, requests *store.Store
+	mergeWindow        []string
+	attributor         *delivery.Attributor
+	webDistDir         string
+	release            readiness.Build
+	dashboardEntry     string
+	fileStore          files.Store
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore

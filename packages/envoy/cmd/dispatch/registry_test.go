@@ -64,13 +64,16 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 		}
 	}()
 
-	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{})
+	env := stepEnvironment(t, migrated)
+	releaseResult(t, env, 0, "", "migrate")
+	delete(env, "DATABASE_URL")
+	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	defer func() {
 		if t.Failed() && process.loggedLine(bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
-	process.awaitLoggedLine(t, process.listeningWant())
+	process.awaitLoggedLine(t, gateOpenedLine)
 	delayedAtBoot := dials.delayed.Load()
 	undelayedAtBoot := dials.undelayed.Load()
 
@@ -89,11 +92,11 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	if delayEveryDial {
 		if delayedAtBoot == 0 || undelayedAtBoot != 0 {
 			t.Fatalf("in every-dial mode the slow Postgres proxy delayed %d dials and forwarded %d without delay "+
-				"before Dispatch started listening; want at least one delayed dial and no undelayed dials",
+				"before Dispatch served; want at least one delayed dial and no undelayed dials",
 				delayedAtBoot, undelayedAtBoot)
 		}
 	} else if delayedAtBoot == 0 {
-		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
+		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch served; want at least one dial named dispatch-health")
 	}
 	process.awaitLoggedLine(t, logLine("dispatch: registered this server process"))
 }

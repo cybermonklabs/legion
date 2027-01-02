@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -342,7 +343,7 @@ func boundVersion(bind pgproto3.Bind) int64 {
 	return version
 }
 
-func (g *restoreResponseGate) waitHeld(t *testing.T, process *dispatchProcess) {
+func (g *restoreResponseGate) waitHeld(t *testing.T, step *cmdtest.Process) {
 	t.Helper()
 	testwait.Until(t, "the restore response after the successful index build to be held", func() (bool, bool) {
 		select {
@@ -353,8 +354,8 @@ func (g *restoreResponseGate) waitHeld(t *testing.T, process *dispatchProcess) {
 		select {
 		case err := <-g.failure:
 			t.Fatalf("restore response gate: %v", err)
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited before its restore response was held: %v", process.Cmd.ProcessState)
+		case <-step.Exited:
+			t.Fatalf("migrate exited before its restore response was held: %v", step.Cmd.ProcessState)
 		default:
 		}
 		return false, false
@@ -410,7 +411,7 @@ func pendingRestoreMigration(t *testing.T) pendingRestore {
 	}
 	var exists bool
 	if err := pending.observer.QueryRow(ctx, "select to_regclass($1) is not null", "public."+pending.index).Scan(&exists); err != nil || exists {
-		t.Fatalf("index %s still exists before the boot: %t, %v", pending.index, exists, err)
+		t.Fatalf("index %s still exists before the step: %t, %v", pending.index, exists, err)
 	}
 	pending.requireVersionAbsent(t)
 	return pending
@@ -424,27 +425,27 @@ func (p pendingRestore) requireVersionAbsent(t *testing.T) {
 	}
 }
 
-func startRestoreBoot(t *testing.T, pending pendingRestore) (*restoreResponseGate, *dispatchProcess) {
+func startRestoreStep(t *testing.T, pending pendingRestore) (*restoreResponseGate, *cmdtest.Process) {
 	t.Helper()
 	gate, proxied := startRestoreResponseGate(t, pending.dsn, pending.migration)
-	process := startDispatchProcessWith(t, proxied, dispatchOptions{})
+	step := startReleaseCommand(t, migrateEnv(t, proxied), "migrate")
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())
+			t.Logf("migrate's output:\n%s", step.Output.String())
 		}
 	})
-	return gate, process
+	return gate, step
 }
 
 const heldPastCleanupTimeout = 1500 * time.Millisecond
 
-//nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the boot, and load from parallel tests could let that exit land past the window.
-func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
+//nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the step, and load from parallel tests could let that exit land past the window.
+func TestMigrateRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
 	t.Run("success_records_after_release", func(t *testing.T) {
 		pending := pendingRestoreMigration(t)
-		gate, process := startRestoreBoot(t, pending)
-		gate.waitHeld(t, process)
-		testwait.Quiet(t, "Dispatch's exit with its successful restore held", process.Exited, heldPastCleanupTimeout,
+		gate, step := startRestoreStep(t, pending)
+		gate.waitHeld(t, step)
+		testwait.Quiet(t, "migrate's exit with its successful restore held", step.Exited, heldPastCleanupTimeout,
 			"the process runs its restore on the real clock and caller context, so only time passing past the one-second cleanup bound reaches it")
 		var valid bool
 		if err := pending.observer.QueryRow(testwait.Context(t), "select exists(select 1 from pg_index where indexrelid = to_regclass($1) and indisvalid)", "public."+pending.index).Scan(&valid); err != nil || !valid {
@@ -452,12 +453,12 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		}
 		pending.requireVersionAbsent(t)
 		select {
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited while the valid index's restore was still held: %v", process.Cmd.ProcessState)
+		case <-step.Exited:
+			t.Fatalf("migrate exited while the valid index's restore was still held: %v", step.Cmd.ProcessState)
 		default:
 		}
 		gate.release()
-		process.waitHealthy(t)
+		releaseProcessExit(t, step, 0)
 		var version int
 		var name, checksum, applied string
 		if err := pending.observer.QueryRow(testwait.Context(t), "select version, name, checksum, applied_checksum from schema_migrations where version = $1", pending.migration.Version).Scan(&version, &name, &checksum, &applied); err != nil {
@@ -477,17 +478,17 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 	})
 	t.Run("sigterm_cancels_in_flight_restore", func(t *testing.T) {
 		pending := pendingRestoreMigration(t)
-		gate, process := startRestoreBoot(t, pending)
-		gate.waitHeld(t, process)
-		process.Terminate(t)
-		process.WaitExit(t, "SIGTERM with its restore held")
-		output := process.Output.String()
-		if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
-			t.Fatalf("Dispatch exited %d after SIGTERM with its restore held, want 1 from migration startup", code)
+		gate, step := startRestoreStep(t, pending)
+		gate.waitHeld(t, step)
+		step.Terminate(t)
+		step.WaitExit(t, "SIGTERM with its restore held")
+		output := step.Output.String()
+		if code := step.Cmd.ProcessState.ExitCode(); code != 1 {
+			t.Fatalf("migrate exited %d after SIGTERM with its restore held, want 1", code)
 		}
-		if !process.loggedLine(logLine("dispatch: migrate database")) || !strings.Contains(output, "restore") ||
+		if !strings.Contains(output, "migrate: migrate database") || !strings.Contains(output, "restore") ||
 			!strings.Contains(output, "context canceled") || strings.Contains(output, "context deadline exceeded") {
-			t.Fatal("Dispatch's output does not fail migration startup on the restore's cancellation by SIGTERM, or names a deadline")
+			t.Fatal("migrate's output does not fail on the restore's cancellation by SIGTERM, or names a deadline")
 		}
 		pending.requireVersionAbsent(t)
 		gate.mu.Lock()
@@ -496,6 +497,6 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		if record != 0 {
 			t.Fatalf("the store sent the version insert on connection %d after its restore was cancelled", record)
 		}
-		t.Logf("SIGTERM cancelled the held restore; exit 1 from migration startup, version %d unrecorded", pending.migration.Version)
+		t.Logf("SIGTERM cancelled the held restore; migrate exited 1, version %d unrecorded", pending.migration.Version)
 	})
 }

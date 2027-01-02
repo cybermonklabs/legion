@@ -820,7 +820,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/run-server.test.ts"],
     bun_args = ["e2e/run-server.test.ts"],
-    data = _LANE_DATA,
+    data = _LANE_DATA + ["//packages/envoy/scripts:serve-dispatch.sh"],
     script = "test:harness",
 )
 
@@ -1252,6 +1252,7 @@ filegroup(
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",
         "e2e/measure.ts",
+        "e2e/migrate-database.sh",
         "e2e/migration-tables.ts",
         "e2e/one-pixel-png.ts",
         "e2e/pg-url.ts",
@@ -1464,6 +1465,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/envoy/scripts:serve-dispatch.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -1674,6 +1676,7 @@ _REAL_SERVER_DATA = [
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+    "//packages/envoy/scripts:serve-dispatch.sh",
     "//scripts/e2e/lib:held-port.py",
 ]
 
@@ -2386,12 +2389,14 @@ _CROSS_BUILD_RELEASE_PINS = {
             "key",
             shell.quote(PINS[pin]),
             '"$(location //scripts/e2e/lib:held-port.py)"',
+            '"$(location //packages/envoy/scripts:serve-dispatch.sh)"',
             '> "$@"',
         ]),
         tools = [
             "e2e/build-cross-build-postgres.sh",
             "//bazel/postgres",
             "//bazel/postgres:bin_postgres",
+            "//packages/envoy/scripts:serve-dispatch.sh",
             "//scripts/e2e/lib:held-port.py",
         ],
     )
@@ -2417,6 +2422,7 @@ _CROSS_BUILD_RELEASE_PINS = {
             '"$(location //packages/envoy/scripts:dispatch_%s_release)"' % build,
             '"$(location :cross_build_%s_pg_key)"' % build,
             '"$(location //scripts/e2e/lib:held-port.py)"',
+            '"$(location //packages/envoy/scripts:serve-dispatch.sh)"',
             '"$(location :cross-build-%s-pg.tar.gz)"' % build,
             '"$(location :cross-build-%s-pg.sha256)"' % build,
         ]),
@@ -2424,6 +2430,7 @@ _CROSS_BUILD_RELEASE_PINS = {
             "e2e/build-cross-build-postgres.sh",
             "//bazel/postgres",
             "//bazel/postgres:bin_postgres",
+            "//packages/envoy/scripts:serve-dispatch.sh",
             "//scripts/e2e/lib:held-port.py",
         ],
     )
@@ -2878,6 +2885,7 @@ e2e_import_closure(
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
         "e2e/harness-signin.ts",
+        "e2e/migrate-database.sh",
         "e2e/one-pixel-png.ts",
         "e2e/package.json",
         "e2e/playwright-argv.ts",
