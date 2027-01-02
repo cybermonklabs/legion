@@ -937,7 +937,6 @@ def _declare(name, part, pattern, plain, long, capped, cpu16, extra_tools):
         shared_inner = own_build,
         tags = part.tags,
         tools = part.tools + extra_tools,
-        **({"exec_properties": _CPU16} if cpu16 else {})
     )
 
 def _cpu16_parts_test_impl(ctx):
