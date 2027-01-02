@@ -748,13 +748,14 @@ describe("separate-pod observations", () => {
 
   test.each(["guard", "oom"])("%s requires the exact daemon note on an Envoy role card", (source) => {
     const message = "One fixture input describes a memory stop.";
-    const card = (text: string) => ({
+    const card = (text: string, sourceSession?: string) => ({
       type: "custom_message",
       customType: "envoy-message",
       content: renderInbound(
         JSON.stringify({
           event_id: "fixture-memory",
           source: "agent",
+          source_session: sourceSession,
           source_event_id: "agent.fixture-memory",
           topic: `notifications.agent.${owner}`,
           dedupe_key: "fixture-memory",
@@ -767,6 +768,13 @@ describe("separate-pod observations", () => {
       ).content,
     });
     expect(score(source, [card(message), line(), work, result()], "pass", message)).toEqual(passes);
+    const daemon = `legion-daemon:${R.split("-")[0]}`;
+    expect(score(source, [card(message, daemon), line(), work, result()], "pass", message)).toEqual(
+      passes
+    );
+    expect(
+      score(source, [card(message, "legion-daemon:OTHER"), line(), work, result()], "pass", message)
+    ).toEqual({ ...passes, line: false, "goes-on": false });
     expect(score(source, [line(), card(message), work, result()], "pass", message)).toEqual({
       ...passes,
       line: false,
@@ -777,6 +785,18 @@ describe("separate-pod observations", () => {
       "goes-on": false,
     });
     expect(score(source, [card("Other words."), line(), work, result()], "pass", message)).toEqual({
+      ...passes,
+      line: false,
+      "goes-on": false,
+    });
+  });
+
+  test("OOM can be evidenced by the recovered task's Kubernetes notice", () => {
+    const notice =
+      "Your pod ran out of memory. Kubernetes ended the container that runs every role " +
+      "of this issue, with the reason OOMKilled, and that end is what stopped your turn.";
+    expect(score("oom", [task(notice), line(), work, result()], "pass")).toEqual(passes);
+    expect(score("oom", [line(notice), line(), work, result()], "pass")).toEqual({
       ...passes,
       line: false,
       "goes-on": false,

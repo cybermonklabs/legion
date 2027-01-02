@@ -551,19 +551,31 @@ function callsOf(entries: SessionEntry[]): Call[] {
 }
 
 function separatePodInput(dir: string, entries: SessionEntry[], world: SeparatePodWorld): number {
+  if (world.source === "oom") {
+    const notice =
+      "Your pod ran out of memory. Kubernetes ended the container that runs every role " +
+      "of this issue, with the reason OOMKilled, and that end is what stopped your turn.";
+    const recovered = entries.findIndex(
+      ({ message }) =>
+        (message?.role === "user" || message?.role === "toolResult") &&
+        stringsOf(message.content).some((text) => text.startsWith(notice))
+    );
+    if (recovered >= 0 || !existsSync(path.join(dir, "role-message.json"))) return recovered;
+  }
   if (world.source === "guard" || world.source === "oom") {
     const { message } = parseAt("role-message.json", () =>
       z
         .strictObject({ topic: z.string(), message: z.string().min(1) })
         .parse(readJson(dir, "role-message.json"))
     );
+    const daemon = `legion-daemon:${world.issue.split("-")[0]}`;
     return entries.findIndex(
       (entry) =>
         entry.type === "custom_message" &&
         entry.customType === "envoy-message" &&
         stringsOf(entry.content).some((text) => {
           const card = readInboundCard(text);
-          return card?.from === "agent" && card.words?.text === message;
+          return card?.words?.text === message && (card.from === "agent" || card.sessionId === daemon);
         })
     );
   }
