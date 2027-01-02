@@ -75,7 +75,7 @@ It takes a connection for each read or transaction, and can wait several times.
 
 - Once one wait has passed its limit, Dispatch ends each later wait of the request at once, also after it has sent the refusal.
   A create goes on without its check for near copies, and its answer says so.
-  Before each call of GitHub, Dispatch reads the rate limit that its processes share, so a request that is refused there sends GitHub nothing.
+  Before each call of GitHub, Dispatch reads the rate limit that its processes share, so a request that is refused there sends GitHub nothing more.
 
 - A request that has committed waits without a limit, so it answers its own result.
   An undo that has reversed a part of its changes counts as one that has committed.
