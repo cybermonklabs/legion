@@ -26,6 +26,109 @@ report(helper[0] == "#!/bin/sh" and helper[1].startswith("  retry() {") and help
        and helper[8:] == [""], "ci-retry.sh holds its shebang, the six lines of retry() and the line of fetch_url alone")
 function, wrapper = helper[1:7], helper[7]
 
+import collections
+import http.server
+import os
+import tempfile
+import threading
+
+hits = collections.Counter()
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def answer(self, status, headers=(), body=b""):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        hits[self.path] += 1
+        kind, _, rest = self.path.strip("/").partition("/")
+        if kind == "ok" or (kind == "ratelimit" and hits[self.path] > 1):
+            return self.answer(200, body=b"file\n")
+        if kind == "ratelimit":
+            return self.answer(403, headers=[("Retry-After", "1")])
+        return self.answer(int(rest.split("/")[0]))
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{server.server_port}"
+scratch = pathlib.Path(tempfile.mkdtemp())
+(scratch / "bin").mkdir()
+(scratch / "bin/sleep").write_text('#!/bin/sh\nprintf "%s " "$1" >> "$SLEEPS"\n')
+(scratch / "bin/sleep").chmod(0o755)
+env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+env.update(PATH=f"{scratch / 'bin'}:{os.environ['PATH']}", SLEEPS=str(scratch / "sleeps"), A=str(scratch / "attempts"), OUT=str(scratch / "out"))
+samples = {
+    "apt-404": "<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError404%0a",
+    "apt-503": "<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError503%0a",
+    "apt-403-rate": "Answer for: http://x/InRelease\nHTTP/1.1 403 Forbidden\nRetry-After: 1\n<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError403%0a",
+    "apk-404": "ERROR: git-2.49.1-r0: HTTP 404: Not Found",
+    "apk-410": "ERROR: git-2.49.1-r0: HTTP 410: Gone",
+    "apk-503": "WARNING: fetching https://x/main/APKINDEX.tar.gz: HTTP 503: Service Unavailable",
+}
+for name, lines in samples.items():
+    (scratch / name).write_text(lines + "\n")
+
+
+def shell(prelude, command):
+    for name in ("sleeps", "attempts"):
+        (scratch / name).write_text("")
+    done = subprocess.run(["sh", "-c", prelude + "\n" + command], env=env, capture_output=True, text=True, timeout=120)
+    attempts = len((scratch / "attempts").read_text().splitlines())
+    return done.returncode, attempts, (scratch / "sleeps").read_text().split(), done.stderr
+
+
+behaved = {}
+
+
+def behave(number, text, body):
+    definitions = [re.search(r"permanent='[^']*';", text), re.search(r"retry\(\) \{.*?done; \}", text, re.DOTALL),
+                   re.search(r"fetch_url='[^']*'; export fetch_url;", text), re.search(r"sweep='[^']*';", text),
+                   re.search(r'fetch\(\) \{ dest=\$1; name=\$2; shift 2; retry \d+ "\$name" sh -c "\$sweep" sh "\$dest" "\$name" "\$@"; \}', text)]
+    prelude = "\n".join(m.group(0) for m in definitions if m)
+    kinds = (bool(definitions[2]) and "sweep='" not in text, bool(re.search(r"\bapt-get\b", body)),
+             bool(re.search(r"\bapk\s+add\b", body)), bool(definitions[3] and definitions[4]))
+    if (prelude, kinds) in behaved:
+        report(True, f"line {number}: its definitions behave as line {behaved[(prelude, kinds)]}'s, which ran")
+        return
+    behaved[(prelude, kinds)] = number
+    tag = f"L{number}"
+    status, attempts, sleeps, _ = shell(prelude, 'retry 60 probe sh -c \'echo x >> "$A"; echo boom >&2; exit 7\'')
+    report(status == 7 and attempts == 5 and sleeps == ["10", "20", "40", "80"],
+           f"line {number}: its retry() makes 5 attempts with waits 10 20 40 80 and returns the last status (got {status}, {attempts}, {sleeps})")
+    def tried(command, sample):
+        return shell(prelude, f'retry 60 probe sh -c \'echo x >> "$A"; cat "$1" >&2; exit 100\' sh {scratch / sample}' if command is None else command)
+    if definitions[2] and "sweep='" not in text:
+        for path, want_status, want_hits in ((f"/status/404/{tag}", 22, 1), (f"/status/503/{tag}", 22, 5), (f"/ratelimit/{tag}", 0, 2)):
+            status, _, _, _ = shell(prelude, f'retry 60 probe sh -c "$fetch_url" sh 5 "$OUT" "{base}{path}"')
+            report(status == want_status and hits[path] == want_hits,
+                   f"line {number}: its retry() and fetch_url ask {path.split('/')[1]} {path.split('/')[2] if path.startswith('/status') else ''} {want_hits} time(s) (got {hits[path]}, exit {status})")
+    if re.search(r"\bapt-get\b", body):
+        for sample, want in (("apt-404", 1), ("apt-503", 5), ("apt-403-rate", 5)):
+            status, attempts, _, _ = tried(None, sample)
+            report(status == 100 and attempts == want, f"line {number}: its retry() gives apt's {sample[4:]} {want} attempt(s) (got {attempts})")
+    if re.search(r"\bapk\s+add\b", body):
+        for sample, want in (("apk-404", 1), ("apk-410", 1), ("apk-503", 5)):
+            status, attempts, _, _ = tried(None, sample)
+            report(status == 100 and attempts == want, f"line {number}: its retry() gives apk's {sample[4:]} {want} attempt(s) (got {attempts})")
+    if definitions[3] and definitions[4]:
+        cases = ((f"/status/503/{tag}s1", f"/ok/{tag}s1", 0, 1), (f"/status/404/{tag}s2", f"/status/410/{tag}s2", None, 1),
+                 (f"/status/404/{tag}s3", f"/status/503/{tag}s3", None, 5))
+        for first, second, want_status, want_hits in cases:
+            status, _, _, _ = shell(prelude, f'fetch "$OUT" probe "{base}{first}" "{base}{second}"')
+            ok = (status == 0) if want_status == 0 else (status != 0)
+            report(ok and hits[first] == want_hits and hits[second] == want_hits,
+                   f"line {number}: its sweep tries {first.split('/')[2]} then {second.split('/')[1:3]} {want_hits} time(s) each and {'succeeds' if want_status == 0 else 'fails'} (got {hits[first]}, {hits[second]}, exit {status})")
+
+
 lines = dockerfile.split("\n")
 starts = [i for i, line in enumerate(lines) if line.startswith("  retry() {")]
 report(len(starts) >= 14, f"worker.Dockerfile carries retry() in each download RUN ({len(starts)} copies)")
@@ -90,6 +193,7 @@ for number, text in runs:
                    f"line {number}: the fetch's --max-time is under its bound")
         elif word == "apt-get":
             report("-o Debug::pkgAcquire::Worker=1" in segment, f"line {number}: apt-get prints each failed URI")
+            report("-o Debug::Acquire::http=1 -o Debug::Acquire::https=1" in segment, f"line {number}: apt-get prints each answer's headers")
             if re.match(r"apt-get(\s+-o\s+\S+)*\s+update", segment):
                 report("-o APT::Update::Error-Mode=any" in segment, f"line {number}: apt-get update fails on any failed index")
     report(not re.search(r'\bretry \d+ "" retry\b', body), f"line {number}: no retry wraps another retry")
@@ -102,24 +206,10 @@ for number, text in runs:
         report(re.search(r'fetch\(\) \{ dest=\$1; name=\$2; shift 2; retry \d+ "\$name" sh -c "\$sweep" sh "\$dest" "\$name" "\$@"; \}', text) is not None,
                f"line {number}: each sweep runs through retry")
         report(text.count('sh -c "$sweep"') == 1 and 'fetch "' in text, f"line {number}: the sweep runs only through fetch()")
-    permanent = re.search(r"permanent='([^']*)'", text)
-    if permanent:
-        def matches(line):
-            return subprocess.run(["grep", "-Eiq", "-e", permanent.group(1)], input=line + "\n", text=True).returncode == 0
-        samples = []
-        if 'sh -c "$fetch_url"' in body and "sweep='" not in text:
-            samples += [("curl: (22) The requested URL returned error: 404", True), ("curl: (22) The requested URL returned error: 503", False),
-                        ("fetch_url: https://x answered HTTP 403, a rate limit (Retry-After: 1)", False)]
-        if re.search(r"\bapt-get\b", body):
-            samples += [("<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError404%0a", True),
-                        ("<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError503%0a", False)]
-        if re.search(r"\bapk\s+add\b", body):
-            samples += [("ERROR: git-2.49.1-r0: HTTP 404: Not Found", True), ("ERROR: git-2.49.1-r0: HTTP 503: Service Unavailable", False)]
-        if "sweep='" in text:
-            samples += [("tar: x: every address gave an answer no retry changes", True), ("tar: x did not download from https://x (exit 22)", False)]
-        for line, final in samples:
-            report(matches(line) == final, f"line {number}: its permanent pattern reads {line[:40]!r} as " +
-                   ("an answer no retry changes" if final else "a fault to retry"))
+    for bound in re.findall(r"\bretry (\d+) ", body):
+        report(int(bound) >= 60, f"line {number}: each retry bound is at least 60 s ({bound})")
+    if "retry() {" in body:
+        behave(number, text, body)
 report(sites >= 30, f"worker.Dockerfile's download sites were found ({sites})")
 
 report('. "$(dirname -- "$0")/../../../.github/scripts/ci-retry.sh"' in codex, "install-codex.sh sources ci-retry.sh")

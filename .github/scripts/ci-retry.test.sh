@@ -54,18 +54,37 @@ class Origin(http.server.BaseHTTPRequestHandler):
         hits[self.path] += 1
         kind, _, value = self.path.strip("/").partition("/")
         if kind == "status":
-            return self.answer(int(value))
-        if kind in ("ratelimit", "remaining"):
+            return self.answer(int(value.split("/")[0]))
+        if kind in ("ratelimit", "remaining", "dated"):
             if hits[self.path] <= 1:
                 self.send_response(403)
-                self.send_header("Retry-After" if kind == "ratelimit" else "X-RateLimit-Remaining", "1" if kind == "ratelimit" else "0")
+                if kind == "ratelimit":
+                    self.send_header("Retry-After", "1")
+                elif kind == "dated":
+                    self.send_header("Retry-After", "Fri, 01 Jan 2100 00:00:00 GMT")
+                else:
+                    self.send_header("X-RateLimit-Remaining", "0")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             return self.answer(200, b"file\n")
+        if kind == "redirect":
+            self.send_response(302)
+            self.send_header("X-RateLimit-Remaining", "0")
+            self.send_header("Location", "/status/" + value + "/redirected")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if kind == "stall":
             time.sleep(30)
         return self.answer(404)
+
+    def do_CONNECT(self):
+        hits["CONNECT " + self.path] += 1
+        self.send_response(int(self.path.split(".")[0].split("-")[-1]))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.close_connection = True
 
     def log_message(self, *args):
         pass
@@ -100,7 +119,7 @@ hits() {
 
 curl_permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'
 apt_permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'
-apk_permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '
+apk_permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404|410): '
 
 run() {
   local permanent=$1
@@ -164,9 +183,23 @@ printf '%s\n' "<- http:400%20URI%20Failure%0aFailReason:%20HttpError404%0a" "E: 
 run "$apt_permanent" 5 "apt-get update" sh -c 'cat "$1" >&2; date +%s.%N >> "$ATTEMPTS"; exit 100' sh "$work/apt-died"
 check "it makes five attempts" "$(is "$attempts" 5)"
 
-echo "apk's 404"
-run "$apk_permanent" 5 "apk add" "$work/attempt" fail 1 "ERROR: git-2.49.1-r0: HTTP 404: Not Found"
+echo "apt's plain 403, with apt's http debug lines"
+printf '%s\n' "Answer for: http://deb.example/InRelease" "HTTP/1.1 403 Forbidden" "Content-Length: 0" "<- http:400%20URI%20Failure%0aFailReason:%20HttpError403%0a" > "$work/apt-403"
+run "$apt_permanent" 5 "apt-get update" sh -c 'cat "$1" >&2; date +%s.%N >> "$ATTEMPTS"; exit 100' sh "$work/apt-403"
 check "it makes one attempt" "$(is "$attempts" 1)"
+
+for header in "Retry-After: 1" "X-RateLimit-Remaining: 0"; do
+  echo "apt's 403 with $header, a rate limit"
+  printf '%s\n' "Answer for: http://deb.example/InRelease" "HTTP/1.1 403 Forbidden" "$header" "<- http:400%20URI%20Failure%0aFailReason:%20HttpError403%0a" > "$work/apt-403"
+  run "$apt_permanent" 5 "apt-get update" sh -c 'cat "$1" >&2; date +%s.%N >> "$ATTEMPTS"; exit 100' sh "$work/apt-403"
+  check "it makes five attempts" "$(is "$attempts" 5)"
+done
+
+for code in 404 410; do
+  echo "apk's $code"
+  run "$apk_permanent" 5 "apk add" "$work/attempt" fail 1 "ERROR: git-2.49.1-r0: HTTP $code: Not Found"
+  check "it makes one attempt" "$(is "$attempts" 1)"
+done
 
 echo "apk's 404 for one index beside a 503 for another"
 printf '%s\n' "WARNING: fetching https://dl.example/community/APKINDEX.tar.gz: HTTP 404: Not Found" "WARNING: fetching https://dl.example/main/APKINDEX.tar.gz: HTTP 503: Service Unavailable" > "$work/apk-mixed"
@@ -225,5 +258,27 @@ check "it fails" "$(is "$status" 22)"
 check "it asks once" "$(is "$(hits /status/403)" 1)"
 check "it waits for nothing" "$(is "$waits" "")"
 check "it leaves no file" "$(is "$([ -e "$work/file" ] && echo yes)" "")"
+
+echo "fetch_url against an origin that answers 403 with a Retry-After date, then the file"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/dated/a"
+check "it succeeds" "$(is "$status" 0)"
+check "it asks twice" "$(is "$(hits /dated/a)" 2)"
+check "it waits 10 s" "$(is "$waits" "10")"
+
+echo "fetch_url against a redirect that carries X-RateLimit-Remaining: 0 to a plain 403"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/redirect/403"
+check "it fails" "$(is "$status" 22)"
+check "it asks once" "$(is "$(hits /redirect/403)" 1)"
+check "it follows the redirect once" "$(is "$(hits /status/403/redirected)" 1)"
+
+echo "fetch_url through a proxy that refuses the tunnel with a plain 403"
+https_proxy=$base HTTPS_PROXY=$base no_proxy= NO_PROXY= run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "https://deny-403.invalid/file"
+check "it fails" "$(is "$status" 22)"
+check "it asks once" "$(is "$(hits "CONNECT deny-403.invalid:443")" 1)"
+check "it names the answer" "$(contains "$(cat "$work/err")" "returned error: 403")"
+
+echo "fetch_url through a proxy that answers the tunnel with 504"
+https_proxy=$base HTTPS_PROXY=$base no_proxy= NO_PROXY= run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "https://busy-504.invalid/file"
+check "it asks five times" "$(is "$(hits "CONNECT busy-504.invalid:443")" 5)"
 
 summary "ci-retry.sh"
