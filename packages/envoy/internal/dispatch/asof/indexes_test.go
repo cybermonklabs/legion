@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,12 +43,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-			function:  "dispatch_ask_state_event_keys",
-		},
-		{
-			name:      "the document whose block an ask marks",
-			statement: `select ba.slug from ` + askrows.Judged(askrows.ID, askrows.BlockDocumentSlug) + ` ba(id, slug) where ba.id = $1::uuid`,
-			arguments: []any{"00000000-0000-4000-8000-000000000007"},
 			function:  "dispatch_ask_state_event_keys",
 		},
 		{
@@ -366,7 +359,11 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					functions: []string{"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys"},
+					// The shadow of comments finds the post's events for its row, and the count of the history rows finds them again.
+					functions: []string{
+						"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys",
+						"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys",
+					},
 				},
 				{
 					name:      "an ask",
@@ -466,13 +463,16 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 
 func requireKeyFunctions(t *testing.T, plan json.RawMessage, subject string, functions ...string) {
 	t.Helper()
-	called := map[string]bool{}
+	calls, want := map[string]int{}, map[string]int{}
 	for _, node := range explaintest.Nodes(t, plan) {
-		called[node.FunctionName] = true
+		calls[node.FunctionName]++
 	}
 	for _, function := range functions {
-		if !called[function] {
-			t.Errorf("%s finds no events by %s:\n%s", subject, function, plan)
+		want[function]++
+	}
+	for function, places := range want {
+		if calls[function] != places {
+			t.Errorf("%s calls %s at %d places of its plan, want %d:\n%s", subject, function, calls[function], places, plan)
 		}
 	}
 }

@@ -23,10 +23,6 @@ func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
 // comments shadow's reads of a moved post's message events (commentStates).
 var messageStateTypes = []string{"message.created", "message.answered", "message.edited", "message.deleted"}
 
-// MessageStateTypes are the event types the comments shadow reads a moved post's message from, in
-// the order of the predicate of events_message_state.
-func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
-
 var commentReceiptTypes = []string{"comment.delivery"}
 
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
@@ -77,18 +73,19 @@ func commentReceipts(post string) string {
 // leaves the body out. A deleted comment is not such a comment: its body is empty at all times
 // (decision 14). The statement names each table by its schema, so the store's binding at a cut
 // does not read a shadow in its place (Bind). It reads the events as they are now, under its own
-// bound $2, each comment's by its id (commentEvents).
+// bound $2, each comment's by its id (keysOnce).
 //
 // No message is such a post. post_body_history began with the edit and the delete of a message
 // (migration 20261110224508), so each edit of a message after the cut has its history row.
 var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
+	` + keysOnce(ownKeys(commentStateKeys, "c.id")) + `
 	where c.id = any($1::uuid[]) and c.deleted_at is null
 		and coalesce((
-			select (r.payload->>'body_truncated')::boolean from (` + commentEvents("c.id", commentStateList) + `) r
+			select (r.payload->>'body_truncated')::boolean from (` + ownEvents("own.ids", commentStateList) + `) r
 			where r.created_at <= $2::timestamptz
 			order by r.id desc limit 1), false)
 		and (
-			select f.created_at from (` + rewriteAfterCut(commentEvents("c.id", commentStateList), commentRewriteList, "$2::timestamptz") + `) f
+			select f.created_at from (` + rewriteAfterCut(ownEvents("own.ids", commentStateList), commentRewriteList, "$2::timestamptz") + `) f
 		) < ` + postHistoryBegan
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
@@ -126,7 +123,7 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // event and such a refresh reads false.
 //
 // The statement names each table by its schema, so the store's binding at a cut does not read a
-// shadow in its place (Bind). It reads each comment's events by its id (commentEvents).
+// shadow in its place (Bind). It reads each comment's events by its id (anchorsAroundTheCut).
 var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.comments c
 	` + anchorsAroundTheCut("c", commentStateKeys, commentStateList) + `
 	where c.id = any($1::uuid[])
@@ -247,9 +244,8 @@ func anchorBlocksNotGiven(table, keys, types string) string {
 // cut (historyEventsCount). So the history at the cut is the first rows, as many as this number.
 // An edit made before the history began wrote no row, and it does not count. A moved post's edits
 // and deletes are its comment's and its message's (commentStates), and the bridge writes the
-// comment's history row of each of its message's. The expression reads public.events, the log as it is now, and
-// tests the cut itself, so the binding at the cut reads no events shadow in its place (Bind),
-// whose test of the cut would sit beside the post's id (ownEvents).
+// comment's history row of each of its message's. The expression names public.events, the log as it is now, so the
+// binding at the cut reads no events shadow in its place (Bind), and it tests the cut itself.
 func CommentHistoryRowsAtCut(cut string) string {
 	return historyEventsCount(commentStates(postKeys("p")), movedRewriteList, cut)
 }
@@ -279,8 +275,8 @@ func CommentHistoryRowsAtCut(cut string) string {
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
 //     comment with no issue and no document, for which the trigger computes none (20261230200014).
 //
-// Each read of the comment's events is a lateral join of one row, by the comment's id in their
-// payload, and by its message's too for a moved post (commentStates).
+// Each read of the comment's events is a lateral join of one row, of the events whose ids the store's key functions give
+// for the comment, and for its message too where it is a moved post (postKeys).
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
