@@ -24,6 +24,7 @@ import type {
   TurnStepInput,
   TurnStepResult,
 } from "claude-code"
+import { createCardKeeper } from "./card-keeper"
 import {
   type ComposerAdmissionResult,
   type ComposerRecovery,
@@ -189,7 +190,8 @@ interface SessionLink {
   readonly stepBegins: () => {
     readonly requested: () => void
     readonly answered: () => void
-    readonly ended: () => void
+    readonly called: (id: string) => void
+    readonly ended: (isWhole: boolean) => void
   }
   readonly appended: (
     row: SessionAppendInput,
@@ -670,7 +672,9 @@ function createLink(): SessionLink {
     sessionId: () => currentSessionId,
     attribute,
     isSessionOver,
+    cardKept: () => keeper.cardKept(),
   })
+  const keeper = createCardKeeper({ sleep, writer })
 
   const finishComposer = (
     engine: ModHost,
@@ -864,7 +868,7 @@ function createLink(): SessionLink {
     if (!(await isSessionOver(sessionId))) {
       if (await isNamed()) return
       await lastEnded?.followed.promise
-      if (await isNamed()) return
+      if (!(await isSessionOver(sessionId)) && (await isNamed())) return
     }
     throw new Error(SESSION_LEFT)
   }
@@ -1112,10 +1116,12 @@ function createLink(): SessionLink {
 
   const turnStarted = (turnId: string): void => {
     writer.turnStarted(turnId)
+    keeper.startsOver()
     send({ kind: "turn-start", turnId })
   }
 
   const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
+    await keeper.turnEnds(reason)
     const stop = await writer.turnEnded(turnId, reason)
     send({
       kind: "turn-complete",
@@ -1124,6 +1130,7 @@ function createLink(): SessionLink {
       ...(stop === undefined ? {} : { stop }),
     })
     writer.pointAtTurnEnd(turnId)
+    keeper.turnEnded()
   }
 
   const longestTyped = (message: ModAppendMessage): TypedPrompt | undefined =>
@@ -1248,7 +1255,9 @@ function createLink(): SessionLink {
     const token = claim?.name?.token ?? claim?.token
     if (token === undefined && door !== "prompt") {
       row(arrived, claim)
-      return await next(e)
+      const stored = await next(e)
+      if (door === "tool-result") await keeper.toolAnswered(content)
+      return stored
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
@@ -1289,6 +1298,7 @@ function createLink(): SessionLink {
     promptEnters: writer.promptEnters,
     stepBegins() {
       const requested = writer.stepBegins()
+      keeper.stepBegins()
       let isOpen = true
       void sleep(UNSENT_STEP_MS).then((isOver) => {
         if (isOver && isOpen) requested()
@@ -1296,8 +1306,10 @@ function createLink(): SessionLink {
       return {
         requested,
         answered: writer.modelAnswered,
-        ended: () => {
+        called: keeper.toolCalled,
+        ended: (isWhole) => {
           isOpen = false
+          keeper.stepEnded(isWhole)
         },
       }
     },
@@ -1306,9 +1318,10 @@ function createLink(): SessionLink {
     sessionEnded(reason, sessionId) {
       const socket = modSocketPath(sessionId, environment)
       if (socket !== undefined) sockets.add(socket)
-      send({ kind: "session-end", reason })
+      send({ kind: "session-end", reason, sessionId })
       if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
+      keeper.startsOver()
       endedSessions.add(sessionId)
       lastEnded?.followed.resolve()
       lastEnded = {
@@ -1473,12 +1486,14 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    const { requested, answered, ended } = link.stepBegins()
+    const { requested, answered, called, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
+    let isWhole = false
     try {
       for await (const chunk of stream) {
         requested()
+        if (chunk.kind === "tool") called(chunk.id)
         accumulate(step, chunk)
         if (step.parts.length > 0) answered()
         const now = Date.now()
@@ -1488,8 +1503,9 @@ export function register(on: On): void {
         }
         yield chunk
       }
+      isWhole = true
     } finally {
-      ended()
+      ended(isWhole)
     }
     let result: TurnStepResult | undefined
     try {

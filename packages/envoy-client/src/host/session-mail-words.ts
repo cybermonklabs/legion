@@ -20,6 +20,8 @@ export const FOLLOWS_GONE =
   "This session follows no topic any more. Its list was lost. Follow again what you need.";
 export const HANDLED_ELSEWHERE =
   "Another session has handled this message already. It is here for you to read.";
+export const handledElsewhereWords = (id: string, sender: string): string =>
+  `Another session has handled message ${id} from ${sender} already. It is here for you to read.`;
 export const GIVEN_AGAIN = "An operator gives this message again. You may have handled it before.";
 export const COMMAND_NOT_RUN =
   "This command did not run now. It may have run before. Send it again to run it.";

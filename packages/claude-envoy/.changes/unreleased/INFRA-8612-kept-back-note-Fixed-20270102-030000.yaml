@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Claude Code can keep a message's line back until its next request. Where another session handled that
+  message in the meantime, the agent now gets a line that says so. Before, it saw the message alone and
+  could handle it a second time.
+  During a turn the plugin now keeps another agent's message itself and gives it to Claude Code with the
+  next tool result, or at the end of the turn. Until then the message can still be taken back, where its
+  session loses the project or the message expires. Before, Claude Code showed it all the same.
+  A line that Claude Code never answers holds up the messages behind it for ten seconds, and no longer
+  for good.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-8612
