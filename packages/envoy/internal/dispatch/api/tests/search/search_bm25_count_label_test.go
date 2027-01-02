@@ -32,6 +32,14 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	page := presentPageStatement(parameters, meaning)
 	count := searchkit.SearchParametersBm25CountForTest(parameters)
 	labels := strings.Count(page, searchkit.SearchBM25LabelForTest(scope)+" and ")
+	if meaning {
+		countedCTE(t, page)
+		listed := strings.Count(page[strings.Index(page, "\ntotals as ("):], searchkit.SearchBM25LabelForTest(scope)+" and ")
+		if listed != 1 {
+			t.Fatalf("the meaning page statement tests the project label %d times where it counts the rows of the vector arms' lists that the words' count left out, want once:\n%s", listed, page)
+		}
+		labels--
+	}
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
@@ -42,7 +50,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 	}
 	if labels != 0 {
-		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
+		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times beside the count of the lists' rows, want none:\n%s", labels, page)
 	}
 	if unlabel {
 		count = withoutCountLabel(t, count, searchkit.SearchBM25CountLabelForTest(scope, *searchkit.SearchParametersListsForTest(&parameters)))

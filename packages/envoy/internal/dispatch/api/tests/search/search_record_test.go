@@ -1124,7 +1124,8 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
 // with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
-// which reads no embedding, answers.
+// which reads no embedding, answers. Each search is of comments alone, which runs no arm of the meaning
+// queue, so the meaning statement is the statement that waits on embeddings.
 //
 // The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
 // short enough to end the held meaning statement also bounds the bm25 read that runs before it in
@@ -1138,12 +1139,14 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Tracer: trace})
 	testserver.EndSearchStatementsAt(t, served, bound)
 	(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-	meaning, _ := meaningAndKeywordStatements()
+	meaning, _ := commentsMeaningAndKeywordStatements(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
+	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The navigation lamp needs a new wick.")
+	apitest.DrainSearchItems(t, t.Context(), database)
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 		t.Helper()
 		release := apitest.HoldMeaningStatements(t, database)
-		request := apitest.AliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode())
+		request := apitest.AliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}, "kind": {"comment"}}.Encode())
 		request.Header.Set("User-Agent", agent)
 		mark := len(trace.Recorded())
 		before := time.Now()
@@ -1160,6 +1163,7 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "words = $1", words)
 		want := alicesRecord(searchorigin.V1Search, agent, words)
+		want.Filters.Kinds = []string{"comment"}
 		want.ResultKinds, want.ResultIDs = answeredResults(t, "/api/v1/search", answer)
 		requireSearchRecordFields(t, "the search of "+words, record, want, before, after)
 		return answer, record
@@ -1207,9 +1211,9 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 			t.Fatalf("the search whose keyword read finds hits answered %d %s, want 200", answer.Code, answer.Body.String())
 		}
 		if result := apitest.DecodeBody[displaymodel.SearchResponse](t, answer); result.Degraded != contracts.SearchDegradedMeaningTimeout ||
-			len(result.Results) != 1 || result.Results[0].ID != issue.Key {
+			len(result.Results) != 1 || result.Results[0].ID != comment {
 			t.Fatalf("the search whose keyword read finds hits answered degraded %q and %+v, want %s and %s",
-				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
+				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, comment)
 		}
 		requireRecord(t, record, core.SearchOutcomeOK, http.StatusOK, append(slices.Clone(fellBack),
 			searchkit.SearchStep{Name: searchkit.SearchStepPostMarksForTest, Outcome: core.SearchOutcomeOK}, searchkit.SearchStep{Name: api.SearchStepDisplayForTest, Outcome: core.SearchOutcomeOK}))
@@ -1389,7 +1393,8 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 }
 
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
-// search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
+// search's embedding is a step, and its time is the record's embed_us, and its meaning queue records
+// its rounds and its helpers before the statement; a keyword-only search has
 // no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
 // runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
 // than total_us.
@@ -1408,7 +1413,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait, searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait,
+				searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest,
+				searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},

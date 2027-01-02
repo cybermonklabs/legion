@@ -477,7 +477,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	} else {
 		statement, shape = parameters.meaningStatement(), parameters.meaningShape()
 		if len(queueArms) > 0 {
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity)
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), s.meaningQueueDeadline(boundClock.Now(), deadline), identity)
 		}
 	}
 	if queue != nil {
@@ -704,6 +704,13 @@ func meaningShapeAtACut(parameters SearchParameters) string {
 		return searchShapeMeaningAsOfScoped
 	}
 	return searchShapeMeaningAsOf
+}
+
+func (s *Server) meaningQueueDeadline(now, deadline time.Time) time.Time {
+	if bounded := now.Add(s.MeaningStatementBound); s.MeaningStatementBound > 0 && bounded.Before(deadline) {
+		return bounded
+	}
+	return deadline
 }
 
 func meaningStatementAtACut(parameters SearchParameters) (statement, shape string) {

@@ -119,7 +119,7 @@ func (w *settingWorld) search(t *testing.T, one, restricted bool, reader, query 
 	}
 	answer := settingAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if searchRowsRead.MatchString(statement) {
+		if searchRowsRead.MatchString(statement) && !meaningQueueRead(statement) {
 			answer.sent = append(answer.sent, statement)
 		}
 	}
@@ -145,6 +145,9 @@ func (answer settingAnswer) same(other settingAnswer) bool {
 // byte for byte, reads the same way and gets the same answer as with neither setting. Every other
 // search is the one of a server with `one` for both. With the first setting at `kinds` the second one
 // changes nothing.
+//
+// The reads of the meaning queue (meaningQueueRead) are the same with each setting and are left out of the
+// statements compared.
 //
 // The projects a search names are readable, not readable, or one of each: every one of these forms is
 // sent with one word, and every other kind of search without a project. The statements for a restricted

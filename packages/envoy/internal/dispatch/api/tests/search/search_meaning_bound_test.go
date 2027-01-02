@@ -1670,6 +1670,18 @@ func meaningAndKeywordStatements() (meaning, keyword string) {
 	return searchkit.SearchStatementsMeaningForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
 }
 
+// commentsMeaningAndKeywordStatements are the statements of a search of comments alone. Such a search runs no arm
+// of the meaning queue, so its meaning statement is the first statement of the search that reads embeddings.
+func commentsMeaningAndKeywordStatements(t *testing.T) (meaning, keyword string) {
+	t.Helper()
+	kinds, known := apisearch.ParseSearchKindsForTest([]string{"comment"})
+	if !known {
+		t.Fatal("the kind comment does not parse")
+	}
+	statements := searchkit.SearchKindsStatementsForTest(kinds)
+	return searchkit.SearchStatementsMeaningForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
+}
+
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -1683,12 +1695,14 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 }
 
 // A search of the present runs its meaning statement under its whole bound, and one keyword statement only
-// once that bound has ended its meaning half, whose hits are answered marked meaning_timeout. Where the
-// bound ends an item of the meaning queue, the search rolls back to the item's savepoint: that rollback is
-// where its meaning read has ended.
+// once that bound has ended its meaning half, whose hits are answered marked meaning_timeout. A search of
+// comments alone runs no arm of the meaning queue, so there the bound ends the meaning statement itself,
+// which waits on embeddings. Where the bound ends an item of the meaning queue, the search rolls back to the
+// item's savepoint: that rollback is where its meaning read has ended.
 func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 	t.Parallel()
-	meaning, keyword := meaningAndKeywordStatements()
+	meaning, commentsKeyword := commentsMeaningAndKeywordStatements(t)
+	_, keyword := meaningAndKeywordStatements()
 	const bound = 2 * time.Second
 	for _, row := range []struct {
 		name, ended string
@@ -1700,7 +1714,11 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 			w := testserver.NewMeaningWorld(t, nil)
 			testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
+			query, found, keyword := "q="+apitest.MeaningQuery, w.Issue, keyword
 			if row.ended == meaning {
+				found = apitest.SearchComment(t, w.Handler, w.Issue, "alice", "The navigation lamp needs a new wick.")
+				apitest.DrainSearchItems(t, t.Context(), w.Database)
+				query, keyword = query+"&kind=comment", commentsKeyword
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
@@ -1710,9 +1728,9 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 				}
 			}
 			mark := len(w.Trace.Recorded())
-			request := apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.MeaningQuery)
+			request := apitest.AliceSearch(t.Context(), "/api/v1/search", query)
 			answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, request)
-			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.Issue)
+			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, found)
 			events := w.Trace.Recorded()[mark:]
 			meaningEnded, keywordStarted := statementTraceAt(events, row.ended, true), statementTraceAt(events, keyword, false)
 			if meaningEnded < 0 || keywordStarted < meaningEnded {

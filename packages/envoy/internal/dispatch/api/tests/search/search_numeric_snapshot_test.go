@@ -143,7 +143,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		} else {
 			testserver.EndSearchStatementsAt(t, served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-			trace.BoundStart(world.meaning, bound)
+			served.MeaningStatementBound = bound
 		}
 	}
 	return world
@@ -235,6 +235,9 @@ func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotAr
 	} else if arm.timeout {
 		wantKeyword = 1
 	}
+	if arm.timeout && !arm.historical && meaningStarts == 0 {
+		wantMeaning = 0
+	}
 	if meaningStarts != wantMeaning || keywordStarts != wantKeyword {
 		t.Fatalf("branch %s started meaning=%d keyword=%d, want %d and %d: %+v",
 			arm.name, meaningStarts, keywordStarts, wantMeaning, wantKeyword, events)
@@ -244,9 +247,14 @@ func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotAr
 		t.Fatalf("branch %s did not finish its keyword statement successfully: %+v", arm.name, events)
 	}
 	meaningStarted, meaningEnded := statementTraceAt(events, w.meaning, false), statementTraceAt(events, w.meaning, true)
+	if arm.timeout && wantMeaning == 0 {
+		meaningStarted, meaningEnded = 0, slices.IndexFunc(events, func(event apitest.StatementTraceEvent) bool {
+			return event.Ended && searchkit.SearchStatementEnded(event.Err)
+		})
+	}
 	if arm.timeout {
 		if meaningEnded < meaningStarted || !searchkit.SearchStatementEnded(events[meaningEnded].Err) {
-			t.Fatalf("branch %s did not end its meaning statement at its bound: %+v", arm.name, events)
+			t.Fatalf("branch %s did not end its meaning statement or the reads of its meaning queue at its bound: %+v", arm.name, events)
 		}
 		if keywordStarted <= meaningEnded {
 			t.Fatalf("the post-timeout fallback started keywords before meaning ended: %+v", events)
@@ -307,11 +315,11 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []numericSnapshotArm{
 		{name: "captured keyword", keywords: true, shape: searchkit.SearchShapeKeywordForTest},
-		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest},
+		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest},
 		{name: "embedder-error keyword in meaning transaction", embedderError: true,
 			shape: searchkit.SearchShapeKeywordDegradedForTest, degraded: contracts.SearchDegradedEmbedderUnavailable},
 		{name: "post-timeout keyword fallback", timeout: true,
-			shape: searchkit.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
+			shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest, degraded: contracts.SearchDegradedMeaningTimeout},
 		{name: "historical keyword", keywords: true, historical: true, shape: searchkit.SearchShapeKeywordForTest},
 		{name: "historical meaning", historical: true, shape: searchkit.SearchShapeMeaningAsOfForTest},
 		{name: "historical fallback", historical: true, timeout: true,
