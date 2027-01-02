@@ -535,6 +535,38 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	if launched != 1 {
 		f.t.Fatalf("the original attempt %s has %d launches before the replay, want one", w.start.Attempt, launched)
 	}
+	original := w.start.Task
+	identities := func(view composedOutsideWorkflow) []string {
+		var seen []string
+		for _, r := range []*personHandoverRig{f.home, f.other} {
+			for _, launch := range f.workerRuntimes[r].launchesFor(issue) {
+				if launch.task == composedPlanTask || launch.task == original {
+					seen = append(seen, fmt.Sprintf("launch on %s of %s attempt %s team run %s team issue %s",
+						r.cfg.Project, launch.task, launch.attempt, launch.teamRun, launch.teamIssue))
+				}
+			}
+		}
+		for _, attempt := range f.takeAttempts(view) {
+			if attempt.TaskKey != composedPlanTask && attempt.TaskKey != original {
+				continue
+			}
+			reported := "none"
+			if attempt.Report != nil {
+				reported = attempt.Report.ID
+			}
+			seen = append(seen, fmt.Sprintf("attempt %s of %s team run %s team issue %s current %t launches %d report %s",
+				attempt.ID, attempt.TaskKey, attempt.TeamRun, attempt.TeamIssue, attempt.Current, len(attempt.Launches), reported))
+		}
+		slices.Sort(seen)
+		return seen
+	}
+	recorded := identities(before)
+	for _, want := range []string{"attempt " + grant.Attempt + " of " + composedPlanTask + " ", "attempt " + w.start.Attempt + " of " + original + " ",
+		"launch on " + team.rig.cfg.Project + " of " + original + " attempt " + w.start.Attempt + " "} {
+		if !slices.ContainsFunc(recorded, func(seen string) bool { return strings.HasPrefix(seen, want) }) {
+			f.t.Fatalf("UNKNOWN: before the replay %s shows no %q among %v", issue, want, recorded)
+		}
+	}
 	teamLinks := f.issueLinks(team.issue)
 	events := slices.Concat(f.storedIssueEvents(stream, f.home.cfg.Project, issue), f.storedIssueEvents(stream, team.rig.cfg.Project, team.issue))
 	slices.SortFunc(events, func(a, b composedStoredEvent) int { return cmp.Compare(a.Stored, b.Stored) })
@@ -606,6 +638,10 @@ func (f *composedOutside) replayAndRestart(issue string, admitted scratchIssue, 
 	}
 	if a, b := kept(before), kept(after); !slices.Equal(a, b) {
 		f.t.Fatalf("the replay and restart changed the plan and original attempts of %s:\nbefore %v\nafter  %v", issue, a, b)
+	}
+	if now := identities(after); !slices.Equal(recorded, now) {
+		f.t.Fatalf("the replay and restart changed the launches or the attempts and reports of %s and %s of %s:\nbefore %v\nafter  %v",
+			composedPlanTask, original, issue, recorded, now)
 	}
 	if now := f.launchesOfAttempt(w.start.Attempt); now != launched {
 		f.t.Fatalf("the replay and restart launched the original attempt %s again: %d launches, then %d", w.start.Attempt, launched, now)
