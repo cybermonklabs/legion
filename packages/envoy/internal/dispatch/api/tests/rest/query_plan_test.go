@@ -152,18 +152,26 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database, apiMoveInbox.MarkedAgentStatesForTest,
-		"alice", nil, nil, 0, access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})))
-	for relation, asks := range map[string]bool{"unread_without_mark": false, "counted_without_mark": true, "unread_on_page": false, "counted_on_page": true} {
-		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE "+relation })
-		if at < 0 {
-			t.Errorf("the plan holds no relation %s: %v", relation, nodes)
-			continue
-		}
-		if asked := slices.ContainsFunc(explaintest.Subtree(nodes, at), func(at int) bool {
-			return nodes[at].Relation == "comments" && strings.HasPrefix(nodes[at].Alias, "direct_post")
-		}); asked != asks {
-			t.Errorf("%s reads the parties of a reply %t, want %t: %v", relation, asked, asks, nodes)
+	viewer := access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})
+	for _, read := range []struct {
+		statement, marked string
+		args              []any
+	}{
+		{apiMoveInbox.MarkedAgentStatesForTest, "after_mark", []any{"alice", viewer}},
+		{apiMoveInbox.MarkedAgentPageForTest, "on_page", []any{"alice", nil, 50, 0, viewer}},
+	} {
+		nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database, read.statement, read.args...))
+		for relation, asks := range map[string]bool{"unread_without_mark": false, "counted_without_mark": true, "unread_" + read.marked: false, "counted_" + read.marked: true} {
+			at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE "+relation })
+			if at < 0 {
+				t.Errorf("the plan holds no relation %s: %v", relation, nodes)
+				continue
+			}
+			if asked := slices.ContainsFunc(explaintest.Subtree(nodes, at), func(at int) bool {
+				return nodes[at].Relation == "comments" && strings.HasPrefix(nodes[at].Alias, "direct_post")
+			}); asked != asks {
+				t.Errorf("%s reads the parties of a reply %t, want %t: %v", relation, asked, asks, nodes)
+			}
 		}
 	}
 }

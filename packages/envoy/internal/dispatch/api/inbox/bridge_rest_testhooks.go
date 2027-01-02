@@ -19,4 +19,4 @@ func LockInboxThreadsForTest(ctx context.Context, tx pgx.Tx, login, thread, proj
 	return lockInboxThreads(ctx, tx, login, read)
 }
 
-var MarkedAgentStatesForTest = markedAgentStates
+var MarkedAgentStatesForTest, MarkedAgentPageForTest = everyAgent.marked, pageOfAgents.marked

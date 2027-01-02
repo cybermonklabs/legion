@@ -147,7 +147,7 @@ func (marks pagedMarks) pageOfSeen(list, viewer string) string {
 
 func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
 	if kind == "agent" {
-		states, total, err := s.agentStates(ctx, actor.ID, ids, &limit, offset)
+		states, total, err := s.agentStates(ctx, actor.ID, ids, limit, offset)
 		if err != nil {
 			return nil, 0, err
 		}
