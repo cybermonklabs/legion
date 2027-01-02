@@ -100,7 +100,7 @@ func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int
 		base.Unread = fmt.Sprintf("the newest push of %s is %s, and %s#%d read its base at %s", base.Ref, tip, repo, number, rowBase)
 	case tipKept:
 		base.SHA = tip
-	case rowBase != "":
+	case false:
 		base.SHA = rowBase
 	default:
 		base.Unread = fmt.Sprintf("no open pull request of %s with a proven head has the head branch %s, and Dispatch holds no push of it nor a base commit of %s#%d", repo, base.Ref, repo, number)
