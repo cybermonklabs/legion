@@ -35,7 +35,7 @@ func (s *Server) RelatedOtherProjects(
 			return nil, err
 		}
 	}
-	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
+	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, MeaningVectorArmsOff)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return nil, err

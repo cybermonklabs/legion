@@ -356,7 +356,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	options := hiddenRowsServerOptions(t, database)
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	if meaning != hiddenRowsArmsOff {
-		options.MeaningVectorArms = true
+		options.MeaningVectorArms = core.MeaningVectorArmsAll
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
 	}
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)

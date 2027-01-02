@@ -118,7 +118,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 				apitest.IssueEmbeddingText(lineTitle, spec): apitest.AngledVector(aboveFloor, 3),
 				"wibbleflorp": apitest.QueryVector(),
 			}}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: row.arms})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: allVectorArms(row.arms)})
 			weak := apitest.CreateInteractionIssue(t, handler, "WEAK", weakTitle, spec)
 			line := apitest.CreateInteractionIssue(t, handler, "LINE", lineTitle, spec)
 			apitest.ProcessAllPending(t, database, embedder)
