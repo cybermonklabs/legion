@@ -47,8 +47,11 @@ type oneSourceServers struct {
 
 func newOneSourceServers(t *testing.T) *oneSourceServers {
 	t.Helper()
+	phase := questionTurnClock(t, "fixture")
 	builds := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
+	phase("prepare database and broker")
 	dispatchSlots.reserve(t, 2)
+	phase("reserve process slots")
 	answers := &oneSourceModel{held: map[string]chan struct{}{}}
 	service := httptest.NewServer(answers)
 	t.Cleanup(service.Close)
