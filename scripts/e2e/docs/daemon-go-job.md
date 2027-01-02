@@ -238,7 +238,7 @@ When the test container runs out of memory, the kernel kills it, and the client 
 A pod that writes more than its disk is evicted.
 Pass a larger `--memory` or `--disk` for such runs; `--disk 60Gi` asks for the disk this script used before 2026-12-21.
 `--session` and `--session-title` identify the session on the Job.
-The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
+The session defaults to `OMP_SESSION_ID`, and the title defaults to the title that `envoy session view SESSION --json` reports.
 When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 

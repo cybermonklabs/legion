@@ -1,5 +1,4 @@
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import type { Subprocess } from "bun"
 
 export const ROW_GUARD_MS = HANG_GUARD_MS
 export const NAMED_BEFORE_GUARD_MS = 5_000
@@ -55,12 +54,4 @@ export async function beforeTheGuard<T>(
   } finally {
     clearTimeout(timer)
   }
-}
-
-export function exitBeforeTheGuard(
-  child: Subprocess,
-  what: string,
-  wrote: () => string,
-): Promise<number> {
-  return beforeTheGuard(child.exited, `${what}'s exit`, wrote, () => child.kill("SIGKILL"))
 }

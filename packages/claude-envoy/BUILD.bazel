@@ -509,7 +509,6 @@ _CHANNEL_LINK_TESTS = [
 _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
-        "tests/envoy-client.test.ts",
         "tests/legacy-stop-read.test.ts",
         "tests/router-reply-session.test.ts",
     ],

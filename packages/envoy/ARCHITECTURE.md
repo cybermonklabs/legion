@@ -669,7 +669,7 @@ The six share one module, which pins their dependency versions, and one image; t
 ### The `envoy` command
 
 - `cmd/envoy` builds `envoy`, the command that agents, timers and people use to message each other through the listener and the local agent socket.
-  It stands beside the bash `scripts/envoy` of sjawhar/dotfiles until the dotfiles release moves its callers.
+  It stands beside the bash `envoy` script of sjawhar/dotfiles until the dotfiles release moves its callers.
   Its migration table (`cmd/envoy/migration.go`) gives each form of the old command a class: an unchanged form still runs, and a retired or split form exits 2 before any request and names its new forms.
   Each leaf parses its flags, calls one operation of `envoyops` and writes the answer through `clikit`.
 

@@ -1084,6 +1084,21 @@ go_test rule //pkg:userns_test_shard_1
         self.assertIn('UNKNOWN:', result.stderr)
         self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
 
+    def test_the_caller_check_runs_on_every_pull_request(self):
+        callers = '//packages/envoy/cmd/envoy:envoy_callers_test'
+        self.write('.github/scripts/ci-required.py', selector_text('//scripts:known_failure', always_required=True))
+        self.base = self.commit()
+        self.write('pkg/notes.txt', 'changed')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:unit_test\n'
+        self.comparison(rows)
+        result = self.select(head, rows)
+        labels = result.stdout.splitlines()
+        self.assertEqual(['Changed package: //pkg'],
+                         [line for line in result.stderr.splitlines() if line.startswith('Changed package:')])
+        self.assertIn('//pkg:unit_test', labels)
+        self.assertEqual(1, labels.count(callers), labels)
+
     def test_known_failures_cannot_hide_a_deleted_migration_check(self):
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))

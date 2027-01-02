@@ -352,6 +352,7 @@ NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_REA
 ALWAYS_REQUIRED = {
     '//packages/envoy:edited_migrations',
     '//packages/envoy:squawk_migrations',
+    '//packages/envoy/cmd/envoy:envoy_callers_test',
     '//scripts:check_biome_tree_daemon',
     '//scripts:check_biome_tree_dispatch_server',
     '//scripts:check_biome_tree_dispatch_web',
