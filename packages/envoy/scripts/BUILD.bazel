@@ -1114,6 +1114,7 @@ tool_harness_test(
     src = "required-cases-check.test.sh",
     args = ["$(rootpath //bazel/go:test2json)"],
     data = [
+        "api-no-database-skips.sh",
         "database-skips.sh",
         "database-skips-check.sh",
         "required-cases-check.sh",
