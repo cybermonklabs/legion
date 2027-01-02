@@ -5,12 +5,12 @@ import (
 	"html"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type refusalPages struct {
@@ -25,7 +25,7 @@ var signInRefusalReasons = map[apicode.Code]string{
 	apicode.SigninUnconfigured: "Google sign-in is not set up on this server. Ask the person who runs it.",
 	apicode.SigninUnavailable:  "The sign-in service does not answer at the moment. Wait a minute, then sign in again.",
 	apicode.AuthParamsInvalid:  "The sign-in was cancelled or refused, or its address came back incomplete.",
-	apicode.AuthStateInvalid:   "This sign-in is too old, or another browser started it.",
+	apicode.AuthStateInvalid:   "This sign-in was used already, is too old, or is not the newest one that this browser started.",
 	apicode.SigninFailed:       "Dispatch could not use the answer of the sign-in service.",
 	apicode.SigninSuperseded:   "Another Google account signed in with the same email address at the same time.",
 }
@@ -36,7 +36,9 @@ var githubLinkRefusalReasons = map[apicode.Code]string{
 	apicode.GitHubLinkStateInvalid:  "This link is too old, or it was started at an address that Dispatch does not serve.",
 	apicode.NoIdentity:              "You are not signed in to Dispatch.",
 	apicode.BrowserSignInRequired:   "Dispatch links a GitHub account only for a person who signed in in this browser.",
+	apicode.OriginRefused:           "A GitHub link starts from Settings in Dispatch, not from a page at another address.",
 	apicode.SigninUnavailable:       "Dispatch cannot check your sign-in at the moment. Wait a minute, then start again.",
+	apicode.WriteConflict:           "Another change got in the way, so Dispatch stored nothing.",
 }
 
 func signInRefusalPages(again func(*http.Request) string) refusalPages {
@@ -88,7 +90,7 @@ func (p refusalPages) answering(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func asksForPage(req *http.Request) bool {
-	return strings.Contains(strings.ToLower(strings.Join(req.Header.Values("Accept"), ",")), "text/html")
+	return routing.Accepts(req.Header, "text/html")
 }
 
 type refusalPageWriter struct {

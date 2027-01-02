@@ -31,7 +31,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
-			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
+			refuseOrigin(w, req)
 			return
 		}
 		if docSocket {
@@ -46,8 +46,18 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
+		refuseOrigin(w, req)
 	})
+}
+
+func refuseOrigin(w http.ResponseWriter, req *http.Request) {
+	refuse := func(w http.ResponseWriter, req *http.Request) {
+		apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
+	}
+	if req.Method == http.MethodPost && req.URL.Path == githubLinkStartPath {
+		refuse = githubLinkRefusalPages().answering(refuse)
+	}
+	refuse(w, req)
 }
 
 func takesCSPReport(req *http.Request) bool {

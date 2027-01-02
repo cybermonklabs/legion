@@ -14,5 +14,5 @@ const MediaType = routing.EventStreamType
 // at w varies by it.
 func Asked(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Add("Vary", "Accept")
-	return routing.AcceptsEvents(r.Header)
+	return routing.Accepts(r.Header, MediaType)
 }

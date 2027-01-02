@@ -109,7 +109,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if !verified {
 		if r.ctx.SignIn != nil {
-			writeOnwardPage(w, req.Host, "/auth/start?next="+url.QueryEscape(githubLinkSettingsPage), "Sign in to link your GitHub account")
+			writeOnwardPage(w, req.Host, signInAddress(githubLinkSettingsPage), "Sign in to link your GitHub account")
 			return
 		}
 		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")

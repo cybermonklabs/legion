@@ -130,7 +130,8 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, githubLinkRefusalPages().answering(r.authGitHubStart))))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), githubLinkRefusalPages().answering(
+		background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)), shares))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))

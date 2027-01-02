@@ -48,7 +48,7 @@ func (answer *JSONOrEvents[T]) json() any { return &answer.value }
 
 type jsonOrEvents interface{ json() any }
 
-// AsksEvents says whether the request of ctx asks for an event stream (AcceptsEvents), and tells a
+// AsksEvents says whether the request of ctx asks for an event stream (Accepts), and tells a
 // cache that the answer varies by it, a refusal too. Huma reads another Accept than the client sent.
 func AsksEvents(ctx context.Context) bool {
 	request, ok := RequestOf(ctx)
@@ -58,19 +58,19 @@ func AsksEvents(ctx context.Context) bool {
 	if answer := request.writer.Header(); !slices.Contains(answer.Values("Vary"), "Accept") {
 		answer.Add("Vary", "Accept")
 	}
-	return AcceptsEvents(request.Headers)
+	return Accepts(request.Headers, EventStreamType)
 }
 
 var acceptMember = regexp.MustCompile(`(?:[^,"]|"(?:[^"\\]|\\.)*"?)+`)
 
-// AcceptsEvents says whether one of the Accept lines of headers names an event stream, with no weight
-// of 0. A wildcard does not name it.
-func AcceptsEvents(headers http.Header) bool {
+// Accepts says whether one of the Accept lines of headers names mediaType, with no weight of 0. A
+// wildcard does not name it.
+func Accepts(headers http.Header, mediaType string) bool {
 	for _, line := range headers.Values("Accept") {
 		for _, member := range acceptMember.FindAllString(line, -1) {
 			named, parameters, _ := mime.ParseMediaType(member)
 			weight, err := strconv.ParseFloat(parameters["q"], 64)
-			if refused := err == nil && weight == 0; named == EventStreamType && !refused {
+			if refused := err == nil && weight == 0; named == mediaType && !refused {
 				return true
 			}
 		}

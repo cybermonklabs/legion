@@ -10,6 +10,7 @@ Register the callback of the canonical origin and of each served origin with the
 An issuer's authorization code is single-use.
 A refused sign-in answers a browser, whose `Accept` header names `text/html`, with a page that links to a new start, and a program with the refusal as JSON.
 Both have the same status and code.
+The refusal of an account that may not use Dispatch, for its group, its domain or an unverified address, has no code, and is a page for a program too.
 
 The issuer's `token_endpoint_auth_methods_supported` describes its endpoint, not the method registered for an individual client.
 A client registered for `client_secret_post` alone cannot use Dispatch with an issuer that advertises `client_secret_basic` and holds a client to its registered method, because Dispatch selects Basic from that list: its sign-ins fail with `invalid_client`, and its refreshes answer `503 SIGNIN_UNAVAILABLE`.

@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const browserAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -46,7 +49,10 @@ func TestARefusedSignInIsAPageForABrowserAndJSONForAProgram(t *testing.T) {
 			http.StatusBadRequest, "AUTH_PARAMS_INVALID", "was cancelled or refused", retry},
 		{"a sign-in of another browser", "/auth/callback", "dispatch.test", rig.handler,
 			func() *http.Request { return get("http://dispatch.test/auth/callback?code=c&state=" + state) },
-			http.StatusBadRequest, "AUTH_STATE_INVALID", "another browser started it", "/auth/start?next=%2F"},
+			http.StatusBadRequest, "AUTH_STATE_INVALID", "is not the newest one that this browser started", "/auth/start?next=%2F"},
+		{"a sign-in that a newer one of this browser replaced", "/auth/callback", "dispatch.test", rig.handler,
+			func() *http.Request { return get("http://dispatch.test/auth/callback?code=c&state=older", pending) },
+			http.StatusBadRequest, "AUTH_STATE_INVALID", "was used already", retry},
 		{"a sign-in whose code the issuer does not know", "/auth/callback", "dispatch.test", rig.handler,
 			func() *http.Request { return callbackWith("unissued", state, pending) },
 			http.StatusBadGateway, "SIGNIN_FAILED", "could not use the answer", retry},
@@ -64,7 +70,7 @@ func TestARefusedSignInIsAPageForABrowserAndJSONForAProgram(t *testing.T) {
 			http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", "signed in in this browser", githubLinkSettingsPage},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, accept := range []string{browserAccept, "*/*", ""} {
+			for _, accept := range []string{browserAccept, "*/*", "application/json, text/html;q=0", ""} {
 				logged := captureAccessLog(t)
 				request := row.request()
 				if accept != "" {
@@ -91,6 +97,59 @@ func TestARefusedSignInIsAPageForABrowserAndJSONForAProgram(t *testing.T) {
 				requireRefusalPage(t, row.host, response, row.code, row.says, row.again)
 			}
 		})
+	}
+}
+
+func TestALinkStartRefusedOutsideItsHandlerIsAPageForABrowser(t *testing.T) {
+	t.Parallel()
+	rig := newLinkCompletionRig(t, &linkGitHub{})
+	conflictFirst(t, rig.database, "github_pending_links", 6)
+	for _, row := range []struct {
+		name, origin string
+		status       int
+		code, says   string
+	}{
+		{"from another site", "https://elsewhere.example", http.StatusForbidden, "ORIGIN_REFUSED", "starts from Settings in Dispatch"},
+		{"whose every attempt conflicts", linkOrigin, http.StatusServiceUnavailable, "WRITE_CONFLICT", "stored nothing"},
+	} {
+		for _, accept := range []string{browserAccept, "*/*"} {
+			request := linkStartRequest(linkOrigin, rig.cookies)
+			request.Header.Set("Origin", row.origin)
+			request.Header.Set("Accept", accept)
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			if response.Code != row.status {
+				t.Fatalf("a start %s, Accept %q: %d %s, want %d", row.name, accept, response.Code, response.Body.String(), row.status)
+			}
+			if got := response.Header().Values("Vary"); !strings.Contains(strings.Join(got, ","), "Accept") {
+				t.Errorf("a start %s, Accept %q: Vary is %q, want it to name Accept", row.name, accept, got)
+			}
+			if accept == browserAccept {
+				requireRefusalPage(t, "dispatch.example", response, row.code, row.says, githubLinkSettingsPage)
+			} else if got := errorCodeOf(t, response); got != row.code {
+				t.Errorf("a start %s, Accept %q: code %q, want %q", row.name, accept, got, row.code)
+			}
+		}
+	}
+}
+
+func TestARefusalWithNoSentenceOfItsOwnGetsTheGeneralOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		pages             refusalPages
+		refusal           apicode.Code
+		code, says, again string
+	}{
+		{signInRefusalPages(signInToAskedPage), apicode.SigninRecordFailed, "SIGNIN_RECORD_FAILED", "could not complete the sign-in", signInAddress("/")},
+		{githubLinkRefusalPages(), apicode.GitHubLinkStartFailed, "GITHUB_LINK_START_FAILED", "could not link your GitHub account", githubLinkSettingsPage},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/", nil)
+		request.Header.Set("Accept", browserAccept)
+		response := httptest.NewRecorder()
+		row.pages.answering(func(w http.ResponseWriter, req *http.Request) {
+			apirefusal.Write(w, req, refusalform.V1, row.refusal, "refused")
+		})(response, request)
+		requireRefusalPage(t, "dispatch.test", response, row.code, row.says, row.again)
 	}
 }
 

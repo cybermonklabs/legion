@@ -214,10 +214,12 @@ started on one server completes on whichever server the issuer sends the browser
 what it needs travels in a signed cookie, as long as every server has the same
 `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
-Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
-what happened and links to a new start: a sign-in that ends on the page the person wanted, or the
-GitHub section of Settings. The page has the status and the code of the refusal. A program, whose
-`Accept` header names no `text/html`, gets the refusal as JSON.
+Where Dispatch refuses a sign-in, or the start or the callback of a GitHub link, a browser gets a page
+that says what happened and links to a new start. The page has the status and the code of the refusal.
+A program, whose `Accept` header names no `text/html`, gets the refusal as JSON. A new sign-in ends on
+the page the person wanted, or on the front page where the cookie of the refused sign-in is gone. A
+new GitHub link starts from Settings. An account that may not use Dispatch, for its group, its domain
+or an unverified address, gets a page with no code, and so does a program.
 
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
