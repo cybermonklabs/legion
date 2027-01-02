@@ -755,14 +755,18 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_session_closed_to": {
 		Rows: []string{
-			catalogueProject, catalogueSession, catalogueListedSessions, catalogueListedWrites, catalogueTiedSession,
+			catalogueProject, catalogueSession, catalogueListedSessions, catalogueTiedSession,
 			`insert into public.people (email, member_kind) values ('a', 'restricted'), ('cat-limited', 'restricted') on conflict do nothing`,
+			`insert into public.events (seq, type, actor, payload, notify) values
+				(1, 'user_state.updated', '{"kind":"session","id":"cat-rowless"}', '{}', false),
+				(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-rowless-acted"}}', '{}', false)`,
 		},
 		Calls: ownerCalls(
 			`select public.dispatch_session_closed_to('cat-tied', 'b')`,
 			`select public.dispatch_session_closed_to('cat-session', 'b')`,
 			`select public.dispatch_session_closed_to('cat-session', 'cat-limited')`,
-			`select public.dispatch_session_closed_to('cat-unseen', 'cat-limited')`,
+			`select public.dispatch_session_closed_to('cat-rowless', 'cat-limited')`,
+			`select public.dispatch_session_closed_to('cat-rowless-acted', 'cat-limited')`,
 		),
 	},
 	"dispatch_session_content_visible": {
