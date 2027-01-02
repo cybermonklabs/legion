@@ -216,9 +216,8 @@ func pendingPublications(ctx context.Context, q store.Queryer, repos []string, a
 	return heads, err
 }
 
-func (w *Writer) recoverPosts(ctx context.Context, lease *pgxpool.Conn) (map[openHead]bool, error) {
+func (w *Writer) recoverPosts(ctx context.Context, lease *pgxpool.Conn, repos []string) (map[openHead]bool, error) {
 	w.retryReceiptsAt = time.Time{}
-	repos := w.scopeRepos()
 	blocked := map[openHead]bool{}
 	logRecovered := func(entries []publishedRun) {
 		for _, entry := range entries {

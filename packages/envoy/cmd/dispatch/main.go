@@ -104,6 +104,10 @@ func runDispatch(startup *startupState) {
 	if !startup.registerBeforeLoops() {
 		return
 	}
+	if err := startup.captureVerificationHeadRecoveryStart(); err != nil {
+		slog.Error("dispatch: read the verification head recovery process-start time", "error", err)
+		startup.exitBoot()
+	}
 	startup.startIssuers()
 	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()

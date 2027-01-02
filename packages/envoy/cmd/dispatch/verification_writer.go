@@ -18,6 +18,13 @@ type verificationWriterRun interface {
 	Run(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 }
 
+func (state *startupState) captureVerificationHeadRecoveryStart() error {
+	if !state.boot.Verification || len(state.boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) {
+		return nil
+	}
+	return state.database.Pool.QueryRow(state.ctx, `select clock_timestamp()`).Scan(&state.verificationReadSince)
+}
+
 // verificationWriter builds the writer of the Dispatch verification check run. It builds none,
 // and gives no reason, where DISPATCH_VERIFICATION is off, DISPATCH_VERIFICATION_REPOS holds no
 // entry, or this process's roles run no writer. It builds none and gives the reason where
@@ -48,10 +55,11 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 		// post with its repository and pull request; the writer's prefix there would log it twice.
 		Publisher: &mergewindow.CheckPublisher{Pool: pool, GitHub: gitHub, CheckName: checknames.DispatchVerificationCheck,
 			Tables: mergewindow.CheckRunTables, Log: log, Clock: clk},
-		Repos:  boot.VerificationRepos,
-		Log:    log,
-		Clock:  clk,
-		Origin: origin,
+		Repos:             boot.VerificationRepos,
+		Log:               log,
+		Clock:             clk,
+		Origin:            origin,
+		HeadRecoverySince: state.verificationReadSince,
 	}, ""
 }
 

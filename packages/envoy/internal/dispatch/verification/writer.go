@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -30,6 +31,8 @@ const (
 	longestWait   = 5 * time.Minute
 )
 
+var errHeadRecoveryPending = errors.New("verification head recovery is pending")
+
 // Publisher posts one repository's runs of Dispatch verification. (*mergewindow.CheckPublisher)
 // implements it; it names only the method the writer calls.
 type Publisher interface {
@@ -38,6 +41,8 @@ type Publisher interface {
 
 // Writer decides owed pull request heads, stores changed decisions, and posts one finished
 // Dispatch verification check run per head through its Publisher.
+// When HeadRecoverySince is set to the database time at boot, the writer plans heads only for
+// repositories whose verification head census completed since then.
 type Writer struct {
 	AppID     int64
 	Reader    Reader
@@ -46,6 +51,8 @@ type Writer struct {
 	Log       *slog.Logger
 	Clock     clock.Clock
 	Origin    string
+
+	HeadRecoverySince time.Time
 
 	caughtUp        bool
 	retryReceiptsAt time.Time
@@ -203,6 +210,9 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	}
 	for {
 		more, err := w.round(ctx, lease)
+		if err == errHeadRecoveryPending {
+			return w.now().Add(writerRetry)
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log().Warn("dispatch: verification: a round failed", "error", err)
@@ -236,19 +246,37 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 }
 
 type owedWork struct {
-	issue    string
-	head     openHead
-	id, gen  int64
-	failures int
-	failed   bool
-	retryAt  time.Time
-	again    bool
+	issue              string
+	head               openHead
+	id, gen            int64
+	failures           int
+	failed             bool
+	retryAt            time.Time
+	again              bool
+	waitingForRecovery bool
 }
 
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
-	blocked, err := w.recoverPosts(ctx, lease)
+	repos := w.scopeRepos()
+	ready := repos
+	if !w.HeadRecoverySince.IsZero() {
+		if err := lease.QueryRow(ctx, `
+			select array(select repo from merge_window_repositories
+				where repo = any($1::text[]) and verification_heads_recovered_at >= $2
+				order by repo)`,
+			repos, w.HeadRecoverySince).Scan(&ready); err != nil {
+			return false, fmt.Errorf("read completed verification head recoveries: %w", err)
+		}
+		if len(ready) == 0 {
+			return false, errHeadRecoveryPending
+		}
+	}
+	blocked, err := w.recoverPosts(ctx, lease, ready)
 	if err != nil {
 		return false, err
+	}
+	if len(ready) < len(repos) {
+		w.retryReceiptAt(time.Time{})
 	}
 	if len(w.Repos) == 0 {
 		return false, nil
@@ -261,7 +289,7 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 			select id, gen, '', repo, head_sha, failures, due_at
 			from verification_owed_heads where due_at <= $1 and repo = any($3::text[]))
 		select id, gen, issue_key, repo, head_sha, failures from due
-		order by due_at, id, repo limit $2`, w.now(), marksPerRound, w.repos())
+		order by due_at, id, repo limit $2`, w.now(), marksPerRound, repos)
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
 	}
@@ -275,11 +303,11 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 	if len(works) == 0 {
 		return false, nil
 	}
-	plans, err := w.planHeads(ctx, lease, works)
+	plans, err := w.planHeads(ctx, lease, works, ready)
 	if err != nil {
 		return false, err
 	}
-	for _, repo := range w.repos() {
+	for _, repo := range ready {
 		if err := w.publishRepo(ctx, lease, repo, plans, blocked); err != nil {
 			return false, err
 		}
@@ -306,7 +334,7 @@ type openHead struct {
 	repo, head string
 }
 
-func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*owedWork) (map[openHead]*headPlan, error) {
+func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*owedWork, ready []string) (map[openHead]*headPlan, error) {
 	issues := make([]string, 0, len(works))
 	for _, work := range works {
 		if work.issue != "" {
@@ -325,6 +353,10 @@ func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*owedWo
 			keys = []openHead{work.head}
 		}
 		for _, key := range keys {
+			if !slices.Contains(ready, key.repo) {
+				work.waitingForRecovery = true
+				continue
+			}
 			if failed[key] {
 				work.failed = true
 				continue
@@ -694,6 +726,7 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*owed
 	now := w.now()
 	var doneIDs, doneGens, waitIDs, waitGens, againIDs, againGens []int64
 	var waitDue []time.Time
+	var failuresToAdd []int32
 	for _, work := range works {
 		if (work.head.repo != "") != heads {
 			continue
@@ -705,8 +738,12 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*owed
 				due = work.retryAt
 			}
 			waitIDs, waitGens, waitDue = append(waitIDs, work.id), append(waitGens, work.gen), append(waitDue, due)
+			failuresToAdd = append(failuresToAdd, 1)
 		case work.again:
 			againIDs, againGens = append(againIDs, work.id), append(againGens, work.gen)
+		case work.waitingForRecovery:
+			waitIDs, waitGens, waitDue = append(waitIDs, work.id), append(waitGens, work.gen), append(waitDue, now.Add(writerRetry))
+			failuresToAdd = append(failuresToAdd, 0)
 		default:
 			doneIDs, doneGens = append(doneIDs, work.id), append(doneGens, work.gen)
 		}
@@ -725,12 +762,12 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*owed
 	if len(waitIDs) > 0 {
 		if _, err := q.Exec(ctx, `
 			with locked as (
-				select o.id, o.gen, v.due from `+table+` o
-				join unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due) using (id, gen)
+				select o.id, o.gen, v.due, v.failures from `+table+` o
+				join unnest($1::bigint[], $2::bigint[], $3::timestamptz[], $4::integer[]) v (id, gen, due, failures) using (id, gen)
 				order by `+order+` for update of o)
-			update `+table+` o set due_at = l.due, failures = o.failures + 1
-			from locked l where (o.id, o.gen) = (l.id, l.gen)`, waitIDs, waitGens, waitDue); err != nil {
-			return fmt.Errorf("keep the failed marks: %w", err)
+			update `+table+` o set due_at = l.due, failures = o.failures + l.failures
+			from locked l where (o.id, o.gen) = (l.id, l.gen)`, waitIDs, waitGens, waitDue, failuresToAdd); err != nil {
+			return fmt.Errorf("keep marks due for retry: %w", err)
 		}
 	}
 	if len(doneIDs) > 0 {
