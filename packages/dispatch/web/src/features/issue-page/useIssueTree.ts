@@ -1,5 +1,5 @@
 import type { IssueDetails } from "@legion/contracts";
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -115,13 +115,29 @@ export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
+    meta: { discardOnAccessRefusal: true },
   });
 
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
     queryFn: () => api.listIssueMessages(key),
+    meta: { discardOnAccessRefusal: true },
   });
+
+/** The reads that the outline's rows come from, one key each. */
+export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
+  const { key } = issue;
+  return [
+    issueCoverageQuery(key),
+    issueDecisionsQuery(key, true),
+    issueResultsQuery(key),
+    issueAsksQuery(key),
+    issueCommentsQuery(key),
+    issueMessagesQuery(key),
+    ...treeDocumentIds(issue).map(artifactBlocksQuery),
+  ].map(({ queryKey }) => queryKey);
+}
 
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;

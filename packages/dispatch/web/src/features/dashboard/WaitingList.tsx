@@ -252,6 +252,7 @@ function itemKey(item: WaitingItem): string {
 export function WaitingList({
   active = true,
   drawn,
+  error,
   issue,
   items,
   names,
@@ -261,6 +262,7 @@ export function WaitingList({
 }: {
   active?: boolean;
   drawn: number;
+  error?: ReactNode;
   issue: IssueDetails | undefined;
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
@@ -371,7 +373,9 @@ export function WaitingList({
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
-      {items === undefined || issue === undefined ? null : shown.length === 0 ? (
+      {error !== undefined ? (
+        error
+      ) : items === undefined || issue === undefined ? null : shown.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}
         </p>

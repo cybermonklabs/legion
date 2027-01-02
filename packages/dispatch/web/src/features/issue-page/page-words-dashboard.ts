@@ -29,6 +29,7 @@ export const DASHBOARD_WORDS = freeze({
     progress: "Progress",
     waiting: "Waiting on you",
   },
+  waiting_unreadable: "Could not load what waits on you.",
   next_five: "Show the next five",
   left: "left",
   tiles: {

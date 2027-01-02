@@ -1,8 +1,9 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { isReadRefusal } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
+import { useCachedReads } from "../../api/page-error";
 import {
   handoffsQuery,
   issueCoverageQuery,
@@ -11,10 +12,13 @@ import {
   standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { PageError } from "../../components/PageError";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
+import { useRowReads } from "../issue/row-reads";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -65,7 +69,18 @@ export default function DashboardTab({
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, { trees });
+  const waiting = useWaitingItems(issueKey, { trees });
+  const { items } = waiting;
+  const countReads = [
+    issueOpenAsksQuery(issueKey),
+    issueCoverageQuery(issueKey, trees),
+    standingResultsQuery(issueKey, false),
+  ].map(({ queryKey }) => queryKey);
+  const readKeys = [...waiting.readKeys, ...countReads];
+  const reads = useCachedReads([...new Set(readKeys.map((key) => hashKey(key)))]);
+  const lost = new Set(reads.flatMap((read) => (read.replaced ? [read.hash] : [])));
+  const counted = !countReads.some((key) => lost.has(hashKey(key)));
+  const loaded = waiting.loaded && lost.size === 0;
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",
@@ -78,6 +93,9 @@ export default function DashboardTab({
   const shownThreads = items
     .slice(0, drawn)
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
+  useRowReads(
+    active ? [...readKeys, ...shownThreads.map((row) => threadQuery(issueKey, row).queryKey)] : []
+  );
   const threads = useQueries({
     queries: shownThreads.map((row) => threadQuery(issueKey, row)),
     combine: threadReads,
@@ -142,6 +160,11 @@ export default function DashboardTab({
             <WaitingList
               active={active}
               drawn={drawn}
+              error={
+                lost.size === 0 ? undefined : (
+                  <PageError message={DASHBOARD_WORDS.waiting_unreadable} reads={reads} />
+                )
+              }
               issue={readableIssue}
               items={loaded ? items : undefined}
               names={names}
@@ -149,7 +172,7 @@ export default function DashboardTab({
               page={page}
               viewer={viewer.data?.login}
             />
-            {readableIssue === undefined ? null : (
+            {readableIssue === undefined || !counted ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}

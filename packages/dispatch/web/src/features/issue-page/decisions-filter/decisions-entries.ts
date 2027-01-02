@@ -1,8 +1,10 @@
 import type { IssueDetails } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
+import { usePageRead } from "../../../api/page-error";
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import { readOut } from "../../../hooks/read-button";
+import type { PageRead } from "../../../lib/page-read";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH } from "../../refs/reference-queries";
@@ -26,6 +28,7 @@ interface DecisionsEntries {
   readonly errors: Readonly<Record<DecisionsRead, unknown>>;
   readonly failures: Readonly<Record<DecisionsRead, number>>;
   readonly parts: DecisionsParts;
+  readonly reads: Readonly<Record<DecisionsRead, PageRead>>;
   readonly readsHeld: boolean;
   readonly retry: (read: DecisionsRead) => void;
   readonly retrying: readonly DecisionsRead[];
@@ -44,10 +47,16 @@ export function useDecisionsEntries({
   root: TreeNode;
   view: TreeNode;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  const decisionsQuery = issueDecisionsQuery(issue.key, true);
+  const decisionsRead = useQuery({ ...decisionsQuery, ...EVENT_FRESH });
   const decisions = decisionsRead.data;
-  const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
+  const asksQuery = issueAsksQuery(issue.key);
+  const asksRead = useQuery({ ...asksQuery, ...EVENT_FRESH });
   const asks = asksRead.data;
+  const reads = {
+    asks: usePageRead(asksQuery.queryKey, asksRead),
+    "issue-decisions": usePageRead(decisionsQuery.queryKey, decisionsRead),
+  };
   const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
   const decided = changeDocumentIds(issue, decisions);
   const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
@@ -136,7 +145,7 @@ export function useDecisionsEntries({
     (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
       ? undefined
       : restating;
-  return { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
+  return { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps };
 }
 
 function newestFirst(

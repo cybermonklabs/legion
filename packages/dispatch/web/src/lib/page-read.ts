@@ -13,9 +13,10 @@ export type PageQuery = Pick<
 >;
 
 export type PageRead = ReadState &
-  Pick<PageQuery, "fetchStatus" | "refetch"> & {
+  Pick<PageQuery, "fetchStatus"> & {
     readonly ended: { readonly error: unknown };
     readonly hash: string;
+    readonly refetch: () => Promise<unknown>;
     readonly stateNow: () => ReadState;
   };
 

@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { readOut } from "../../../hooks/read-button";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
@@ -20,6 +19,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
+import { useRowReads } from "../../issue/row-reads";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import { focusIsLoose } from "../../shell/roving";
 import {
@@ -46,6 +46,7 @@ import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { KeepTextMargin, TextMarginThread } from "../TextMargin";
 import { type AddressedTextThread, useAddressedTextThread } from "../text-comment-landing";
+import { treeReadKeys } from "../useIssueTree";
 import { FailedLineLeaves, FailedReadLine, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
 
@@ -62,6 +63,7 @@ export function BodySlot({
   const address = issueAddress(route, search, hash, specSlug);
   const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
     useOutlineReads(issue);
+  useRowReads(treeReadKeys(issue));
   const key = issue.key;
   const point = useCurrentPoint(root);
   const addressed = useAddressTarget(root, address);

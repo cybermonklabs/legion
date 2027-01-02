@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { RowReadsProvider } from "../../issue/row-reads";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";
@@ -25,7 +26,7 @@ export function ProvidersSlot({
                 <DocumentAdmissionProvider>
                   <IssueWritesProvider issue={issue}>
                     {}
-                    {children}
+                    <RowReadsProvider>{children}</RowReadsProvider>
                   </IssueWritesProvider>
                 </DocumentAdmissionProvider>
               </DocumentToolbarsProvider>

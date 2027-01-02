@@ -4,11 +4,12 @@ import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { RefreshFailed } from "../../../components/RefreshFailed";
+import { RowReadsProvider, useShownRowReads } from "../../issue/row-reads";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -139,6 +140,10 @@ interface DrawnThreads {
   done(): void;
 }
 
+function PageLine(): ReactNode {
+  return <RefreshFailed reads={useShownRowReads()} what="this issue" />;
+}
+
 export function drawThreads(
   path: string,
   {
@@ -157,7 +162,10 @@ export function drawThreads(
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
           <main>
-            <AtAddress held={held} />
+            <RowReadsProvider>
+              <PageLine />
+              <AtAddress held={held} />
+            </RowReadsProvider>
           </main>
         </NoTooltips>
       </AppProviders>

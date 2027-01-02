@@ -163,14 +163,18 @@ export function IssueHistory({
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useReadState(asksQuery.queryKey).error !== undefined;
-  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  const runsQuery = issueStepsQuery(issueKey);
+  const runs = useQuery({ ...runsQuery, enabled: false, retry: false });
+  const runsFailed = useReadState(runsQuery.queryKey).error !== undefined;
   const readableConversations = useMemo(
     () => new Set(runs.data?.conversation_sessions ?? []),
     [runs.data?.conversation_sessions]
   );
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
-  const handoffs = useQuery(handoffsQuery(issueKey));
+  const handoffsRead = handoffsQuery(issueKey);
+  const handoffs = useQuery(handoffsRead);
+  const handoffsFailed = useReadState(handoffsRead.queryKey).error !== undefined;
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const refusesCheck = events.some(
@@ -527,6 +531,18 @@ export function IssueHistory({
       read: asks,
       unread: STATE_LINES.asks_unreadable,
     },
+    {
+      failed: runsFailed,
+      notRefreshed: ANSWER_LINES.steps_not_refreshed,
+      read: runs,
+      unread: ANSWER_LINES.steps_unreadable,
+    },
+    {
+      failed: handoffsFailed,
+      notRefreshed: ANSWER_LINES.handoffs_not_refreshed,
+      read: handoffs,
+      unread: ANSWER_LINES.handoffs_unreadable,
+    },
   ];
   const notRefreshed =
     !logFailed && !nextPageFailed && logRead.error !== undefined && issueFailure === undefined;
@@ -587,12 +603,7 @@ export function IssueHistory({
       {parts.map((part) => (
         <HistoryReadLine {...part} heading={heading} key={part.unread} />
       ))}
-      <HistoryTasks
-        handoffId={addressedHandoff?.id}
-        handoffs={handoffs}
-        heading={heading}
-        runs={runs}
-      />
+      <HistoryTasks handoffId={addressedHandoff?.id} handoffs={handoffs.data} runs={runs.data} />
       {!listDrawn && !logFailed ? (
         <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
           {ANSWER_LINES.loading_history}

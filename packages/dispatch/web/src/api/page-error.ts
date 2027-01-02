@@ -9,7 +9,7 @@ import {
 import { useCallback, useSyncExternalStore } from "react";
 
 import type { PageQuery, PageRead, ReadState } from "../lib/page-read";
-import { type FailedRead, failedRead } from "./query-client";
+import { type FailedRead, failedRead, failureOf } from "./query-client";
 import { isGitHubQuery, isLiveQuery, refreshQueries } from "./query-refresh";
 
 export { type PageQuery, type PageRead, type ReadState, readFailed } from "../lib/page-read";
@@ -79,6 +79,44 @@ export function usePageReads(
     hash: hashKey(queryKeys[at] ?? []),
     refetch,
     stateNow: () => readState(client, queryKeys[at] ?? []),
+  }));
+}
+
+export function useCachedReads(hashes: readonly string[]): readonly PageRead[] {
+  const client = useQueryClient();
+  const cache = client.getQueryCache();
+  const named = JSON.stringify(hashes);
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const redraw = notifyManager.batchCalls(changed);
+      const watched = new Set<string>(JSON.parse(named));
+      return cache.subscribe(({ query }) => {
+        if (watched.has(query.queryHash)) redraw();
+      });
+    },
+    [cache, named]
+  );
+  const queries = () =>
+    hashes.flatMap((hash) => {
+      const query = cache.get(hash);
+      return query === undefined || failureOf(query)?.nextPage === true ? [] : [query];
+    });
+  useSyncExternalStore(subscribe, () =>
+    queries()
+      .map((query) => {
+        const { errorUpdateCount, fetchStatus } = query.state;
+        const { kind } = readState(client, query.queryKey);
+        return `${query.queryHash} ${kind} ${fetchStatus} ${errorUpdateCount}`;
+      })
+      .join()
+  );
+  return queries().map((query) => ({
+    ...readState(client, query.queryKey),
+    ended: { error: query.state.error },
+    fetchStatus: query.state.fetchStatus,
+    hash: query.queryHash,
+    refetch: () => query.fetch(undefined, { cancelRefetch: true }).catch(() => undefined),
+    stateNow: () => readState(client, query.queryKey),
   }));
 }
 

@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
+import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useAddressTarget } from "../address-target";
 import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
@@ -17,6 +18,7 @@ import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
 import { blocksKey, type ReadKey } from "../tree-read-state";
+import { treeReadKeys } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -26,6 +28,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const address = issueAddress(route, search, hash, specSlug);
   const { failed, names, namesHeld, published, readsHeld, readsSettled, root } =
     useOutlineReads(issue);
+  useRowReads(treeReadKeys(issue));
   const counts = useMemo(
     () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
     [address.filter, namesHeld, readsHeld, root]
