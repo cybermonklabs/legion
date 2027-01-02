@@ -453,6 +453,11 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon = func() { w.taskIssues.readSoon(s.hint()) }
 	}
 	switch step.Missing {
+	case taskgraph.MissingTurnEnd:
+		// The end of a turn that does no task, such as an architect's on a message, is reported only where it is asked for.
+		if !s.m.ReportTurnEnd() {
+			soon()
+		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
 			return nil

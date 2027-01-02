@@ -1739,6 +1739,18 @@ func (m *Machine) settle(ctx context.Context) error {
 	return nil
 }
 
+// ReportTurnEnd has the end of the turn that runs reported, as the end of a task's turn is. It answers false where no turn
+// runs.
+func (m *Machine) ReportTurnEnd() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.claim.State != StateWorking {
+		return false
+	}
+	m.endWakes = true
+	return true
+}
+
 func (m *Machine) reportEnd() {
 	if !m.endUnreported || m.claim.State != StateIdle || m.resultPending() || m.owedWrite != nil && m.owedWrite.retire != "" {
 		return

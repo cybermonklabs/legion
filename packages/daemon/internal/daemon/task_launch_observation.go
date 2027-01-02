@@ -39,7 +39,7 @@ func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.Cl
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
-			// The first task of an agent waits for the end of its turn before a launch names the agent, and a slot may
+			// A merger that is typed its tasks waits for the end of its turn before a launch names it, and a slot may
 			// still run a retained claim while its team takes an outside task.
 			for _, source := range append(w.taskIssues.outsideOfTeam(c.Issue), c.Issue) {
 				go w.wakeTaskObservation(ctx, source)
