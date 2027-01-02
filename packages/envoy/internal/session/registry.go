@@ -2016,8 +2016,7 @@ type ListEntry struct {
 type ListOption func(*listOpts)
 
 type listOpts struct {
-	unresponsive, atStaleEpisodeStart bool
-	gone                              *[]ListEntry
+	unresponsive, atStaleEpisodeStart, gone bool
 }
 
 func IncludeUnresponsive() ListOption {
@@ -2028,11 +2027,11 @@ func AtStaleEpisodeStart() ListOption {
 	return func(o *listOpts) { o.atStaleEpisodeStart = true }
 }
 
-// WithGone fills gone, from the look that answers the list's rows, with the sessions that read Gone:
-// of List each one that the registry still knows of, of ListByIDs each id asked for, one it knows
-// nothing of included. A session that registers during the request is so in one of the two.
-func WithGone(gone *[]ListEntry) ListOption {
-	return func(o *listOpts) { o.gone = gone }
+// WithGone adds the sessions that read Gone after the other rows, from the same look: to List each one
+// that the registry still knows of, to ListByIDs each id asked for, one it knows nothing of included.
+// So a session that registers during the request has one row, in one of the two states.
+func WithGone() ListOption {
+	return func(o *listOpts) { o.gone = true }
 }
 
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
@@ -2048,12 +2047,13 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
 	}
-	if opts.gone != nil {
-		*opts.gone = r.goneLocked(r.goneIDsLocked(now), opts, now, at)
+	var gone []ListEntry
+	if opts.gone {
+		gone = r.goneLocked(r.goneIDsLocked(now), opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)
-	return entries, nil
+	return append(entries, gone...), nil
 }
 
 func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
@@ -2073,12 +2073,13 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 		}
 		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
 	}
-	if opts.gone != nil {
-		*opts.gone = r.goneLocked(ids, opts, now, at)
+	var gone []ListEntry
+	if opts.gone {
+		gone = r.goneLocked(ids, opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)
-	return entries, nil
+	return append(entries, gone...), nil
 }
 
 func (r *SessionRegistry) judgedForLocked(opts listOpts, now time.Time) time.Time {

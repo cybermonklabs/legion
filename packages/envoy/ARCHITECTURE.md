@@ -481,6 +481,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
   The record is the one order for who serves the session: the command alone writes it, and a listener asks it before each act (`internal/sessionpath`).
   While a move is open nobody serves the session, and its mail is kept.
+  A relay of the session that runs when the move begins ends a moment after its listener has heard of the move, and can bring a message until then, also after that listener has refused a registration.
+  The command reads the place only after the old logins have ended, and from what the server has confirmed, so the new path brings each message that the relay did not get confirmed.
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
@@ -499,6 +501,8 @@ The six share one module, which pins their dependency versions, and one image; t
   That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
   The consumer's count comes from its server's copy of the log, so the command also reads the last message on each topic at the leader.
   A server that looks for a time passes over a part of the log that it cannot load and says nothing of it, so the command finds a time by the numbers of messages, and a message that the log lists and does not return is an error.
+  A listener's sweep deletes the consumer of a session that has no registration entry and notes its place, and the move then takes the place from that note.
+  The tests in `internal/sessionmove/live` store such sessions by hand, so their listener sweeps once in 10,000 hours.
   A listener that restarts a delivery deletes the consumer and makes it anew within 10 seconds, so before the command closes a move on the old path, it takes a consumer for gone only after a second look 15 seconds later.
   After the permission it likewise takes the consumer for gone only after two looks, and where the listener does not take the consumer for the session's own, the progress names the cause.
   A dry run finds a missing right to the records by a write that names another stream than its own, which the server refuses before it stores anything.
@@ -3461,10 +3465,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An `unresponsive` session keeps its claims, and messages wait for it.
   The send route, the registry read, the session list and the durable's decision on a copy stored for a session with no entry within the gone horizon also probe its relay subject, and one rule reads the probe beside the entry (`judgeSession`, `cmd/listener/session_reading.go`): such a session is `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone; `stopped` only while the probe meets no responders or silence, a probe the server accepted that nothing answered (`bus.ErrNoReply`); and neither while the probe fails, a probe never published among them, which the routes answer `503`.
   The session list probes for one second in all, so it also calls a session `unresponsive` that it had no time to probe: nobody knows that it stopped.
+  That holds also for a silent session whose probe a reconnect of the listener held back within that second, since it did not have the whole second to answer.
   The durable asks a failed probe again after another wait while the deferral cap has a slot for it, and otherwise decides the copy as one for a stopped session, so a failed probe loses no hand-off and no wake.
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
   Where the private-project rule can hide a session, an unopened Legion registry is an unread agent entry, not evidence that the session has none.
   The list bounds its agent-entry reads separately from its relay probes, so an unanswered candidate cannot consume the probe time of a candidate whose entry was judged.
+  After the probes it reads the entry of each session that it would list once more, since the agent's project can have turned private meanwhile, or the agent can have been recorded only then, and that reading has a second of its own too.
+  Its caller gives up after 5 s, so the whole list, the read of the held roles included, ends within the request's 3.5 s budget: slow roles take time from the probes, and a silent session whose probe they cut short is `unresponsive`.
 
 - While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
   That lookup is a publish that the stream refuses and a core subscriber of its lane still receives, so a program with the hosts' shared NATS login (`natsgrant.Host`) can store a message under the id before the send does, and every retry is then answered `503`: every other login that receives the lookup is a listener's own (`natsgrant.ListenerHost`), so the gap goes when the shared login is retired.

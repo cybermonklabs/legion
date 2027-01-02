@@ -1467,6 +1467,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		arrived := d.clk().Now()
 		registry, sessions := d.registry, d.sessions
 		query, refusal := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
 		if refusal != nil {
@@ -1482,9 +1483,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			readRoles = func(ctx context.Context) (map[string][]string, error) { return held.of(ctx, query.IDs) }
 		}
 		include := sessionsListing
-		var gone []session.ListEntry
 		if query.IncludeUnresponsive {
-			include = append(slices.Clip(include), session.IncludeUnresponsive(), session.WithGone(&gone))
+			include = append(slices.Clip(include), session.IncludeUnresponsive(), session.WithGone())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
@@ -1495,21 +1495,32 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
-		rolesOf, err := readRoles(r.Context())
+		scope, rolesCtx := edgeScopeOf(r, d.repositories), r.Context()
+		unregistered := query.IncludeUnresponsive && scope == nil
+		if unregistered {
+			ctx, cancel := clock.WithShownTimeout(d.clk(), rolesCtx, sendRequestBound(listRolesTime))
+			defer cancel()
+			rolesCtx = ctx
+		}
+		rolesOf, err := readRoles(rolesCtx)
 		if err != nil {
 			writeRolesUnread(w, err)
 			return
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
-		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		unregistered, records := query.IncludeUnresponsive && scope == nil, d.known.Look()
+		hold, records := d.privateProjects.holdOf(r), d.known.Look()
 		if unregistered && hold.mayHide() && errors.Is(records.Err(), kvwatch.ErrRefilling) {
 			writeListRefilling(w)
 			return
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
+		var gone []session.ListEntry
 		for _, entry := range entries {
+			if entry.State == session.Gone {
+				gone = append(gone, entry)
+				continue
+			}
 			hidden, err := hold.hidesSessionScope(entry.SessionID, entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
@@ -1542,7 +1553,11 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			result = append(result, info)
 		}
 		if unregistered {
-			if result, err = listedWithoutEntry(ctx, d, records, hold, rolesOf, query, gone, result); err != nil {
+			budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
+			defer cancelBudget()
+			ctx, cancel := clock.WithShownDeadline(budget)
+			defer cancel()
+			if result, err = listedWithoutEntry(ctx, d, arrived, records, hold, rolesOf, query, gone, result); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}
