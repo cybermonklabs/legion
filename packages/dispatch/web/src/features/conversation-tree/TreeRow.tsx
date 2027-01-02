@@ -32,7 +32,7 @@ import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
-import { keepActionsRoom } from "./tree-actions-room";
+import { keepActionsRoom, keptRoomOf } from "./tree-actions-room";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
@@ -531,10 +531,11 @@ function TreeRowView({
   const answerable = row.kind === "question" && closed === undefined && mayAnswer;
   const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
   const [choices, setChoices] = useState<HTMLDivElement | null>(null);
+  const askId = row.node.id;
   useLayoutEffect(() => {
     if (actionsSlot === null || choices === null) return;
-    return keepActionsRoom(actionsSlot, choices);
-  }, [actionsSlot, choices]);
+    return keepActionsRoom(askId, actionsSlot, choices);
+  }, [actionsSlot, askId, choices]);
   const [questionWords, setQuestionWords] = useState<HTMLDivElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
@@ -612,6 +613,7 @@ function TreeRowView({
         className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6`}
         data-tree-words=""
         ref={words}
+        {...(row.kind === "answer" ? keptRoomOf(askId) : undefined)}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
@@ -728,7 +730,7 @@ function TreeRowView({
         // label's line, whose kind it covers while the person answers; in a wide one under the
         // state, on the field's last line.
         <span
-          className={`col-start-1 -col-end-1 row-start-2 mt-3 flex h-0 w-0 items-center justify-end self-start justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mt-0 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
+          className={`relative col-start-1 -col-end-1 row-start-2 mt-3 flex h-0 w-0 items-center justify-end self-start justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mt-0 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
           ref={setActionsSlot}
           {...{ [ANSWER_ACTIONS]: row.node.id }}
         />

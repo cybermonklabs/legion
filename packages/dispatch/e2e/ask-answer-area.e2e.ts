@@ -993,7 +993,9 @@ async function sendFromOwnBox(
     .toEqual({ last: words, state: "open" });
   await expect(box, `${where}: the reply that landed empties the box`).toHaveValue("");
   await expect(
-    box.locator("xpath=ancestor::*[@data-ask-card][1]").locator("[data-ask-action]"),
+    box
+      .locator("xpath=ancestor::*[@data-ask-card][1]")
+      .locator("[data-ask-action]:not([data-ask-documents] [data-ask-action])"),
     `${where}: Answer, held busy in the second after the reply lands, takes a press again`
   ).not.toHaveAttribute("aria-busy");
   await box.focus();

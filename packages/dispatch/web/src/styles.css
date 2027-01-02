@@ -60,6 +60,15 @@
   margin-left: var(--tree-answer-shift, 0px);
 }
 
+/* An answer whose field this page drew keeps the room its field kept for Reply and Answer
+   (tree-actions-room.ts), so it breaks its words where the field broke them and the rows under
+   it stand still. A narrow tree draws the buttons above the field and keeps no room. */
+@container tree (width >= 600px) {
+  [data-conversation-tree] [data-tree-kept-room] {
+    margin-right: var(--tree-actions-room, 0px);
+  }
+}
+
 [data-foot-clearance="after"]::after {
   --foot-clearance: inherit;
   content: "";
