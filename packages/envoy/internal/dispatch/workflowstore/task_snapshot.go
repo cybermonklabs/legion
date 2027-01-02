@@ -46,6 +46,7 @@ type taskAttemptState struct {
 	launchRoleTypes  map[int64]string
 	revokedByFold    bool
 	imported         bool
+	retainedRetro    *retainedRetroDuty
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.
@@ -55,6 +56,7 @@ type taskSlotState struct {
 	failedWhenClosed bool
 	resultAttempt    string
 	fixesDefect      string
+	retainedRetro    bool
 }
 
 //carry:part task_published_checks.go
@@ -256,6 +258,9 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		}
 	}
 	if err := w.readEvidence(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := w.readRetainedConvertedRetros(ctx, q); err != nil {
 		return nil, err
 	}
 	return w, nil

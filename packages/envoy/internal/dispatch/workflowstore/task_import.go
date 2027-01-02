@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -179,8 +180,35 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	attempts := make(map[string]TaskImportAttempt, len(input.Attempts))
 	current := make(map[string]bool)
 	results := make(map[string]bool)
+	duties := make(map[string]string)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
+		oldRetro := found && task.Role == generatedRetro && convertedRetroImport(input.ID, attempt)
+		if !found || oldRetro {
+			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, oldRetro)
+			if err != nil {
+				return answer, false, err
+			}
+			if source != nil {
+				if duties[source.ID] != "" && duties[source.ID] != attempt.Task {
+					return answer, false, ErrTaskStale
+				}
+				duties[source.ID] = attempt.Task
+			}
+			if !oldRetro {
+				if source == nil {
+					return answer, false, ErrTaskStale
+				}
+				task = PlanTask{ID: attempt.Task, BlockID: attempt.Task, Role: duty.role}
+				if pull := source.Report.PullRequest; pull != nil {
+					task.Repository, task.PullRequest = strings.ToLower(pull.Repository), pull.Number
+				}
+				if err := upsertTaskPlanSlots(ctx, tx, w.Issue, []string{task.ID}, []string{task.ID}, []string{""}, []bool{false}); err != nil {
+					return answer, false, err
+				}
+				found = true
+			}
+		}
 		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
 			return answer, false, ErrTaskStale
 		}
@@ -289,6 +317,147 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	}
 	return answer, true, nil
+}
+
+func convertedRetroImport(importID string, attempt TaskImportAttempt) bool {
+	if attempt.LegacyTask == "" || !strings.HasPrefix(attempt.Task, "converted-") {
+		return false
+	}
+	id, err := uuid.Parse(importID)
+	return err == nil && attempt.Task == "converted-"+uuid.NewSHA1(id, []byte("retro/"+attempt.LegacyTask)).String()
+}
+
+func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, old bool) (generatedTask, *TaskImportAttempt, error) {
+	var duty generatedTask
+	var sourceID string
+	if old {
+		if len(retro.Inputs) != 0 {
+			return duty, nil, nil
+		}
+	} else {
+		var ok bool
+		duty, ok = generatedTaskOf(retro.Task)
+		if !ok || duty.role != generatedRetro || duty.key() != retro.Task || len(retro.Inputs) != 1 || retro.Inputs[0].Attests {
+			return duty, nil, nil
+		}
+		sourceID = retro.Inputs[0].Attempt
+		if sourceID == "" {
+			return duty, nil, nil
+		}
+	}
+	if retro.LegacyTask == "" || retro.LegacyPlace != 0 || retro.Role != "" || retro.Type != "" ||
+		retro.Result || retro.LegacyReviewID != 0 || retro.PreparedPlacement != nil {
+		return duty, nil, nil
+	}
+	run, err := ReadReportRun(ctx, q, issue, retro.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return duty, nil, nil
+	}
+	if err != nil {
+		return duty, nil, err
+	}
+	if writer != "" && run.Writer != writer || run.Kind != "retro" || run.Place != 0 || run.Task != retro.LegacyTask ||
+		run.Generation < 1 || run.Generation > plan.Generation || !old && run.Generation != duty.generation {
+		return duty, nil, nil
+	}
+	var source *TaskImportAttempt
+	for i := range attempts {
+		candidate := &attempts[i]
+		if sourceID != "" && candidate.ID != sourceID || candidate.ID == retro.ID || candidate.LegacyTask != run.Task ||
+			candidate.LegacyPlace <= 0 || !importedRetroHasPassingReport(candidate) {
+			continue
+		}
+		task := plan.taskByID(candidate.Task)
+		if task == nil || task.ChildIssue != "" || !plan.SeparatelyMerges(*task) || !old && task.TaskKey() != duty.serves {
+			continue
+		}
+		work, err := ReadReportRun(ctx, q, issue, candidate.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return duty, nil, err
+		}
+		receipt := candidate.Report
+		if work.Writer != run.Writer || work.Generation != run.Generation || work.Task != run.Task ||
+			work.Kind != "step" || work.Place != candidate.LegacyPlace || !work.Ended || work.Result != "passed" ||
+			work.Session != receipt.Session || work.ReturnedTo != nil || work.EndCommit != receipt.Commit ||
+			run.StartedAt != nil && work.EndedAt.After(*run.StartedAt) {
+			continue
+		}
+		if !importedRetroMatchesPull(run.PullRequest, receipt.PullRequest) || !importedRetroMatchesPull(work.PullRequest, receipt.PullRequest) ||
+			receipt.PullRequest == nil && (task.Merges == nil || !*task.Merges) {
+			continue
+		}
+		if source != nil {
+			return duty, nil, nil
+		}
+		source = candidate
+		duty = generatedTask{role: generatedRetro, generation: run.Generation, serves: task.TaskKey()}
+	}
+	return duty, source, nil
+}
+
+func importedRetroHasPassingReport(source *TaskImportAttempt) bool {
+	receipt := source.Report
+	return source.Decision == "pass" && receipt != nil && receipt.Status == report.Applied &&
+		receipt.Verdict == "pass" && receipt.ReturnTo == nil && len(receipt.FailedTasks) == 0 &&
+		commitid.Valid(receipt.Commit) && !commitid.Zero(receipt.Commit)
+}
+
+func importedRetroMatchesPull(record *StepPullRequest, pull *report.ResultPullRequest) bool {
+	if record == nil {
+		return pull == nil || pull.Number > 0 && pull.Repository != ""
+	}
+	return pull != nil && record.Number == pull.Number && strings.EqualFold(record.Repo, pull.Repository)
+}
+
+type retainedRetroDuty struct {
+	generatedTask
+	source string
+}
+
+func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.Queryer) error {
+	if !slices.ContainsFunc(w.Attempts, func(a TaskAttempt) bool {
+		return w.byAttempt[a.ID].imported && a.Definition.Role == generatedRetro && strings.HasPrefix(a.Task, "converted-")
+	}) {
+		return nil
+	}
+	var body []byte
+	err := q.QueryRow(ctx, `select contents from workflow_task_imports where issue_key = $1`, w.Issue).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var input TaskWorkflowImport
+	if err := json.Unmarshal(body, &input); err != nil {
+		return err
+	}
+	plan := ImportedPlan(w.Issue, input.Plan)
+	plan.Generation = input.Plan.Generation
+	for _, retro := range input.Attempts {
+		a := w.Attempt(retro.ID)
+		if a == nil || a.Task != retro.Task || a.Definition.Role != generatedRetro || !convertedRetroImport(input.ID, retro) {
+			continue
+		}
+		duty, source, err := importedRetroSource(ctx, q, w.Issue, "", &plan, input.Attempts, retro, true)
+		if err != nil {
+			return err
+		}
+		state := w.byAttempt[a.ID]
+		state.retainedRetro = &retainedRetroDuty{}
+		if source != nil {
+			state.retainedRetro = &retainedRetroDuty{generatedTask: duty, source: source.ID}
+		}
+		w.byAttempt[a.ID] = state
+		if slot, found := w.byTaskKey[a.TaskKey]; found {
+			slot.retainedRetro = true
+			w.byTaskKey[a.TaskKey] = slot
+		}
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) validateImportedPreparedPlacement(ctx context.Context, tx pgx.Tx, task PlanTask, attempt TaskImportAttempt, version int) error {
