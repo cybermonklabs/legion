@@ -5,15 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
+	"sync/atomic"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
 // that the write kept with its rows. Recover makes one.
+//
+// Refuse writes each refusal of the request's key and each error of Answer, and the server's own form of a
+// refusal goes out where it is nil. Its point is nil where the server read none. Where the operation's policy
+// Resumes, a repeat with no kept answer runs the handler again in place of Answer, unless the point says that
+// the write is finished (core.PointFinished).
 type Recovery struct {
 	Replays Replays
 	Answer  func(ctx context.Context, request *Request, point []byte) (Recovered, error)
+	Refuse  func(w http.ResponseWriter, r *http.Request, refusal error, point json.RawMessage)
 
 	output reflect.Type
 }
@@ -27,7 +35,9 @@ type Recovered struct {
 
 // Replays says which repeats of a write that kept a point its Recovery answers, and what becomes of the
 // first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
-// such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused.
+// such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused. Under ReplaysEach a
+// binding can give AuthorizeStoredSuccess too. There a success that says that it keeps no point
+// (KeepNoRecoveryPoint) gives its kept answer, as AuthorizeStoredSuccess judges it.
 type Replays int
 
 const (
@@ -82,6 +92,18 @@ func Recover[P, O any](replay func(ctx context.Context, request *Request, point 
 	}}
 }
 
+// NoRecoveryPointKey is the context key of the mark that KeepNoRecoveryPoint sets.
+type NoRecoveryPointKey struct{}
+
+// KeepNoRecoveryPoint says that the success of this request keeps no recovery point, on purpose: a repeat gets
+// the kept answer, as the operation's AuthorizeStoredSuccess judges it, and is refused where the operation
+// gives none. A point that the request keeps too counts more.
+func KeepNoRecoveryPoint(ctx context.Context) {
+	if noPoint, keyed := ctx.Value(NoRecoveryPointKey{}).(*atomic.Bool); keyed {
+		noPoint.Store(true)
+	}
+}
+
 func (recovery *Recovery) fits(binding Binding) error {
 	answer, err := answerType(binding.output)
 	switch {
@@ -91,8 +113,8 @@ func (recovery *Recovery) fits(binding Binding) error {
 		return errors.New("its Recovery has no replay")
 	case recovery.Replays < ReplaysLost || recovery.Replays > ReplaysMerged:
 		return fmt.Errorf("its Recovery says %d of the repeats that it answers, which is no Replays", recovery.Replays)
-	case binding.hooks.AuthorizeStoredSuccess != nil:
-		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and only one of them can answer a repeat")
+	case binding.hooks.AuthorizeStoredSuccess != nil && recovery.Replays != ReplaysEach:
+		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
 	case recovery.output != binding.output:
 		return fmt.Errorf("its Recovery answers a %s, and the operation a %s", recovery.output, binding.output)
 	case answer == nil:
