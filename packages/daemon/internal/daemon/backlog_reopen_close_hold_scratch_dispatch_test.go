@@ -204,7 +204,7 @@ func (r *rootReopenRig) comment() scratchEvent {
 func (r *rootReopenRig) reconcile(hint intake.IssueHint) {
 	r.t.Helper()
 	if err := r.queue.reconcile(r.ctx, hint); err != nil {
-		r.t.Fatalf("the issue worker's read of %s at revision %d (%s): %v", r.issue, hint.Revision, hint.Kind, err)
+		r.t.Fatalf("the issue worker's read of %s at revision %d (%s): %v; %s", r.issue, hint.Revision, hint.Kind, err, r.state())
 	}
 }
 

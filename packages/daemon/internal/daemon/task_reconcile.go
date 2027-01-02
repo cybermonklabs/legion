@@ -1591,9 +1591,6 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil || issue == nil {
 		return nil, false, err
 	}
-	if fact := intake.TaskReadmissionFact(snapshot); fact != nil && fact.Todo == nil && clearOfRecordedRootClose(snapshot, *issue) != nil {
-		return nil, false, errTaskRootAdmissionMoved
-	}
 	snapshot = workflowReadmissionForIssue(snapshot, issue)
 	if intake.TaskReadmissionFact(snapshot) != nil {
 		history, resumed, err := q.recoverSnapshotRootReopen(ctx, snapshot, *issue)
@@ -1623,6 +1620,8 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 		}
 		fact := closed.Fact.(intake.DispatchIssue)
 		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
+	} else if through <= closeRevision {
+		return nil, false, errTaskRootAdmissionMoved
 	}
 	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
 	// A complete history whose authorized reopen no person's todo follows yet (only the daemon's own
