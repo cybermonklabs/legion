@@ -3,13 +3,14 @@
 # must fail: TestATradeWithoutThePathOptionsIsTheWholeRequestOfBefore
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -679,8 +679,8 @@
+@@ -683,9 +683,7 @@
  	if c.approveRequest {
  		form.Set(oauthwire.FormApprove, "true")
  	}
-+	form.Set(oauthwire.FormPaths, c.paths)
- 	if c.paths != "" {
+-	if c.paths != "" {
 -		form.Set(oauthwire.FormPaths, c.paths)
+-	}
++	form.Set(oauthwire.FormPaths, c.paths)
+ 	if c.asksMember {
  		form.Set(oauthwire.FormMember, "true")
  	}
- 	if c.replaces != "" && !c.admitted.Load() {
