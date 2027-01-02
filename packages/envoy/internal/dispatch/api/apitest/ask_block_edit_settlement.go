@@ -122,11 +122,11 @@ type AskEvent struct {
 
 func IssueAskEvents(t *testing.T, handler http.Handler, issueKey string) []AskEvent {
 	t.Helper()
-	events := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=100", nil, "alice")
+	events := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events?limit=100", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	return DecodeBody[[]AskEvent](t, events)
+	return DecodeItems[AskEvent](t, events)
 }
 
 const TransportAsk = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n\n" +

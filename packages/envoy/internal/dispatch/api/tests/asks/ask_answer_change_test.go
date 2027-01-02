@@ -49,11 +49,11 @@ func TestAnswerAskChangesTheCurrentAnswerAndRecordsHistory(t *testing.T) {
 		t.Fatalf("answer history = %#v, want first Ship then changed Hold", history.Answers)
 	}
 
-	eventsResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	eventsResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if eventsResponse.Code != http.StatusOK {
 		t.Fatalf("read issue events: status=%d body=%s", eventsResponse.Code, eventsResponse.Body.String())
 	}
-	events := apitest.DecodeBody[[]answerEventRead](t, eventsResponse)
+	events := apitest.DecodeItems[answerEventRead](t, eventsResponse)
 	answerEvents := make([]answerEventRead, 0, 2)
 	for _, event := range events {
 		if event.Type == "ask.answered" {

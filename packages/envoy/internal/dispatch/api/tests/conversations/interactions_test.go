@@ -140,7 +140,7 @@ func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 	if answer.State != "answered" || answer.Answer.User != "alice" || len(answer.Answer.Selected) != 1 || answer.Answer.Selected[0] != "brown" {
 		t.Fatalf("answered ask = %#v", answer)
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"ask.answered"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
 		t.Fatalf("answered ask event: status=%d body=%s", log.Code, log.Body.String())
 	}
@@ -564,15 +564,11 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	if version.Code != http.StatusOK || !strings.Contains(version.Body.String(), `"markdown":"The clever brown fox\n"`) || !strings.Contains(version.Body.String(), `"named":false`) {
 		t.Fatalf("unnamed anchor version: status=%d body=%s", version.Code, version.Body.String())
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	var log []struct {
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
+	log := apitest.DecodeItems[struct {
 		Type   string `json:"type"`
 		Notify bool   `json:"notify"`
-	}
-
-	if err := json.NewDecoder(events.Body).Decode(&log); err != nil {
-		t.Fatalf("decode dirty document events: %v", err)
-	}
+	}](t, events)
 	if len(log) != 3 || log[1].Type != "artifact.version" || log[1].Notify || log[2].Type != "ask.opened" || !log[2].Notify {
 		t.Fatalf("dirty document events = %#v; want non-notifying unnamed artifact.version before notifying ask.opened", log)
 	}
@@ -731,13 +727,10 @@ func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 	if version.Code != http.StatusNotFound {
 		t.Fatalf("unexpected snapshot for unchanged document: status=%d body=%s", version.Code, version.Body.String())
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	var cleanLog []struct {
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
+	cleanLog := apitest.DecodeItems[struct {
 		Type string `json:"type"`
-	}
-	if err := json.NewDecoder(events.Body).Decode(&cleanLog); err != nil {
-		t.Fatalf("decode clean document events: %v", err)
-	}
+	}](t, events)
 	if len(cleanLog) != 2 || cleanLog[0].Type != "issue.created" || cleanLog[1].Type != "ask.opened" {
 		t.Fatalf("clean document events = %#v; want issue.created then ask.opened", cleanLog)
 	}
@@ -1019,7 +1012,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 		CreatedAt time.Time       `json:"created_at"`
 		Payload   json.RawMessage `json:"payload"`
 	}
-	rows := apitest.DecodeBody[[]eventRow](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"))
+	rows := apitest.DecodeItems[eventRow](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice"))
 	var refreshedComments []struct {
 		Event eventRow
 		model.CommentEventPayload
@@ -1142,7 +1135,7 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 		t.Fatalf("accept with legacy ask event fallback: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeItems[struct {
 		Type    string `json:"type"`
 		Payload struct {
 			ID            string `json:"id"`
@@ -1151,7 +1144,7 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 				Orphaned bool `json:"orphaned"`
 			} `json:"anchor"`
 		} `json:"payload"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice"))
 	var refreshed *struct {
 		ID            string
 		OpenedEventID *int64
@@ -1633,7 +1626,7 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifactRefSources != 3 {
 		t.Fatalf("artifact reference sources = %d; want ask, comment, and message", artifactRefSources)
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":false`) {
 		t.Fatalf("session message event: status=%d body=%s", log.Code, log.Body.String())
 	}
@@ -1664,7 +1657,7 @@ func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 		t.Fatalf("reply ask_id = %#v, want %q", firstReply.AskID, ask.ID)
 	}
 
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if !strings.Contains(log.Body.String(), `"ask_question":"Which approach?"`) {
 		t.Fatalf("comment.created event log = %s, want ask_question in the payload", log.Body.String())
 	}
@@ -1859,7 +1852,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	if closedIssue.Status != "done" || closedIssue.ClosedAt == nil {
 		t.Fatalf("done issue = %#v, want status done with closed_at", closedIssue)
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if !strings.Contains(events.Body.String(), `"type":"issue.closed"`) {
 		t.Fatalf("done event log = %s, want issue.closed", events.Body.String())
 	}
@@ -2174,17 +2167,14 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("write named version: status=%d body=%s", response.Code, response.Body.String())
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list version events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	var log []struct {
+	log := apitest.DecodeItems[struct {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
-	}
-	if err := json.NewDecoder(events.Body).Decode(&log); err != nil {
-		t.Fatalf("decode version events: %v", err)
-	}
+	}](t, events)
 	for _, event := range log {
 		if event.Type != "artifact.version" {
 			continue
@@ -2377,7 +2367,7 @@ func TestResolveAskRemovesItFromInboxAndKeepsTheThread(t *testing.T) {
 	if thread.Code != http.StatusOK || !strings.Contains(thread.Body.String(), `"state":"resolved"`) || !strings.Contains(thread.Body.String(), `"reason":"A newer question supersedes this one."`) {
 		t.Fatalf("resolved ask thread = status=%d body=%s", thread.Code, thread.Body.String())
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"ask.resolved"`) || !strings.Contains(log.Body.String(), `"notify":false`) {
 		t.Fatalf("resolved ask event = status=%d body=%s", log.Code, log.Body.String())
 	}

@@ -99,7 +99,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
 	}
 
-	issueFeed := "/api/v1/issues/" + f.issue + "/events"
+	issueFeed := "/api/v2/issues/" + f.issue + "/events"
 	inFeed := func(kind string) func(*testing.T, string) []json.RawMessage {
 		return func(t *testing.T, id string) []json.RawMessage {
 			t.Helper()

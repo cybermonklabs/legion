@@ -326,10 +326,10 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 			if reply.AskWaitingOn != "human" {
 				t.Fatalf("agent's reply ask_waiting_on = %q, want human", reply.AskWaitingOn)
 			}
-			events := apitest.DecodeBody[[]struct {
+			events := apitest.DecodeItems[struct {
 				Type    string         `json:"type"`
 				Payload map[string]any `json:"payload"`
-			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice"))
 			recorded := false
 			for _, event := range events {
 				if event.Payload["id"] != reply.ID {

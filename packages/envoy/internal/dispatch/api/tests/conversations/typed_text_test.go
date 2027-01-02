@@ -29,7 +29,7 @@ func TestTextThatNamesAHiddenIssueStaysAsTyped(t *testing.T) {
 	for _, login := range []string{"full@example.com", "limited@example.com"} {
 		for _, path := range []string{
 			"/api/v1/issues/" + issue + "/comments", "/api/v2/issues/" + issue + "/comments", "/api/v2/comments/" + comment.ID,
-			"/api/v1/issues/" + issue + "/events",
+			"/api/v2/issues/" + issue + "/events",
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
 			apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)

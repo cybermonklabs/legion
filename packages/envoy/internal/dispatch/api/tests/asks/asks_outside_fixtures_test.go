@@ -92,7 +92,7 @@ type outsideEvent struct {
 
 func outsideEventsOf(t *testing.T, handler http.Handler, issue string) []outsideEvent {
 	t.Helper()
-	return apitest.OutsideRead[[]outsideEvent](t, handler, "/api/v1/issues/"+issue+"/events?limit=200")
+	return apitest.OutsideRead[core.PageForTest[outsideEvent]](t, handler, "/api/v2/issues/"+issue+"/events?limit=200").Items
 }
 
 func outsideEventsOfType(events []outsideEvent, eventType string) []outsideEvent {

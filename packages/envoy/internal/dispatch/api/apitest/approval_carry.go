@@ -201,11 +201,11 @@ type carryEvent struct {
 
 func CarryEvents(t *testing.T, handler http.Handler, issueKey string) []carryEvent {
 	t.Helper()
-	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=200", nil, "alice")
+	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events?limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	return DecodeBody[[]carryEvent](t, listed)
+	return DecodeItems[carryEvent](t, listed)
 }
 
 func EventWriters(t *testing.T, handler http.Handler, issueKey, eventType string) []string {

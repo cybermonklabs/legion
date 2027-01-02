@@ -199,7 +199,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	direct := testserver.CreatedID(t, apitest.PostAgentMessage(t, handler, quoteSession, map[string]any{"body": quotedTwice, "delivery": "btw"}, "alice"))
 	testserver.AwaitIntentsSettled(t, database, comment, targeted, direct)
 
-	issueFeed := "/api/v1/issues/" + issue + "/events"
+	issueFeed := "/api/v2/issues/" + issue + "/events"
 	commentReads := []quoteRead{
 		getRead(handler, "GET /api/v2/comments/{id}", "/api/v2/comments/{id}"),
 		getRead(handler, "GET /api/v2/issues/{key}/comments", "/api/v2/issues/"+issue+"/comments"),
@@ -253,7 +253,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 			reads: []quoteRead{
 				getRead(handler, "GET /api/v2/comments/{id}", "/api/v2/comments/{id}"),
 				getRead(handler, "GET /api/v1/artifacts/{id}/comments", "/api/v1/artifacts/"+document+"/comments"),
-				eventRead(handler, "/api/v1/artifacts/"+document+"/events", "comment.created"),
+				eventRead(handler, "/api/v2/artifacts/"+document+"/events", "comment.created"),
 			},
 		},
 		{
@@ -737,7 +737,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	apitest.EditThreadComment(t, handler, reply("comment"), "On the second alpha, edited after the delete.", "alice")
 	apitest.EditIssueMessage(t, handler, reply("message"), "On the message's second alpha, edited after the delete.", "alice")
 	apitest.EditThreadComment(t, handler, reply("document"), "On the document's second alpha, edited after the delete.", "alice")
-	issueFeed, documentFeed := "/api/v1/issues/"+f.issue+"/events", "/api/v1/artifacts/"+f.document+"/events"
+	issueFeed, documentFeed := "/api/v2/issues/"+f.issue+"/events", "/api/v2/artifacts/"+f.document+"/events"
 	kept := apitest.Quoting(quotedWord, 1)
 	for _, row := range []struct {
 		name, feed, eventType, reply string

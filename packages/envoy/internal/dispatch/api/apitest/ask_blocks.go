@@ -138,12 +138,12 @@ func AwaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType,
 	t.Helper()
 	var found askBlockEventPayload
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("a %s event for ask block %q (the event types the issue's last 50 events held)", eventType, blockID), func() ([]string, bool) {
-		events := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=50", nil, "alice")
+		events := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events?limit=50", nil, "alice")
 		if events.Code != http.StatusOK {
 			t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
 		}
 		var types []string
-		for _, event := range DecodeBody[[]struct {
+		for _, event := range DecodeItems[struct {
 			Type    string          `json:"type"`
 			Payload json.RawMessage `json:"payload"`
 		}](t, events) {

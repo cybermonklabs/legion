@@ -56,11 +56,11 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 		t.Fatalf("answer fallback ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeItems[struct {
 		ID      int64 `json:"id"`
 		Payload struct {
 			ID string `json:"id"`

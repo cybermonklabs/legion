@@ -72,7 +72,7 @@ func singleAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 
 func openedAskAnchors(t *testing.T, handler http.Handler, issueKey string) map[string]*model.AskAnchorArtifact {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue's events: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -84,7 +84,7 @@ func openedAskAnchors(t *testing.T, handler http.Handler, issueKey string) map[s
 		} `json:"payload"`
 	}
 	opened := map[string]*model.AskAnchorArtifact{}
-	for _, event := range apitest.DecodeBody[[]askEvent](t, response) {
+	for _, event := range apitest.DecodeItems[askEvent](t, response) {
 		if event.Type == "ask.opened" {
 			opened[event.Payload.ID] = event.Payload.AnchorArtifact
 		}

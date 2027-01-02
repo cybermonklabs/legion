@@ -686,3 +686,15 @@ func Scrape(t *testing.T, registry *metrics.Registry) string {
 	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return response.Body.String()
 }
+
+// DecodeItems is the items of the /api/v2 list that response holds.
+func DecodeItems[T any](t testing.TB, response *httptest.ResponseRecorder) []T {
+	t.Helper()
+	list := DecodeBody[struct {
+		Items []T `json:"items"`
+	}](t, response)
+	if list.Items == nil {
+		t.Fatalf("response body %q holds no items", response.Body.String())
+	}
+	return list.Items
+}

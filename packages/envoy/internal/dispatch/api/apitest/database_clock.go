@@ -17,12 +17,12 @@ type timedEvent struct {
 
 func IssueEventsOfType(t *testing.T, handler http.Handler, key, eventType string) []timedEvent {
 	t.Helper()
-	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, "alice")
+	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/events?limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("read %s's events: status=%d body=%s", key, listed.Code, listed.Body.String())
 	}
 	var matched []timedEvent
-	for _, event := range DecodeBody[[]timedEvent](t, listed) {
+	for _, event := range DecodeItems[timedEvent](t, listed) {
 		if event.Type == eventType {
 			matched = append(matched, event)
 		}

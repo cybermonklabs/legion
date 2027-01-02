@@ -134,7 +134,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 		comments[0].Deliveries[0].State != "sent" {
 		t.Fatalf("reloaded comments = %#v, want projected mention and sent delivery", comments)
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"type":"comment.delivery"`) {
 		t.Fatalf("mention delivery event: status=%d body=%s", events.Code, events.Body.String())
 	}

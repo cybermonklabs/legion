@@ -1210,14 +1210,11 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	requireRewriteOriginalTrees(t, "the press's answer", "", got, want)
 	rig.WaitRewrite(id, model.RewriteFailed)
 
-	target := "/api/v1/issues/" + rig.Issue + "/events"
+	target := "/api/v2/issues/" + rig.Issue + "/events"
 	if bare := apitest.TreesRequest(t, rig.Handler, target, false); strings.Contains(bare.Body.String(), `"trees"`) {
 		t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
 	}
-	var logged []model.Event
-	if err := json.Unmarshal(apitest.TreesRequest(t, rig.Handler, target, true).Body.Bytes(), &logged); err != nil {
-		t.Fatalf("decode the event log: %v", err)
-	}
+	logged := apitest.DecodeItems[model.Event](t, apitest.TreesRequest(t, rig.Handler, target, true))
 	counts := map[string]int{}
 	for _, event := range logged {
 		if event.Type != "ask.rewriting" && event.Type != "ask.rewrite_failed" {

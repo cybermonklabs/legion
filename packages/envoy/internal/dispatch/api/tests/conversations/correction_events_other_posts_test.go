@@ -267,11 +267,11 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if len(events) >= core.MaxEventPageForTest {
 		t.Fatalf("the issue's events fill a whole page (%d), so the read may leave correction events out", len(events))
 	}
-	documentLog := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
+	documentLog := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/events", nil, "alice")
 	if documentLog.Code != http.StatusOK {
 		t.Fatalf("read the project document's events: status=%d body=%s", documentLog.Code, documentLog.Body.String())
 	}
-	documentEvents := apitest.DecodeBody[[]struct {
+	documentEvents := apitest.DecodeItems[struct {
 		Type    string
 		Payload map[string]any
 	}](t, documentLog)

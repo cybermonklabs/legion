@@ -23,14 +23,14 @@ func TestAnIssueFeedExcludesAStopNotice(t *testing.T) {
 	child := rig.IssueIn(t, apitest.BrokerTestProject, root, "in_progress", "legion")
 	rig.MoveAsPerson(t, root, "backlog")
 
-	feed := "/api/v1/issues/" + child + "/events"
+	feed := "/api/v2/issues/" + child + "/events"
 	read := func(target string) []apitest.PagedEvent {
 		t.Helper()
 		response := rig.AsPerson(t, http.MethodGet, target, nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		}
-		return apitest.PagedEventsOf(apitest.DecodeBody[[]core.ScopedEvent](t, response))
+		return apitest.PagedEventsOf(apitest.DecodeItems[core.ScopedEvent](t, response))
 	}
 	whole := read(feed)
 	notices := slices.DeleteFunc(slices.Clone(whole), func(event apitest.PagedEvent) bool {

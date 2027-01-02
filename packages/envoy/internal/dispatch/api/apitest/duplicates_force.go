@@ -3,7 +3,6 @@
 package apitest
 
 import (
-	"encoding/json"
 	"math"
 	"net/http"
 	"strings"
@@ -58,14 +57,11 @@ func NewDuplicateVocabulary(t testing.TB, handler http.Handler, project string, 
 
 func RawCreatedPayload(t *testing.T, handler http.Handler, key string) map[string]any {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?after=0&limit=50", nil, "alice")
-	var events []struct {
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/events?after=0&limit=50", nil, "alice")
+	events := DecodeItems[struct {
 		Type    string         `json:"type"`
 		Payload map[string]any `json:"payload"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode %s's events: %v", key, err)
-	}
+	}](t, response)
 	for _, event := range events {
 		if event.Type == "issue.created" {
 			return event.Payload

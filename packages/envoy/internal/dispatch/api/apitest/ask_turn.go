@@ -46,11 +46,11 @@ func ReadAskDetail(t *testing.T, handler http.Handler, askID string) TurnAskRow 
 
 func LatestCommentCreatedPayload(t *testing.T, handler http.Handler, issueKey string) map[string]any {
 	t.Helper()
-	log := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	log := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events", nil, "alice")
 	if log.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", log.Code, log.Body.String())
 	}
-	events := DecodeBody[[]struct {
+	events := DecodeItems[struct {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
 	}](t, log)

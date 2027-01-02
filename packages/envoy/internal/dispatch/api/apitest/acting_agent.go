@@ -76,11 +76,11 @@ func RequirePersonActor(t *testing.T, what string, actor model.Actor, login stri
 
 func NewestEventActor(t *testing.T, handler http.Handler, issueKey, eventType string) model.Actor {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's events: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}
-	logged := DecodeBody[[]struct {
+	logged := DecodeItems[struct {
 		Type  string      `json:"type"`
 		Actor model.Actor `json:"actor"`
 	}](t, response)

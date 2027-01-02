@@ -39,11 +39,11 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	rows := apitest.DecodeBody[[]core.ScopedEvent](t, events)
+	rows := apitest.DecodeItems[core.ScopedEvent](t, events)
 
 	var openedEventID int64
 	for _, row := range rows {
@@ -93,17 +93,17 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 		`update events set payload = payload || '{"options":7,"referenced_by_count":3,"anchor_artifact":{"slug":"a"},"approval_artifact":{"slug":"b"}}'
 		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
 	for reader, events := range map[string]*httptest.ResponseRecorder{
-		"a person":  apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil, "alice"),
-		"a session": apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil),
+		"a person":  apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events?limit=50", nil, "alice"),
+		"a session": apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events?limit=50", nil),
 	} {
 		if events.Code != http.StatusOK {
 			t.Fatalf("list events beside one that does not decode as %s: status=%d body=%s", reader, events.Code, events.Body.String())
 		}
 		served := map[string]map[string]json.RawMessage{}
-		raw := apitest.DecodeBody[[]struct {
+		raw := apitest.DecodeItems[struct {
 			Payload map[string]json.RawMessage `json:"payload"`
 		}](t, events)
-		for at, row := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
+		for at, row := range apitest.DecodeItems[core.ScopedEvent](t, events) {
 			served[row.Type] = raw[at].Payload
 		}
 		if answered := served["ask.answered"]; string(answered["options"]) != "7" || !strings.Contains(string(served["ask.opened"]["options"]), "Ship") {
@@ -142,7 +142,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 		t.Fatalf("replace persisted anchor document: %v", err)
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
@@ -152,7 +152,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 		Name    string `json:"name"`
 		Primary bool   `json:"primary"`
 	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeItems[struct {
 		Type    string `json:"type"`
 		Payload struct {
 			ID             string          `json:"id"`
@@ -232,11 +232,11 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 		t.Fatalf("evict anchor document: %v", err)
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events with deleted anchor document: status=%d body=%s", events.Code, events.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeItems[struct {
 		Type    string `json:"type"`
 		Payload struct {
 			ID             string `json:"id"`

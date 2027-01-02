@@ -585,12 +585,12 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 		t.Fatalf("followers after a repeat follow = %v, want [s2 s1]", got)
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
 	var followerEvents []string
-	for _, event := range apitest.DecodeBody[[]struct {
+	for _, event := range apitest.DecodeItems[struct {
 		Type    string `json:"type"`
 		Actor   model.Actor
 		Payload struct {
@@ -651,7 +651,7 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 		Actor   model.Actor                   `json:"actor"`
 		Payload model.AskFollowerEventPayload `json:"payload"`
 	}
-	events := slices.DeleteFunc(apitest.DecodeBody[[]followerEvent](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")),
+	events := slices.DeleteFunc(apitest.DecodeItems[followerEvent](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")),
 		func(event followerEvent) bool { return !strings.HasPrefix(event.Type, "ask.follower_") })
 	if len(events) != 1 || events[0].Type != "ask.follower_added" || events[0].Payload.SessionID != "s-2" || events[0].Payload.By.ID != "s-2" || events[0].Actor.ID != "s-2" {
 		t.Errorf("the three writes left the follower events %+v, want one: s-2, added by itself", events)
@@ -687,9 +687,9 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 		t.Fatalf("followers after human added s3 = %v, want [s1 s3]", got)
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	var seen []string
-	for _, event := range apitest.DecodeBody[[]struct {
+	for _, event := range apitest.DecodeItems[struct {
 		Type    string `json:"type"`
 		Notify  bool   `json:"notify"`
 		Payload struct {

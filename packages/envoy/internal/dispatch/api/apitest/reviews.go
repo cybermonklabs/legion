@@ -47,11 +47,11 @@ type ReviewEvent struct {
 
 func IssueEvents(t *testing.T, handler http.Handler, issueKey string) []ReviewEvent {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return DecodeBody[[]ReviewEvent](t, response)
+	return DecodeItems[ReviewEvent](t, response)
 }
 
 func AskEventCounts(t *testing.T, handler http.Handler, issueKey, askID string) map[string]int {

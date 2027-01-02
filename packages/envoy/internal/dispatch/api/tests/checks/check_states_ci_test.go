@@ -477,12 +477,12 @@ func ciMapOutageAtScale(t *testing.T) {
 		stateAt{state: "no", reason: "fail", ciCase: "failure"})
 
 	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		fmt.Sprintf("/api/v1/issues/%s/events?after=%d", rig.Issue, baseline[len(baseline)-1].Seq), nil, "alice")
+		fmt.Sprintf("/api/v2/issues/%s/events?after=%d", rig.Issue, baseline[len(baseline)-1].Seq), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue event feed: status=%d body=%s", response.Code, response.Body.String())
 	}
 	var sequences []int
-	for _, listed := range apitest.DecodeBody[[]model.Event](t, response) {
+	for _, listed := range apitest.DecodeItems[model.Event](t, response) {
 		if listed.Type == model.CheckStateChangedEventType {
 			sequences = append(sequences, listed.Seq)
 		}

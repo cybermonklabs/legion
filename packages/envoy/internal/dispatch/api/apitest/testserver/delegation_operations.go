@@ -83,9 +83,9 @@ func (rig *DelegationAPIRig) RequireRecordedOperation(t *testing.T, operation ap
 
 func (rig *DelegationAPIRig) RequireOperationEvent(t *testing.T, operation apitest.DelegationOperation, id string) json.RawMessage {
 	t.Helper()
-	read := rig.AsPerson(t, http.MethodGet, "/api/v1/events/log?limit=1000", nil)
+	read := rig.AsPerson(t, http.MethodGet, "/api/v2/events?limit=1000", nil)
 	apitest.RequireDelegationStatus(t, operation.Name+" event log", read, http.StatusOK)
-	logged := apitest.DecodeBody[[]struct {
+	logged := apitest.DecodeItems[struct {
 		Type    string          `json:"type"`
 		Actor   model.Actor     `json:"actor"`
 		Payload json.RawMessage `json:"payload"`

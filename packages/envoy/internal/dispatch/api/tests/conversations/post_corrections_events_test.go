@@ -239,7 +239,7 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	if frozen != 1 {
 		t.Fatalf("the reply's frozen block preview is in %d events, want the one comment.created that froze it", frozen)
 	}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=200", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events?limit=200", nil, "alice")
 	if count := strings.Count(listed.Body.String(), phrase); count != 1 {
 		t.Fatalf("the issue's events hold the deleted text %d times, want the reply's one frozen preview", count)
 	}

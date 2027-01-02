@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -232,7 +233,7 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 					} `json:"approval"`
 				} `json:"payload"`
 			}
-			events := apitest.OutsideRead[[]editedEvent](t, rig.handler, "/api/v1/issues/"+issue.Key+"/events?limit=200")
+			events := apitest.OutsideRead[core.PageForTest[editedEvent]](t, rig.handler, "/api/v2/issues/"+issue.Key+"/events?limit=200").Items
 			events = slices.DeleteFunc(events, func(event editedEvent) bool {
 				return event.Type != "ask.edited"
 			})

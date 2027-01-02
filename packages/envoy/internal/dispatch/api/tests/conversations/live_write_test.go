@@ -186,7 +186,7 @@ func TestSuggestionAcceptRollbackNeverReachesTheRoom(t *testing.T) {
 	if comment := apitest.DecodeBody[model.Comment](t, reloaded); comment.Anchor == nil || comment.Anchor.Orphaned {
 		t.Fatalf("earlier comment after rollback = %#v, want its original anchor", comment)
 	}
-	events := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+f.issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/issues/"+f.issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || strings.Contains(events.Body.String(), `"type":"comment.anchor_refreshed"`) {
 		t.Fatalf("rollback anchor events = status=%d body=%s, want no committed cascade event", events.Code, events.Body.String())
 	}

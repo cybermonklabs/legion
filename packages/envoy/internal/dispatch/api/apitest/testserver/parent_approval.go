@@ -186,9 +186,9 @@ func (f parentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
 	if len(asks) != 0 || len(inbox) != 0 {
 		t.Fatalf("unexpected open asks on %s or cards in Alice's Inbox: asks=%+v inbox=%+v", child, asks, inbox)
 	}
-	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/issues/"+child+"/events", nil, "alice")
 	apitest.RequireTaken(t, "read the child's events", events, http.StatusOK)
-	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
+	for _, event := range apitest.DecodeItems[core.ScopedEvent](t, events) {
 		if event.Type == "ask.opened" {
 			t.Fatalf("unexpected ask.opened event on %s: %v", child, event.Payload)
 		}

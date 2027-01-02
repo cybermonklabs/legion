@@ -192,7 +192,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	if text.Code != http.StatusOK || strings.Contains(text.Body.String(), `state=\"answered\"`) {
 		t.Fatalf("agent-owned server state survived in document: status=%d body=%s", text.Code, text.Body.String())
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || strings.Contains(events.Body.String(), `"type":"block.repaired"`) {
 		t.Fatalf("agent write emitted a repair event: status=%d body=%s", events.Code, events.Body.String())
 	}

@@ -184,7 +184,7 @@ func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 	if stale := apitest.DecodeBody[apitest.MentionedCommentRead](t, staleAnswer); stale.ID == answer.ID || stale.ReplyTo == nil || *stale.ReplyTo != comment.ID {
 		t.Fatalf("stale attempt answer = %#v, want its own reply to %s", stale, comment.ID)
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"type":"comment.answered"`) {
 		t.Fatalf("answer events: status=%d body=%s", events.Code, events.Body.String())
 	}
@@ -466,7 +466,7 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		t.Fatalf("missing-holder mention = lookups:%d sends:%d comment:%#v attempts:%#v, want one unresolved failed attempt",
 			roleLookups, sends, created, settled)
 	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":true`) ||
 		!strings.Contains(events.Body.String(), `"suppressed_route":"role:reviewer"`) {
 		t.Fatalf("missing-holder payload: status=%d body=%s", events.Code, events.Body.String())
@@ -523,11 +523,11 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 		t.Fatalf("ask replies = %#v, want the clarification then the callback reply", read.Replies)
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	log := apitest.DecodeBody[[]struct {
+	log := apitest.DecodeItems[struct {
 		Type    string         `json:"type"`
 		Payload map[string]any `json:"payload"`
 	}](t, events)

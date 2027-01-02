@@ -252,7 +252,7 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 			}
 			return response.Body.Bytes()
 		}},
-		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
+		{"1.27 GET /api/v2/events", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
 			if deleted {
 				return logRead(t, "comment.deleted", "message.deleted")
 			}

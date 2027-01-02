@@ -34,9 +34,9 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 		f.RequireReview(t, artifactID, version)
 	}
 	f.RequireReviewHistory(t, child.Key, wantVersions)
-	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/issues/"+child.Key+"/events", nil, "alice")
 	apitest.RequireTaken(t, "read the child's events", events, http.StatusOK)
-	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
+	for _, event := range apitest.DecodeItems[core.ScopedEvent](t, events) {
 		if event.Type != "artifact.approved" {
 			continue
 		}

@@ -49,10 +49,10 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			apitest.RequireTaken(t, path, response, http.StatusOK)
 			return response
 		}
-		readEvents := read("/api/v1/issues/" + parent + "/events")
+		readEvents := read("/api/v2/issues/" + parent + "/events")
 		seen := map[string]bool{}
 		seenVisible := false
-		for _, event := range apitest.DecodeBody[[]apitest.FeedEvent](t, readEvents) {
+		for _, event := range apitest.DecodeItems[apitest.FeedEvent](t, readEvents) {
 			if event.Type != "result.recorded" && event.Type != "result.retracted" {
 				continue
 			}

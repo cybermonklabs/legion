@@ -1752,9 +1752,9 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 			if !reflect.DeepEqual(unsubscribed, want) {
 				t.Errorf("the listener's unsubscribes = %q, want %q, the exact topics in the stored order", unsubscribed, want)
 			}
-			log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+row.key+"/events", nil, "alice")
+			log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+row.key+"/events", nil, "alice")
 			var requested [][]string
-			for _, event := range apitest.DecodeBody[[]struct {
+			for _, event := range apitest.DecodeItems[struct {
 				Type    string `json:"type"`
 				Payload struct {
 					Topics []string `json:"topics"`
@@ -2251,11 +2251,11 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	removedBy := func(t *testing.T, session string) model.Actor {
 		t.Helper()
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, "alice")
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/events?limit=200", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("read events: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		events := apitest.DecodeBody[[]core.ScopedEvent](t, listed)
+		events := apitest.DecodeItems[core.ScopedEvent](t, listed)
 		for index := len(events) - 1; index >= 0; index-- {
 			if events[index].Type != "subscription.remove_requested" {
 				continue
