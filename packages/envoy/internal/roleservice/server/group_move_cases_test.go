@@ -50,8 +50,8 @@ func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *te
 		there.leaves(t)
 		mover.awaitNothingUnconfirmed(t)
 		traffic.goesOn(t, here)
+		mover.away = []*agent{there}
 		mover.moves(t, side)
-		there.listens(t)
 	}
 	traffic.goesOn(t, here, there)
 	traffic.ends()
@@ -206,6 +206,18 @@ func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 		info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
 		require.NoError(t, err)
 		return info.AckFloor.Stream, info.AckFloor.Stream >= last
+	})
+}
+
+// awaitNothingPending returns once the listener has nothing left to do for the agent.
+func (a *agent) awaitNothingPending(t *testing.T) {
+	t.Helper()
+	consumer, ok := bus.SessionConsumerName(a.identity)
+	require.True(t, ok)
+	testwait.Until(t, "the listener to end each message to "+a.identity, func() (string, bool) {
+		info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
+		require.NoError(t, err)
+		return fmt.Sprintf("%d not sent, %d not ended, read up to %d", info.NumPending, info.NumAckPending, info.AckFloor.Stream), info.NumPending == 0 && info.NumAckPending == 0
 	})
 }
 
@@ -367,6 +379,9 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 		read[a.identity] = a.reads(t, f.wanted(a))
 	}
 	requireOnceInOrder(t, read)
+	for _, a := range m.agents {
+		a.awaitNothingPending(t)
+	}
 	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
 }
 

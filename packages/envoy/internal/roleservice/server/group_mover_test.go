@@ -37,6 +37,7 @@ type groupMover struct {
 	p         *programs
 	listeners []*programs
 	agents    []*agent
+	away      []*agent
 	roles     []string
 	inFlight  func() int64
 	note      roles.Group
@@ -79,6 +80,7 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		holders = m.holdersToTheListeners(t)
 		m.note.Place = place
 	}
+	m.bringsBack(t)
 	require.Equal(t, m.note.Number, m.p.group(t, bus.RoleGroupRest).Number, "the number of the stop that another program ended")
 	m.note.Side, m.note.From = goal, ""
 	m.writesNote(t)
@@ -87,6 +89,20 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 	m.empties(t, from, mail, holders)
 	m.note.Goal, m.note.StartedAt = "", time.Time{}
 	m.writesNote(t)
+}
+
+// bringsBack lets the agents that were away listen again while no side gives out a message. The relay sends ahead of
+// the answers, so an agent that came back later could get a newer message before one that it missed.
+func (m *groupMover) bringsBack(t *testing.T) {
+	t.Helper()
+	if len(m.away) == 0 {
+		return
+	}
+	m.awaitNoteRead(t)
+	for _, a := range m.away {
+		a.listens(t)
+	}
+	m.away = nil
 }
 
 func (m *groupMover) writesNote(t *testing.T) {
