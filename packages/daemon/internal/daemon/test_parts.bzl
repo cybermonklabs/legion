@@ -170,6 +170,7 @@ _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt
 # Each of these e2e tests starts the pinned earlier build as its own process and boots the candidate, at
 # the stand-in revision _CANDIDATE_REVISION, over what the earlier build leaves.
 _PINNED_BUILD = {
+    "daemon_legacy_replacements_test": "TestThePinnedBuildAndTheCandidateRecoverEveryStartCloseAndAdmissionLive",
     "daemon_pinned_build_takeover_test": "TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive",
 }
 

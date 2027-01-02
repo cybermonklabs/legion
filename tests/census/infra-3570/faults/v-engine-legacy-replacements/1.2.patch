@@ -1,0 +1,41 @@
+Fault: The pinned build never sends an admission write again once a send of it failed, so the withheld write strands its root.
+Expect: the pinned build left .+ after its admission write was withheld
+diff --git a/packages/daemon/internal/daemon/pinned-release/legacy-replacements-unrecovered.patch b/packages/daemon/internal/daemon/pinned-release/legacy-replacements-unrecovered.patch
+new file mode 100644
+index 000000000000..a13dfe1a789b
+--- /dev/null
++++ b/packages/daemon/internal/daemon/pinned-release/legacy-replacements-unrecovered.patch
+@@ -0,0 +1,33 @@
++diff --git a/packages/daemon/internal/daemon/task_admission.go b/packages/daemon/internal/daemon/task_admission.go
++index 39e708cdc524..d49f05802809 100644
++--- a/packages/daemon/internal/daemon/task_admission.go
+++++ b/packages/daemon/internal/daemon/task_admission.go
++@@ -8,6 +8,7 @@ import (
++ 	"maps"
++ 	"math"
++ 	"slices"
+++	"sync"
++ 
++ 	"github.com/jackc/pgx/v5"
++ 
++@@ -801,7 +802,20 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
++ 	return fact, fact.LabelSetByPerson(), nil
++ }
++ 
+++var unrecoveredGrants sync.Map
+++
++ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+++	if _, failed := unrecoveredGrants.Load(r.ID); failed {
+++		return 0, errors.New("a reservation whose admission write failed is not sent again")
+++	}
+++	revision, err := w.sendTaskGrant(ctx, client, r)
+++	if err != nil {
+++		unrecoveredGrants.Store(r.ID, true)
+++	}
+++	return revision, err
+++}
+++
+++func (w *workflowRuntime) sendTaskGrant(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
++ 	if !r.MoveToActive {
++ 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
++ 	}

@@ -1,0 +1,15 @@
+Fault: The candidate sends each admission write under a new key, so the send after a lost answer is not the original request.
+Expect: want every send to be the original request
+diff --git a/packages/daemon/internal/dispatch/client.go b/packages/daemon/internal/dispatch/client.go
+index fa47d23e1ca0..34033c1e5710 100644
+--- a/packages/daemon/internal/dispatch/client.go
++++ b/packages/daemon/internal/dispatch/client.go
+@@ -300,7 +300,7 @@ func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revisi
+ 	requestKey := ""
+ 	if moveToActive {
+ 		patch.Status = new("in_progress")
+-		requestKey = keyOnV2("legion:admission:" + reservation)
++		requestKey = keyOnV2("legion:admission:" + reservation + ":" + strconv.FormatInt(time.Now().UnixNano(), 10))
+ 	}
+ 	var response struct {
+ 		issueResponse
