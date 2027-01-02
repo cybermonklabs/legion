@@ -299,6 +299,13 @@ const allowed: { difference: string; of: Side }[] = [
     ),
   },
   {
+    difference: "a link definition, which no stored text holds and Parse refuses",
+    of: side(read, {
+      parsed: null,
+      parseRefusal: "outside Proof schema: unsupported markdown block LinkReferenceDefinition",
+    }),
+  },
+  {
     difference: "the order of marks",
     of: side(doc(paragraph(text("a", "strong", "emphasis"))), {
       stored: doc(paragraph(text("a", "emphasis", "strong"))),
@@ -424,13 +431,16 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
   {
     change: "newly refused by Parse alone",
     base: side(),
-    head: side(read, { parsed: null, parseRefusal: "a link definition" }),
+    head: side(read, {
+      parsed: null,
+      parseRefusal: "outside Proof schema: unsupported markdown block LinkReferenceDefinition",
+    }),
     found: ["NEW refused by Parse"],
   },
   {
     change: "refused by Parse in the base too",
-    base: side(read, { parsed: null, parseRefusal: "a link definition" }),
-    head: side(read, { parsed: null, parseRefusal: "a link definition" }),
+    base: side(read, { parsed: null, parseRefusal: "no" }),
+    head: side(read, { parsed: null, parseRefusal: "no" }),
     found: ["HELD refused by Parse"],
   },
   {

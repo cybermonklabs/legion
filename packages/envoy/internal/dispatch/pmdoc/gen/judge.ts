@@ -179,6 +179,7 @@ const missing = {
 };
 const missingAnswers = new Set(Object.values(missing));
 const refusedByParse = "refused by Parse";
+const refusesDefinitions = /unsupported markdown block LinkReferenceDefinition$/;
 
 export function judge(side: Side): string[] {
   const kinds: string[] = [];
@@ -194,7 +195,9 @@ export function judge(side: Side): string[] {
     if (side.parsed && !same(read, side.parsed, side.md)) kinds.push("Parse's reading");
   } else if (side.stored || side.parsed) kinds.push("no reading from the editor");
   if (side.stored) kinds.push(...judgeStored(side, side.stored, read));
-  if (side.stored && side.parseRefusal) kinds.push(refusedByParse);
+  if (side.stored && side.parseRefusal && !refusesDefinitions.test(side.parseRefusal)) {
+    kinds.push(refusedByParse);
+  }
   if (side.refusesOwnText) kinds.push("refused for the server's own text");
   if (side.editorRefused) kinds.push("server's schema");
   for (const step of side.panics) kinds.push(`panic in ${step}`);
@@ -236,7 +239,7 @@ export function verdicts(head: Side, base?: Side): Verdict[] {
     return { state: before.includes(kind) ? "HELD" : "NEW", kind };
   });
   if (base?.stored && !head.stored && head.refusal) found.push({ state: "NEW", kind: "refused" });
-  if (base?.parsed && !head.stored && head.parseRefusal) {
+  if (base?.parsed && head.parseRefusal && !found.some(({ kind }) => kind === refusedByParse)) {
     found.push({ state: "NEW", kind: refusedByParse });
   }
   if (base && !serverAnswered(base)) found.push({ state: "FOUND", kind: missing.base });
