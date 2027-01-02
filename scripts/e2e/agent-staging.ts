@@ -48,9 +48,9 @@ const savedRoute =
 const brokerKeys = "/var/run/legion/roles/.broker-keys";
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
-const doors = ["dispatch", "envoy", "model", "daemon", "store"] as const;
+const doors = ["dispatch", "envoy", "model", "daemon", "store", "hub"] as const;
 type Door = (typeof doors)[number];
-const streams: Door[] = ["daemon", "store"];
+const streams: Door[] = ["daemon", "store", "hub"];
 const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
@@ -59,6 +59,7 @@ type Order = {
   door: Door;
   action: Action;
   value: number;
+  after: number;
   from?: string;
   match?: string;
   body?: string;
@@ -413,6 +414,7 @@ class PassThrough {
         case "refuse":
           return void request.socket.destroy();
         case "status":
+          await Bun.sleep(fault.after * 1000);
           response.writeHead(fault.value, { "content-type": "application/json" });
           return void response.end(
             JSON.stringify({
@@ -1772,8 +1774,8 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
   const [door, action = "", ...rest] = words;
-  const [, name, value] =
-    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
+  const [, name, value, after] =
+    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9]\d*$)|status(?=:[45]\d\d(?::\d+)?$))(?::(\d+))?(?::(\d+))?$/.exec(
       action
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
@@ -1798,6 +1800,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     door: door as Door,
     action: name as Action,
     value: Number(value ?? 0),
+    after: Number(after ?? 0),
     from,
     match,
     body,
@@ -1979,12 +1982,13 @@ async function selfTest() {
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
       { door: "store", listen: 0, upstream: to(echo) },
+      { door: "hub", listen: 0, upstream: to(echo) },
     ],
     async () => pods
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
-  const [dispatchPort, envoyPort, daemonPort, storePort] = servers.map((server) => portOf(server));
+  const [dispatchPort, envoyPort, daemonPort, storePort, hubPort] = servers.map((server) => portOf(server));
   const send = (port: number, path: string, body = "", key = "k") =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -2024,6 +2028,11 @@ async function selfTest() {
   through.off("T-1");
   await fault("dispatch status:529");
   same("a status", (await send(dispatchPort, "/a")).slice(0, 4), "529 ");
+  through.off("T-1");
+  await fault("dispatch status:400:1");
+  const sentAt = Date.now();
+  same("a status after a second", (await send(dispatchPort, "/a")).slice(0, 4), "400 ");
+  same("how late the status is", Date.now() - sentAt >= 1000, true);
   through.off("T-1");
   await fault("dispatch delay:1");
   const began = Date.now();
@@ -2225,11 +2234,13 @@ async function selfTest() {
   const first = await connect();
   const neighbour = await connect("127.0.0.2");
   const saving = await connect("127.0.0.1", storePort);
+  const mail = await connect("127.0.0.1", hubPort);
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
   same("the cut is counted", through.met("T-1")[0].requests, 1);
   same("another pod's connection", neighbour.socket.destroyed, false);
   same("the pod's connection to another door", saving.socket.destroyed, false);
+  same("the connection at the other door", mail.socket.destroyed, false);
   neighbour.socket.destroy();
   same("a new one is refused", await (await connect()).end, "");
   await fault("store refuse");
@@ -2268,12 +2279,18 @@ async function selfTest() {
   podsRead.reject(new Error("no pods"));
   const cutConnection = await connect("127.0.0.1", slowStore);
   same("a connection that is refused, without the pods", await cutConnection.end, "");
+  await fault("hub refuse");
+  same("the connection to the hub is cut", await mail.end, "hello");
+  same("the hub refuses a new one", await (await connect("127.0.0.1", hubPort)).end, "");
+  through.off("T-1");
   for (const server of [...servers, ...slowly, upstream, echo]) server.close();
 
   same(
     "the doors",
-    entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
-    ["dispatch", "daemon"]
+    entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1 hub=8785=http://n:4222").map(
+      (one) => one.door
+    ),
+    ["dispatch", "daemon", "hub"]
   );
 
   const copyFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
