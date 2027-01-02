@@ -1169,11 +1169,8 @@ func (r verdictRow) legacyGiveWay() bool {
 	return r.conclusion == "success" && strings.HasPrefix(r.title, legacyGiveWayPrefix)
 }
 
-// gaveWay is whether the posted run is a give-way (gaveWayPrefix). A head waits for facts only in a
-// pass that does not give way, so the give-way no longer says why the window does not judge it, and
-// the fact wait does not keep the run (planPosts).
 func (r verdictRow) gaveWay() bool {
-	return r.conclusion == unreadConclusion && strings.HasPrefix(r.title, gaveWayPrefix)
+	return r.confirmed && r.conclusion == unreadConclusion && strings.HasPrefix(r.title, gaveWayPrefix)
 }
 
 type change struct {
@@ -1296,7 +1293,8 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		numbers := stays[v.Head]
 		retain := v.Kept || len(numbers) > 0
 		legacy := row.legacyGiveWay()
-		if retain && !legacy {
+		stale := legacy || row.gaveWay()
+		if retain && !stale {
 			if !ok {
 				withheld++
 				continue
@@ -1311,7 +1309,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if retain && legacy && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
+		if retain && stale && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
 			return r.Kind == Queued || r.Kind == MergeGroup
 		}) {
 			v.Conclusion = unreadConclusion
@@ -1323,8 +1321,11 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			v.Title = fmt.Sprintf("%s#%d waits for its place in the merge queue", notJudgedPrefix, n)
 			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
+			if !legacy {
+				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
+			}
 		}
-		if len(v.waitsFor) > 0 && !legacy && !row.gaveWay() {
+		if len(v.waitsFor) > 0 && !stale {
 			waiting++
 			continue
 		}
