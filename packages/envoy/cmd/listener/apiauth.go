@@ -113,8 +113,6 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
-	case a.workloadPrincipal(account):
-		reason = workloadPrincipalReason
 	case !a.roleFront.Enforced() && !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
