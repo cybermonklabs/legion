@@ -1,3 +1,4 @@
+test gap, real Kind runner: TestInstalledProjectReleaseAuthority (with its r36 case, the separately authorized stop) is removed from this map. It builds only with the e2e tag, so daemon_test_shard_39 never runs it; only scripts/e2e/project-release-kind.sh runs it (cases waiting, between-turn, eligible, r36), and no Bazel target or CI job of this repository runs that script. The unit tests in the map show each fault with the fake runtime.
 main: 1
 2: split in two by the words 'restore each reader alone': 2.1 the role's shim reader alone, 2.2 the pod's launcher reader alone.
 2.2: TestProjectReleaseTakesEachPodOfTheProject stays green with the launcher reader alone (its rig records only reads through a role's shim); TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection, in the check's map, counts the launcher call in the dry run and in the release while the deletions pass.
