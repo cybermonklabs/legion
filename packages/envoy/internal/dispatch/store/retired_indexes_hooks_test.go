@@ -238,8 +238,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 // On a database whose graph_tuples is above the bound, the migrations record the small repeat key as
 // owed. The retirement then drops neither older key, and graph_tuples still refuses a repeated claim.
 // Once the job has built the small key, the retirement drops both, and the small key refuses it. The
-// control is a retirement that does not wait for the replacement, which leaves a time with no key.
-// The way back drops the small key only once both older keys stand again.
+// way back drops the small key only once both older keys stand again.
 func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

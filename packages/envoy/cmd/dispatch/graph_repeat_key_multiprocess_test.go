@@ -296,6 +296,24 @@ func putTheOlderRepeatKeysBack(t *testing.T, database *store.Store) {
 	}
 }
 
+func holdTheDropsBack(t *testing.T, database *store.Store) (end func()) {
+	t.Helper()
+	reader, err := pgx.ConnectConfig(testwait.Context(t), database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the reader that holds the drops back: %v", err)
+	}
+	t.Cleanup(func() { reader.Close(context.Background()) })
+	if _, err := reader.Exec(testwait.Context(t), `begin; select from graph_tuples limit 1`); err != nil {
+		t.Fatalf("read graph_tuples in a transaction that stays open: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := reader.Exec(testwait.Context(t), `commit`); err != nil {
+			t.Fatalf("end the reader that holds the drops back: %v", err)
+		}
+	}
+}
+
 func requireNoWriteWaitsForTheBuild(t *testing.T, database *store.Store, build int32) {
 	t.Helper()
 	if waiting := migrateRead[int](t, database, `select count(*) from pg_stat_activity a
@@ -306,8 +324,9 @@ func requireNoWriteWaitsForTheBuild(t *testing.T, database *store.Store, build i
 
 // Eight sessions state the same facts of one event at one time, four with the statements of the release before. They go on
 // from before the build of the small repeat key until it stands alone. Servers of this build make the key, also after the
-// test cancels its build, and drop the two older ones. No write waits for a build or fails, and each fact is stored
-// once. The flag -repeat-key-writes sets the least number of writes.
+// test cancels its build, and drop the two older ones, the first of them behind a reader that the test holds open. No
+// write waits for a build or fails, and each fact is stored once. The flag -repeat-key-writes sets the least number of
+// writes.
 func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing.T) {
 	t.Parallel()
 	const events = 5
@@ -355,8 +374,11 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	builds.Terminate(t)
 	builds.WaitExit(t, "SIGTERM")
 
+	letTheDropsEnd := holdTheDropsBack(t, rig.database)
 	drops := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, drops)
+	race.awaitRounds(t, duringTheDrops, events)
+	letTheDropsEnd()
 	race.awaitRounds(t, withTheSmallKeyAlone, events)
 	race.await(t, fmt.Sprintf("%d writes", *repeatKeyWrites), func() bool { return race.writes >= *repeatKeyWrites })
 	race.end(t)
