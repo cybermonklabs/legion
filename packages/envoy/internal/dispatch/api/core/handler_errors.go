@@ -238,6 +238,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.Kind, fileBase.Name, fileBase.Named, fileBase.Standing))
 		return
 	}
+	if documentBase, ok := errors.AsType[*DocumentBaseMismatch](err); ok {
+		WriteEditPrecondition(w, r, documentBase.Body)
+		return
+	}
 	var nodeRefusal *conversationnodes.Refusal
 	if errors.As(err, &nodeRefusal) {
 		writeNodeRefusal(w, r, nodeRefusal)

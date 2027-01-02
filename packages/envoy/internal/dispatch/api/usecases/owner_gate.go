@@ -96,8 +96,8 @@ func (s *Server) JudgeOwner(ctx context.Context, q core.Queryer, caller core.Rul
 	if caller.Broker && caller.Actor.Kind == "session" {
 		by.proved = caller.Actor.ID
 	}
-	_, err = s.decideOwner(ctx, q, step.Route, step.Path, by, *sent)
-	return requestkit.LayerJudgement{Refusal: err}, nil
+	owner, err := s.decideOwner(ctx, q, step.Route, step.Path, by, *sent)
+	return requestkit.LayerJudgement{Refusal: err, Marked: routing.WithOwner(ctx, owner)}, nil
 }
 
 func sentOwner(route *core.ApiRoute, query string, read *core.V2Request) (*routing.SentOwner, error) {
