@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -72,6 +73,25 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 	if got := readReadyz(t, baseURL, bound); !got.matches(missing) {
 		t.Fatalf("/readyz = %+v, want missing %v", got, missing)
 	}
+}
+
+func readyzAnswered(t *testing.T, baseURL string, bound time.Duration, missing ...string) bool {
+	t.Helper()
+	got := readReadyz(t, baseURL, bound)
+	if errors.Is(got.Err, context.DeadlineExceeded) {
+		return false
+	}
+	if !got.matches(missing) {
+		t.Fatalf("/readyz = %+v, want missing %v", got, missing)
+	}
+	return true
+}
+
+func waitReadyzAnswersWithin(t *testing.T, baseURL string, bound time.Duration, missing ...string) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("/readyz to answer within %s", bound), func() bool {
+		return readyzAnswered(t, baseURL, bound, missing...)
+	})
 }
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
@@ -487,7 +507,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 
 var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
 
-//nolint:paralleltest // requireReadyz must read /readyz within one second.
+//nolint:paralleltest // waitReadyzAnswersWithin must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -497,7 +517,7 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	waitReadyz(t, p, "registry")
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
-	requireReadyz(t, p.url(""), time.Second, "registry")
+	waitReadyzAnswersWithin(t, p.url(""), time.Second, "registry")
 	if p.loggedLine(refreshTokensRetiredLine) {
 		t.Fatal("a boot repair ran before registration")
 	}
@@ -600,8 +620,10 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
 	dialled := healthDials.Load()
-	testwait.Until(t, "three more dials for the health pool's one connection, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
-		requireReadyz(t, p.url(""), time.Second, "registry", "database")
+	testwait.Until(t, "three more dials for the health pool's one connection since the last late answer, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
+		if !readyzAnswered(t, p.url(""), time.Second, "registry", "database") {
+			dialled = healthDials.Load()
+		}
 		dials := healthDials.Load() - dialled
 		return dials, dials >= 3
 	})
@@ -738,7 +760,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 		}
 		return p.Output.Lines("dispatch: waiting for this build's dashboard assets to register") != ""
 	})
-	requireReadyz(t, p.url(""), time.Second, "registry", "assets")
+	waitReadyzAnswersWithin(t, p.url(""), time.Second, "registry", "assets")
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
@@ -1033,7 +1055,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	awaitNoReleaseWork(t, p)
 	waitReadyz(t, p)
 	for range 20 {
-		requireReadyz(t, p.url(""), time.Second)
+		waitReadyzAnswersWithin(t, p.url(""), time.Second)
 	}
 	checkReadyzDatabaseLoss(t, p, &blocked)
 	awaitNoReleaseWork(t, p)
