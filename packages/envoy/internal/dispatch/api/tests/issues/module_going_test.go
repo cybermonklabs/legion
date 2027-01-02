@@ -2,11 +2,7 @@
 
 package issues_test
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-)
+import "net/http"
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
 	"going": {
@@ -25,8 +21,3 @@ func issueKeyWriting(row issueKeyRow, tables ...string) issueKeyRow {
 	row.writes = tables
 	return row
 }
-
-var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
-	"GET /api/v2/assistant-runs/{id}": {target: "/api/v2/assistant-runs/$goingRun",
-		why: "a read whose stream can store the end of a question stands in the registry of the GETs that write"},
-})

@@ -198,6 +198,15 @@ func (h assistantRuns) ownQuestion(ctx context.Context, call assistantCall, name
 
 func (h assistantRuns) read(ctx context.Context, in *assistantruns.ReadInput) (*routing.JSONOrEvents[assistantruns.AssistantRun], error) {
 	call, events := handledCall(ctx), routing.AsksEvents(ctx)
+	caller, err := call.admitted()
+	if err != nil {
+		return nil, err
+	}
+	// The stream of a question can store its ending, so no question is given to a credential that only reads. Such a
+	// credential gets the same answer for a question as for an id that nothing has, without a look for one.
+	if token := caller.Credential; token != nil && (token.ReadOnly || token.Delegated) {
+		return h.readRun(ctx, call, in.ID, events)
+	}
 	question, err := h.ownQuestion(ctx, call, in.ID)
 	refused, isRefusal := errors.AsType[*apicode.Refused](err)
 	switch {

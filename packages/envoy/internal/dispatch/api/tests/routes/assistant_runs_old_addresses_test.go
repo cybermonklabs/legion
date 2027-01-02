@@ -149,14 +149,13 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			return callerfixture.CallerSend{Method: http.MethodGet, Target: assistantRuns + "/" + id}
 		})
 	}
-	const noRun, noScope, readOnly = "404 GOING_RUN_NOT_FOUND", "403 OAUTH_SCOPE_REQUIRED", "403 READ_ONLY_TOKEN"
+	const noRun, noScope = "404 GOING_RUN_NOT_FOUND", "403 OAUTH_SCOPE_REQUIRED"
 	for _, c := range []struct {
-		name            string
-		done            int
-		send            sends
-		moved           map[string]string
-		taken, refused  []string
-		refusedReadOnly bool
+		name           string
+		done           int
+		send           sends
+		moved          map[string]string
+		taken, refused []string
 	}{
 		{name: "a question", done: http.StatusCreated, send: creates(oldQuestions, "question", question),
 			taken: []string{"cookie", "session-own", "personal-noscope"}, refused: []string{"none", "read-only"}},
@@ -176,7 +175,7 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "session-tied-with-person", "outsider"}},
 		{name: "a read of an own run", done: http.StatusOK, send: read(true), taken: []string{"personal-person"}},
 		{name: "a read of a run that a personal token started", done: http.StatusOK, send: read(false), moved: map[string]string{noScope: noRun},
-			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "outsider", "personal-read-only"}, refusedReadOnly: true},
+			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "outsider"}},
 	} {
 		got := map[string]string{}
 		for _, kind := range w.callers {
@@ -189,7 +188,6 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			got[kind.Id] = is.short()
 			moved, moves := c.moved[was.short()]
 			switch {
-			case c.refusedReadOnly && is.short() == readOnly && (was.status == c.done || was.short() == noRun):
 			case moves:
 				if is.short() != moved {
 					t.Errorf("%s, as %s: the old address answered %s and the final one %s, want %s", c.name, kind.Id, was.whole, is.whole, moved)
@@ -560,6 +558,116 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 			}
 			if after := countAssistantRows(t, rig.Database); after != before {
 				t.Errorf("the repeats left %d questions and runs, want %d", after, before)
+			}
+		})
+	}
+}
+
+// TestAReadOfTheAssistantKeepsTheRightToItsKind reads a question and a run, both of one personal token, and ids that
+// are neither, as JSON and as a stream, where every project is public and where one is private. Who reads one at its old
+// address reads it at the final one, and everybody else is told one thing of every id.
+func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
+	t.Parallel()
+	const words = "Where does the pelican rest?"
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a project is private=%t", private), func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
+			for _, login := range []string{apitest.BrokerTestPerson, "bob"} {
+				testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
+			}
+			testserver.SeedProject(t, rig, "SHUT", "Shut")
+			if private {
+				testserver.MakeProjectPrivateFor(t, rig.Database, rig.Deps, "SHUT", "carol")
+			}
+			bearer := func(scopes ...string) func(*http.Request) *http.Request {
+				token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, scopes...)
+				return func(request *http.Request) *http.Request {
+					request.Header.Set("Authorization", "Bearer "+token)
+					return request
+				}
+			}
+			send := func(as func(*http.Request) *http.Request, method, target, accept string, body any) *httptest.ResponseRecorder {
+				request := as(apitest.NewDispatchRequest(t, method, target, body, ""))
+				if accept != "" {
+					request = apitest.Accepting(accept, request)
+				}
+				return rig.Serve(request)
+			}
+			asker := bearer(model.ScopePerson)
+			made := func(path string) string {
+				id, _ := membersOf(t, "start at "+path, send(asker, http.MethodPost, path, "", map[string]any{"words": words}), http.StatusCreated)["id"].(string)
+				return id
+			}
+			question, run := made(oldQuestions), made(oldRuns)
+			testserver.GoingRoutesRig{Handler: rig.Handler, Server: rig.Served, Database: rig.Database}.AwaitTerminal(t, question)
+			apitest.WantStatus(t, "stop the run", send(asker, http.MethodPut, oldRuns+"/"+run+"/state", "", map[string]any{"state": "stopped"}), http.StatusOK)
+
+			delegate, delegated := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+			rig.Broker.SaysRaw(delegated, apitest.DelegationWireAnswer(t, delegate.Jkt, "ses-"+uuid.NewString()))
+			signedIn := func(login string) func(string, string) *httptest.ResponseRecorder {
+				return func(target, accept string) *httptest.ResponseRecorder {
+					return rig.Serve(apitest.Accepting(accept, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)))
+				}
+			}
+			reads := func(as func(*http.Request) *http.Request) func(string, string) *httptest.ResponseRecorder {
+				return func(target, accept string) *httptest.ResponseRecorder {
+					return send(as, http.MethodGet, target, accept, nil)
+				}
+			}
+			for _, caller := range []struct {
+				name          string
+				read          func(target, accept string) *httptest.ResponseRecorder
+				question, run bool
+			}{
+				{name: "the token that asked", read: reads(asker), question: true, run: true},
+				{name: "a read-only token of its person", read: reads(bearer(model.ScopePerson, model.ScopeRead)), run: true},
+				{name: "a delegated session", read: func(target, accept string) *httptest.ResponseRecorder {
+					return rig.Serve(apitest.Accepting(accept, delegate.Presenting(t, http.MethodGet, target, delegated, nil)))
+				}},
+				{name: "its person at the sign-in", read: signedIn(apitest.BrokerTestPerson), run: true},
+				{name: "another person", read: signedIn("bob")},
+			} {
+				refusals := map[string]bool{}
+				for _, of := range []struct {
+					name, id, oldJSON, oldStream string
+					given                        bool
+				}{
+					{"the question", question, "", oldQuestions + "/" + question + "/stream", caller.question},
+					{"the run", run, oldRuns + "/" + run, oldRuns + "/" + run + "/events", caller.run && (!private || caller.name != "a read-only token of its person")},
+					{"an id that nothing has", uuid.NewString(), "", "", false},
+					{"what is no id", "pelican", "", "", false},
+				} {
+					for accept, old := range map[string]string{"application/json": of.oldJSON, apitest.EventStream: of.oldStream} {
+						what := fmt.Sprintf("%s as %s, read by %s", of.name, accept, caller.name)
+						is := caller.read(assistantRuns+"/"+of.id, accept)
+						var refusal struct{ Code, Error string }
+						if is.Code != http.StatusOK {
+							refusal = apitest.DecodeBody[struct{ Code, Error string }](t, is)
+							refusals[fmt.Sprint(is.Code, refusal)] = true
+						}
+						t.Logf("%s: %d %s; its words are told: %t", what, is.Code, refusal.Code, strings.Contains(is.Body.String(), words))
+						if (is.Code == http.StatusOK) != of.given || !of.given && (is.Code != http.StatusNotFound || refusal.Code != apicode.GoingRunNotFound.Name()) {
+							t.Errorf("%s: %d %s, want it given: %t", what, is.Code, is.Body, of.given)
+						}
+						if header := is.Header(); of.given && (!slices.Contains(strings.Split(strings.ReplaceAll(strings.Join(header.Values("Vary"), ","), " ", ""), ","), "Accept") || accept == apitest.EventStream && header.Get("Cache-Control") != "no-store") {
+							t.Errorf("%s: a cache can give it to who asks for the other form: %v", what, header)
+						}
+						if old == "" {
+							continue
+						}
+						was := caller.read(old, accept)
+						if (was.Code == http.StatusOK) != of.given {
+							t.Errorf("%s: the old address answers %d %s, want it given: %t", what, was.Code, was.Body, of.given)
+						}
+						if of.given && accept == apitest.EventStream && is.Body.String() != was.Body.String() {
+							t.Errorf("%s: the stream is %q, want that of the old address: %q", what, is.Body, was.Body)
+						}
+					}
+				}
+				if len(refusals) > 1 {
+					t.Errorf("%s is told one id from another: %v", caller.name, slices.Sorted(maps.Keys(refusals)))
+				}
 			}
 		})
 	}

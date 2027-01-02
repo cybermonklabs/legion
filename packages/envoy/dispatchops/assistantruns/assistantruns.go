@@ -71,7 +71,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, routing.JSON
 			"each has an id, an event name and JSON data, and Last-Event-ID gives those after one. "+
 			"The stream of a question ends with the event %s or %s, and that of a run when the run ends or after five minutes with no frame. Both end early once the credential that opened them no longer stands. "+
 			"Once a comment or a message whose text a question's answer was made from is deleted, its stream gives the error %s alone. "+
-			"A question goes to the credential that asked it, and a run to its person with the person scope. "+
+			"A question goes to the credential that asked it, and a run to its person with the person scope. A read-only or delegated credential reads runs alone. "+
 			"Every other id is 404 %s, in the same words for a question and a run. "+
 			"While a project is private, a run goes to its person's own sign-in and the personal token that asked it, and a question or a run only to a caller who sees every project that it names or was given something of. "+
 			"A limited member is held to this while every project is public too.",
@@ -82,8 +82,9 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, routing.JSON
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:  routing.SightOwn,
 		IDs:    ownID,
-		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
-			WriteNote: "The stream of a question that has no ending a second past its ends_at stores the error that ends it, unless another writer ended it first."},
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,
+			WriteNote: "Writes nothing for a run or for a read-only or delegated credential. The stream of a question that has no ending stores one in going_events, unless another writer did: " +
+				"the error of its deadline once it is a second past its ends_at, and the error of its withdrawal once a comment or a message that its answer was made from is deleted or the caller no longer sees what it was made from."},
 		Refusals: []apicode.Refusal{
 			undeclaredKey, runMissing,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull},

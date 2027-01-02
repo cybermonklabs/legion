@@ -33,7 +33,6 @@ type RowDrive struct {
 	ExpiredLink      bool
 	Plain            *RowDrive
 	Stored           string
-	Accept           string
 }
 
 func StatementOf(pattern string) *regexp.Regexp {
