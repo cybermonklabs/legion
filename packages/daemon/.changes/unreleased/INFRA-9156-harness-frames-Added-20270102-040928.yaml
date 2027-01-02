@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The worker stream's wire has the lines of the Go harness, which holds its connection to the daemon itself, one for each claim that it serves: a hello that names the claim and no pod, the enrolment challenge and its proof, the registration of a session without a boot token, the state of the harness's sessions, and the release of a workspace and the retirement of an executor, each with its own opId.
+  The worker stream's wire has the lines of the Go harness, which holds its connection to the daemon itself, one for each claim that it serves: a hello that names the claim and no pod, the enrolment challenge and its proof, the registration of a session without a boot token, the state of the harness's sessions, and the release of a workspace and the retirement of an executor, each with its own opId (daemon API contract entry 20270102044518, go-harness-stream).
   A start to the harness names the issue pod of its executor and carries no secret.
   `worker_backends` knows the backend `legion`, and refuses it for now: this daemon does not start it yet.
 time: 2027-01-02T04:09:28Z
