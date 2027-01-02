@@ -10,8 +10,11 @@ import {
   type SentRequest,
   saveCommentEdit,
   sentBody,
+  unedited,
 } from "./send-request";
 import type { EditSnapshot } from "./useEditBlocks";
+
+export type ComposedRequest = Omit<SentRequest, "sendKey">;
 
 interface ComposerRequestInput
   extends Pick<SentRequest, "anchor" | "kind" | "owner" | "plainDelivery" | "replyTo"> {
@@ -39,7 +42,7 @@ export function composeRequest(
   followed: FollowedBlocks | undefined,
   seeds: readonly SeededMention[],
   snapshot: EditSnapshot | undefined
-): Omit<SentRequest, "sendKey"> {
+): ComposedRequest {
   return {
     anchor,
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
@@ -73,10 +76,19 @@ function editOf(
   };
 }
 
+export function pickedDeliveryOf(
+  held: SentRequest | undefined,
+  compose: () => ComposedRequest
+): SentRequest["pickedDelivery"] {
+  return held?.pickedDelivery !== undefined && unedited(held, compose())
+    ? held.pickedDelivery
+    : undefined;
+}
+
 export function sentRequestOf(
   hosted: boolean,
   refused: HeldSend | undefined,
-  composed: Omit<SentRequest, "sendKey">
+  composed: ComposedRequest
 ): SentRequest {
   return requestFor(
     hosted ? undefined : refused?.request,
