@@ -24,21 +24,9 @@ interface OpenApiDocument {
   >;
 }
 
-const checkoutDocument = JSON.parse(
+const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
-
-const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
-if (answeredAsACommentReply === undefined) {
-  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
-}
-const document: OpenApiDocument = {
-  ...checkoutDocument,
-  paths: {
-    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
-    ...checkoutDocument.paths,
-  },
-};
 
 interface Version {
   readonly id: string;
@@ -248,6 +236,34 @@ export function answersOf(route: string, component?: string): DeclaredAnswer[] {
   return out;
 }
 
+export function milestonePatchBody(
+  { schema, held }: DeclaredAnswer,
+  extent: Extent,
+  key: string,
+  id: string,
+  fields: { readonly name?: string } | null
+): Record<string, unknown> {
+  const milestone = {
+    ...(instance({ $ref: "#/components/schemas/MilestoneRead" }, extent, 0, held) as object),
+    id,
+    ...(fields?.name === undefined ? {} : { name: fields.name }),
+  };
+  const change =
+    fields === null
+      ? milestone
+      : {
+          ...milestone,
+          created: extent === "least",
+          ...(extent === "most" ? { dropped_tasks: ["T1"] } : {}),
+        };
+  return {
+    ...(instance(schema, extent, 0, held) as object),
+    key,
+    milestones: fields === null ? [] : [milestone],
+    milestones_change: { [id]: change },
+  };
+}
+
 export function onRoute(template: string, path: string): boolean {
   const wanted = template.split("/");
   const got = path.split("/");
@@ -276,7 +292,8 @@ export function leastAnswerFor(
 ): { readonly status: number; readonly body: unknown } | undefined {
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
-  const answer = answersOf(route)[branch];
+  const creates = ({ status }: DeclaredAnswer) => Number(status === 201);
+  const answer = answersOf(route).sort((one, other) => creates(other) - creates(one))[branch];
   if (answer === undefined) return undefined;
   return { status: answer.status, body: instance(answer.schema, "least", 0, answer.held) };
 }

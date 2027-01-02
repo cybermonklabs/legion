@@ -61,7 +61,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish, task_check_failure`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish, task_check_failure,
+	first_attempt_at`
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)

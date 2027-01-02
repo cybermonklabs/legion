@@ -68,7 +68,10 @@ export function segmentsOf(path: string): string[] {
   return path.split("/").map(segmentOf);
 }
 
-export function taken(endpoint: Endpoint, ask: Ask): boolean {
+export function taken(
+  endpoint: Pick<Endpoint, "method" | "path">,
+  ask: Pick<Ask, "method" | "path">
+): boolean {
   if (endpoint.method !== ask.method) return false;
   const wanted = endpoint.path.split("/");
   const given = segmentsOf(ask.path);
@@ -76,7 +79,9 @@ export function taken(endpoint: Endpoint, ask: Ask): boolean {
     wanted.length === given.length &&
     wanted.every((part, index) => {
       const value = given[index];
-      return parameter(part) === undefined ? part === value : value !== undefined && value !== "";
+      return parameter(part) === undefined
+        ? segmentOf(part) === value
+        : value !== undefined && value !== "";
     })
   );
 }
@@ -105,6 +110,21 @@ export function singleQuery(ask: Ask, name: string): string | undefined {
   if (values.length > 1)
     throw new UnmodelledQuery(`query parameter ${name} must occur once at most`);
   return values[0];
+}
+
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function jsonBody(ask: Ask): Record<string, unknown> {
+  let input: unknown;
+  try {
+    input = JSON.parse(ask.body?.toString("utf8") ?? "");
+  } catch {
+    throw new UnmodelledRequest("expected a JSON body");
+  }
+  if (!isJsonObject(input)) throw new UnmodelledRequest("expected a JSON object");
+  return input;
 }
 
 export interface Unanswered {

@@ -37,47 +37,6 @@ const (
 	MaxNewArtifactNameBytes = 2692
 )
 
-type ArtifactTarget struct {
-	IssueKey *string
-	Project  string
-	Session  string
-}
-
-func (target ArtifactTarget) RefPrefix() string {
-	if target.Session != "" {
-		return agentOwnerKey(target.Session)
-	}
-	if target.IssueKey != nil {
-		return *target.IssueKey
-	}
-	return target.Project
-}
-
-// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
-// says that issue_key is null, because an issue's artifacts hold their project's key too, and that
-// session_id is null, because the planner reads artifacts_project_documents only for a condition
-// that states its whole predicate.
-func (target ArtifactTarget) Owned() (where, owner string) {
-	switch {
-	case target.Session != "":
-		return `session_id = $1`, target.Session
-	case target.IssueKey != nil:
-		return `issue_key = $1`, *target.IssueKey
-	}
-	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
-}
-
-func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
-	refKey := target.RefPrefix() + "/" + slug
-	switch {
-	case target.Session != "":
-		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
-	case target.IssueKey != nil:
-		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
-	}
-	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
-}
-
 func MarksFilePicker(form *multipart.Form) bool {
 	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
@@ -129,13 +88,6 @@ const MaxIntegerColumn = math.MaxInt32
 
 func FitsIntegerColumn[N int | int64](number N) bool {
 	return number <= MaxIntegerColumn
-}
-
-func Deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 // EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
@@ -241,21 +193,11 @@ func ScanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 }
 
 func LoadArtifactRowByID(ctx context.Context, q Queryer, id string) (model.Artifact, error) {
-	return LoadArtifactRowByIDWith(ctx, q, id, "")
-}
-
-func LoadArtifactRowByIDWith(ctx context.Context, q Queryer, id, columns string, targets ...any) (model.Artifact, error) {
 	parsed, err := SeenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if columns == "" {
-		return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
-	}
-	return ScanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`, `+columns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
-	`, parsed), targets...)
+	return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
 }
 
 func SeenArtifactID(ctx context.Context, id string) (string, error) {

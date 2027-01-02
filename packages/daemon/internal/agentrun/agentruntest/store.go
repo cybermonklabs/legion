@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ type row struct {
 	Origin struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
+	From    string  `json:"from"`
 	Parent  string  `json:"parent_tool_use_id"`
 	Cost    float64 `json:"totalCostUSD"`
 	Message struct {
@@ -63,6 +65,13 @@ func (s store) path() string {
 	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
 }
 
+func (s store) answer() {
+	s.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+	})
+}
+
 func (s store) write(row map[string]any) {
 	row["sessionId"] = s.conversation
 	row["timestamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
@@ -97,6 +106,10 @@ func (s store) rows() ([]row, error) {
 	for line := range bytes.Lines(data) {
 		var read row
 		if json.Unmarshal(line, &read) != nil {
+			continue
+		}
+		if read.Type == "rewound" {
+			rows = rows[:slices.IndexFunc(rows, func(row row) bool { return row.ID == read.From })]
 			continue
 		}
 		rows = append(rows, read)

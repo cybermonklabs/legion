@@ -36,11 +36,12 @@ const (
 
 const maxCodeBytes = 64
 
-// Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
+// Name is the code that /api/v2 and the calls under /api/internal answer, and "" for a code that neither
+// ever answers.
 func (c Code) Name() string { return c.name }
 
-// Status is the status /api/v2 answers the code with, and 0 for a code /api/v2 never answers or
-// one whose status is the call's.
+// Status is the status that /api/v2 and the calls under /api/internal answer the code with, and 0 for a
+// code that neither ever answers or one whose status is the call's.
 func (c Code) Status() int { return c.status }
 
 // V1Name is the code /api/v1 answers, and "" for a code /api/v1 never answers.
@@ -53,11 +54,11 @@ func (c Code) V1Status() int { return c.v1Status }
 // InV1 reports whether /api/v1 answers the code.
 func (c Code) InV1() bool { return c.v1Name != "" }
 
-// InV2 reports whether /api/v2 answers the code.
+// InV2 reports whether the code has a name in the form of an answer of /api/v2, which the calls under
+// /api/internal share. OnlyInternal tells the codes that only those calls answer.
 func (c Code) InV2() bool { return c.name != "" }
 
-// OnlyInternal reports whether only a call under /api/internal answers the code. Such a call answers
-// as /api/v2 does, so InV2 holds for the code too.
+// OnlyInternal reports whether only a call under /api/internal answers the code. InV2 holds for it too.
 func (c Code) OnlyInternal() bool { return c.internal }
 
 // StatusFromCall reports whether the code takes its status from the call that writes it.

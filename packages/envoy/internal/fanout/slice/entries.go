@@ -133,6 +133,14 @@ func (e *entries) listed(seq uint64) {
 	e.stands[seq] = true
 }
 
+func (e *entries) givenOut(seq uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.missing[seq] {
+		delete(e.stands, seq)
+	}
+}
+
 func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*nats.RawStreamMsg)) (missing []uint64, err error) {
 	var mu sync.Mutex
 	gets, at := errgroup.WithContext(ctx)
@@ -155,6 +163,7 @@ func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*na
 			defer mu.Unlock()
 			switch {
 			case err == nil:
+				e.givenOut(seq)
 				take(raw)
 			case notGiven(err):
 				missing = append(missing, seq)

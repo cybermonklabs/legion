@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,6 +100,57 @@ func TestAKeyedWriteRefusedAfterItsClaimCanBeSentAgainUnderItsKey(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestARefusalGoesOutBeforeItsKeyIsFreedThoughTheServerStops(t *testing.T) {
+	t.Parallel()
+	for name, stops := range map[string]bool{"while the server serves": false, "once the server admits no more work": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var rig *testserver.KeyedRig
+			rig = boundedWritingRig(t, testserver.TestServerOptions{}, func(_ int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
+				storetest.HoldConnections(t, rig.Database.Pool, 0)
+				if stops {
+					rig.Server.Detached.Stop()
+				}
+				api.ServerWriteHandlerErrorForTest(rig.Server, w, r, write(r.Context(), nil))
+			})
+			served := httptest.NewServer(rig.Handler)
+			testcleanup.Add(t, served.Close)
+			sent := apitest.NewDispatchRequest(t, http.MethodPost, served.URL+"/test/held/writes", nil, "alice").WithContext(testwait.Context(t))
+			sent.RequestURI = ""
+			sent.Header.Set("Idempotency-Key", "refused-while-it-stops")
+			response, err := http.DefaultClient.Do(sent)
+			if err != nil {
+				t.Fatalf("the refused write got no answer while the release of its key waits for a connection: %v", err)
+			}
+			apitest.RequireTryAgain(t, "the refused write", response, apicode.DatabaseBusy)
+		})
+	}
+}
+
+func TestAWriteThatPanicsAfterARefusedWaitFreesItsKeyOnceAConnectionIsFree(t *testing.T) {
+	t.Parallel()
+	const failure = "the handler's own failure"
+	var rig *testserver.KeyedRig
+	var release func()
+	rig = boundedWritingRig(t, testserver.TestServerOptions{}, func(_ int32, _ http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
+		release = storetest.HoldConnections(t, rig.Database.Pool, 0)
+		if _, refused := connwait.Refused(write(r.Context(), nil)); !refused {
+			t.Error("the write got a connection of a full pool")
+		}
+		panic(failure)
+	})
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != failure {
+				t.Fatalf("recovered %v, want the handler's panic", recovered)
+			}
+		}()
+		rig.Send(t, "a", nil, "alice", "panics-after-a-refused-wait")
+	}()
+	release()
+	apitest.AwaitFreedKeys(t, rig.Database, "the key of the write that panicked to be free")
 }
 
 func TestAKeyKeepsNoAnswerOfAWriteThatPassedOverItsRefusedWait(t *testing.T) {

@@ -4,12 +4,12 @@
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -4,7 +4,7 @@
+@@ -8,7 +8,7 @@
  
- var sessionServiceVerbs = []string{
- 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
--	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, native.SessionCallVerbRead,
-+	native.SessionCallVerbReceipt, native.SessionCallVerbRead,
+ var sessionCallVerbs = []string{
+ 	native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt,
+-	native.SessionCallVerbRefuse, native.SessionCallVerbRead,
++	native.SessionCallVerbRead,
  }
  
  // NativeSession is the whole grant of a session on the path native whose program can run that path, under

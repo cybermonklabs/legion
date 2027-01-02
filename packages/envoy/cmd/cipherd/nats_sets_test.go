@@ -25,6 +25,7 @@ func programsOnNewServers() []program {
 	readService := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout"}
 	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes"}
 	fanout := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}
+	moveTool := []string{"KV_envoy_session_records", "KV_envoy_fanout"}
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
 			right: natsgrant.CatchupStore(), describes: readService, reads: readService},
@@ -33,13 +34,16 @@ func programsOnNewServers() []program {
 			right: natsgrant.RoleStorage(), describes: roleService, reads: roleService, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"},
+		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
+			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
 			right: natsgrant.Topology(), describes: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
-		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox, right: natsgrant.HeldClientsOperator()},
+		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
+			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
@@ -48,6 +52,12 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
 	return programs
+}
+
+func operatorWithoutLeadMoves() natsgrant.Permissions {
+	right, moves := natsgrant.HeldClientsOperator(), natsgrant.StepDown().Publish
+	right.Publish = slices.DeleteFunc(right.Publish, func(call string) bool { return slices.Contains(moves, call) })
+	return right
 }
 
 func storeAccounts() []string {

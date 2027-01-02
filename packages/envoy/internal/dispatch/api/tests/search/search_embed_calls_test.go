@@ -141,7 +141,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 			}
 
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepEmbedForTest })
+			at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedForTest })
 			if at < 0 {
 				t.Fatalf("the record lists the steps %v, with no embed step", searchStepNames(record.Steps))
 			}
@@ -186,14 +186,14 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchkit.SearchEmbedC
 		t.Fatalf("%s marks %+v taken, want exactly one", what, calls)
 	}
 	taken, ended := calls[took], calls[1-took]
-	if taken.Outcome != core.SearchOutcomeOKForTest || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
+	if taken.Outcome != core.SearchOutcomeOK || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
 		t.Errorf("%s lists the taken call %+v, want it ok with the stand-in's headers", what, taken)
 	}
 	if !slices.Contains(taken.OtherHeaders, "content-type") || !slices.Contains(taken.OtherHeaders, "date") || !slices.IsSorted(taken.OtherHeaders) ||
 		slices.Contains(taken.OtherHeaders, "apim-request-id") {
 		t.Errorf("%s lists the taken call's other headers %v, want the sorted names of content-type, date and the rest, and no kept header", what, taken.OtherHeaders)
 	}
-	if ended.Outcome != core.SearchOutcomeCanceledForTest || ended.Headers != nil || ended.OtherHeaders != nil {
+	if ended.Outcome != core.SearchOutcomeCanceled || ended.Headers != nil || ended.OtherHeaders != nil {
 		t.Errorf("%s lists the call not taken %+v, want it canceled with no headers", what, ended)
 	}
 	idle := func(call searchkit.SearchEmbedCallForTest) string {

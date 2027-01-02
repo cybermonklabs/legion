@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's conversation on the Agents page now also lists each comment that names the agent, on an
+  issue or a document, old ones too. Each post stands there once, where it reached the agent. Until
+  now the page listed only the messages sent to the agent, and a comment showed as the card of its
+  event.
+time: 2027-01-01T22:15:00Z
+custom:
+    Issue: INFRA-9373

@@ -140,6 +140,18 @@ func TestAWaitThatHasItsLongerBoundCountsItFromItsOwnStart(t *testing.T) {
 	})
 }
 
+func TestARequestSentForAnotherHasTheBoundThatTheOtherHas(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, timing := request(t)
+		timing.NoteConnection()
+		inner := requestOn(ctx)
+		wait := connwait.Begin(inner, accesslog.TimingOf(inner), bounds)
+		defer wait.End(false)
+		refusedAfter(t, wait, bounds.Later, true)
+	})
+}
+
 func TestTheWaitsBeforeARequestsFirstConnectionShareOneBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -262,6 +274,56 @@ func TestARefusedWaitEndsTheLaterWaitsOfItsRequest(t *testing.T) {
 		defer wait.End(true)
 		stillWaits(t, wait, 10*bounds.Later)
 	})
+}
+
+func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
+	t.Parallel()
+	refusedOn := func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+		wait := connwait.Begin(ctx, timing, bounds)
+		defer wait.End(false)
+		<-wait.Done()
+		if _, refused := connwait.Refused(wait.Err()); !refused {
+			t.Errorf("the wait before the answer ended with %v, want a refusal", wait.Err())
+		}
+	}
+	for name, row := range map[string]struct {
+		before  func(t *testing.T, ctx context.Context, timing *accesslog.Timing)
+		status  int
+		refused bool
+	}{
+		"the refusal of its first wait": {refusedOn, http.StatusTooManyRequests, true},
+		"the refusal of a later wait": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+			timing.NoteConnection()
+			refusedOn(t, ctx, timing)
+		}, http.StatusServiceUnavailable, true},
+		"the refusal of a wait that its caller ended": {func(_ *testing.T, ctx context.Context, _ *accesslog.Timing) {
+			_ = connwait.Refuse(ctx, true)
+		}, http.StatusServiceUnavailable, true},
+		"an answer without what its refused wait was for": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
+			refusedOn(t, connwait.Apart(ctx), timing)
+		}, http.StatusOK, false},
+		"a failure of its own": {func(*testing.T, context.Context, *accesslog.Timing) {}, http.StatusConflict, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				accesslog.HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					timing := accesslog.TimingOf(r.Context())
+					row.before(t, r.Context(), timing)
+					w.WriteHeader(row.status)
+					wait := connwait.Begin(r.Context(), timing, bounds)
+					defer wait.End(false)
+					if _, refused := connwait.Refused(wait.Err()); refused != row.refused {
+						t.Fatalf("the wait after the answer began is refused at once: %t, want %t", refused, row.refused)
+					}
+					if !row.refused {
+						stillWaits(t, wait, 10*bounds.Later)
+					}
+				}), nil, slog.New(slog.DiscardHandler), nil).
+					ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/r", nil))
+			})
+		})
+	}
 }
 
 func TestAWaitWhoseClientLeavesKeepsTheClientsError(t *testing.T) {
@@ -477,6 +539,192 @@ func TestAGroupRunsOneReadUnderEachCallersOwnBound(t *testing.T) {
 		defer leaveThird()
 		if got := <-again; got.Val != 2 {
 			t.Errorf("a caller after the read's end got %v, want a run of its own", got.Val)
+		}
+	})
+}
+
+func TestASharedReadEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drive func(t *testing.T, join func(context.Context) (context.Context, func()))
+		ends  bool
+	}{
+		{"its one request was refused", func(t *testing.T, join func(context.Context) (context.Context, func())) {
+			joined, leave := join(requestOn(t.Context()))
+			refusedAfter(t, joined, bounds.First, false)
+			leave()
+		}, true},
+		{"a request that came later still waits", func(t *testing.T, join func(context.Context) (context.Context, func())) {
+			first, leaveFirst := join(requestOn(t.Context()))
+			time.Sleep(bounds.First / 2)
+			_, leaveSecond := join(requestOn(t.Context()))
+			t.Cleanup(leaveSecond)
+			refusedAfter(t, first, bounds.First/2, false)
+			leaveFirst()
+		}, false},
+		{"work of the server still waits", func(t *testing.T, join func(context.Context) (context.Context, func())) {
+			joined, leave := join(requestOn(t.Context()))
+			_, leaveWork := join(t.Context())
+			t.Cleanup(leaveWork)
+			refusedAfter(t, joined, bounds.First, false)
+			leave()
+		}, false},
+		{"the client of its one request left", func(t *testing.T, join func(context.Context) (context.Context, func())) {
+			client, leaves := context.WithCancel(t.Context())
+			joined, leave := join(requestOn(client))
+			leaves()
+			<-joined.Done()
+			leave()
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var reads connwait.Group
+				runs, free := 0, make(chan struct{})
+				read := func(ctx context.Context) (any, error) {
+					runs++
+					run := runs
+					shared := connwait.SharedOf(ctx)
+					shared.Begin(bounds)
+					select {
+					case <-ctx.Done():
+						shared.End(false)
+					case <-free:
+						shared.End(true)
+						connwait.Unbound(ctx)
+					}
+					return run, ctx.Err()
+				}
+				var answers []<-chan singleflight.Result
+				tc.drive(t, func(ctx context.Context) (context.Context, func()) {
+					answered, joined, leave := reads.DoChan(ctx, "key", read)
+					synctest.Wait()
+					answers = append(answers, answered)
+					return joined, leave
+				})
+				next, _, leaveNext := reads.DoChan(requestOn(t.Context()), "key", read)
+				defer leaveNext()
+				synctest.Wait()
+				close(free)
+				for _, answered := range answers {
+					if _, ended := connwait.Refused((<-answered).Err); ended != tc.ends {
+						t.Errorf("the read ended as one that no request waits for: %t, want %t", ended, tc.ends)
+					}
+				}
+				wantRun := 1
+				if tc.ends {
+					wantRun = 2
+				}
+				if got := <-next; got.Err != nil || got.Val != wantRun {
+					t.Errorf("a request that came after the refusal got %v, %v, want the answer of run %d", got.Val, got.Err, wantRun)
+				}
+			})
+		})
+	}
+}
+
+func TestAReadWhoseRequestsWereAllRefusedEndsBeforeItsFirstWriteIsSent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		read := &connwait.Shared{}
+		ctx := read.Carry(t.Context())
+		joined, leave := read.Join(requestOn(t.Context()))
+		defer leave()
+		read.Begin(bounds)
+		refusedAfter(t, joined, bounds.First, false)
+		read.End(true)
+		wanted, done := connwait.WhileWanted(ctx)
+		defer done()
+		connwait.Unbound(ctx)
+		if connwait.EndedOnRefusal(wanted) == nil {
+			t.Error("the read goes on to its first write, and its one request was told that nothing is stored")
+		}
+	})
+}
+
+func TestASharedReadGoesOnWhileOneRequestWaitsForItWhoeverLeaves(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		read := &connwait.Shared{}
+		wanted, done := connwait.WhileWanted(read.Carry(t.Context()))
+		defer done()
+		read.Begin(bounds)
+		refused, leaveRefused := read.Join(requestOn(t.Context()))
+		time.Sleep(bounds.First / 2)
+		waits, leaveWaiting := read.Join(requestOn(t.Context()))
+		defer leaveWaiting()
+		client, leaves := context.WithCancel(t.Context())
+		_, leaveClient := read.Join(requestOn(client))
+		refusedAfter(t, refused, bounds.First/2, false)
+		leaves()
+		leaveClient()
+		leaveRefused()
+		if connwait.EndedOnRefusal(wanted) != nil || waits.Err() != nil {
+			t.Errorf("a read that one request still waits for ended: %v, %v", context.Cause(wanted), waits.Err())
+		}
+	})
+}
+
+func TestASharedReadThatHasStoredSomethingGoesOnOnceItsRequestsHaveLeft(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		read := &connwait.Shared{}
+		ctx := read.Carry(t.Context())
+		wanted, done := connwait.WhileWanted(ctx)
+		defer done()
+		read.Begin(bounds)
+		refused, leaveRefused := read.Join(requestOn(t.Context()))
+		time.Sleep(bounds.First / 2)
+		client, leaves := context.WithCancel(t.Context())
+		_, leaveClient := read.Join(requestOn(client))
+		refusedAfter(t, refused, bounds.First/2, false)
+		read.End(true)
+		connwait.Unbound(ctx)
+		leaves()
+		leaveClient()
+		leaveRefused()
+		if connwait.EndedOnRefusal(wanted) != nil {
+			t.Errorf("a read that has stored something ended: %v", context.Cause(wanted))
+		}
+	})
+}
+
+func TestAReadThatEndsLateLeavesTheNewerReadToItsCallers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads connwait.Group
+		runs, slow, free := 0, make(chan struct{}), make(chan struct{})
+		read := func(ctx context.Context) (any, error) {
+			runs++
+			run := runs
+			if run == 1 {
+				shared := connwait.SharedOf(ctx)
+				shared.Begin(bounds)
+				<-ctx.Done()
+				shared.End(false)
+				<-slow
+				return run, ctx.Err()
+			}
+			<-free
+			return run, nil
+		}
+		ended, first, leaveFirst := reads.DoChan(requestOn(t.Context()), "key", read)
+		refusedAfter(t, first, bounds.First, false)
+		leaveFirst()
+		second, _, leaveSecond := reads.DoChan(requestOn(t.Context()), "key", read)
+		defer leaveSecond()
+		synctest.Wait()
+		close(slow)
+		<-ended
+		synctest.Wait()
+		third, _, leaveThird := reads.DoChan(requestOn(t.Context()), "key", read)
+		defer leaveThird()
+		synctest.Wait()
+		close(free)
+		if two, three := <-second, <-third; two.Val != 2 || three.Val != 2 {
+			t.Errorf("the requests after the ended read got the answers of runs %v and %v, want run 2 for both", two.Val, three.Val)
 		}
 	})
 }

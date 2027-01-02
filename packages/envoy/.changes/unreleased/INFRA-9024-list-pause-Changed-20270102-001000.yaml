@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A session of package `nativeclient` sends a `list` without an answer again after 10 seconds instead of 5
+  (`Times.RepeatList`), so that the read service, which works on one for up to 9, does no list twice. And once a
+  sign-in has gone out in place of an open `list`, a wait that the service names for the old one no longer holds it up.
+time: 2027-01-02T00:10:00Z
+custom:
+  Issue: INFRA-9024

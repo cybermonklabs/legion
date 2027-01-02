@@ -9,7 +9,6 @@ const (
 	IssueDocuments   = "/api/v2/issues/{key}/artifacts"
 	ProjectDocuments = "/api/v2/projects/{key}/artifacts"
 	Document         = "/api/v2/artifacts/{id}"
-	DocumentVersion  = "/api/v2/artifacts/{id}/versions/{number}"
 	People           = "/api/v2/users"
 )
 
@@ -24,6 +23,5 @@ var readRoutes = map[string][]Route{
 		{Method: http.MethodGet, Pattern: IssueDocuments, Path: map[string]string{"key": "issue"}},
 		{Method: http.MethodGet, Pattern: ProjectDocuments, Path: map[string]string{"key": "project"}},
 		{Method: http.MethodGet, Pattern: Document, Path: map[string]string{"id": "artifact"}},
-		{Method: http.MethodGet, Pattern: DocumentVersion, Path: map[string]string{"id": "artifact", "number": "version"}},
 	},
 }

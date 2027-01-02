@@ -49,7 +49,7 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		"search_upkeep_embedding_rows() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_emit_count(text,bigint) runs as its caller; called by: none",
 		"search_upkeep_has_switched() runs as its caller; called by: dispatch_app dispatch_open",
-		"search_upkeep_issue_classes(text[]) runs as its caller; called by: dispatch_app dispatch_open",
+		"search_upkeep_issue_classes(text[]) runs as its caller; called by: none",
 		"search_upkeep_issues_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_kept_triggers_stand() runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_off() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
@@ -76,7 +76,6 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		`select public.embedding_windows_dequeue('comment_block', 'comment/none', '{}')`,
 		`select public.search_upkeep_touch_slots('{1}')`,
 		`select public.search_upkeep_slot('comment_block', 'comment/none')`,
-		`select key from public.search_upkeep_issue_classes('{}')`,
 		`select public.search_upkeep_kept_triggers_stand()`,
 	} {
 		tx := readerTx(t, database)
@@ -89,37 +88,6 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestTheIssueClassesAnswerARequestTheIssuesItsViewerSees(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	execFixture(t, t.Context(), database, "seed issues of a seen and a hidden project", checkScopeSeed)
-	turnRowSecurityOnForTest(t, database)
-	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewer := WithViewer(t.Context(), Viewer{Person: "writer@example.com", Sees: []string{"SEEN"}})
-	for _, rights := range []struct{ name, runsAs, want string }{
-		{"as released", "", "SEEN-1 SEEN-2"},
-		{"control: with its owner's rights", "security definer", "HIDDEN-1 SEEN-1 SEEN-2"},
-	} {
-		t.Run(rights.name, func(t *testing.T) {
-			if rights.runsAs != "" {
-				execFixture(t, t.Context(), database, "change the function's rights", `alter function public.search_upkeep_issue_classes(text[]) `+rights.runsAs)
-			}
-			for _, keys := range []string{`null`, `array['HIDDEN-1', 'SEEN-1', 'SEEN-2']`} {
-				var got string
-				if err := request.QueryRow(viewer, `select coalesce(string_agg(key, ' ' order by key), '') from public.search_upkeep_issue_classes(`+keys+`)`).Scan(&got); err != nil {
-					t.Fatal(err)
-				}
-				if got != rights.want {
-					t.Errorf("asked for %s, a request whose viewer sees SEEN gets %q, want %q", keys, got, rights.want)
-				}
-			}
-		})
 	}
 }
 

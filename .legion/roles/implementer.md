@@ -13,6 +13,9 @@ Test prompt, skill and task-agent behavior, not their wording.
   - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
     A run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
   - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
+  - **Envoy vet:** `go -C packages/envoy vet -tags testhooks ./internal/<package>/` for each Envoy package you changed.
+    After each merge of `main`, and before you push it, run it on each package whose code or tests your branch changes, also where Git reported no conflict: `main` can have removed a name that they use.
+    Then search the merged tree for each SQL text, SQL function or column that your branch replaced: `main` can have added a reader of the old one, and vet does not read SQL.
   - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
   - **Script tests:** `bun test scripts/<file>`.
   - **Formatting and diagnostics:** `gofmt -l packages/daemon packages/envoy` and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.

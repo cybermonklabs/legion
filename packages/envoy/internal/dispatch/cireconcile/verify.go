@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -194,6 +195,7 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // A verify request passes the list over at once: the settlement it holds back waits on no job's
 // attempt. A rate limit is never passed over.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
+	ctx = store.WithBackgroundPass(ctx)
 	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
 	next := clock.Now().Add(interval)
 	writer, err := r.Open()
@@ -690,7 +692,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		write(ctx)
 	} else {
 		var standing headStanding
-		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
+		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			read, err := r.openHead(ctx, tx, head, created)
 			if err != nil {
 				if before != nil || ctx.Err() != nil {
@@ -991,7 +993,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 	if err != nil {
 		return false
 	}
-	outcome, revision, ran, err := r.retireUnderHeadLock(ctx, writer, request, number, func(tx pgx.Tx) (bool, error) {
+	outcome, revision, ran, err := r.retireUnderHeadLock(ctx, writer, request, number, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		standing, err := r.openHead(ctx, tx, head, time.Time{})
 		return standing.former, err
 	})
@@ -1180,7 +1182,7 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if evidence.state == "open" && evidence.sha == head.SHA {
 		return false, true
 	}
-	return r.finishRetirement(ctx, writer, request, fields, func(tx pgx.Tx) (bool, error) {
+	return r.finishRetirement(ctx, writer, request, fields, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		after, found, err := authoritativeHead(ctx, tx, repo, number, head.SHA)
 		return found && after.sameHeadVersion(before), err
 	}, func(outcome retirementOutcome, revision uint64) {
@@ -1201,7 +1203,7 @@ func retirementFields(request contracts.CIVerifyRequest) []any {
 		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
 }
 
-func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
+func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(context.Context, pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
 	head := request.Head
 	var writeErr error
 	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func(ctx context.Context) {
@@ -1216,7 +1218,7 @@ func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, req
 // finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
 // stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
 // proved retirement when supplied.
-func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(pgx.Tx) (bool, error), recordStop func(outcome retirementOutcome, revision uint64)) (retired, goOn bool) {
+func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(context.Context, pgx.Tx) (bool, error), recordStop func(outcome retirementOutcome, revision uint64)) (retired, goOn bool) {
 	var outcome retirementOutcome
 	var revision uint64
 	var err error

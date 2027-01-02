@@ -58,9 +58,9 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)),
 				Origins:   []string{apitest.TestServerURL},
-				Replay:    dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
+				Replay:    dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)),
 				Address:   auth.ForwardedAddress,
-				WaitArm:   testwait.BoundArm(t),
+				WaitArm:   apitest.StubBrokerArm(t),
 			})
 			if err != nil {
 				t.Fatalf("build the broker token verifier: %v", err)

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routes",
     srcs = [
+        "compare.go",
         "end.go",
         "followers.go",
         "list.go",
@@ -22,8 +23,10 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/compare",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/draftstream",
@@ -31,6 +34,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/threadpage",

@@ -383,6 +383,7 @@ report.Binding task_text.review_comparison.repository_id none
 report.Binding task_text.review_comparison.state none
 report.Binding task_text.text none
 report.Binding team_run none
+report.Binding worker_key_thumbprint none
 report.LaunchExecution binding_id none
 report.LaunchExecution ended_at none
 report.LaunchExecution execution_model none
@@ -405,6 +406,7 @@ report.Submission pull_request.repository_id none
 report.Submission rating none
 report.Submission rating_reason none
 report.Submission return_to none
+report.Submission saved_at none decoded as raw JSON and omitted when Dispatch compares worker report requests; holds no issue key
 report.Submission session none
 report.Submission summary none
 report.Submission verdict none
@@ -415,6 +417,9 @@ report.TaskOpenInput ended[].attempt none
 report.TaskOpenInput ended[].binding_id none
 report.TaskOpenInput ended[].number none
 report.TaskOpenInput ended[].result none
+report.TaskOpenInput hand_back.attempt none
+report.TaskOpenInput hand_back.binding_id none
+report.TaskOpenInput hand_back.launch none
 report.TaskOpenInput release_id none
 report.TaskOpenInput team_run none
 report.TaskOpenInput verified_team_stop none
@@ -430,6 +435,27 @@ report.TaskTake dependency_inputs[].task_key none
 report.TaskTake held_attempt none
 report.TaskTake readiness_revision none
 report.TaskTake request_id none
+report.TaskTake retry.attempt none
+report.TaskTake retry.ci[].check none
+report.TaskTake retry.ci[].cursor none
+report.TaskTake retry.ci[].head none
+report.TaskTake retry.ci[].number none
+report.TaskTake retry.ci[].pull_id none
+report.TaskTake retry.ci[].repository none
+report.TaskTake retry.ci[].repository_id none
+report.TaskTake retry.ci[].result none
+report.TaskTake retry.ci[].serial none
+report.TaskTake retry.findings[] none
+report.TaskTake retry.inputs[].attempt none
+report.TaskTake retry.inputs[].attests none
+report.TaskTake retry.receipt none
+report.TaskTake retry.round.failed[] none
+report.TaskTake retry.round.id none
+report.TaskTake retry.round.inputs[] none
+report.TaskTake retry.round.members[] none
+report.TaskTake retry.round.released[] none
+report.TaskTake retry.round.reports[] none
+report.TaskTake retry.round.superseded none
 report.TaskTake team_issue issue
 report.TaskTake team_run none
 workflowstore.TaskImportContinuation attempt.check_serial none

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ var privateProjectOutsiders = []string{"bob", "bob-agent", "agent"}
 
 var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results"}
 
-func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordListsForTest) (testserver.ProjectAccessFixture, string) {
+func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordLists) (testserver.ProjectAccessFixture, string) {
 	t.Helper()
 	f := testserver.SeedProjectAccessOn(t, vault, serverOnLists(lists).SearchTestOptions)
 	f.Embedder.Vectors[searchedRunID] = apitest.QueryVector()
@@ -61,18 +62,30 @@ func ofProject(hit displaymodel.SearchResult, project string) bool {
 	return hit.Owner.Project == project || strings.HasPrefix(hit.Owner.Key, project+"-")
 }
 
-func tiesAsSets(placed []string) []string {
-	held := slices.Clone(placed)
-	for start := 0; start < len(held); {
-		score, _, _ := strings.Cut(held[start], " ")
-		end := start + 1
-		for end < len(held) && strings.HasPrefix(held[end], score+" ") {
-			end++
+type hitsOfScore struct {
+	score float64
+	hits  []string
+}
+
+func tiesAsSets(t *testing.T, placed []string) []hitsOfScore {
+	t.Helper()
+	var sets []hitsOfScore
+	for _, line := range placed {
+		written, hit, _ := strings.Cut(line, " ")
+		score, err := strconv.ParseFloat(written, 64)
+		if err != nil {
+			t.Fatalf("the placed hit %q starts with no score: %v", line, err)
 		}
-		slices.Sort(held[start:end])
-		start = end
+		if len(sets) == 0 || sets[len(sets)-1].score != score {
+			sets = append(sets, hitsOfScore{score: score})
+		}
+		last := &sets[len(sets)-1]
+		last.hits = append(last.hits, hit)
 	}
-	return held
+	for _, set := range sets {
+		slices.Sort(set.hits)
+	}
+	return sets
 }
 
 func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, reader, target, baseline string, got, never apitest.ProjectAccessAnswer) {
@@ -89,7 +102,7 @@ func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, r
 		t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q at %s; %s reads %d, %d, %d, %q",
 			reader, len(got.Hits), got.Total, got.Reachable, got.Degraded, target, baseline, len(never.Hits), never.Total, never.Reachable, never.Degraded)
 	}
-	if !slices.Equal(tiesAsSets(got.Placed), tiesAsSets(never.Placed)) {
+	if !reflect.DeepEqual(tiesAsSets(t, got.Placed), tiesAsSets(t, never.Placed)) {
 		t.Errorf("%s reads hits placed %v at %s; %s reads %v (in answer order, those of one score as a set: their next keys, updated_at and id, differ between two worlds)",
 			reader, got.Placed, target, baseline, never.Placed)
 	}
@@ -161,7 +174,7 @@ func TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWritt
 	aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t, oneList)
 }
 
-func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	held, _ := seedPrivateProjectNumbers(t, true, lists)
 	absent, _ := seedPrivateProjectNumbers(t, false, lists)
@@ -596,7 +609,7 @@ func TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotReadOnTheOneKeyword
 	noSearchAnswersAnAgentAnItemOfVault(t, oneList)
 }
 
-func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	searching := serverOnLists(lists).SearchTestOptions
 	held := testserver.SeedProjectAccessOn(t, true, searching)
@@ -605,7 +618,7 @@ func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKey
 	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
-func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordListsForTest, fixtures ...testserver.ProjectAccessFixture) {
+func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordLists, fixtures ...testserver.ProjectAccessFixture) {
 	t.Helper()
 	if lists != oneList {
 		return

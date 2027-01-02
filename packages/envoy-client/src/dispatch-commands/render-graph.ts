@@ -7,9 +7,8 @@ import type {
   GraphNode,
   GraphReferences,
   IssueCoverage,
-  IssueReferencesAnswer,
 } from "@legion/contracts";
-import type { ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {
@@ -123,12 +122,11 @@ export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
   cut?: ReadCut
-): Promise<ReferenceSummaryV2 | IssueReferencesAnswer | string> {
+): Promise<ReferenceSummaryV2 | string> {
   return presentOrUnavailable(cut, LEFT_OUT.issueReferences, async () => {
     try {
       return await client.getIssueReferenceSummary(key);
     } catch (error) {
-      if (answeredByOlderBuild(error)) return client.getIssueReferences(key);
       if (!referencesTimedOut(error)) throw error;
       return client.getIssueReferenceSummary(key, { mentions: false }).catch(() => {
         throw error;
@@ -143,6 +141,14 @@ export function issueCoverageOrReason(
   cut?: ReadCut
 ): Promise<IssueCoverage | string> {
   return presentOrUnavailable(cut, LEFT_OUT.coverage, () => client.issueCoverage(key));
+}
+
+export function legionStateOrReason(
+  client: DispatchClient,
+  key: string,
+  cut?: ReadCut
+): Promise<IssueReadV2 | string> {
+  return presentOrUnavailable(cut, LEFT_OUT.legion, () => client.issueLegion(key));
 }
 
 export async function graphSections(

@@ -109,7 +109,7 @@ func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid
 }
 
 func giveWayLines(records *logtest.Recorder) []map[string]string {
-	return warnings(records, "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it")
+	return warnings(records, "pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it")
 }
 
 func linesOf(all *logtest.Recorder, migration string) *logtest.Recorder {

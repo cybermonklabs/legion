@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func waitForConnection(ctx context.Context) error {
@@ -55,10 +57,9 @@ func (waitingStore) Titled(ctx context.Context, _, _ string) (Sight, error) {
 	return Seen, waitForConnection(ctx)
 }
 
-func readRefusingWait(t *testing.T, client *githubapp.Client, facts Facts, reader Reader, path string, nth int) (*httptest.ResponseRecorder, bool) {
+func readRefusingWait(t *testing.T, client *githubapp.Client, cache *responseCache, facts Facts, reader Reader, path string, nth int) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	ctx, refused := connwait.RefuseWait(t.Context(), nth)
-	cache := newResponseCache()
 	response := httptest.NewRecorder()
 	accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
 		proxyREST(w, r, client, facts, reader, cache)
@@ -101,7 +102,7 @@ func TestARefusedWaitEndsAProxyReadWithoutGitHub(t *testing.T) {
 			logged := captureProxyLog(t)
 			for nth := 1; ; nth++ {
 				reads := len(fake.seen())
-				got, reached := readRefusingWait(t, client, store, store, row.path, nth)
+				got, reached := readRefusingWait(t, client, newResponseCache(), store, store, row.path, nth)
 				wantReads := 0
 				if row.gitHubAfter > 0 && nth > row.gitHubAfter {
 					wantReads = 1
@@ -131,24 +132,85 @@ func TestARefusedWaitEndsAProxyReadWithoutGitHub(t *testing.T) {
 type busyLimits struct{ *stallingLimits }
 
 func (l busyLimits) Wait(ctx context.Context, _ string) (time.Duration, time.Time, error) {
+	if !l.stall.Load() {
+		return 0, time.Time{}, nil
+	}
 	lookup := connwait.SharedOf(ctx)
 	lookup.Begin(connwait.DefaultBounds)
-	<-l.released
-	lookup.End(true)
-	return 0, time.Time{}, nil
+	_, _, err := l.stallingLimits.Wait(ctx, "")
+	lookup.End(err == nil)
+	return 0, time.Time{}, err
 }
 
-func TestATokenLookupRefusedItsConnectionIsNoGitHubFailure(t *testing.T) {
+func TestAProxyReadRefusedTheConnectionOfItsLimitIsNoGitHubFailure(t *testing.T) {
 	t.Parallel()
-	limits := busyLimits{&stallingLimits{released: make(chan struct{})}}
-	client, fake := newProxyRig(t, githubapp.WithLimits(limits))
-	t.Cleanup(func() { close(limits.released) })
-	got, reached := readRefusingWait(t, client, nil, nil, "repos/acme/web/pulls/713", 1)
-	if !reached {
-		t.Fatalf("the token lookup waited for no connection: status %d body %s", got.Code, got.Body.String())
+	for name, tokenHeld := range map[string]bool{"at the lookup of its token": false, "at the read itself": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			limits := busyLimits{&stallingLimits{released: make(chan struct{})}}
+			client, fake := newProxyRig(t, githubapp.WithLimits(limits))
+			if tokenHeld {
+				if _, err := client.RepositoryToken(t.Context(), "acme", "web"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lookups := fake.lookedUp()
+			limits.stall.Store(true)
+			t.Cleanup(func() { close(limits.released) })
+			cache := newResponseCache()
+			got, reached := readRefusingWait(t, client, cache, nil, nil, "repos/acme/web/pulls/713", 1)
+			if !reached {
+				t.Fatalf("the read waited for no connection: status %d body %s", got.Code, got.Body.String())
+			}
+			wantTryAgain(t, got, apicode.Overloaded)
+			testwait.Eventually(t, "the read that no request waits for to end", func() bool {
+				cache.mu.Lock()
+				defer cache.mu.Unlock()
+				return len(cache.pending) == 0
+			})
+			if fake.lookedUp() != lookups || len(fake.seen()) != 0 {
+				t.Errorf("GitHub was asked for the installation %d times more and for %q, want neither", fake.lookedUp()-lookups, fake.seen())
+			}
+		})
 	}
-	wantTryAgain(t, got, apicode.Overloaded)
-	if fake.lookedUp() != 0 || len(fake.seen()) != 0 {
-		t.Errorf("GitHub was asked for the installation %d times and for %q, want neither", fake.lookedUp(), fake.seen())
-	}
+}
+
+func TestEachCallerOfOneProxyReadHasItsOwnWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cache, key := newResponseCache(), responseKey{path: "/shared"}
+		bounds, free := connwait.Bounds{First: time.Second, Later: time.Second}, make(chan struct{})
+		fetch := func(ctx context.Context, _ string) (proxyResponse, error) {
+			shared := connwait.SharedOf(ctx)
+			if shared == nil {
+				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+				defer wait.End(false)
+				<-wait.Done()
+				return proxyResponse{}, wait.Err()
+			}
+			shared.Begin(bounds)
+			<-free
+			shared.End(true)
+			return proxyResponse{status: http.StatusOK}, nil
+		}
+		read := func() <-chan error {
+			ended := make(chan error, 1)
+			go accesslog.HandlerFunc(Prefix, func(_ http.ResponseWriter, r *http.Request) {
+				_, err := cache.read(r.Context(), key, nil, fetch)
+				ended <- err
+			}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, Prefix+"shared", nil))
+			synctest.Wait()
+			return ended
+		}
+		first := read()
+		time.Sleep(bounds.First / 2)
+		second := read()
+		if _, refused := connwait.Refused(<-first); !refused {
+			t.Error("the caller that waited past its bound was not refused")
+		}
+		close(free)
+		if err := <-second; err != nil {
+			t.Errorf("the caller whose own wait had not passed its bound got %v, want the answer", err)
+		}
+	})
 }

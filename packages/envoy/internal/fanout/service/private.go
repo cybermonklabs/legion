@@ -17,7 +17,7 @@ func (s *Service) privateList(life *Life, conn *nats.Conn) *privatelist.Reader {
 		said = err != nil
 	}, nil)
 	s.running.Go(func() { list.Run(life.ctx) })
-	first, cancel := s.clock.WithTimeout(life.ctx, s.answerWait)
+	first, cancel := s.clock.WithTimeout(life.ctx, answerWait)
 	defer cancel()
 	list.Await(first)
 	return list

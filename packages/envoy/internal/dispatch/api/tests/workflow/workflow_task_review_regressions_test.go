@@ -222,7 +222,7 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 	}
 
 	base0 := f.Take(t, "base", f.Team)
-	produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	baseReport := produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	baseReview := f.Take(t, "base-review", f.Team)
 	baseReviewer := f.Worker(t, "session-base-reviewer")
 	baseReviewBinding := f.ConfirmAt(t, baseReview, baseReviewer, apitest.TaskWorkflowHead)
@@ -233,10 +233,11 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 	oldBinding := f.ConfirmAt(t, old, oldWorker, h0)
 
 	baseFailure := review(baseReview, baseReviewBinding, baseReviewer, "fail", apitest.TaskWorkflowHead)
+	f.TaskWorkflowRig.TakeReturned(t, "base", "", baseReport, []string{baseFailure.ID})
 	base1 := returned("base", base0, baseFailure.ID)
 	produce(base1, h0, fixedBase)
 	a1 := f.Take(t, "work", f.Team)
-	produce(a1, fixedBase, h1)
+	produced := produce(a1, fixedBase, h1)
 	if a1 == a0 || apitest.TaskAttemptIn(t, f.Workflow(t), a1).Previous != a0 {
 		t.Fatalf("the changed input did not give the work a new attempt after %s: %s", a0, a1)
 	}
@@ -248,6 +249,7 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		t.Fatalf("the A0 check %s must still be running: %+v", old, a)
 	}
 
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{finding.ID})
 	a2 := returned("work", a1, finding.ID)
 	var members, inputs, failed, reports []string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select members::text[], inputs::text[], failed::text[], reports::text[]
@@ -1127,6 +1129,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	selectionRecipients := map[string]string{
 		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
 		source.Issue.Key:   core.LegionProjectOfForTest(source.Issue.Key),
+		holder.Issue.Key:   privateProject,
 	}
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
 	recordSubject := contracts.DispatchRecordSubject(core.LegionProjectOfForTest(source.Issue.Key), source.Issue.Key, model.PlanRecordedEventType)
@@ -1657,7 +1660,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
 	apitest.PublishGatedSteps(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
-	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", source.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source.Issue.Document, "holds": true}},
 	}), http.StatusOK)
 	version := apitest.ApproveAdviceDocument(t, source.Handler, source.Issue.Document)

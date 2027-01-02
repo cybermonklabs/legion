@@ -135,33 +135,6 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
-const storedRunReads = [
-  {
-    repository: "example-org/example-repo",
-    run_id: "4243",
-    attempt: 1,
-    workflow_path: ".github/workflows/ci-results-push.yaml",
-    event: "push",
-    outcome: "refused",
-    reason_code: "CALLER_NOT_THE_SHAPE",
-    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
-    results: 0,
-    read_at: "2026-11-16T10:05:00Z",
-  },
-  {
-    repository: "example-org/example-repo",
-    run_id: "4242",
-    attempt: 2,
-    workflow_path: ".github/workflows/ci-results.yaml",
-    event: "push",
-    outcome: "recorded",
-    reason_code: "",
-    reason: "",
-    results: 2,
-    read_at: "2026-11-16T10:00:00.5Z",
-  },
-];
-let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 const searchQueries: string[] = [];
 
@@ -392,6 +365,7 @@ let roundTrip: (
 ) => Response | Promise<Response> = keptText;
 let issueArtifacts: readonly object[] = [];
 let uploadRefusal: (() => Response) | undefined;
+let settledBy: Record<string, unknown> | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -433,6 +407,14 @@ const server = Bun.serve({
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
+    if (searchParams.has("dry_run")) {
+      return Response.json({
+        id: body.comparison,
+        ...(settledBy === undefined
+          ? { outcome: "passed" }
+          : { outcome: "refused", matches: [settledBy] }),
+      });
+    }
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === ROUND_TRIP && request.method === "POST") {
       return roundTrip(body.markdown, body);
@@ -440,7 +422,7 @@ const server = Bun.serve({
     if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
       return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
     }
-    if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
@@ -454,7 +436,7 @@ const server = Bun.serve({
         ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
       });
     }
-    if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-5/text") {
@@ -514,16 +496,16 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
     if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
         ...olderServerIssue,
         key: "DSP-4",
@@ -553,15 +535,10 @@ const server = Bun.serve({
         }))
       );
     }
-    if (
-      pathname === "/api/v1/issues/DSP-3/references" ||
-      pathname === "/api/v1/issues/DSP-4/references" ||
-      pathname === "/api/v1/issues/DSP-6/references" ||
-      pathname === "/api/v1/references"
-    ) {
-      return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-3" }, items: [], total: 0 });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
     if (pathname === "/api/v2/projects" && request.method === "POST") {
@@ -678,9 +655,14 @@ const server = Bun.serve({
         { status: 404 }
       );
     }
-    if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
+    if (pathname === "/api/v2/projects/ACME/spec-check-results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
+      return Response.json({
+        items: storedSpecResults,
+        total: storedSpecResults.length,
+        limit: 200,
+        offset: 0,
+      });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -703,12 +685,12 @@ beforeEach(() => {
   handoffs.length = 0;
   retractions.clear();
   specResultQueries.length = 0;
-  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
   issueArtifacts = [];
   uploadRefusal = undefined;
+  settledBy = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -960,6 +942,80 @@ const RESULT_ARGV = [
 
 describe("the dispatch CLI", () => {
   test.each([
+    ["set", ["--name", "First evaluation"], { name: "First evaluation" }],
+    ["done", [], { done: true }],
+    ["reopen", [], { done: false }],
+    ["due", ["--due-date", "2030-04-05"], { due_date: "2030-04-05" }],
+    ["remove", [], null],
+  ] as const)(
+    "an older Dispatch server refuses milestone %s without claiming a write",
+    async (action, options, fields) => {
+      const path = "/api/v2/issues/DSP-1";
+      const ordinary = leastAnswerFor("PATCH", path);
+      if (ordinary === undefined) throw new Error("the ordinary issue PATCH answer is missing");
+      const submitted: unknown[] = [];
+      const fetchImpl: typeof fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "PATCH" || new URL(request.url).pathname !== path)
+            return fetch(request);
+          submitted.push(await request.json());
+          const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+          expect(key).not.toBe("");
+          return Response.json(
+            { ...(ordinary.body as object), key: "DSP-1", title: "Native workspace" },
+            { status: 200, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+          );
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result = await run(
+        ["milestone", action, "--issue", "DSP-1", "--id", "first-eval", ...options],
+        omp,
+        "",
+        { fetchImpl }
+      );
+      expect(result).toEqual({
+        code: 1,
+        stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+        stderr: "",
+      });
+      expect(submitted).toEqual([
+        expect.objectContaining({ milestones: { "first-eval": fields } }),
+      ]);
+    }
+  );
+
+  test("an older Dispatch server refuses milestone list without printing the query choices", async () => {
+    const fetched: string[] = [];
+    const detail =
+      "include takes blocks, comment_count, open_asks, children, progress, design_gates, reach, " +
+      "referenced_by_count, legion, blocker_evidence, plan_needs, pull_request, approval_gate, " +
+      'conversation_nodes, check_in, check_in_reminders; "milestones" is none of them';
+    const fetchImpl: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method !== "GET" || url.pathname !== "/api/v2/issues/DSP-1")
+          return fetch(request);
+        fetched.push(url.searchParams.get("include") ?? "");
+        return Response.json(
+          { code: "INVALID_QUERY", error: detail, detail, status: 400, title: "Bad Request" },
+          { status: 400, headers: { "Content-Type": "application/problem+json" } }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    );
+    const result = await run(["milestone", "list", "--issue", "DSP-1"], omp, "", { fetchImpl });
+    expect(result).toEqual({
+      code: 1,
+      stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+      stderr: "",
+    });
+    expect(fetched).toEqual(["milestones"]);
+  });
+
+  test.each([
     ["no", false],
     ["yes", true],
   ] as const)(
@@ -1026,7 +1082,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v2/issues/DSP-1/messages";
+            : "/api/v1/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1043,7 +1099,7 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : { id: "comment-1", issue_key: "DSP-1", body: "Completed." }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
@@ -1062,7 +1118,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
+          if (path === "/api/v2/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -1583,94 +1639,34 @@ describe("the dispatch CLI", () => {
     expect(rows.code, rows.stdout).toBe(0);
     expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
     expect(specResultQueries).toEqual([
-      `?commit=${SPEC_COMMIT}`,
-      `?commit=${SPEC_COMMIT}&check=p-1`,
+      `?commit=${SPEC_COMMIT}&limit=200&offset=0`,
+      `?commit=${SPEC_COMMIT}&check=p-1&limit=200&offset=0`,
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
-    const listed = await run(
+  test("dispatch results has no option --reads, and refuses it before any request", async () => {
+    const refused = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
       omp
     );
-    expect(listed.code, listed.stdout).toBe(0);
-    expect(listed.stdout).toBe(
-      [
-        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
-        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
-        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
-        "",
-      ].join("\n")
-    );
-
-    const rows = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-      omp
-    );
-    expect(rows.code, rows.stdout).toBe(0);
-    expect(rows.stdout).not.toContain("##[");
-    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
-
-    specRunReads = [];
-    const emptyText = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      omp
-    );
-    expect(emptyText.code, emptyText.stdout).toBe(0);
-    expect(emptyText.stdout).toBe(
-      `Dispatch shows you no read of a CI-results run of ACME at ${SPEC_COMMIT}.\n`
-    );
-    const emptyJson = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-      omp
-    );
-    expect(emptyJson.code, emptyJson.stdout).toBe(0);
-    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
-
-    specRunReads = undefined;
-    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
-    for (const argv of [
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-    ]) {
-      const missing = await run(argv, omp);
-      expect(missing.code, missing.stdout).toBe(0);
-      expect(missing.stdout).toBe(missingNotice);
-    }
-
-    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
-    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
-    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    const withCheck = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
-      omp
-    );
-    expect(withCheck.code, withCheck.stdout).toBe(2);
-    expect(withCheck.stdout).toContain("--reads");
-    expect(withCheck.stdout).toContain("--check");
-
-    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
-    expect(withIssue.code, withIssue.stdout).toBe(2);
-    expect(withIssue.stdout).toContain("reads");
-
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain("--reads");
     expect(specResultQueries).toEqual([]);
     expect(requests).toEqual([]);
   });
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
-    const results = Array.from({ length: 65 }, (_, i) =>
-      storedSpecResult(99 - i, "pass", "linux", 1)
+    const results = Array.from({ length: 205 }, (_, i) =>
+      storedSpecResult(999 - i, "pass", "linux", 1)
     );
     const fetchImpl = (async (input, init) => {
       const url = new URL(new Request(input, init).url);
-      if (url.pathname === "/api/v1/projects/ACME/results") {
+      if (url.pathname === "/api/v2/projects/ACME/spec-check-results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results, run_reads: storedRunReads });
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = Number(url.searchParams.get("offset"));
+        const items = results.slice(offset, offset + limit);
+        return Response.json({ items, total: results.length, limit, offset });
       }
       return fetch(input, init);
     }) as typeof fetch;
@@ -2992,7 +2988,7 @@ describe("the dispatch CLI", () => {
         return Response.json({ ...((await answer.json()) as object), ...changed });
       }) as typeof fetch;
     const answering = (changed: Record<string, string>) =>
-      changing("/api/v1/issues/DSP-3", changed);
+      changing("/api/v2/issues/DSP-3", changed);
 
     test("is printed in a visible form", async () => {
       const { code, stdout, stderr } = await run(read, omp, "", {
@@ -3076,7 +3072,7 @@ describe("the dispatch CLI", () => {
             return new Response(stored, { headers: { "Content-Type": "text/plain" } });
           }
           const answer = await fetch(request);
-          if (pathname !== "/api/v1/issues/DSP-5") return answer;
+          if (pathname !== "/api/v2/issues/DSP-5") return answer;
           const issue = (await answer.json()) as { artifacts: object[] };
           const artifacts = issue.artifacts.map((artifact) => ({
             ...artifact,
@@ -3191,7 +3187,7 @@ describe("the dispatch CLI", () => {
         "Dispatch read DSP-3 without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server"
       );
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-        "GET /api/v1/issues/DSP-3",
+        "GET /api/v2/issues/DSP-3",
       ]);
     }
   });
@@ -3464,6 +3460,33 @@ describe("the dispatch CLI", () => {
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
   });
 
+  test("a refused question shows the control characters of a long earlier answer and ends with the command to go on with", async () => {
+    const limit = 25_000;
+    settledBy = {
+      ask: "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      issue_key: "DSP-2",
+      href: "dispatch://DSP-2/ask/4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      question: "May I push\u001b[2K it?",
+      chosen: [],
+      written: `\u001b[1AYes${"x".repeat(limit)}`,
+      answered_at: "2026-10-22T09:12:00Z",
+      answered_by: { user: "dana@example.com" },
+      other_person: false,
+    };
+    const { code, stdout } = await run(["ask", "--issue", "DSP-1", "--question", "May I push?"], {
+      DISPATCH_HOST: "claude",
+      CLAUDE_CODE_SESSION_ID: "ses-long-5",
+    });
+    expect(code).toBe(1);
+    expect(stdout.length).toBeLessThanOrEqual(limit + 1);
+    expect(stdout).toContain("\n   Question: May I push\\x1b[2K it?\n   Answer: \\x1b[1AYesxxx");
+    expect(stdout).not.toMatch(/(?![\t\n])\p{Cc}/u);
+    expect(stdout).toMatch(
+      /\n\(the full result, \d+ characters: .+\)\nIf an answer above settles your question, [\s\S]*\ncommand with --force --refusal [0-9a-f]{8}\n$/
+    );
+    expect(requests.map(({ path }) => path)).not.toContain("/api/v2/issues/DSP-1/asks");
+  });
+
   test("a state write that fails after a cut result still leaves Claude Code's output under the limit", async () => {
     const limit = 25_000;
     const read = ["read", "--message", LONG_THREAD];
@@ -3550,7 +3573,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3602,7 +3625,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/issues/DSP-2"]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {
@@ -3733,7 +3756,7 @@ describe("the dispatch CLI", () => {
     const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+      if (request.method === "POST" && pathname === "/api/v2/artifacts/doc-2/edits") {
         sent = await request.json();
         return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
       }
@@ -4719,6 +4742,87 @@ describe("the dispatch CLI's subscription note", () => {
     ]);
   });
 
+  const answered = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+  test.each([
+    { argv: ["comment", "--reply-to", answered], read: "--comment" },
+    { argv: ["comment", "--issue", "DSP-1", "--reply-to", answered], read: "--comment" },
+    { argv: ["message", "--in-reply-to", answered], read: "--message" },
+    { argv: ["message", "--issue", "DSP-1", "--in-reply-to", answered], read: "--message" },
+  ])(
+    "an answer that landed with its own answer lost exits 0 and names the read: $argv",
+    async ({ argv, read }) => {
+      const fetchImpl = keyedLayer(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+          return request.method === "GET"
+            ? Response.json({
+                comment: {
+                  id: answered,
+                  issue_key: null,
+                  artifact_id: null,
+                  author: { kind: "user", id: "alice" },
+                  body: "Is the dashboard still down?",
+                  reply_to: null,
+                  deliveries: [],
+                },
+                message: { id: answered, issue_key: null, deliveries: [] },
+                replies: [],
+              })
+            : Response.json(
+                { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+                { status: 409 }
+              );
+        },
+        { judged: (response) => response.ok || response.status === 409 }
+      ) as typeof fetch;
+
+      const { code, stdout } = await run([...argv, "--body", "On it."], withListener, "", {
+        fetchImpl,
+      });
+
+      expect(code).toBe(0);
+      expect(stdout).toContain("(KEY_COMMITTED)");
+      expect(stdout.trim()).toEndWith(
+        `dispatch read ${read} ${answered} reads the conversation back.`
+      );
+      expect(ledger("ses-1").at(-1)).toMatchObject({
+        details: { landed_without_answer: "KEY_COMMITTED" },
+      });
+    }
+  );
+
+  test("an answer to a definition that landed with its own answer lost exits 0 and names the same command", async () => {
+    const fetchImpl = keyedLayer(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+        return request.method === "GET"
+          ? Response.json({ code: "NOT_FOUND", error: "comment not found" }, { status: 404 })
+          : Response.json(
+              { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+              { status: 409 }
+            );
+      },
+      { judged: (response) => response.ok || response.status === 409 }
+    ) as typeof fetch;
+
+    const { code, stdout } = await run(
+      ["comment", "--reply-to", answered, "--body", "It means a rule."],
+      withListener,
+      "",
+      { fetchImpl }
+    );
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("(KEY_COMMITTED)");
+    expect(stdout).toContain("run the same command with the same text again");
+    expect(stdout).not.toContain("dispatch read");
+    expect(ledger("ses-1").at(-1)).toMatchObject({
+      details: { landed_without_answer: "KEY_COMMITTED" },
+    });
+  });
+
   test("an answer Dispatch kept no copy of is a landing for a write, and for a call that writes nothing a line to run it again", async () => {
     const notKept = (status: number) =>
       Response.json(
@@ -5352,6 +5456,26 @@ describe("fitOutput", () => {
     expect(out.length).toBeLessThanOrEqual(120);
     expect(out).toContain("(the full result, 213 characters: /state/out/213.md)");
     expect(out).toEndWith("\n- picture: a\nfollow notice\nnote");
+  });
+
+  test("keeps the last lines that a result names, and writes them to the full result too", () => {
+    const written: string[] = [];
+    const out = fitOutput(
+      `${"x".repeat(200)}\nrun it again\nwith --force`,
+      [],
+      ["note"],
+      120,
+      (full) => {
+        written.push(full);
+        return "/state/out/full.md";
+      },
+      "run it again\nwith --force"
+    );
+    expect(out.length).toBeLessThanOrEqual(120);
+    expect(out).toEndWith(
+      "\n(the full result, 226 characters: /state/out/full.md)\nrun it again\nwith --force\nnote"
+    );
+    expect(written).toEqual([`${"x".repeat(200)}\nrun it again\nwith --force`]);
   });
 
   test("when the picture lines and notice alone pass the limit, drops picture lines and names them", () => {

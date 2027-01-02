@@ -211,6 +211,7 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
 // browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
+	ctx = store.AsideFromRequest(ctx)
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
 	}

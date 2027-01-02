@@ -20,14 +20,18 @@ ways must have worked on it.
 
 --control makes the run fail on purpose:
   open-task       the daemon loses the open tasks of the busy issue when it goes back
-  every-role      the setting gets every role, whatever --roles says
+  every-role      the setting gets every role, whatever --roles says. It is UNKNOWN before anything is
+                  made while the launcher cannot run the program of a role of the project
 
 staging-run.ts makes, starts, reads and cleans up both issues, with its STAGING_RUN_* settings.
-AGENT_ROLLOUT_SITE is an absolute executable of the staging environment. It is called as
+AGENT_ROLLOUT_SITE is an absolute executable of the staging environment, and agent-rollout-staging.ts
+beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR, and is called as
   SITE setting               prints acp_roles as it is now, a JSON list. At the end the script puts back
                              what it read at the start
   SITE roles [ROLE...]       writes acp_roles (the one word "all" is every role), starts the daemon
                              again, and returns when the new one serves
+  SITE immovable ROLE...     prints those of the roles that the launcher cannot run in this project, a JSON
+                             list, and writes nothing. The one word "all" is every role
   SITE hold on|off ISSUE     while on, a report of ISSUE gets no answer of Dispatch, neither from a pod
                              nor from the daemon, and every other request works
   SITE restart AGENT N       ends the program of start N of the agent between two turns, and the daemon
@@ -38,8 +42,8 @@ AGENT_ROLLOUT_SITE is an absolute executable of the staging environment. It is c
   SITE records AGENT DIR     writes two files into DIR. older has the saved conversation of the agent
                              and the record file of the older Envoy plugin, as JSON lines. launcher has
                              the journal of the agent's launcher, its state.json
-  SITE lose ISSUE            for --control open-task: the next start of the daemon knows no open task
-                             of ISSUE
+  SITE lose ISSUE            for --control open-task: as SITE roles without a role, but the daemon that
+                             then starts knows no open task of ISSUE
   SITE work ISSUE            prints the answer of the staging Dispatch to
                              GET /api/v2/issues/ISSUE/workflow
   SITE agents ISSUE...       prints what the daemon and the pods say now:
@@ -56,6 +60,8 @@ AGENT_ROLLOUT_SITE is an absolute executable of the staging environment. It is c
 AGENT_ROLLOUT_SCENE, _SETTLE, _END, _QUIET and _CALL are limits in seconds: for the three things before a
 move (7200), for what comes after it (7200), for the last tasks (28800), for a task on which nobody works
 before it is lost (900), and for one call of SITE or staging-run.ts (1800).
+At its end, also after INT, TERM or HUP, the script puts acp_roles back before it reads and cleans up the
+issues. It takes at most three minutes for that, and says so at once when it did not see it done.
 
 Exit 0: nothing was lost in any move. Exit 1: something was. Exit 2: UNKNOWN, the run did not show it.
 EOF
@@ -224,7 +230,7 @@ finished() {
 }
 
 call_limit=${AGENT_ROLLOUT_CALL:-1800}
-site() { timeout --foreground -k 30 "$call_limit" env "$AGENT_ROLLOUT_SITE" "$@"; }
+site() { timeout --foreground -k 5 "$call_limit" env AGENT_ROLLOUT_DIR="$dir" "$AGENT_ROLLOUT_SITE" "$@"; }
 runner() { timeout --foreground -k 30 "$call_limit" bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir/$2" "${@:3}"; }
 issue_of() { jq -er .issue "$dir/$1/manifest.json"; }
 
@@ -301,24 +307,34 @@ conclude() {
 }
 
 put_back() {
-  local roles_before
+  local roles_before until=$((SECONDS + back_limit))
   mapfile -t roles_before < <(jq -r '.[]' "$dir/setting.json")
-  site roles "${roles_before[@]}" && site setting | jq -e --slurpfile before "$dir/setting.json" 'sort == ($before[0] | sort)' >/dev/null
+  until call_limit=$((until - SECONDS)) site roles "${roles_before[@]}"; do
+    [ $((until - SECONDS)) -gt 10 ] || return 1
+    sleep 5
+  done
+  call_limit=15 site setting | jq -e --slurpfile before "$dir/setting.json" 'sort == ($before[0] | sort)' >/dev/null
 }
 
 busy_issue='' report_issue='' held='' changed=''
 finish() {
   local status=$? left='' name
   trap '' INT TERM HUP
-  if [ -n "$held" ] && ! within "$retry_limit" '' site hold off "$report_issue"; then left+="the reports of $report_issue still get no answer"$'\n'; fi
+  remains() {
+    left=yes
+    printf '%s\n' "$1" >&2
+  }
+  if [ -n "$held" ] && call_limit=20 site hold off "$report_issue"; then held=''; fi
+  if [ -n "$changed" ] && ! put_back; then
+    remains "acp_roles must be $(jq -c . "$dir/setting.json") again, as before the run: it was not written, or no daemon served with it within $back_limit seconds"
+  fi
+  if [ -n "$held" ] && ! call_limit=20 site hold off "$report_issue"; then remains "the reports of $report_issue still get no answer"; fi
   for name in busy report; do
     [ -e "$dir/$name/manifest.json" ] || continue
     runner capture "$name" --label end >/dev/null || true
-    runner cleanup "$name" --abort || left+="the issue in $dir/$name/manifest.json was not cleaned up"$'\n'
+    runner cleanup "$name" --abort || remains "the issue in $dir/$name/manifest.json was not cleaned up"
   done
-  if [ -n "$changed" ] && ! within "$retry_limit" '' put_back; then left+="acp_roles was $(<"$dir/setting.json") before the run and is not that again"$'\n'; fi
   if [ -n "$left" ]; then
-    printf '%s' "$left" >&2
     [ "$status" != 0 ] || status=2
     [ "$status" != 2 ] || echo "UNKNOWN the run was not cleaned up" >&2
   elif [ "$status" = 0 ]; then
@@ -403,6 +419,7 @@ self_test() {
   expect "move 1: legion-x-1-implementer was stopped in its turn" all '.restarts |= map(select(.move != 1 or .agent != "legion-x-1-implementer"))'
   expect "move 1: legion-x-1-implementer was stopped in its turn" all '."during-1".agents[0].living = false | ."before-3".tasks[].ready = false'
   expect "two programs of legion-x-1-implementer lived at once" all '(."after-2".agents[] | select(.role == "implementer")).living = true'
+  expect "two programs of legion-x-1-implementer lived at once" all '."after-2".agents |= . + [.[] | select(.role == "implementer" and .living)]'
   expect "move 1: legion-x-2-tester started as v1, want v2" all '(.[] | objects | .agents[]? | select(.role == "tester" and .generation == 2)).way = "v1"'
   expect "move 1: legion-x-2-tester started as v2, want v1" implementer '(.[] | objects | .agents[]?).way = "v2"'
   expect "move 2: legion-x-1-implementer started as v2, want v1" all '(.[] | objects | .agents[]? | select(.role == "implementer" and .generation == 3)).way = "v2"'
@@ -522,15 +539,18 @@ self_test() {
   ends() {
     local want=$1 fault=$2 said
     said=$(
-      retry_limit=0 dir=$work/end-run good='ok all' changed=yes held='' busy_issue=X-1 report_issue=X-2
+      back_limit=0 dir=$work/end-run good='ok all' changed=yes held=yes busy_issue=X-1 report_issue=X-2
       rm -rf "$dir"
       mkdir -p "$dir/busy"
       echo '["reviewer"]' >"$dir/setting.json"
+      echo '["implementer"]' >"$dir/now.json"
       echo '{"issue": "X-1"}' >"$dir/busy/manifest.json"
       site() {
+        echo "$*" >>"$dir/calls"
+        [ "$fault" != "$1" ] || return 1
         case $1 in
           roles)
-            if [ "$fault" = roles ]; then
+            if [ "$fault" = other ]; then
               echo '["implementer"]'
             else
               printf '%s\n' "${@:2}" | jq -Rnc '[inputs | select(. != "")]'
@@ -539,16 +559,26 @@ self_test() {
           setting) cat "$dir/now.json" ;;
         esac
       }
-      runner() { [ "$fault" != cleanup ] || [ "$1" != cleanup ]; }
-      (trap finish EXIT && exit "$3") 2>/dev/null || code=$?
+      runner() {
+        echo "$1 $2" >>"$dir/calls"
+        [ "$fault" != cleanup ] || [ "$1" != cleanup ]
+      }
+      (trap finish EXIT && exit "$3") 2>"$dir/said" || code=$?
       printf 'exit %s, acp_roles %s' "${code:-0}" "$(<"$dir/now.json")"
+      grep -o '^acp_roles must be [^ ]* again' "$dir/said" | sed 's/^/, /' || true
+      paste -sd, "$dir/calls" | sed 's/^/, /'
     )
     [ "$said" = "$want" ] || wrong "the end of a run with the fault '$fault' and exit $3, want '$want', got '$said'"
   }
-  ends $'ok all\nexit 0, acp_roles ["reviewer"]' none 0
-  ends 'exit 2, acp_roles ["reviewer"]' cleanup 0
-  ends 'exit 1, acp_roles ["reviewer"]' cleanup 1
-  ends 'exit 2, acp_roles ["implementer"]' roles 0
+  local calls=$', hold off X-2,roles reviewer,setting,capture busy,cleanup busy'
+  local lost=$', acp_roles must be ["reviewer"] again\n'
+  ends "ok all"$'\n'"exit 0, acp_roles [\"reviewer\"]$calls" none 0
+  ends "exit 2, acp_roles [\"reviewer\"]$calls" cleanup 0
+  ends "exit 1, acp_roles [\"reviewer\"]$calls" cleanup 1
+  ends "exit 130, acp_roles [\"reviewer\"]$calls" none 130
+  ends "exit 2, acp_roles [\"implementer\"]$lost$calls" other 0
+  ends "exit 2, acp_roles [\"implementer\"]$lost${calls/,setting/}" roles 0
+  ends "exit 2, acp_roles [\"reviewer\"]${calls/,capture/,hold off X-2,capture}" hold 0
 
   printf '%s' '{"status": "done", "pull_requests": [{"state": "merged"}],
     "tasks": [{"id": "t", "key": "k", "role": "tester", "ready": true, "cancelled": false}],
@@ -586,15 +616,21 @@ done
 case $control in '' | open-task | every-role) ;; *) unknown "control '$control'" ;; esac
 [ -n "$roles" ] && [ -n "$dir" ] && [ -r "$busy" ] && [ -r "$reporting" ] ||
   unknown "--roles, --busy-spec, --report-spec and --run-dir are needed"
-[ -x "${AGENT_ROLLOUT_SITE:-}" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
+AGENT_ROLLOUT_SITE=${AGENT_ROLLOUT_SITE:-$root/scripts/e2e/agent-rollout-staging.ts}
+[ -x "$AGENT_ROLLOUT_SITE" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
 scene_limit=${AGENT_ROLLOUT_SCENE:-7200} settle_limit=${AGENT_ROLLOUT_SETTLE:-7200}
-end_limit=${AGENT_ROLLOUT_END:-28800} quiet_limit=${AGENT_ROLLOUT_QUIET:-900} retry_limit=120
+end_limit=${AGENT_ROLLOUT_END:-28800} quiet_limit=${AGENT_ROLLOUT_QUIET:-900} retry_limit=120 back_limit=120
 
 (self_test) >/dev/null || unknown "the judge does not see its own faults"
 [ ! -e "$dir" ] || unknown "$dir is there already"
 mkdir -p "$dir"
 echo '[]' >"$dir/restarts.json"
 site setting >"$dir/setting.json" && jq -e 'type == "array"' "$dir/setting.json" >/dev/null || unknown "nobody can read acp_roles"
+IFS=, read -ra forward <<<"$roles"
+[ "$control" != every-role ] || forward=(all)
+immovable=$(site immovable "${forward[@]}" | jq -r 'join(", ")') || unknown "nobody can read which program each role of the project runs"
+[ -z "$immovable" ] ||
+  unknown "${control:+control $control: }the project cannot give these roles to the launcher, because they run neither Oh My Pi nor Claude Code: $immovable"
 
 trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
@@ -614,8 +650,6 @@ rest() {
   within "$quiet_limit" "each open task has an agent at work" at_work_now || [ -e "$dir/end.json" ] || unknown "nobody can read the end of the run"
 }
 
-IFS=, read -ra forward <<<"$roles"
-[ "$control" != every-role ] || forward=(all)
 for move in 1 2 3; do
   held=yes
   within "$retry_limit" '' site hold on "$report_issue" || unknown "the reports cannot be held"
@@ -625,8 +659,9 @@ for move in 1 2 3; do
     rest
     conclude $((move - 1)) "move $move: the run never stood ready for it"
   fi
-  if [ "$move" = 2 ] && [ "$control" = open-task ]; then site lose "$busy_issue" || unknown "the control did not take the open task"; fi
-  if [ "$move" = 2 ]; then site roles; else site roles "${forward[@]}"; fi || unknown "move $move: the daemon did not start again"
+  if [ "$move" = 2 ] && [ "$control" = open-task ]; then
+    site lose "$busy_issue" || unknown "the control did not take the open task, or the daemon did not start again"
+  elif [ "$move" = 2 ]; then site roles; else site roles "${forward[@]}"; fi || unknown "move $move: the daemon did not start again"
   within "$retry_limit" '' look "$dir/during-$move.json" || unknown "move $move: nobody can read what the daemon or Dispatch says"
   let_go
   within "$settle_limit" "move $move: the agents that were in a turn started again" moved_now || [ -e "$dir/after-$move.json" ] ||

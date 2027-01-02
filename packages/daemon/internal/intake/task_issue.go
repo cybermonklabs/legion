@@ -531,6 +531,183 @@ type TaskChildFold struct {
 	OwnershipChanged bool
 }
 
+// TaskReadmissionFact returns the optional close and readmission evidence at the workflow revision.
+func TaskReadmissionFact(snapshot dispatch.WorkflowSnapshot) *report.TaskReadmission {
+	if snapshot.Lifecycle == nil {
+		return nil
+	}
+	return snapshot.Lifecycle.Readmission
+}
+
+// ReadTaskReadmissionReceipts verifies the exact events named by the snapshot.
+func ReadTaskReadmissionReceipts(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot) (TaskCloseObservation, TaskReopenRecovery, error) {
+	fact := TaskReadmissionFact(snapshot)
+	if fact == nil || fact.Close == nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("missing verified close receipt for %s", snapshot.Issue)
+	}
+	hintOf := func(receipt report.TaskLifecycleEventRef, kind string) IssueHint {
+		return IssueHint{Issue: snapshot.Issue, Event: receipt.ID, Revision: receipt.Seq, Kind: kind, Lifecycle: kind == "issue.updated" || kind == "issue.closed"}
+	}
+	readReceipt := func(receipt report.TaskLifecycleEventRef, kind string) (TaskCloseObservation, error) {
+		if receipt.Seq <= 0 || receipt.Seq > snapshot.Revision || receipt.ID <= 0 {
+			return TaskCloseObservation{}, fmt.Errorf("invalid %s receipt for %s at revision %d", kind, snapshot.Issue, receipt.Seq)
+		}
+		actual, err := ReadTaskIssueFact(ctx, read, hintOf(receipt, kind))
+		return TaskCloseObservation{Event: receipt.ID, Fact: actual}, err
+	}
+	close, err := readReceipt(*fact.Close, "issue.closed")
+	if err != nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, err
+	}
+	closeIssue, ok := close.Fact.(DispatchIssue)
+	if !ok || closeIssue.VerifiedCloseAt == nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not prove a verified close of %s", close.Event, snapshot.Issue)
+	}
+	recovered := TaskReopenRecovery{CloseRevision: closeIssue.Seq, ClosedAt: *closeIssue.VerifiedCloseAt}
+	if fact.Todo == nil || fact.CloseClear == nil {
+		return close, recovered, nil
+	}
+	recovered.Reopen = hintOf(*fact.CloseClear, "issue.updated")
+	recovered.Hint = hintOf(*fact.Todo, "issue.updated")
+	if closeIssue.Seq >= recovered.Reopen.Revision || recovered.Reopen.Revision > recovered.Hint.Revision ||
+		recovered.Hint.Revision > snapshot.Revision || recovered.Reopen.Event <= 0 || recovered.Hint.Event <= 0 {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("invalid verified close and Todo boundary for %s", snapshot.Issue)
+	}
+	clear, found, err := readTaskIssueEvent(ctx, read, recovered.Reopen)
+	if err != nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, err
+	}
+	if !found {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not prove the clearing of the close of %s", recovered.Reopen.Event, snapshot.Issue)
+	}
+	payload, err := taskLifecyclePayloadOf(clear)
+	if err != nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, err
+	}
+	if !slices.Contains(payload.Changed, "closed_at") || !slices.Contains(payload.Changed, "status") ||
+		!(personOf(clear.Actor.Actor) != "" || payload.StatusRole == "controller") ||
+		(payload.Status != "todo" && !(fact.CloseWasRoot && TaskIssueParked(payload.Status))) {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not authorize clearing the close of %s", recovered.Reopen.Event, snapshot.Issue)
+	}
+	if recovered.Reopen.Event == recovered.Hint.Event {
+		recovered.Change, recovered.Issue, err = decodeTaskIssueLifecycle(clear)
+	} else {
+		recovered.Change, recovered.Issue, err = ReadTaskIssueChange(ctx, read, recovered.Hint)
+	}
+	if err != nil {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, err
+	}
+	if !recovered.Change.Resumed || recovered.Change.ParentChanged || recovered.Issue.Parent != closeIssue.Parent || recovered.Issue.Status != "todo" {
+		return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not prove the authorized Todo of %s", recovered.Hint.Event, snapshot.Issue)
+	}
+	if closeIssue.Parent != "" && fact.ParentChangeSeq > closeIssue.Seq {
+		return close, recovered, nil
+	}
+	for _, receipt := range fact.Failures {
+		failed, err := readReceipt(receipt, "result.recorded")
+		if err != nil {
+			return TaskCloseObservation{}, TaskReopenRecovery{}, err
+		}
+		result, ok := failed.Fact.(DispatchResultChanged)
+		if !ok || result.ResultID == "" || result.Check == "" || result.RecordedAt.IsZero() || result.Verdict != "fail" ||
+			receipt.Seq <= closeIssue.Seq || receipt.Seq >= recovered.Reopen.Revision {
+			return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not prove a failure in the closed period of %s", receipt.ID, snapshot.Issue)
+		}
+		recovered.Failures = append(recovered.Failures, failed)
+	}
+	for _, receipt := range fact.Retractions {
+		retracted, err := readReceipt(receipt, "result.retracted")
+		if err != nil {
+			return TaskCloseObservation{}, TaskReopenRecovery{}, err
+		}
+		result, ok := retracted.Fact.(DispatchResultChanged)
+		if !ok || result.ResultID == "" || result.Check == "" || result.RecordedAt.IsZero() || !result.Retracted || receipt.Seq <= closeIssue.Seq {
+			return TaskCloseObservation{}, TaskReopenRecovery{}, fmt.Errorf("Dispatch event %d does not prove a retraction after the close of %s", receipt.ID, snapshot.Issue)
+		}
+		recovered.Retractions = append(recovered.Retractions, retracted)
+	}
+	return close, recovered, nil
+}
+
+// ErrTaskChildSnapshotNeedsHistory indicates that the receipts cannot decide the child fold.
+var ErrTaskChildSnapshotNeedsHistory = errors.New("the child close and Todo need the ordered history")
+
+// ReadTaskChildSnapshotFold uses the current close and the receipts it leaves for a bound child.
+func ReadTaskChildSnapshotFold(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*TaskChildFold, error) {
+	readmission := TaskReadmissionFact(snapshot)
+	if !boundTaskChild(snapshot, local) || !local.Behind(snapshot.Revision) || readmission.Close == nil ||
+		readmission.CloseWasRoot || readmission.Close.Seq <= local.ReadmittedSeq ||
+		readmission.Close.Seq < local.LastDispatchSeq && local.ClosedOnChecksAt == nil {
+		return nil, nil
+	}
+	parentChanged := readmission.ParentChangeSeq > readmission.Close.Seq
+	if snapshot.Lifecycle.CloseSeq > readmission.Close.Seq ||
+		parentChanged && (readmission.Todo == nil || readmission.Todo.Seq <= readmission.ParentChangeSeq) {
+		return nil, ErrTaskChildSnapshotNeedsHistory
+	}
+	close, recovered, err := ReadTaskReadmissionReceipts(ctx, read, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	closed := close.Fact.(DispatchIssue)
+	if closed.Parent != snapshot.Parent.Issue ||
+		local.ClosedOnChecksAt != nil && !local.ClosedOnChecksAt.Equal(recovered.ClosedAt) || local.LastDispatchSeq > closed.Seq && local.Status != record.DoneStatus {
+		return nil, ErrTaskChildSnapshotNeedsHistory
+	}
+	if !snapshot.Open || recovered.Hint.Event == 0 {
+		return &TaskChildFold{Close: close, Terminal: true}, nil
+	}
+	if recovered.Hint.Revision <= local.LastDispatchSeq {
+		return nil, ErrTaskChildSnapshotNeedsHistory
+	}
+	reopen := TaskChildReopen{Hint: recovered.Hint, Issue: recovered.Issue, Change: recovered.Change,
+		project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
+	closeHint := IssueHint{Issue: local.Key, Event: close.Event, Revision: closed.Seq, Kind: "issue.closed", Lifecycle: true}
+	fold := &TaskChildFold{Close: close, EarlierStops: []TaskMissedEvent{{Lifecycle: &TaskStopEvent{Hint: closeHint, Issue: closed}}}}
+	if last := snapshot.Lifecycle.Last; last != nil && last.Seq > recovered.Hint.Revision && last.By == local.Key {
+		if last.Cause == "backlog" && last.Status == snapshot.Status && TaskIssueParked(snapshot.Status) {
+			return &TaskChildFold{Close: close, Terminal: true}, nil
+		}
+		return nil, ErrTaskChildSnapshotNeedsHistory
+	}
+	for _, stop := range readmission.ReachedStops {
+		if stop.Seq <= recovered.Hint.Revision || stop.Seq > snapshot.Revision {
+			return nil, fmt.Errorf("invalid stop receipt for %s at revision %d", local.Key, stop.Seq)
+		}
+		hint := IssueHint{Issue: local.Key, Event: stop.ID, Revision: stop.Seq, Kind: StopReachedEventType}
+		notice, found, err := ReadTaskStopReached(ctx, read, hint)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("Dispatch event %d does not prove the stop that reached %s", stop.ID, local.Key)
+		}
+		fold.Stops = append(fold.Stops, TaskMissedEvent{Notice: &TaskStopNotice{Event: stop.ID, Fact: notice}})
+	}
+	for _, effects := range [][]TaskCloseObservation{recovered.Failures, recovered.Retractions} {
+		for _, observation := range effects {
+			result := observation.Fact.(DispatchResultChanged)
+			if !result.RecordsOwnCheck() || !commitid.Valid(result.Commit) || uuid.Validate(result.ResultID) != nil || result.RecordedAt.Before(recovered.ClosedAt) {
+				continue
+			}
+			if result.Retracted {
+				reopen.Retractions = append(reopen.Retractions, result)
+			} else {
+				reopen.Failures = append(reopen.Failures, TaskChildClose{result: result, project: local.Project,
+					parent: closed.Parent, tree: local.Tree, generation: local.Generation, through: snapshot.Revision})
+			}
+			fold.CheckEvents = append(fold.CheckEvents, observation.Event)
+		}
+	}
+	if !parentChanged {
+		for _, withdrawn := range readmission.WithdrawnFailures {
+			fold.CheckEvents = append(fold.CheckEvents, withdrawn.ID)
+		}
+	}
+	fold.Reopen = reopen
+	return fold, nil
+}
+
 func ReadTaskChildFold(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
 	snapshot dispatch.WorkflowSnapshot, local record.Issue,
 ) (*TaskChildFold, error) {

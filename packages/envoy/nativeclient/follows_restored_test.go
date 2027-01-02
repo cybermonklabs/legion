@@ -543,7 +543,7 @@ func TestFollows_FO24_ATryWithoutAnAnswerCountsToo(t *testing.T) {
 	changed()
 	f.renewed("ours", now)
 	f.next(now, false)
-	for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second} {
+	for i, pause := range []time.Duration{5 * time.Second, 20 * time.Second, 20 * time.Second, 30 * time.Second} {
 		if i%2 == 0 {
 			changed()
 		}
@@ -892,7 +892,7 @@ func TestFollows_MV2_TwoStartsBeforeTheWordIsSavedTellATopicOnce(t *testing.T) {
 	r.hears(added(6))
 	r.brings("save l2:6 [c a], on a move", "list saved c a, on l2:6")
 	r.beats("l2", 6, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l2:6")
 	r.hears(added(7))
 	r.saves()
@@ -1110,7 +1110,7 @@ func TestFollows_FO21_WhatATimeAwayIsToldBesideAnOwnFollow(t *testing.T) {
 		t.Parallel()
 		r, _ := misses(t)
 		r.f.next(r.now, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.f.next(r.now, false)
 		r.hears(changedList("l1", 14, topicB, topicC))
 		r.saves()

@@ -1,0 +1,28 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's changes","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":115.3,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":115.7,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":117.9,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":118.0,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":4027.2,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_bash","description":"Wait for go file and print its contents"}]}}
+{"ms":4061.0,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":4482.8,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.005577,"stop_reason":"end_turn","num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":4483.0,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":4485.0,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":4485.2,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":6463.9,"launcher":"prompt","id":"p2"}
+{"ms":6515.2,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":6515.6,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":6515.7,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p2"}}
+{"ms":6534.5,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":6540.2,"claude":{"type":"system","subtype":"status","status":"compacting"}}
+{"ms":6540.4,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"in_progress"}}
+{"ms":9609.4,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":11555.6,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}}
+{"ms":12160.9,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}}
+{"ms":14641.7,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":18326.9,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":21906.7,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.010149,"stop_reason":"end_turn","num_turns":4,"user_message_uuids":["p2"]}}
+{"ms":21912.7,"adapter":"answers","id":"p2","result":"end_turn"}
+{"ms":21912.7,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p2"}}
+{"ms":21912.7,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

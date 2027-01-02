@@ -211,8 +211,7 @@ func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.F
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
 		Fill: func(_ context.Context, database *store.Store) error {
-			apitest.SeedExec(t, database, "the meaning vector fill done",
-				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			apitest.MarkMeaningVectorsFillDone(t, database)
 			graphs(t, database)
 			return nil
 		},
@@ -296,9 +295,6 @@ func readHiddenRowsBase(t *testing.T, database *store.Store) hiddenRowsBase {
 	comment := func(marker string) string {
 		return one("the comment holding "+marker, `select id::text from comments where strpos(body, $1) > 0`, marker)
 	}
-	message := func(marker string) string {
-		return one("the message holding "+marker, `select id::text from messages where strpos(body, $1) > 0`, marker)
-	}
 	ask := func(marker string) string {
 		return one("the ask holding "+marker, `select id::text from asks where strpos(question, $1) > 0`, marker)
 	}
@@ -308,11 +304,11 @@ func readHiddenRowsBase(t *testing.T, database *store.Store) hiddenRowsBase {
 		forcedCopy: one("the forced create's issue", `select key from issues where title = $1 and created_by ->> 'id' = $2`,
 			hiddenRowsRefusedTitle, hiddenRowsReader),
 		commentA: comment("almanac"), commentB: comment("compass"), commentC: comment("quadrant"),
-		ask: ask("lantern"), message: message("gauge"),
+		ask: ask("lantern"), message: comment("gauge"),
 		document:       one("the project document", `select id::text from artifacts where project_key = 'HOME' and issue_key is null and strpos(lower(name), 'handbook') > 0`),
-		deletedComment: comment("plover"), deletedMessage: message("heron"),
+		deletedComment: comment("plover"), deletedMessage: comment("heron"),
 		sideHost: issue(hiddenRowsSideTitle, "alice"), sideAskA: ask("weir"), sideAskB: ask("sluice"),
-		relayHost: issue(hiddenRowsRelayTitle, "alice"), relayComment: comment("kittiwake"), relayMessage: message("puffin"),
+		relayHost: issue(hiddenRowsRelayTitle, "alice"), relayComment: comment("kittiwake"), relayMessage: comment("puffin"),
 		privateHost:     issue(hiddenRowsPrivateTitle, "alice"),
 		likelyCandidate: one("LIKE's candidate", `select key from issues where project_key = 'LIKE' and title = $1`, "Candidate "+apitest.DuplicateWords[0]),
 	}
@@ -346,10 +342,10 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
-	lists    searchkit.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordLists
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordLists) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
@@ -358,7 +354,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordLists) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
@@ -391,18 +387,18 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 		"issue " + b.host: "HOME's host issue", "issue " + b.issue: "readable issue I1",
 		"issue " + b.nearCopy: "the readable near copy", "issue " + b.forcedCopy: "bob's forced near copy",
 		"comment " + b.commentA: "readable comment A", "comment " + b.commentB: "readable comment b",
-		"comment " + b.commentC: "readable comment C", "ask " + b.ask: "readable ask", "message " + b.message: "readable message",
+		"comment " + b.commentC: "readable comment C", "ask " + b.ask: "readable ask", "comment " + b.message: "readable message",
 		"document " + b.document: "readable document", "comment " + b.deletedComment: "the comment the delete step deletes",
-		"message " + b.deletedMessage: "the message the delete step deletes",
+		"comment " + b.deletedMessage: "the message the delete step deletes",
 		"issue " + b.sideHost:         "SIDE's host issue", "ask " + b.sideAskA: "SIDE's answered question A",
 		"ask " + b.sideAskB: "SIDE's answered question B", "issue " + b.relayHost: "REVK's host issue",
-		"comment " + b.relayComment: "REVK's comment", "message " + b.relayMessage: "REVK's message",
+		"comment " + b.relayComment: "REVK's comment", "comment " + b.relayMessage: "REVK's message",
 		"issue " + b.privateHost: "PRIV's host issue",
 	} {
 		w.labels[item] = label
 	}
 	w.hide(hiddenRowsReader, "hidden: PRIV's host issue", "issue "+b.privateHost)
-	for _, item := range []string{"issue " + b.relayHost, "comment " + b.relayComment, "message " + b.relayMessage} {
+	for _, item := range []string{"issue " + b.relayHost, "comment " + b.relayComment, "comment " + b.relayMessage} {
 		w.hidden[hiddenRowsRestrictedReader][item] = true
 	}
 	return w
@@ -455,14 +451,14 @@ func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
 			continue
 		}
 		(*api.ServerSearchBoundForTest(w.served)) = bound
-		w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+		w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 			(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 			return budget
 		}
 	}
 }
 
-func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeenForTest) []string {
+func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeen) []string {
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
 	if core.MeaningItemSeenKindForTest(&item) == searchkit.MeaningWalkItemForTest {
@@ -503,7 +499,7 @@ func (w *hiddenTwinWorld) requireWholeGraphsWalked(t *testing.T) {
 	}
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
-	for _, kind := range store.MeaningGraphKinds {
+	for _, kind := range walkTwinSearchedKinds() {
 		if !w.walked[kind.Key] {
 			t.Errorf("%s: no compared reader walked the %s graph", w.side, kind.Key)
 		}
@@ -583,20 +579,20 @@ func (w *hiddenTwinWorld) meaningCopies(t *testing.T, kind, owner string) int {
 func (w *hiddenTwinWorld) deletePosts(t *testing.T, comments, messages []string, copied bool) {
 	t.Helper()
 	posts := []struct {
-		kind, window, route string
-		ids                 []string
+		route string
+		ids   []string
 	}{
-		{"comment", "comment_block", "/api/v1/comments/", comments},
-		{"message", "message_block", "/api/v1/messages/", messages},
+		{"/api/v1/comments/", comments},
+		{"/api/v1/messages/", messages},
 	}
 	for _, post := range posts {
 		for _, id := range post.ids {
-			if copied && w.meaningCopies(t, post.window, id) == 0 {
-				t.Errorf("%s: %s held no meaning_vectors copy before its delete, so the delete's check proves nothing", w.side, w.label(post.kind+" "+id))
+			if copied && w.meaningCopies(t, "comment_block", id) == 0 {
+				t.Errorf("%s: %s held no meaning_vectors copy before its delete, so the delete's check proves nothing", w.side, w.label("comment "+id))
 			}
 			w.write(t, http.MethodDelete, post.route+id, nil, "alice", http.StatusOK)
-			if copies := w.meaningCopies(t, post.window, id); copies != 0 {
-				t.Errorf("%s: %s left %d live meaning_vectors rows once its delete committed, want none in any partition", w.side, w.label(post.kind+" "+id), copies)
+			if copies := w.meaningCopies(t, "comment_block", id); copies != 0 {
+				t.Errorf("%s: %s left %d live meaning_vectors rows once its delete committed, want none in any partition", w.side, w.label("comment "+id), copies)
 			}
 		}
 	}
@@ -614,7 +610,7 @@ func (w *hiddenTwinWorld) addRowsOfAnotherProject(t *testing.T) {
 	apitest.AnswerSearchAsk(t, w.handler, ask, map[string]any{"text": "Concealed answer, kept in the vault."})
 	w.added.ask = "ask " + ask
 	w.added.openAsk = "ask " + apitest.CreateSearchAsk(t, w.handler, host, "Concealed aurora tidewater open question?", "Yes", "No")
-	w.added.message = "message " + apitest.CreateIssueMessage(t, w.handler, host, map[string]any{"body": "Concealed tidewater aurora private message."}, "alice").ID
+	w.added.message = "comment " + apitest.CreateIssueMessage(t, w.handler, host, map[string]any{"body": "Concealed tidewater aurora private message."}, "alice").ID
 	for index := range 10 {
 		w.added.tidewaterOnly = append(w.added.tidewaterOnly, "comment "+apitest.CreateThreadComment(t, w.handler, host,
 			map[string]any{"body": fmt.Sprintf("Concealed tidewater estuary entry %d.", index+1)}, "alice").ID)
@@ -768,7 +764,7 @@ func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, target string, ofOneProjec
 	t.Helper()
 	w.takeRead()
 	response := apitest.WantStatus(t, w.side+": POST "+target+" as "+login, apitest.DispatchRequest(t, w.handler, http.MethodPost, target, body, login), http.StatusOK)
-	want := []string{"issue of HOME", "ask of HOME", "message of HOME"}
+	want := []string{"issue of HOME", "ask of HOME"}
 	if !ofOneProject {
 		want = append(want, "ask of SIDE")
 	}
@@ -809,7 +805,7 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, d
 	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
 }
 
-func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
+func relatedTermsExact(picked searchkit.RelatedTerms) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
@@ -874,12 +870,12 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}
-	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "message of HOME", "document of HOME", "comment of HOME")
+	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "document of HOME", "comment of HOME")
 	answer := hiddenTwinAnswer{exact: fmt.Sprintf("incomplete=%t", found.Incomplete)}
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
-	if len(found.Hits) < searchkit.SearchDefaultLimitForTest {
+	if len(found.Hits) < searchkit.SearchDefaultLimit {
 		answer.set = slices.Sorted(slices.Values(answer.named))
 	}
 	return answer
@@ -901,9 +897,9 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		read.beforeSteps = func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer) {
 			t.Helper()
 			b := w.base
-			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message}
+			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "comment " + b.message}
 			if shape == hiddenRowsMeaningList && w.meaning == hiddenRowsArmsOff {
-				want = []string{"issue " + b.issue, "ask " + b.ask, "message " + b.message}
+				want = []string{"issue " + b.issue, "ask " + b.ask}
 			}
 			requireHiddenRowsSearchHolds(t, w, target, "before the steps", answer, want)
 		}
@@ -983,7 +979,7 @@ func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), searchkit.PriceUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), searchkit.PriceUnheldTerms)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
@@ -1141,11 +1137,11 @@ func hiddenRowsSteps() []hiddenRowsStep {
 		{name: "take REVK away from the reader", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				testserver.MakeProjectPrivate(t, w.database, w.deps, "REVK")
-				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "message "+w.base.relayMessage)
+				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "comment "+w.base.relayMessage)
 			},
 			twin: func(w *hiddenTwinWorld, t *testing.T) {
 				w.deletePosts(t, []string{w.base.relayComment}, []string{w.base.relayMessage}, true)
-				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "message "+w.base.relayMessage)
+				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "comment "+w.base.relayMessage)
 			}},
 		{name: "delete them, and a readable comment and message", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
@@ -1184,7 +1180,7 @@ func (w *hiddenTwinWorld) markDocumentDeleted(t *testing.T, id string) {
 func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
 	t.Helper()
 	w.deletePosts(t, []string{w.base.deletedComment}, []string{w.base.deletedMessage}, true)
-	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
+	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "comment "+w.base.deletedMessage)
 }
 
 // rewriteDropsDeletes rewrites search_items (VACUUM, then VACUUM FULL) until the rewrite takes as
@@ -1237,7 +1233,7 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordListsForTest) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordLists) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1375,7 +1371,7 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *t
 	hiddenRowsMadeReadableAppear(t, oneList)
 }
 
-func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
@@ -1572,7 +1568,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordListsForTest) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
 	if paths[wide] == 0 || paths[narrow] == 0 {

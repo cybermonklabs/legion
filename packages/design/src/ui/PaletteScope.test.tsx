@@ -8,21 +8,9 @@ import {
   AlertDialog,
   AlertDialogTrigger,
   Button,
+  ButtonLink,
   Checkbox,
   ChoiceMark,
-  Combobox,
-  ComboboxChip,
-  ComboboxChipRemove,
-  ComboboxChips,
-  ComboboxClear,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxStatus,
-  ComboboxTextarea,
-  ComboboxTrigger,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -31,6 +19,7 @@ import {
   DialogTrigger,
   DisclosureButton,
   EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
   GrowingTextarea,
   IconButton,
@@ -38,6 +27,9 @@ import {
   Input,
   Listbox,
   ListboxAction,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
   ListboxOption,
   ListboxSearch,
   Menu,
@@ -52,7 +44,6 @@ import {
   MenuSub,
   MenuSubTrigger,
   MenuTrigger,
-  PaletteEnd,
   PaletteScope,
   PickerTrigger,
   Popover,
@@ -68,6 +59,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Skeleton,
   Switch,
   Tab,
   TabList,
@@ -94,6 +86,14 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </span>,
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
+  [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
   [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">
@@ -130,7 +130,9 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   [
     "Listbox",
     <div key="listbox">
-      <ListboxSearch aria-controls="labels" aria-label="Search labels" />
+      <ListboxHead htmlFor="labels-search">
+        <ListboxSearch aria-controls="labels" aria-label="Search labels" id="labels-search" />
+      </ListboxHead>
       <Listbox aria-label="Labels" id="labels" multiple>
         <ListboxOption active detail="3" mark="box" selected>
           api
@@ -140,6 +142,12 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ListboxOption>
         <ListboxAction>Clear</ListboxAction>
       </Listbox>
+      <ListboxNote failed id="labels-error">
+        Could not load
+      </ListboxNote>
+      <ListboxFoot>
+        <ListboxAction afterMark>Two picked</ListboxAction>
+      </ListboxFoot>
     </div>,
   ],
   [
@@ -179,38 +187,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <PickerTrigger>Version 2</PickerTrigger>
       <PickerTrigger look="compact">Labels</PickerTrigger>
     </span>,
-  ],
-  [
-    "Combobox",
-    <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
-      <ComboboxChips>
-        <ComboboxChip>
-          Ada
-          <ComboboxChipRemove aria-label="Remove Ada">x</ComboboxChipRemove>
-        </ComboboxChip>
-      </ComboboxChips>
-      <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
-      <ComboboxClear>Clear</ComboboxClear>
-      <ComboboxPopup>
-        <ComboboxStatus>Two people</ComboboxStatus>
-        <ComboboxEmpty>No one</ComboboxEmpty>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
-  ],
-  [
-    "Combobox over a text area, with its list in the page",
-    <Combobox inline items={["Ada"]} key="inline-combobox">
-      <ComboboxTextarea aria-label="Comment" />
-      <ComboboxPopup>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
   ],
   [
     "Menu",
@@ -315,9 +291,6 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Select>
         <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
       </Select>
-      <Combobox items={["Ada"]}>
-        <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
-      </Combobox>
       <Dialog>
         <DialogTrigger render={<button type="button">Rename</button>} />
       </Dialog>
@@ -331,7 +304,7 @@ test("a trigger the caller draws carries no mark of its own", () => {
       </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "People", "Rename", "Remove", "Close"]) {
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);
@@ -360,23 +333,6 @@ test("a scope with no name ends the one around it: its controls carry no mark, a
   const ended = screen.getByRole("article").parentElement;
   expect(ended?.outerHTML).toStartWith('<div class="contents text-text"><article>');
   expect(ended?.parentElement).toBe(screen.getByRole("dialog", { name: "Edit" }));
-});
-
-test("a palette's end takes the mark from the controls in it and draws no element, so they stay their parent's own children", () => {
-  render(
-    <PaletteScope name="page">
-      <article>
-        <PaletteEnd>
-          <Button>Inner</Button>
-        </PaletteEnd>
-        <Button>Outer</Button>
-      </article>
-    </PaletteScope>
-  );
-  const inner = screen.getByRole("button", { name: "Inner" });
-  expect(inner.hasAttribute("data-palette")).toBe(false);
-  expect(inner.parentElement).toBe(screen.getByRole("article"));
-  expect(screen.getByRole("button", { name: "Outer" }).getAttribute("data-palette")).toBe("page");
 });
 
 test("a scope with no name inside no other draws no element of its own", () => {

@@ -1,9 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { ArtifactApprovalWithTrees, ArtifactWithTrees } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
-
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type { ArtifactApprovalWithTrees, ArtifactWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ApprovalSteps } from "./ApprovalSteps";
 import type { StepEntry } from "./gated-steps";

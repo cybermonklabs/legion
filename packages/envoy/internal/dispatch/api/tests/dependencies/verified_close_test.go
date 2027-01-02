@@ -8,18 +8,20 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
+func aCloseWaitsWhileItsTreeIsHeld(t *testing.T) {
 	const branch = "main"
 	rig := testserver.NewAfterMergeRig(t)
 	issue := rig.Issue(t, "A close on checks", ":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n")
@@ -36,6 +38,8 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 	}
 	testserver.SettledResultsCut(t, rig.Database, rig.Served)
 
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
 	var asked atomic.Int32
 	rig.Github.Mu.Lock()
 	rig.Github.BeforeExactBranch = func() { asked.Add(1) }
@@ -52,22 +56,17 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 	api.ServerDepsForTest(rig.Served).TreeLocks.Trees = registry.NewFixedHistogram("trees", "The issue trees that each write needed.", []float64{1})
 
 	held := holding()
-	refused := start(t, rig.Handler, closes(), nil).answers(t)
-	apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
-	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
-	if attempts := asked.Load() / askedByAnAttempt; attempts < 2 {
-		t.Errorf("the close gave up after %d attempts, want one repeat at least", attempts)
-	}
-	if counted := string(registry.Text("trees")); !strings.Contains(counted, "\ntrees_sum 1\ntrees_count 1\n") {
-		t.Errorf("the refused close, which needed one tree, is counted as:\n%s", counted)
-	}
-	held.release(t)
-
-	held = holding()
-	asked.Store(0)
 	write := start(t, rig.Handler, closes(), nil)
-	testwait.Eventually(t, "the close to start again while its tree is held", func() bool { return asked.Load() > askedByAnAttempt })
+	storetest.WaitForLockWaiters(t, held.tx, 1)
+	timers.Advance(time.Minute)
+	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 	held.release(t)
 	apitest.WantStatus(t, "the close whose tree came free", write.answers(t), http.StatusOK)
+	if asked.Load() <= askedByAnAttempt {
+		t.Error("after its wait the close did not ask GitHub again")
+	}
+	if counted := string(registry.Text("trees")); !strings.Contains(counted, "\ntrees_sum 1\ntrees_count 1\n") {
+		t.Errorf("the close, which started again after its wait and needed one tree, is counted as:\n%s", counted)
+	}
 	apitest.CloseCheckStatus(t, rig.Database, issue, "done", true)
 }

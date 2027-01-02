@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 func TestMergeProofsJobRefusesNonIncreasingVersionBeforeInsert(t *testing.T) {
@@ -36,7 +36,7 @@ func TestMergeProofsJobRefusesNonIncreasingVersionBeforeInsert(t *testing.T) {
 			pr := uint64(5)
 			row.PRState, row.PR = "matched", &pr
 			source := mergeProofSource{Repository: proofJobRepo, RepositoryID: proofJobRepoID, DefaultRef: proofJobRef, WalkFromExclusive: h.anchor}
-			core, err := newClickhouseGitStore(t.Context(), h.store.server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+			core, err := newClickhouseGitStore(t.Context(), h.store.server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 			if err != nil {
 				t.Fatal(err)
 			}

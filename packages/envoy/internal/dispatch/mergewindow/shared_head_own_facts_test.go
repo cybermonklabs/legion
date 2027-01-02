@@ -667,18 +667,15 @@ func TestASharedHeadKeepsAMembersOwnUnreadRunWithTheQueueCapFull(t *testing.T) {
 // takes nothing from another member at that head. In both combinations the shared check already
 // fails for that member's own facts, with no queue cap: the member itself has no admission, and
 // the other member, whose own run is read, keeps the entry the cap gives it, Free where its own
-// verdict passes and Not judged where the same unread facts reach it.
+// verdict passes. In the second the unread facts of #4's holder reach it too, and their replay, at
+// up to 64 outcomes, frees it in every outcome, so it is Free there as well.
 func TestAMembersOwnUnreadRunLeavesEveryOtherMembersAdmission(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		sib       sharedMember
-		kind      mergewindow.VerdictKind
-		top, both string
-	}{
-		{sharedMember{landing: landUpper, own: ownStrict}, mergewindow.Free, "Free", ""},
-		{sharedMember{holder: holdUnread, own: ownStrict}, mergewindow.NotJudged, "NotJudged", "the queue of #4"},
+	for _, sib := range []sharedMember{
+		{landing: landUpper, own: ownStrict},
+		{holder: holdUnread, own: ownStrict},
 	} {
-		c := sharedHeadCase{top: sharedMember{}, sib: row.sib}
+		c := sharedHeadCase{top: sharedMember{}, sib: sib}
 		t.Run(c.String(), func(t *testing.T) {
 			w, _, a, _ := c.build(false)
 			e := w.Evaluate(a)
@@ -686,12 +683,12 @@ func TestAMembersOwnUnreadRunLeavesEveryOtherMembersAdmission(t *testing.T) {
 			if head.Conclusion != "action_required" {
 				t.Fatalf("the check at hU is %s; want action_required on #4's queue place", head.Conclusion)
 			}
-			if top.Kind != row.kind || row.both != "" && !slices.Contains(top.Unread, row.both) {
-				t.Fatalf("#1 = %s; want %s", sharedVerdictText(top), row.top)
+			if top.Kind != mergewindow.Free {
+				t.Fatalf("#1 = %s; want Free", sharedVerdictText(top))
 			}
 			k := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 1 })
-			if k < 0 || e.Admissions[k].Kind != row.kind {
-				t.Fatalf("admissions %+v: #1, its own run read, wants one %s entry", e.Admissions, row.top)
+			if k < 0 || e.Admissions[k].Kind != mergewindow.Free {
+				t.Fatalf("admissions %+v: #1, its own run read, wants one Free entry", e.Admissions)
 			}
 			if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 4 }) {
 				t.Fatalf("admissions %+v hold #4, whose queue place at hU is unread", e.Admissions)

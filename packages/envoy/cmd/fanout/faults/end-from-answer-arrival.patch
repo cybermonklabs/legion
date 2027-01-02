@@ -2,7 +2,7 @@
 +++ b/packages/envoy/internal/fanout/service/login.go
 @@ -116,8 +116,8 @@
  func (s *Service) loginEnd(ctx context.Context, conn *connection, share float64) (span, error) {
- 	ctx, cancel := s.clock.WithTimeout(ctx, s.answerWait)
+ 	ctx, cancel := s.clock.WithTimeout(ctx, answerWait)
  	defer cancel()
 +	reply, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
  	began := s.clock.Now()

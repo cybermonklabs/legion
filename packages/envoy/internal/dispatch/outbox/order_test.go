@@ -75,54 +75,6 @@ func holdingProcess(t *testing.T, database *store.Store) uuid.UUID {
 	return holder
 }
 
-// statementTracer records every statement its pool's connections run, with its arguments.
-type statementTracer struct {
-	mu         sync.Mutex
-	statements []tracedStatement
-}
-
-type tracedStatement struct {
-	sql  string
-	args []any
-}
-
-func (s *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statements = append(s.statements, tracedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	return ctx
-}
-
-func (s *statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *statementTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, query := range data.Batch.QueuedQueries {
-		s.statements = append(s.statements, tracedStatement{sql: query.SQL, args: slices.Clone(query.Arguments)})
-	}
-	return ctx
-}
-
-func (s *statementTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (s *statementTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// matching returns the statements recorded so far whose SQL holds every one of fragments.
-func (s *statementTracer) matching(fragments ...string) []tracedStatement {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var found []tracedStatement
-	for _, statement := range s.statements {
-		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.sql, fragment) }) {
-			found = append(found, statement)
-		}
-	}
-	return found
-}
-
-// tracedStore opens a store on database's database whose every statement tracer sees: one that
-// records them (statementTracer), or one that holds one of them up (heldRelease).
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -469,7 +421,7 @@ func (r sessionOrderRig) settled(t *testing.T, id int64) bool {
 	t.Helper()
 	var settled bool
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at is not null or published_at is not null from events where id = $1`, id).Scan(&settled); err != nil {
+		`select next_attempt_at is not null or published_at is not null from event_delivery where id = $1`, id).Scan(&settled); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
 	return settled
@@ -522,7 +474,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 		})
 		stop()
 		if _, err := rig.database.Pool.Exec(context.Background(),
-			`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, first.ID); err != nil {
+			`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, first.ID); err != nil {
 			t.Fatalf("hold the first event not due: %v", err)
 		}
 		second = rig.write(t, person, "second, by a person")
@@ -533,7 +485,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	})
 	stop()
 	if _, err := rig.database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = null where id = any($1)`, []int64{first.ID, second.ID}); err != nil {
+		`update event_delivery_state set next_attempt_at = null where id = any($1)`, []int64{first.ID, second.ID}); err != nil {
 		t.Fatalf("make both events due: %v", err)
 	}
 	rig.captureAgain(t)
@@ -680,7 +632,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 
 			publisher.setFailTopic("")
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = any($1)`, ids); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = any($1)`, ids); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
@@ -915,7 +867,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		var attempts int
 		var failure *string
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, publish_error from events where id = $1`, event.ID).Scan(&attempts, &failure); err != nil {
+			`select attempt_count, publish_error from event_delivery where id = $1`, event.ID).Scan(&attempts, &failure); err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
 		if attempts != 1 || failure == nil || !strings.Contains(*failure, cause) || publishedAt(t, database, event.ID) != nil {
@@ -945,7 +897,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		backedOff(t, database, event, "no responders")
 		var nextAttempt time.Time
 		if err := shifted.Pool.QueryRow(context.Background(),
-			`select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
+			`select next_attempt_at from event_delivery where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 			t.Fatalf("read the event's next attempt: %v", err)
 		}
 		if want := frozen.Add(retry.Delay(1)); !nextAttempt.Equal(want) {
@@ -1017,7 +969,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		var nextAttempt *time.Time
 		var failure *string
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, next_attempt_at, publish_error from events where id = $1`, event.ID).Scan(&attempts, &nextAttempt, &failure); err != nil {
+			`select attempt_count, next_attempt_at, publish_error from event_delivery where id = $1`, event.ID).Scan(&attempts, &nextAttempt, &failure); err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
 		if attempts != 0 || nextAttempt != nil || failure != nil || publishedAt(t, database, event.ID) != nil {
@@ -1187,12 +1139,12 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher}).scan(ctx, unfenced{})
 	scanned := 0
-	for _, statement := range tracer.matching() {
-		if _, ok := counted.sql[statement.sql]; ok {
+	for _, statement := range tracer.Matching() {
+		if _, ok := counted.sql[statement.SQL]; ok {
 			scanned++
 		}
 	}
@@ -1273,7 +1225,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	}
 	breakDocumentCredits(t, database, broken)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
@@ -1293,18 +1245,18 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 				index, row.publishedAt, row.attempts, row.destinations, want)
 		}
 	}
-	reads := len(tracer.matching("artifact_versions"))
+	reads := len(tracer.Matching("artifact_versions"))
 	if limit := 1 + 2*int(math.Ceil(math.Log2(n))); reads > limit {
 		t.Fatalf("the batch ran %d document credit reads for %d documents, one broken, want at most %d", reads, n, limit)
 	}
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
-// eventUpdates is how many rows of events the test's database has updated, as its statistics count
-// them. A backend's pending counters are local to that connection, so it has each idle connection
-// flush its own first. A caller reads it once the writes it counts have returned, so every
-// connection that could have written is idle.
-func eventUpdates(t *testing.T, database *store.Store) int64 {
+// deliveryUpdates is how many rows of event_delivery_state, and how many of events, the test's
+// database has updated, as its statistics count them. A backend's pending counters are local to that
+// connection, so it has each idle connection flush its own first. A caller reads it once the writes
+// it counts have returned, so every connection that could have written is idle.
+func deliveryUpdates(t *testing.T, database *store.Store) (states, eventRows int64) {
 	t.Helper()
 	ctx := context.Background()
 	func() {
@@ -1316,17 +1268,17 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 			}
 		}
 	}()
-	var count int64
-	if err := database.Pool.QueryRow(ctx,
-		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
-		t.Fatalf("read the events table's updates: %v", err)
+	if err := database.Pool.QueryRow(ctx, `
+		select s.n_tup_upd, e.n_tup_upd from pg_stat_user_tables s, pg_stat_user_tables e
+		where s.relid = 'event_delivery_state'::regclass and e.relid = 'events'::regclass`).Scan(&states, &eventRows); err != nil {
+		t.Fatalf("read the updates of event_delivery_state and of events: %v", err)
 	}
-	return count
+	return states, eventRows
 }
 
-// An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update. Each event goes to
-// T-1's issue subject first, then to its routes.
+// An event is recorded once, when its batch ends: reading the batch writes nothing, so however many
+// destinations it has, a published event costs its row of event_delivery_state exactly one update,
+// and its own row none. Each event goes to T-1's issue subject first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1377,7 +1329,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
-			before := eventUpdates(t, database)
+			statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
@@ -1388,9 +1340,10 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subject %s first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			if written := eventUpdates(t, database) - before; written != published {
-				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
-					published, tc.destinations, written, published)
+			states, eventRows := deliveryUpdates(t, database)
+			if recorded, rewritten := states-statesBefore, eventRows-eventRowsBefore; recorded != published || rewritten != 0 {
+				t.Fatalf("publishing %d events of %d destinations each updated event_delivery_state %d times and events %d times, want %d and 0: one record per event, and no write of the event itself",
+					published, tc.destinations, recorded, rewritten, published)
 			}
 		})
 	}
@@ -1495,7 +1448,7 @@ type claimCost struct {
 //
 // A reset moves neither row figure: what it makes the backend read again is catalogs and btree
 // metapages, and neither is a row of events.
-func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
+func claimReads(t *testing.T, conn *pgxpool.Conn, claim storetest.RecordedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := conn.Begin(ctx)
@@ -1503,16 +1456,16 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
-		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.sql)
+	if _, err := tx.Exec(ctx, "explain "+claim.SQL, claim.Args...); err != nil {
+		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.SQL)
 	}
 	if _, err := tx.Exec(ctx, claimLocksSQL); err != nil {
 		t.Fatalf("lock the catalogs and the toast tables: %v", err)
 	}
 	before := readEventsRows(t, tx)
 	var explained []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&explained); err != nil {
-		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&explained); err != nil {
+		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.SQL)
 	}
 	after := readEventsRows(t, tx)
 	var plan []struct {
@@ -1523,9 +1476,9 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 	}
 	blocks = plan[0].Plan.eventsBlocks()
 
-	claimed, err := tx.Query(ctx, claim.sql, claim.args...)
+	claimed, err := tx.Query(ctx, claim.SQL, claim.Args...)
 	if err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	columns := make([]any, len(claimed.FieldDescriptions()))
 	var id int64
@@ -1537,7 +1490,7 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		kept = append(kept, id)
 	}
 	if err := claimed.Err(); err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	seqRead = after.seq - before.seq
 	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
@@ -1649,10 +1602,14 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
 		from generate_series(1, 50) as n;
-		insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
-		select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
-		       1, now() + interval '1 hour'
-		from generate_series(1, $1) as n;
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true
+			from generate_series(1, $1) as n
+			returning id
+		)
+		insert into event_delivery_state (id, attempt_count, next_attempt_at)
+		select id, 1, now() + interval '1 hour' from written;
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
 		       '{"session_id":"gone","pending":true}', true
@@ -1685,9 +1642,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.matching("from event_delivery_outstanding", "limit")
+	claims := tracer.Matching("from event_delivery_outstanding", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
@@ -1716,9 +1673,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 			t.Fatalf("begin: %v", err)
 		}
 		var plan []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&plan); err != nil {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("explain the claim: %v\n%s", err, claim.sql)
+			t.Fatalf("explain the claim: %v\n%s", err, claim.SQL)
 		}
 		_ = tx.Rollback(ctx)
 		var explained []struct {
@@ -1942,7 +1899,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 		var failure *string
 		var destinations []string
 		if err := database.Pool.QueryRow(ctx,
-			`select attempt_count, next_attempt_at, publish_error, published_destinations from events where id = $1`, event.ID,
+			`select attempt_count, next_attempt_at, publish_error, published_destinations from event_delivery where id = $1`, event.ID,
 		).Scan(&attempts, &nextAttempt, &failure, &destinations); err != nil {
 			t.Fatalf("read event %d: %v", event.ID, err)
 		}

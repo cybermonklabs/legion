@@ -104,9 +104,8 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, record, first[0].subject)
 	require.Equal(t, "refusal.catchup."+word, first[0].id)
 
-	status, err := stopsAt(recordsBucket + "session." + session)
-	require.NoError(t, err)
-	require.Equal(t, native.SessionRefuseStatusRefused, status, "both writes stand, so only the mark is missing")
+	_, err = stopsAt(recordsBucket + "session." + session)
+	require.ErrorAs(t, err, &again, "both writes stand, but a page would still bring the copy")
 	require.Equal(t, reserved, s.refused(session))
 	both := s.letters()
 	require.Len(t, both, 2)
@@ -118,7 +117,7 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, word, told.EventID)
 	require.Zero(t, s.fate(Rejected))
 
-	status, err = s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+	status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusRefused, status)
 	require.Equal(t, both, s.letters(), "the sender hears once")
@@ -302,6 +301,27 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 		require.Equal(t, native.DeadLetterSenderRouting{SessionID: sentFrom, Subject: found[1].subject}, stored.SenderRouting, row.name)
 		require.Contains(t, string(found[1].body), contracts.LegacyAgentSubject(session), "%s: the topic is the log's", row.name)
 	}
+}
+
+func TestTheSenderHearsOfAnUnreadableCopyOfTheLogBeforeThePresentOne(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	laterKind := func(copied *nats.Msg) { copied.Header[native.HeaderKind] = []string{"later_kind"} }
+	shared, above := s.holds(session, laterKind), s.holds(session, laterKind)
+	s.loses(native.FanoutLossStoreLog, native.FanoutLoss{Value: strings.Repeat("9", 32), Before: lossValue, Through: shared.LogSeq, At: 1, StreamID: "log-a"})
+
+	lettersFor := func(copied native.SessionPlace) int {
+		t.Helper()
+		before := len(s.letters())
+		status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+		require.NoError(t, err)
+		require.Equal(t, native.SessionRefuseStatusRefused, status)
+		return len(s.letters()) - before
+	}
+	require.Equal(t, 2, lettersFor(shared), "the record of the refusal and the notice to the sender")
+	require.Equal(t, 1, lettersFor(above), "the number there can be of another message now")
 }
 
 func TestARefusalInAReplacedMailboxGoesIntoItsRecord(t *testing.T) {

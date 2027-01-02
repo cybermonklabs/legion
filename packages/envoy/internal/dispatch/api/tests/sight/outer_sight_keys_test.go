@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
@@ -39,13 +40,13 @@ type outerSightKeyPair struct {
 func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}, Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	private := seeds.Place(apitest.PrivateTestProject)
 
 	mounted := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	var outer, kept []testserver.UnreadableRowWrite
@@ -263,4 +264,11 @@ func requireOuterSightKeyUnread(t *testing.T, what string, sent ...outerSightKey
 			}
 		}
 	}
+}
+
+func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
+	if route.Version == core.ApiV2ForTest {
+		return code.Status(), code.Name()
+	}
+	return code.V1Status(), code.V1Name()
 }

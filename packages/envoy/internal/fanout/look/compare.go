@@ -75,7 +75,7 @@ func (l *Log) compare(ctx context.Context, known []Known) (Compared, error) {
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				return nil
 			}
-			standing[i] = &Known{Seq: m.Seq, StoredAt: m.StoredAt}
+			standing[i] = knownOf(&m, Bounds{})
 			return err
 		})
 	}
@@ -105,11 +105,13 @@ func (l *Log) compare(ctx context.Context, known []Known) (Compared, error) {
 	return Compared{Verdict: NoLoss, Store: log}, nil
 }
 
+// olderFirst puts a known time before none. Of two that name one message, the one with a write id comes first, since the
+// note of a sign takes it along, and by it alone the note of a list entry can be judged.
 func olderFirst(a, b Known) int {
 	if timed := cmp.Compare(min(b.StoredAt, 1), min(a.StoredAt, 1)); timed != 0 {
 		return timed
 	}
-	return cmp.Or(cmp.Compare(a.StoredAt, b.StoredAt), cmp.Compare(a.Seq, b.Seq))
+	return cmp.Or(cmp.Compare(a.StoredAt, b.StoredAt), cmp.Compare(a.Seq, b.Seq), cmp.Compare(b.Write, a.Write))
 }
 
 // Limit looks at the last number that the log's loss value has proved, and returns a Sign only confirmed.

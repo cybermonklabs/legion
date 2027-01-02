@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch milestone set` can group issue members, set milestone, issue and ask waits, and record
+  the writer's expected delivery time. `dispatch milestone list` shows the estimate and the
+  first expected time after it moves.
+time: 2027-01-02T00:08:53Z
+custom:
+  Issue: INFRA-10248

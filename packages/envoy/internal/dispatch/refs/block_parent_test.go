@@ -165,8 +165,8 @@ func (d parentDocument) tupleCount(t *testing.T) int64 {
 func (d parentDocument) tuplesAfter(t *testing.T, q store.Queryer, seq int64) []graphstore.Tuple {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted
-		from graph_tuples where seq > $1 order by seq
+		select from_kind, from_id, kind, to_kind, to_id, at, `+store.TupleWriterSQL("t")+`, source_event, asserted
+		from graph_tuples t where seq > $1 order by seq
 	`, seq)
 	if err != nil {
 		t.Fatalf("read the tuples a transaction stated: %v", err)

@@ -64,7 +64,7 @@ func (s *natsSets) close() {
 // onNewServers is deps for the new servers: sessions get in on native alone, each server names the step native, and
 // no program but the topology Job makes a store. The writer hold is that of today's servers alone.
 func onNewServers(deps natscallout.Deps) natscallout.Deps {
-	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
+	deps.Log, deps.Metrics, deps.Hub = deps.Log.With("hub", "native"), deps.Metrics.On("native"), "native"
 	deps.Hold = nil
 	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
 	return deps
@@ -74,6 +74,7 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 	return natscallout.Settings{
 		URLs: nats.URLs, URLsSetting: "BROKER_NATS_URLS", SeedFile: nats.SeedFile, IssuerSeedFile: nats.IssuerSeedFile,
 		XKeySeedFile: nats.XKeySeedFile, Services: nats.Services, Account: nats.Account, Protected: nats.Protected,
+		WakeReaders: nats.WakeReaders,
 	}
 }
 

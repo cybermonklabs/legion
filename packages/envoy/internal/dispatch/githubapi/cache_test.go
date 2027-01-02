@@ -572,7 +572,15 @@ func TestProxyCacheStalesAWorkflowRunsReadInFlight(t *testing.T) {
 func TestProxyCacheLetsACancelledWaiterLeave(t *testing.T) {
 	key := responseKey{path: "/waiting"}
 	cache := newResponseCache()
-	cache.pending[key] = &pendingResponse{done: make(chan struct{})}
+	fetching, answer := make(chan struct{}), make(chan struct{})
+	defer close(answer)
+	fetch := func(context.Context, string) (proxyResponse, error) {
+		close(fetching)
+		<-answer
+		return proxyResponse{}, nil
+	}
+	go func() { _, _ = cache.read(t.Context(), key, nil, fetch) }()
+	testwait.Receive(t, "the shared read to begin", fetching)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	joined := make(chan struct{})

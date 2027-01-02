@@ -15,11 +15,7 @@ func (s *Server) AddInvocationStepsToRefusals(route core.ApiRoute, handler http.
 	if route.Version != core.ApiV2 || !KeyedMethod(route) {
 		return handler
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if input, err := requestkit.ParseInvocation(r); err != nil || input == nil {
-			handler(w, r)
-			return
-		}
+	withSteps := requestkit.AnswerRefusedWait(func(w http.ResponseWriter, r *http.Request) {
 		answer := &requestkit.InvocationRefusalWriter{ResponseWriter: w}
 		scope := new(core.RefusalScope)
 		r = r.WithContext(context.WithValue(r.Context(), core.RefusalScopeKey{}, scope))
@@ -35,6 +31,13 @@ func (s *Server) AddInvocationStepsToRefusals(route core.ApiRoute, handler http.
 			}
 			_ = answer.Release()
 		}
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		if input, err := requestkit.ParseInvocation(r); err != nil || input == nil {
+			handler(w, r)
+			return
+		}
+		withSteps(w, r)
 	}
 }
 

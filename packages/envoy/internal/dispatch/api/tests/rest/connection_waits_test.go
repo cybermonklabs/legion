@@ -28,7 +28,7 @@ func TestAWriteWhoseClientLeavesWhileItWaitsForAConnectionCountsAsNoRefusal(t *t
 	issue := apitest.CreateInteractionIssue(t, handler, "GONE", "A client that leaves", "Plain spec.")
 	registry := metrics.New()
 	logged := apitest.CaptureDebugLog(t)
-	client, leave := context.WithCancel(accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+	client, leave := context.WithCancel(accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})))
 	defer leave()
 	client, waiting := connwait.RefuseWait(client, 0)
 	release := storetest.HoldConnections(t, database.Pool, 0)
@@ -62,7 +62,7 @@ func TestEachRefusedWaitCountsOnceUnderItsRouteAndWritesNoErrorLine(t *testing.T
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "BUSY", "A busy pool", "Plain spec.")
 	registry := metrics.New()
-	observed := accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost}))
+	observed := accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}))
 	logged := apitest.CaptureDebugLog(t)
 	for nth := range 2 {
 		ctx, _ := connwait.RefuseWait(observed, nth+1)
@@ -88,6 +88,34 @@ func TestEachRefusedWaitCountsOnceUnderItsRouteAndWritesNoErrorLine(t *testing.T
 	if stored := apitest.CommentsNamed(t, database, issue.Key, "It is refused."); stored != 0 {
 		t.Errorf("the refused comment is stored %d times, want none", stored)
 	}
+}
+
+func TestARefusalWhoseInvocationStepsCouldNotBeReadSaysToTryAgain(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateListedIssues(t, handler, "CORE", 1)[0]
+	step := func(method, path, key string, body map[string]any) *http.Request {
+		request := apitest.NewDispatchRequest(t, method, path, body, "alice")
+		request.Header.Set("Dispatch-Invocation-Id", "two-steps")
+		request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+		request.Header.Set("Idempotency-Key", key)
+		return request
+	}
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, step(http.MethodPost, "/api/v2/issues/"+issue+"/comments", "first", map[string]any{"body": "Done."}))
+	apitest.WantStatus(t, "the first step", first, http.StatusCreated)
+	apitest.RefuseEachWait(t, handler, func(int) *http.Request {
+		return step(http.MethodPut, apitest.IssueStatePath(issue), "second", map[string]any{"state": "no-such-state"})
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused != 0 {
+			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+			return
+		}
+		apitest.WantStatus(t, what, response, http.StatusBadRequest)
+		if !strings.Contains(response.Body.String(), `"invocation_steps":[{"key":"first"`) {
+			t.Errorf("%s answers %s, want the first step named", what, response.Body.String())
+		}
+	})
 }
 
 func TestTheNextWriterOfADocumentGetsItsTurnAfterARefusedEdit(t *testing.T) {

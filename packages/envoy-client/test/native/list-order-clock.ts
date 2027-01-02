@@ -1,4 +1,4 @@
-const PAUSES = [5_000, 10_000, 20_000];
+const PAUSES = [10_000, 20_000];
 
 export class ListClock {
   now = 0;
@@ -25,6 +25,7 @@ export class ListClock {
     this.#next = this.now;
   }
   reconnects(): void {
+    this.#pauses = PAUSES;
     this.#next = this.now;
   }
 }

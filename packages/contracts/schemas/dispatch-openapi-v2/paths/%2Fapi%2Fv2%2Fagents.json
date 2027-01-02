@@ -183,6 +183,7 @@
       "min_limit": 0
     },
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,

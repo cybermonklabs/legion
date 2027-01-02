@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) WithinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
+func (s *Server) WithinGoingRun(handler http.HandlerFunc, keyed bool, keepsDecision func(r *http.Request, owner, key string) (bool, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)
 		if len(named) == 0 {
@@ -55,6 +55,13 @@ func (s *Server) WithinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			answers, failed := requestkit.Of(s.Server).LookUpRequestKeyAnswers(ctx, w, r, login, storageKey, key)
 			if failed {
 				return
+			}
+			if !answers && keepsDecision != nil {
+				if answers, err = keepsDecision(r, login, storageKey); err != nil {
+					key.Echo(w)
+					s.WriteHandlerError(w, r, err)
+					return
+				}
 			}
 			if !answers {
 				WriteGoingRequestNotFound(w, r)

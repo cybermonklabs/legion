@@ -37,7 +37,7 @@
  		return
 --- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
 +++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
-@@ -16,6 +16,6 @@
+@@ -17,6 +17,6 @@
  var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
  	return core.RouteRow{
 -		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,

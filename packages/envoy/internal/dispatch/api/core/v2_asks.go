@@ -37,7 +37,3 @@ func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {
 	}
 	return err == nil, err
 }
-
-func IssueNotFoundV2(key string) error {
-	return Errorf(apicode.IssueNotFound, "no issue %s", key)
-}

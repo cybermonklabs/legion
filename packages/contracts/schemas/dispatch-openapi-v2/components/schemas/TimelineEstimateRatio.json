@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "median": {
+      "format": "double",
+      "type": "number"
+    },
+    "project": {
+      "type": "string"
+    },
+    "q25": {
+      "format": "double",
+      "type": "number"
+    },
+    "q75": {
+      "format": "double",
+      "type": "number"
+    },
+    "tasks": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "tasks",
+    "median",
+    "q25",
+    "q75"
+  ],
+  "type": "object"
+}

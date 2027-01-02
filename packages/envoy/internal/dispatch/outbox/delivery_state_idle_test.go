@@ -26,7 +26,6 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	activateStateOnly(t, database)
 	history := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "idle-fixture"},
 		Payload: model.IssueEventPayload{},
@@ -116,7 +115,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	if writes := stateOnlyDeliveryChanges(after, active); writes <= 0 {
 		t.Fatalf("the positive commit and settlement changed %d delivery rows, want above zero to establish the idle counter", writes)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{fresh})
+	deliveryWriteAssertEvents(t, database, original, []model.Event{fresh})
 	armedBefore := len(armedWaits())
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, backedOriginal := stateOnlyIdleAppend(t, other, stagedAhead)
@@ -168,7 +167,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	if published.Before(due) {
 		t.Fatalf("publication %s preceded the database due time %s", published, due)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", backedOriginal, []model.Event{backedOff})
+	deliveryWriteAssertEvents(t, database, backedOriginal, []model.Event{backedOff})
 }
 
 func stateOnlyDeliveryChanges(before, after deliveryWriteSnapshot) int64 {

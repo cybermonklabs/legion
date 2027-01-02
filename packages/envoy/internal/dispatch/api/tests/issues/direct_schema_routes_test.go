@@ -69,6 +69,8 @@ var directSchemaRoutes = []string{
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/issues/{key}/messages",
 	"POST /api/v2/agents/{session_id}/messages",
+	"POST /api/v2/agents/{session_id}/comments",
+	"POST /api/v2/comments/{id}/direct-replies",
 	"PATCH /api/v2/messages/{id}",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/broadcasts",
@@ -122,6 +124,9 @@ func directSchemaSteps() []testserver.TourStep {
 	var steps []testserver.TourStep
 	for _, step := range append(testserver.TourSteps(), notice) {
 		if !slices.Contains(directSchemaRoutes, step.Route()) {
+			continue
+		}
+		if step.Name == "dry run" {
 			continue
 		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {

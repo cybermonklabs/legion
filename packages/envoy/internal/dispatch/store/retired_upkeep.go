@@ -105,7 +105,7 @@ const (
 	upkeepRetirementDeadline    = 5 * time.Second
 )
 
-const olderUpkeepRelease = "legion-envoy-v90.0.0, the Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_switch_functions,"
+const olderUpkeepRelease = "legion-envoy-v91.0.0, a Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_switch_functions,"
 
 var (
 	// ErrUpkeepRetirementDeferred is a step of RetireSearchUpkeep that met a held lock, its deadline
@@ -123,8 +123,9 @@ var (
 
 	// ErrOlderUpkeepOwed is a database whose only record of some text or failure is the older search
 	// upkeep's, which this release neither moves nor drops, since dropping it would lose that work.
-	ErrOlderUpkeepOwed = errors.New("the older search upkeep holds work that no other table records, so this release neither activates search upkeep nor removes anything of the older one: run " +
-		olderUpkeepRelease + " until it sets search_upkeep_state.activated_at, then start this release again")
+	// Migration 20270101230811 refuses such a database, so the work came into it later.
+	ErrOlderUpkeepOwed = errors.New("the older search upkeep holds work that no other table records, so this release neither activates search upkeep nor removes anything of the older one: the rows came in after this release migrated the database, as a restore of single tables brings them; on the database they came from, run " +
+		olderUpkeepRelease + " until it sets search_upkeep_state.activated_at, then restore from that database again")
 )
 
 // RetiredUpkeepStanding returns the qualified names of what RetireSearchUpkeep drops that still stands,

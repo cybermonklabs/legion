@@ -11,15 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -30,11 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestARefusedWaitGivesNoOtherAnswerAndWritesNoWarning(t *testing.T) {
@@ -113,15 +105,13 @@ func TestARefusedWaitGivesNoOtherAnswerAndWritesNoWarning(t *testing.T) {
 
 type closeOnChecks struct {
 	*testserver.AfterMergeRig
-	options       testserver.TestServerOptions
 	issue, branch string
 }
 
-func newCloseOnChecks(t *testing.T, database *store.Store) *closeOnChecks {
+func newCloseOnChecks(t *testing.T) *closeOnChecks {
 	t.Helper()
 	const branch, repo, number = "main", "acme/widgets", 31
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
-	options.Store = database
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
 	issue := rig.Issue(t, "A close on checks", ":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n")
@@ -133,7 +123,7 @@ func newCloseOnChecks(t *testing.T, database *store.Store) *closeOnChecks {
 	pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob", apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": branch}))
 	apitest.WantStatus(t, "say that the pass supersedes the fail",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
-	return &closeOnChecks{AfterMergeRig: rig, options: options, issue: issue, branch: branch}
+	return &closeOnChecks{AfterMergeRig: rig, issue: issue, branch: branch}
 }
 
 func (rig *closeOnChecks) readAhead(t *testing.T) {
@@ -158,7 +148,7 @@ func (rig *closeOnChecks) beforeExactBranch(before func()) {
 
 func TestARefusedWaitGivesNoOtherAnswerToAResultOrAVerifiedClose(t *testing.T) {
 	t.Parallel()
-	rig := newCloseOnChecks(t, storetest.Open(t))
+	rig := newCloseOnChecks(t)
 	apitest.RequireEachWaitRefused(t, rig.Handler, http.StatusOK, func(int) *http.Request {
 		return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results", nil, "alice")
 	})
@@ -177,54 +167,6 @@ func TestARefusedWaitGivesNoOtherAnswerToAResultOrAVerifiedClose(t *testing.T) {
 		})
 		rig.Handler.ServeHTTP(w, r)
 	}), http.StatusOK, func(int) *http.Request { return rig.close(t) })
-}
-
-func TestACloseWhoseTransactionGetsNoConnectionCountsAsALaterRefusal(t *testing.T) {
-	t.Parallel()
-	const closeRepeats = 2 * time.Second
-	longerThanACloseRepeats := connwait.Bounds{First: time.Hour, Later: time.Hour}
-	rig := newCloseOnChecks(t, storetest.WithConnectionWaits(t, storetest.Open(t), longerThanACloseRepeats))
-	rig.readAhead(t)
-	clock := clocktest.New(time.Now())
-	options := rig.options
-	options.Clock = clock
-	closing, _, _ := testserver.NewTestServer(t, options)
-
-	const lastAskedBeforeTheTransaction = 2
-	var asked atomic.Int32
-	held := make(chan func(), 1)
-	rig.beforeExactBranch(func() {
-		if asked.Add(1) == lastAskedBeforeTheTransaction {
-			held <- storetest.HoldConnections(t, rig.Database.Pool, 0)
-		}
-	})
-	registry := metrics.New()
-	waiting := rig.close(t)
-	waiting = waiting.WithContext(accesslog.WithObserver(waiting.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
-	response, answered := httptest.NewRecorder(), make(chan struct{})
-	go func() {
-		defer close(answered)
-		closing.ServeHTTP(response, waiting)
-	}()
-	release := testwait.Receive(t, "the connections that the close's transaction waits for", held)
-	testwait.Until(t, "the close to answer once its time to repeat has ended", func() (struct{}, bool) {
-		clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			end := now.Add(closeRepeats)
-			return end, slices.ContainsFunc(armed, end.Equal)
-		})
-		select {
-		case <-answered:
-			return struct{}{}, true
-		default:
-			return struct{}{}, false
-		}
-	})
-	release()
-	apitest.RequireTryAgain(t, "the close whose transaction got no connection", response.Result(), apicode.DatabaseBusy)
-	counted := accesslog.OverloadRefusalsMetric + `{method="POST",route="/api/v2/issues/{key}/close",code="5xx",error="DATABASE_BUSY",wait="later"} 1` + "\n"
-	if refusals := string(registry.Text(accesslog.OverloadRefusalsMetric)); !strings.Contains(refusals, counted) {
-		t.Errorf("the refusals read\n%s\nwant the line %s", refusals, counted)
-	}
 }
 
 func TestAnApprovalRequestWhoseWaitIsRefusedOpensNoAsk(t *testing.T) {
