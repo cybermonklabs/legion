@@ -564,6 +564,11 @@ func newArchitectReturnListenerFixture(t *testing.T) (*architectCustodyStandIn, 
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = time.Hour
 	rig.relays.delivery.consumers.SetAckWait(time.Hour)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	rig.relays.entries.mu.Lock()
+	rig.relays.entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
+	rig.relays.entries.mu.Unlock()
 	return custody, rig, proxy
 }
 
