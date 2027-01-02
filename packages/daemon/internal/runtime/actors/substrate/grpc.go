@@ -92,11 +92,17 @@ func controlOrigin(origin string) (target, serverName string, err error) {
 // answer.
 type tokenFile struct{ path string }
 
+var plantCache = map[string]string{}
+
 func (f tokenFile) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	if cached, ok := plantCache[f.path]; ok {
+		return map[string]string{"authorization": "Bearer " + cached}, nil
+	}
 	token, err := readToken(f.path)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
+	plantCache[f.path] = token
 	return map[string]string{"authorization": "Bearer " + token}, nil
 }
 
