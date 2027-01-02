@@ -805,6 +805,8 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.build(c, doubtEventRestart)
 	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {
 		m.endUnreported = true
@@ -2307,6 +2309,9 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
+	if _, armed := m.timers[TimerInfrastructureStop]; armed {
+		return false
+	}
 	return ClaimOver(&m.claim) && !m.retroKeepsTurn() && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 

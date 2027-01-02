@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -206,6 +207,7 @@ func (s *supervision) reconcileScopeInventory(ctx context.Context, known []runti
 		return err
 	}
 	reader, canVerify := s.runtime.(runtime.ExecutionScopeEndReader)
+	var recoveryErr error
 	protected := make([]runtime.Known, 0, len(scopes)+len(known))
 	for _, scope := range scopes {
 		if canVerify && scope.Locator != nil {
@@ -223,11 +225,16 @@ func (s *supervision) reconcileScopeInventory(ctx context.Context, known []runti
 				s.log.Debug("reconcile execution scope: proof unavailable", "claim", scope.Claim, "generation", scope.Generation, "error", err)
 			}
 		}
+		if scope.Locator != nil && !scope.StopRequestedAt.IsZero() {
+			if _, _, _, _, err := s.supervisor.acquire(ctx, scope.Claim, nil, true); err != nil {
+				recoveryErr = errors.Join(recoveryErr, err)
+			}
+		}
 		protected = append(protected, runtime.Known{
 			Claim: scope.Claim, Generation: scope.Generation, Locator: scope.Locator, UnresolvedScope: true,
 		})
 	}
-	return s.runtime.ReconcileOrphans(ctx, append(protected, known...), grace)
+	return errors.Join(recoveryErr, s.runtime.ReconcileOrphans(ctx, append(protected, known...), grace))
 }
 
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,6 +52,7 @@ type supervisor struct {
 	members          sync.Map
 	all              atomic.Pointer[[]*supervise.Machine]
 	loading          map[claim.Token]chan struct{}
+	retiredStops     map[claim.Token]*member
 	overMoves        uint64
 	// podRounds wakes the orphan sweep's pod update walk before its next tick (wantPodRound).
 	podRounds        chan struct{}
@@ -136,22 +138,33 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 }
 
 func (s *supervisor) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error) {
-	m, release, _, created, err := s.acquire(ctx, c.Token, &c)
+	m, release, _, created, err := s.acquire(ctx, c.Token, &c, false)
 	return m, release, created, err
 }
 
 func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
-	m, release, found, _, err := s.acquire(ctx, token, nil)
+	m, release, found, _, err := s.acquire(ctx, token, nil, false)
 	return m, release, found, err
 }
 
-func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim) (*supervise.Machine, func(), bool, bool, error) {
+func (s *supervisor) pinnableLocked(token claim.Token) (*member, bool) {
+	if held := s.retiredStops[token]; held != nil {
+		return held, true
+	}
+	return s.supervisedMember(token)
+}
+
+func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, stopOnly bool) (*supervise.Machine, func(), bool, bool, error) {
 	for {
 		s.mu.Lock()
-		held, ok := s.supervisedMember(token)
+		held, ok := s.pinnableLocked(token)
 		if s.stopped && (create != nil || !ok) {
 			s.mu.Unlock()
 			return nil, nil, false, false, errors.New("the daemon is stopping")
+		}
+		if stopOnly && ok {
+			s.mu.Unlock()
+			return nil, nil, false, false, nil
 		}
 		if ok {
 			release := s.pinLocked(token, held)
@@ -185,9 +198,16 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			c, err = s.deps.Store.AdmitClaim(ctx, *create)
 			found, created = err == nil, err == nil
 		}
+		if stopOnly {
+			f := c.InfrastructureFailure
+			found = found && supervise.ClaimOver(&c) && !(f != nil && f.Stage == fault.StopWorker && f.Class == fault.Permanent.String())
+		}
 		var machine *supervise.Machine
 		if err == nil && found {
 			machine, err = supervise.NewMachine(s.ctx, s.deps, c)
+			if err == nil && stopOnly {
+				machine.OnQuiescent(s.evict)
+			}
 		}
 		s.mu.Lock()
 		delete(s.loading, token)
@@ -195,7 +215,14 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			err = errors.New("the daemon is stopping")
 		}
 		var release func()
-		if err == nil && found {
+		if err == nil && found && stopOnly {
+			if !machine.Evict() {
+				if s.retiredStops == nil {
+					s.retiredStops = make(map[claim.Token]*member)
+				}
+				s.retiredStops[token] = &member{token: token, machine: machine}
+			}
+		} else if err == nil && found {
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
@@ -216,7 +243,7 @@ func (s *supervisor) pinLocked(token claim.Token, held *member) func() {
 		once.Do(func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if current, ok := s.supervisedMember(token); ok && current == held {
+			if current, ok := s.pinnableLocked(token); ok && current == held {
 				held.pins--
 				if held.pins == 0 {
 					s.evictLocked(token, held)
@@ -230,13 +257,26 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 	token := machine.View().Token
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if held, ok := s.supervisedMember(token); ok && held.machine == machine {
+	if held, ok := s.pinnableLocked(token); ok && held.machine == machine {
 		s.evictLocked(token, held)
 	}
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
+	if held.pins != 0 {
+		return
+	}
+	if s.retiredStops[token] == held {
+		c := held.machine.Published()
+		if !s.stopped && !supervise.ClaimOver(&c) {
+			delete(s.retiredStops, token)
+			s.add(token, held.machine)
+		} else if held.machine.Evict() {
+			delete(s.retiredStops, token)
+		}
+		return
+	}
+	if s.keepOverMachines || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -702,6 +742,15 @@ func (s *supervisor) stop() {
 }
 
 func (s *supervisor) wait() {
+	s.mu.RLock()
+	retired := make([]*supervise.Machine, 0, len(s.retiredStops))
+	for _, held := range s.retiredStops {
+		retired = append(retired, held.machine)
+	}
+	s.mu.RUnlock()
+	for _, m := range retired {
+		m.Wait()
+	}
 	for _, m := range s.supervised() {
 		m.Wait()
 	}
