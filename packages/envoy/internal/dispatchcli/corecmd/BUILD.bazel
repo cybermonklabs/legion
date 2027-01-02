@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "corecmd",
+    srcs = [
+        "api.go",
+        "api_run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/corecmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "corecmd_test",
+    srcs = ["api_test.go"],
+    embed = [":corecmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)
