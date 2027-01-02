@@ -47,7 +47,6 @@ type Config struct {
 
 type change struct {
 	after time.Duration
-	s     *session
 	list  fanouttest.ReplayList
 }
 
@@ -58,7 +57,6 @@ type Driver struct {
 	log      *slog.Logger
 	logFile  *os.File
 	sessions []*session
-	changes  []change
 	machine  func() (fanouttest.MachineUse, error)
 	ends     func() error
 
@@ -157,7 +155,7 @@ func (d *Driver) casts() error {
 				case i < len(w.Standing):
 					_ = s.takes(of)
 				default:
-					d.changes = append(d.changes, change{after: of.Time.Sub(w.Start), s: s, list: of})
+					s.changes = append(s.changes, change{after: of.Time.Sub(w.Start), list: of})
 				}
 			}
 		}
@@ -234,21 +232,11 @@ func (d *Driver) Play(began time.Time) error {
 		return errors.New("driver: the day is played already")
 	}
 	d.isPlayed = true
-	d.work.Go(func() {
-		for _, c := range d.changes {
-			select {
-			case <-time.After(time.Until(began.Add(c.after))):
-			case <-d.ctx.Done():
-				return
-			}
-			takes := func() { d.fails(c.s.takes(c.list)) }
-			if c.list.Kind == fanouttest.OwnEndKind {
-				d.work.Go(takes)
-				continue
-			}
-			takes()
+	for _, s := range d.sessions {
+		if len(s.changes) > 0 {
+			d.work.Go(func() { s.plays(began) })
 		}
-	})
+	}
 	return nil
 }
 
@@ -315,8 +303,8 @@ func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*sessio
 	return cmp.Or(errs...)
 }
 
-// State is how a driver stands. Here are the sessions that are signed in or trying to, SignedIn those whose list the
-// service has stored at least once, Returning those that came back and whose last receipt is not answered yet, and
+// State is how a driver stands. Here are the sessions that are signed in or trying to, SignedIn every time that the
+// service stored the first list of one, Returning those that came back and whose last receipt is not answered yet, and
 // Got every time that a host got a message.
 type State struct {
 	Sessions  int    `json:"sessions"`

@@ -104,7 +104,7 @@ The answer has these numbers:
 | --- | --- |
 | `sessions` | The driver's sessions |
 | `here` | Those that are signed in or trying to be |
-| `signed_in` | Those whose list the read service has stored at least once. It never falls, so it tells you about the first `come` only |
+| `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It never falls, so it tells you about the first `come` only |
 | `returning` | Those that came back and do not have all their waiting mail with its receipt yet |
 | `got` | How often a session got a message |
 
@@ -134,8 +134,8 @@ Three servers, fan-out, the read service and one driver on a machine of 30 proce
 | 21,700 new | 49 a second | 3 | all signed in when the last had started |
 | 21,700 new | 98 a second | 3 | 3,484 signed in, then no more |
 | 6,000 new | 200 a second | 1 | 264 signed in after 50 seconds |
-| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds |
-| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 294 after ten in another |
+| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds in one run, and within 5 in another |
+| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 6 in another. In a third, 294 had it after ten minutes |
 
 The limit is one NATS server: the one that leads the stream `KV_envoy_session_records`.
 Where the read service finds no record of a session, it asks that server to confirm that there is none.
@@ -179,6 +179,7 @@ It goes by what the read service said was waiting. So it does not show mail that
 After a recovery of the log a message can have another number there. So compare the ids, which stay the same.
 It is right only where the session left and came back between the two, and the receipt of the earlier line never came.
 A session that leaves before its receipt is answered gets the message again after its return, unless the receipt had reached the read service and only its answer was lost.
+Where a mailbox is made anew, a message that the session got from the old one, and whose receipt was not answered yet, stays without a receipt in the record.
 
 **How exact is a time?**
 It can be too late by what `late.tsv` says in its first line at or after that time.

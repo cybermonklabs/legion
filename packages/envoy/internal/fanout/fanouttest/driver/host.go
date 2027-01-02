@@ -14,21 +14,22 @@ import (
 )
 
 type message struct {
-	id                string
+	id, mailbox       string
 	log, seq, givenAt uint64
 	got               time.Time
 }
 
 type comeback struct {
-	asked, all time.Time
-	isRead     bool
-	last       uint64
+	asked, all, receipt time.Time
+	isRead              bool
+	last                uint64
 }
 
 type session struct {
-	d      *Driver
-	name   string
-	rights nativeclient.Rights
+	d       *Driver
+	name    string
+	rights  nativeclient.Rights
+	changes []change
 
 	turn     sync.Mutex
 	isListed bool
@@ -41,6 +42,7 @@ type session struct {
 	mail    nativeclient.SessionMail
 	follows []string
 	open    []message
+	mailbox string
 	newest  uint64
 	place   uint64
 	back    *comeback
@@ -73,6 +75,17 @@ func (s *session) takes(list fanouttest.ReplayList) error {
 		return s.starts()
 	}
 	return nil
+}
+
+func (s *session) plays(began time.Time) {
+	for _, c := range s.changes {
+		select {
+		case <-time.After(time.Until(began.Add(c.after))):
+			s.d.fails(s.takes(c.list))
+		case <-s.d.ctx.Done():
+			return
+		}
+	}
 }
 
 func (s *session) comes() error {
@@ -112,7 +125,7 @@ func (s *session) starts() error {
 	if mail.ListConfirmedAt.IsZero() {
 		mail.ListConfirmedAt = time.Now()
 	}
-	if s.newest, s.place = 0, 0; s.wasHere {
+	if s.mailbox, s.newest, s.place = "", 0, 0; s.wasHere {
 		s.back = &comeback{asked: time.Now()}
 		s.d.returning.Add(1)
 	}
@@ -216,7 +229,7 @@ func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(na
 	case mail.Message != nil:
 		m := mail.Message
 		s.mu.Lock()
-		s.open = append(s.open, message{id: m.Mail.MessageID, log: m.Mail.LogSeq, seq: m.Mail.Seq, givenAt: m.GivenAt, got: got})
+		s.open = append(s.open, message{id: m.Mail.MessageID, mailbox: s.mailbox, log: m.Mail.LogSeq, seq: m.Mail.Seq, givenAt: m.GivenAt, got: got})
 		if m.GivenAt == 0 {
 			s.newest = max(s.newest, m.Mail.Seq)
 		}
@@ -346,6 +359,12 @@ func (s *session) paged(page native.SessionMailPage, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.back
+	if s.mailbox != page.MailboxID {
+		s.mailbox, s.newest, s.place = page.MailboxID, 0, 0
+		if b != nil {
+			b.isRead, b.last = false, 0
+		}
+	}
 	if b == nil || b.isRead {
 		return
 	}
@@ -356,17 +375,22 @@ func (s *session) paged(page native.SessionMailPage, at time.Time) {
 	}
 	b.isRead = !page.More && page.MoreMailboxes == 0 && page.RetryAfterMs == 0
 	s.hasAll(at)
-	if b.isRead && b.last == 0 {
+	switch {
+	case !b.isRead || s.place < b.last:
+	case b.last == 0:
 		s.returns(time.Time{})
+	default:
+		b.all = b.receipt
+		s.returns(b.receipt)
 	}
 }
 
 func (s *session) receipted(places native.SessionPlaces, again []native.SessionGivenID, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.place = max(s.place, places.Places[s.name].Seq)
+	place := places.Places[s.name].Seq
 	s.open = slices.DeleteFunc(s.open, func(m message) bool {
-		isIn := m.givenAt == 0 && m.seq <= s.place || slices.ContainsFunc(again, func(id native.SessionGivenID) bool {
+		isIn := m.givenAt == 0 && m.mailbox == places.MailboxID && m.seq <= place || slices.ContainsFunc(again, func(id native.SessionGivenID) bool {
 			return id.GivenAt == m.givenAt && id.Session == s.name && m.seq <= id.Seq
 		})
 		if isIn {
@@ -374,8 +398,14 @@ func (s *session) receipted(places native.SessionPlaces, again []native.SessionG
 		}
 		return isIn
 	})
-	if b := s.back; b != nil && b.isRead && s.place >= b.last {
-		b.all = cmp.Or(b.all, at)
-		s.returns(at)
+	if places.MailboxID != s.mailbox || place <= s.place {
+		return
+	}
+	s.place = place
+	if b := s.back; b != nil {
+		if b.receipt = at; b.isRead && s.place >= b.last {
+			b.all = cmp.Or(b.all, at)
+			s.returns(at)
+		}
 	}
 }

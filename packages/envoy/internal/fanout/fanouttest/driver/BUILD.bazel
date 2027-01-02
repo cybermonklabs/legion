@@ -32,5 +32,10 @@ go_test(
     timeout = "short",
     srcs = ["driver_test.go"],
     embed = [":driver"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
+    ],
 )
