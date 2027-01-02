@@ -247,7 +247,7 @@ func miscTourSteps() []TourStep {
 					"rank":{"order":["A-2"],"readAt":"2026-11-20T09:00:00Z","setting":"board_rank_alone","unread":{"reason":"a refused read","since":"2026-11-20T09:01:00Z"}}}`)
 				return TourRequest{Path: map[string]string{"key": project}, As: alice}
 			},
-			Missing: projectMissing,
+			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
