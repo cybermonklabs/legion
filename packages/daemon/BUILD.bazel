@@ -189,18 +189,24 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "codegraph_base_test",
-    size = "medium",
-    src = "docker/codegraph/base/test/run.sh",
-    data = glob(["docker/codegraph/base/**"]),
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "node",
-        "zstd",
-    ],
-)
+# One target per codegraph-base test file, each within the small size's 60 s.
+[
+    tool_harness_test(
+        name = "codegraph_base_%s_test" % test.removeprefix("docker/codegraph/base/test/").removesuffix(".test.mjs").replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        src = "docker/codegraph/base/test/run.sh",
+        args = [test.removeprefix("docker/codegraph/base/test/")],
+        data = glob(["docker/codegraph/base/**"]),
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "node",
+            "zstd",
+        ],
+    )
+    for test in glob(["docker/codegraph/base/test/*.test.mjs"])
+]
 
 harness_test(
     name = "worker_notice_sources_test",

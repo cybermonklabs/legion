@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs every codegraph-base test file (test/*.test.mjs) with Node's test runner: the Bazel target
-# //packages/daemon:codegraph_base_test, and by hand from any directory.
+# Runs codegraph-base test files with Node's test runner: the files named as arguments (each Bazel target
+# //packages/daemon:codegraph_base_<file>_test names one), else every test/*.test.mjs. Runs from any directory.
 set -eu
 cd -- "$(dirname -- "$0")"
-exec node --test --test-concurrency=4 ./*.test.mjs
+[ "$#" -gt 0 ] || set -- ./*.test.mjs
+exec node --test --test-concurrency=4 "$@"
