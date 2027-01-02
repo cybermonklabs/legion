@@ -249,6 +249,12 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		t.Fatalf("read the deferred checks of the projected tables: %v", err)
 	}
 	expected := []string{
+		"block_refs constraint text_links_follow_delete deferred=true type=t",
+		"block_refs constraint text_links_follow_insert deferred=true type=t",
+		"block_refs constraint text_links_follow_update deferred=true type=t",
+		"block_refs trigger text_links_follow_delete function=public.text_links_follow_row enabled=A deferred=true events=9",
+		"block_refs trigger text_links_follow_insert function=public.text_links_follow_row enabled=A deferred=true events=5",
+		"block_refs trigger text_links_follow_update function=public.text_links_follow_row enabled=A deferred=true events=17",
 		"comments constraint comments_scope_marks deferred=true type=t",
 		"comments constraint comments_watermark deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
@@ -263,7 +269,7 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors, the two that note a comment for person_nodes and the one that copies a link into text_links %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
