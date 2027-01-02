@@ -737,6 +737,7 @@ export interface ClaudeSession {
   turn(message: string): void;
   hasSavedCard(post: string): Promise<boolean>;
   end(): Promise<void>;
+  kill(): Promise<void>;
 }
 
 export async function startClaudeSession(
@@ -854,6 +855,10 @@ export async function startClaudeSession(
           ({ identity, shown }) => shown === true && identity.person?.id === post
         )
       );
+    },
+    kill: async () => {
+      child.kill("SIGKILL");
+      await child.exited;
     },
     end: async () => {
       child.stdin.end();
