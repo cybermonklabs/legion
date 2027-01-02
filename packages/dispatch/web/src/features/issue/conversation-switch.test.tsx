@@ -93,11 +93,8 @@ test("with the tree turned off, an issue with no parent that works in its tree d
 test("the new page has a Threads tab on an issue whose Conversation is not the tree, and today's page has none there", () => {
   const pages = "dispatch.issue.page:alice";
   window.localStorage.setItem(pages, "outline");
-  try {
-    expect(choiceOn(true, null, "")).toEqual({ ...TODAY, threads: true, threadsRuledOut: false });
-  } finally {
-    window.localStorage.removeItem(pages);
-  }
+  expect(choiceOn(true, null, "")).toEqual({ ...TODAY, threads: true, threadsRuledOut: false });
+  window.localStorage.setItem(pages, "tabs");
   expect(choiceOn(true, null, "")).toEqual(TODAY);
 });
 
@@ -132,8 +129,7 @@ test("a closed issue with nothing in its tree draws the tree while this browser 
 
 function unknownAt(search: string, stored: { page?: string; conversation?: string }): boolean {
   const pages = "dispatch.issue.page:alice";
-  if (stored.page === undefined) window.localStorage.removeItem(pages);
-  else window.localStorage.setItem(pages, stored.page);
+  window.localStorage.setItem(pages, stored.page ?? "tabs");
   if (stored.conversation === undefined) window.localStorage.removeItem(STORED);
   else window.localStorage.setItem(STORED, stored.conversation);
   const client = new QueryClient();
