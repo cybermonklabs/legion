@@ -306,7 +306,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
 		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
@@ -349,7 +349,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	waitForSlot := nativeTaskStart && live && lacks.Any()
-	if !replace && !waitForSlot && l.runsCodex() {
+	if !replace && !waitForSlot && l.runsCodexBridge() {
 		_, otherImage := imageDrift(pod, r.image)
 		if !ownsKeptVolume(s) || otherImage {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -733,7 +733,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules = session.NestedFiles
+	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
@@ -741,6 +741,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("locate its assigned worktree", err)
 		}
 		command.Agent.Directory = dir
+	}
+	if l.spec.AgentProgram == shimwire.AgentProgramCodex && len(command.Agent.Beside) == 0 {
+		if _, otherImage := imageDrift(pod, r.image); otherImage {
+			return fail("bring Codex its messages", &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s runs an earlier worker image, which has no program of Envoy's to run beside Codex", pod.Name),
+			})
+		}
+		return fail("bring Codex its messages", errCodexMessages)
 	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -1610,7 +1619,7 @@ func (l launch) checkIssueVolume(s *sandbox) error {
 			return errors.New("a kept issue volume requires a non-virtual microVM")
 		}
 	}
-	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+	if l.runsCodexBridge() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
 		return errCodexVolume
 	}
 	return nil
@@ -2446,6 +2455,12 @@ func ownedBySandbox(refs []metav1.OwnerReference, uid types.UID) bool {
 
 func (r *Runtime) lockPod(ctx context.Context, sandbox string) (func(), error) {
 	return r.takeTurn(ctx, r.podTurns, sandbox)
+}
+
+func (r *Runtime) turnHeld(sandbox string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.podTurns[sandbox]) != 0
 }
 
 func (r *Runtime) tryLockPod(sandbox string) (func(), bool) {
