@@ -67,7 +67,8 @@ var (
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
 	return explaintest.Spliced(t, apiissues.IssueBlocksStatementAtCutForTest, explaintest.Part{
-		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
+		Name: "the candidate read of every event that names the blocker", Opens: "from public.dispatch_issue_blocker_event_keys(", Closes: "where one.id",
+		Text: "from public.dispatch_issue_blocker_event_keys($1::text, 'infinity') found cross join lateral (select one.issue_key from public.events one ",
 	})
 }
 
