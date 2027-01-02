@@ -11,12 +11,14 @@ import (
 )
 
 type fileSettings struct {
-	found    bool
-	enabled  *bool
-	url      string
-	token    fileValue
-	seed     fileValue
-	natsURLs []string
+	found          bool
+	enabled        *bool
+	url            string
+	token          fileValue
+	seed           fileValue
+	natsURLs       []string
+	nativeNatsURLs []string
+	inbound        *string
 }
 
 type fileValue struct {
@@ -124,11 +126,10 @@ func checkEnvoy(raw json.RawMessage, file *fileSettings) []Problem {
 		file.url, urlProblems = fileURL("envoy.url", v)
 		problems = append(problems, urlProblems...)
 	}
-	var nativeNatsURLs []string
 	for _, list := range []struct {
 		key  string
 		urls *[]string
-	}{{"natsUrls", &file.natsURLs}, {"nativeNatsUrls", &nativeNatsURLs}} {
+	}{{"natsUrls", &file.natsURLs}, {"nativeNatsUrls", &file.nativeNatsURLs}} {
 		v, ok := members[list.key]
 		if !ok {
 			continue
@@ -156,6 +157,8 @@ func checkEnvoy(raw json.RawMessage, file *fileSettings) []Problem {
 			file.token.set, file.token.value = true, value
 		case "natsSeed":
 			file.seed.set, file.seed.value = true, value
+		case "inbound":
+			file.inbound = &value
 		}
 	}
 	return problems

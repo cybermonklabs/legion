@@ -47,19 +47,24 @@ const DefaultURL = "http://127.0.0.1:9020"
 // that starts with !) or "empty" (an empty envoy.token, which cannot be sent). SeedKind is
 // envoy.natsSeed's kind: "none", "empty", "literal" or "command". NatsURLs is envoy.natsUrls, each
 // entry trimmed.
+// InboundSource names ENVOY_INBOUND or envoy.inbound, or is empty if neither sets Inbound.
+// NativeNatsURLs holds the list from ENVOY_NATIVE_NATS_URL when that names servers, else from envoy.nativeNatsUrls.
 type Settings struct {
-	Path         string
-	PathSource   string
-	FileFound    bool
-	Enabled      bool
-	EnabledBy    string
-	OffReason    string
-	URL          string
-	URLSource    string
-	BearerSource string
-	BearerKind   string
-	SeedKind     string
-	NatsURLs     []string
+	Path           string
+	PathSource     string
+	FileFound      bool
+	Enabled        bool
+	EnabledBy      string
+	OffReason      string
+	URL            string
+	URLSource      string
+	BearerSource   string
+	BearerKind     string
+	SeedKind       string
+	NatsURLs       []string
+	Inbound        string
+	InboundSource  string
+	NativeNatsURLs []string
 
 	secrets *secrets
 }
@@ -136,6 +141,15 @@ func Load(lookup func(string) (string, bool), explicit string) (Settings, error)
 	}
 	s.FileFound = file.found
 	s.NatsURLs = file.natsURLs
+	s.NativeNatsURLs = file.nativeNatsURLs
+	if named := namedNatsServers(get("ENVOY_NATIVE_NATS_URL")); len(named) > 0 {
+		s.NativeNatsURLs = named
+	}
+	if inbound := get("ENVOY_INBOUND"); inbound != "" {
+		s.Inbound, s.InboundSource = inbound, "ENVOY_INBOUND"
+	} else if file.inbound != nil {
+		s.Inbound, s.InboundSource = *file.inbound, "envoy.inbound"
+	}
 	s.SeedKind = file.seed.kind()
 	s.secrets = &secrets{path: s.Path, seed: file.seed}
 	named := get("ENVOY_URL")
@@ -234,6 +248,16 @@ func readFile(path string) (fileSettings, error) {
 
 func hasNATSServer(value string) bool {
 	return strings.ContainsFunc(value, func(r rune) bool { return r != ',' && !isJSWhitespace(r) })
+}
+
+func namedNatsServers(value string) []string {
+	var urls []string
+	for raw := range strings.SplitSeq(value, ",") {
+		if url := trimJSWhitespace(raw); url != "" {
+			urls = append(urls, url)
+		}
+	}
+	return urls
 }
 
 type secrets struct {
