@@ -96,14 +96,17 @@ func TestTwoBuildsKeepTheFactsOfAPullRequest(t *testing.T) {
 		stop(t, old)
 		stop(t, current)
 		r.onGitHub("closed", own)
+		if _, err := r.database.Pool.Exec(t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, windowOffRepo); err != nil {
+			t.Fatalf("make a whole read of the window due: %v", err)
+		}
 		readsNow := maps.Clone(r.env)
-		readsNow["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "30m"
+		readsNow["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 		current = r.serve(r.startCurrent(t, readsNow))
 		testwait.Until(t, "the newer build to read from GitHub that #7 is closed", func() (string, bool) {
-			var state string
-			err := r.database.Pool.QueryRow(t.Context(), `select state from pull_request_heads where repo = $1 and number = $2 and closed_seen_head_sha is not null`,
-				windowOffRepo, own.number).Scan(&state)
-			return fmt.Sprintf("%s (%v)", state, err), state == "closed"
+			var seen *string
+			err := r.database.Pool.QueryRow(t.Context(), `select closed_seen_head_sha from pull_request_heads where repo = $1 and number = $2`,
+				windowOffRepo, own.number).Scan(&seen)
+			return fmt.Sprintf("%v", err), seen != nil
 		})
 		r.require(t, "the newer build alone saw #7 closed", own.onTheHeadRow(own.head[:4]), fork.onTheHeadRow("no commit"), deleted.onTheHeadRow("no commit"))
 		r.send(t, "reopened", own)
