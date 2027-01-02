@@ -158,6 +158,14 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	}
 	err := pgx.BeginFunc(ctx, lease, func(tx pgx.Tx) error {
 		var changed bool
+		if _, err := tx.Exec(ctx, `
+			delete from verification_owed o
+			where not exists (
+				select 1 from pull_request_heads h
+				where h.state = 'open' and lower(h.repo) = any($1::text[]) and verification_pr_issue(h.repo, h.number) = o.issue_key)`,
+			repos); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
 			with recorded as (
 				insert into verification_writer_scope as s (app_id, repos) values ($1, $2::text[])
