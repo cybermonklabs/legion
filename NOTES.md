@@ -150,3 +150,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - The reviewer read 5747266007 and has no open point on the code of #22562. For its approval: the new head on GitHub, the full run at that head, and the description with their three corrections (all three are in last.md). Tell them where the final join differs from 5747266007.
 - R4: composed_workflows_test passes at 92571ae954 (run 20270102T072212Z-92571ae9541d-aaeb).
 - $TMPDIR/bin/fails.py <log> lists the failed tests by name and target. It shows no target whose tests all pass and that broke a time cap: look for "cap 60 s" too.
+- joined-all2: all 66 labels at 813d98c1b3 (vet clean), started 07:42Z.
