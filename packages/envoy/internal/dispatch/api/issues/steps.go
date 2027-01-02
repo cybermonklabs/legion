@@ -542,7 +542,7 @@ var stepConversationRoots = `
 		  and ` + readableStepConversationRoot + `
 	) or exists (
 		select from comment_mentions m join comments c on c.id = m.comment_id
-		where m.target = 'session:' || session.id and c.reply_to is null
+		where m.target = session.target and c.reply_to is null
 		  and ` + readableStepConversationRoot + `
 	) or exists (
 		select from comment_deliveries d join comments c on c.id = d.comment_id
@@ -550,7 +550,7 @@ var stepConversationRoots = `
 		  and ` + access.DeliveryClause("d.target", "d.session_id", "$2") + `
 		  and ` + readableStepConversationRoot + `
 	)
-	from (select distinct id from unnest($1::text[]) session(id)) session`
+	from (select named.id, 'session:' || named.id as target from (select distinct id from unnest($1::text[]) session(id)) named offset 0) session`
 
 var readableStepConversationRoot = core.AgentConversationRootClause("c", "session.id", "$2")
 

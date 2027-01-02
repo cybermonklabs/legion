@@ -38,6 +38,7 @@ type returnLifecycle struct {
 	issue     string
 	main      string
 	listener  *statesListener
+	records   record.Store
 	prompts   *returnLifecyclePrompts
 	snapshots *atomic.Pointer[swapPullSnapshot]
 	pull      *composedPull
@@ -50,13 +51,18 @@ func newReturnLifecycle(t *testing.T, name string, checks bool, noticeRecorder .
 	t.Helper()
 	github := new(swapPullGitHub)
 	f := newComposedOutsideWithGitHub(t, "return-"+name, github.serve)
+	issue := f.issue(f.home, "Workflow return: "+name, "backlog", "")
+	r := &returnLifecycle{composedOutside: f, issue: issue.Key, main: f.gitHome.Head(t, "main"), listener: f.deliveryListener()}
 	if len(noticeRecorder) != 0 {
 		server := httptest.NewServer(noticeRecorder[0])
 		t.Cleanup(server.Close)
 		f.home.cfg.EnvoyURL = server.URL
+		tune := f.home.tune
+		f.home.tune = func(o *overrides) {
+			tune(o)
+			o.workflowRecords = func(records record.Store) { r.records = records }
+		}
 	}
-	issue := f.issue(f.home, "Workflow return: "+name, "backlog", "")
-	r := &returnLifecycle{composedOutside: f, issue: issue.Key, main: f.gitHome.Head(t, "main"), listener: f.deliveryListener()}
 	r.snapshots = observeSwapPullSnapshot(t, f, issue.Key)
 	if checks {
 		verification := f.home.uploadDocument(r.issue, "verification.md", `:::check{#return-proof when="before_merge" surface="cli" run="check the selected revision" negative_control="The broken input fails this check."}
@@ -233,7 +239,7 @@ func (r *returnLifecycle) recordCheck(revision, verdict string) int64 {
 func (r *returnLifecycle) writeCheck(revision, verdict string) string {
 	t := r.t
 	t.Helper()
-	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/results", map[string]string{
+	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, issueResultsPath(r.issue), map[string]string{
 		"check": returnLifecycleCheck, "commit": revision, "verdict": verdict, "surface": "cli", "run": "check the selected revision",
 		"observed":         "Independent test on " + revision + " returned " + verdict,
 		"negative_control": "Give the test the broken input at the original revision.",
@@ -608,13 +614,14 @@ func testReturnPrerequisiteTester(t *testing.T) {
 		t.Fatalf("opposite ordinary results share the same identity %s", passedResult)
 	}
 	r.requireCheck(revision, "unknown", "pass_and_fail")
-	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/results/"+failedResult+"/retract", map[string]string{
-		"reason": "The first run used an invalid preflight setup. The corrected setup tests the same checkout.",
+	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPut, "/api/v2/results/"+failedResult+"/state", map[string]string{
+		"state": "retracted", "reason": "The first run used an invalid preflight setup. The corrected setup tests the same checkout.",
 	}, asPerson)
 	var retraction struct {
-		ResultID string `json:"result_id"`
+		ID        string          `json:"id"`
+		Retracted json.RawMessage `json:"retracted"`
 	}
-	if status != http.StatusCreated || json.Unmarshal(answer, &retraction) != nil || retraction.ResultID != failedResult {
+	if status != http.StatusOK || json.Unmarshal(answer, &retraction) != nil || retraction.ID != failedResult || len(retraction.Retracted) == 0 {
 		t.Fatalf("retract the incorrect preflight result %s: HTTP %d %s", failedResult, status, answer)
 	}
 	composedCapture(t, r.name+"-retracted-"+failedResult+".json", json.RawMessage(answer))
@@ -869,7 +876,7 @@ func (r *returnLifecycle) noticeBoundary(listener *noticeListener, marker string
 	architect := r.home.architectToken(r.issue)
 	topic := notify.RoleTopicPrefix + string(architect)
 	row := mustOutboxRow(t, r.issue, record.RoleMessage{Role: string(architect), Body: marker}, time.Now())
-	enqueueOutbox(t, r.home.pool, record.NewStore(), row)
+	enqueueOutbox(t, r.home.pool, r.records, row)
 	var observed []listenerPublish
 	testwait.WithinPolling(t, outboxLease+15*time.Second, testwait.Poll, "the architect's listener to accept "+marker, func() bool {
 		observed = listener.acceptedOn(topic)

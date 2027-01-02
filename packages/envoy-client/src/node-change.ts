@@ -42,11 +42,15 @@ const ACT_VERBS: Readonly<Record<string, string>> = {
   moved: "moved",
 };
 
+function isPost(node: ChangedNodeFields): boolean {
+  return node.kind === "ask" || node.kind === "comment";
+}
+
 function stateChange(node: ChangedNodeFields): string {
   switch (node.act) {
     case "edited":
     case "moved":
-      return node.state_before === "settled" && node.state_after === "proposed"
+      return !isPost(node) && node.state_before === "settled" && node.state_after === "proposed"
         ? ": it is no longer accepted"
         : "";
     case "restored":

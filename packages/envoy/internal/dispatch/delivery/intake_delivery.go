@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -77,6 +76,8 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 	if d.subscribing != nil {
 		d.subscribing()
 	}
+	// arch: receives id=daemon-dispatch-state at="Dispatch server"
+	// arch: receives id=listener-dispatch-github-events at="Dispatch server"
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
@@ -394,15 +395,14 @@ func (d *intakeDelivery) mayAnswer() bool {
 	return !d.stopping.Load() && d.holdCovers()
 }
 
-func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
 	}
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
 	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || len(tokens) == 7 && (tokens[6] == "checks" || window && tokens[6] == "review"))
-	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 &&
-		(window || slices.ContainsFunc(cancels, func(entry cancel.Entry) bool { return subjectNamesRepo(tokens, entry.Repo) }))
+	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 && window
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])

@@ -1030,13 +1030,14 @@ func (r *stepModelsLive) setUpDispatch() {
 			LastSeq           int64  `json:"last_seq"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{
+		r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": r.cfg.Project, "title": issue.title, "spec": "The issue's change, as its owner states it.\n",
+			"force": true,
 		}, http.StatusCreated, &created)
 		if created.Key == "" || created.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)
 		}
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key,
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key,
 			map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue.key, issue.spec, issue.rank, issue.lastSeq = created.Key, created.PrimaryArtifactID, created.Rank, created.LastSeq
 		number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
@@ -1576,7 +1577,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	r.dispatch.user(http.MethodPost, issueDocumentsPath(issue.key),
 		map[string]string{"name": "plan.md", "content": r.planText(issue)}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
@@ -1617,7 +1618,7 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, documentReviewsPath(issue.spec), map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
@@ -1929,7 +1930,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 
 func (r *stepModelsLive) moveToBacklog(issue *stepModelsIssue) (int, []byte) {
 	r.t.Helper()
-	request, err := http.NewRequest(http.MethodPatch, r.dispatch.base+"/api/v1/issues/"+issue.key, strings.NewReader(`{"status":"backlog"}`))
+	request, err := http.NewRequest(http.MethodPatch, r.dispatch.base+"/api/v2/issues/"+issue.key, strings.NewReader(`{"status":"backlog"}`))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -2285,17 +2286,39 @@ func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (step
 
 const stepModelsRead = 10 * time.Second
 
+// stepModelsReadSpare is the most of the test's budget that the reads of the records leave for their last
+// read to finish in: one read is two workflow requests and one run of the dispatch CLI.
+const stepModelsReadSpare = 3 * time.Second
+
+// stepModelsReadsEnd is when the reads of the records that start at now stop starting: stepModelsWait after
+// now, or earlier, where the test's budget ends first, by a spare that the last read finishes in. The spare
+// is a quarter of the budget left, up to stepModelsReadSpare, so a short rest of the budget keeps most of
+// its time for reads.
+func stepModelsReadsEnd(now, deadline time.Time) time.Time {
+	spare := min(stepModelsReadSpare, max(deadline.Sub(now), 0)/4)
+	if end := deadline.Add(-spare); end.Before(now.Add(stepModelsWait)) {
+		return end
+	}
+	return now.Add(stepModelsWait)
+}
+
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
-	read := func() bool {
+	// A read that the test's budget cuts fails the test at its own HTTP error, and that error hides what the
+	// reads before it found. So the reads stop before the budget ends, and each read that does not hold is
+	// printed when it differs from the one before.
+	until := stepModelsReadsEnd(time.Now(), r.deadline)
+	issue.readErr = fmt.Errorf("no read started: the test's budget of %s ended first", stepModelsBudget)
+	once := func() bool {
 		before()
 		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
 		defer cancel()
 		shell := r.personsShell()
 		shell.bound = call
 		shell.cut = func(why string) {
-			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
+			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s; the read before it: %v\n%s",
+				why, stepModelsRead, stepModelsBudget, issue.readErr, issue.printed)
 		}
 		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
@@ -2323,11 +2346,49 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 		}
 		return true
 	}
-	if !testwait.Holds(r.bound(stepModelsWait), 2*time.Second, read) {
-		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
-			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
+	var shown string
+	read := func() bool {
+		if !time.Now().Before(until) {
+			return false
+		}
+		if once() {
+			return true
+		}
+		if seen := fmt.Sprintf("%v\n%s", issue.readErr, issue.printed); seen != shown {
+			shown = seen
+			fmt.Printf("   a read of `dispatch steps --issue %s` at %s did not hold:\n%s\n",
+				issue.key, time.Now().UTC().Format(time.RFC3339Nano), indentOutput(strings.TrimSpace(seen)))
+		}
+		return false
+	}
+	if !testwait.Holds(time.Until(until), 2*time.Second, read) {
+		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, by %s: %v\n%s",
+			issue.key, want, until.UTC().Format(time.RFC3339Nano), issue.readErr, issue.printed)
 	}
 	r.note("`dispatch steps --issue %s` as the person:\n%s", issue.key, indentOutput(strings.TrimSpace(issue.printed)))
+}
+
+func TestTheChainsReadsOfTheRecordsLeaveTheirLastReadASpare(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 2, 6, 11, 40, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		left, end time.Duration
+	}{
+		{"a whole budget reads for the wait", stepModelsBudget, stepModelsWait},
+		{"a budget that outlasts the wait by the most spare reads for the wait", stepModelsWait + stepModelsReadSpare, stepModelsWait},
+		{"twelve seconds left leave the most spare", 12 * time.Second, 9 * time.Second},
+		{"eleven seconds left leave a quarter", 11 * time.Second, 8250 * time.Millisecond},
+		{"four seconds left leave a quarter", 4 * time.Second, 3 * time.Second},
+		{"a spent budget starts no read", 0, 0},
+		{"an overrun budget starts no read", -time.Second, -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stepModelsReadsEnd(now, now.Add(tc.left)).Sub(now); got != tc.end {
+				t.Fatalf("with %s of the budget left, the reads stop starting %s after they start, want %s", tc.left, got, tc.end)
+			}
+		})
+	}
 }
 
 func (r *stepModelsLive) keepEvidence() {

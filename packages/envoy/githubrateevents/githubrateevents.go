@@ -130,6 +130,7 @@ func JetStreamPublish(js jetstream.JetStream) Publish {
 		if err != nil {
 			return err
 		}
+		// arch: sends id=daemon-copier-github-rates in="Legion daemon" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="Daemon observations of GitHub rate limits" when="dispatch_url"
 		_, err = js.Publish(ctx, envelope.Topic, data, jetstream.WithMsgID(envelope.SourceEventID), jetstream.WithExpectStream(Stream))
 		return err
 	}
@@ -415,9 +416,6 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 			state.left = true
 		}
 	}
-	// A dropped leaving message might otherwise be the scope's last message forever. Make a new
-	// leaving message on recovery so its missing sequence is visible, unless a later message for
-	// that scope was made since.
 	if ready {
 		for _, key := range slices.Sorted(maps.Keys(p.state)) {
 			if state := p.state[key]; state.lost && state.left && !held[key] {

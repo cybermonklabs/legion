@@ -7,6 +7,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -216,6 +217,11 @@ export class Machine {
     return (await this.#view())?.owed ?? []
   }
 
+  async follows(): Promise<readonly string[]> {
+    const view = await this.#view()
+    return view === undefined ? [] : (savedFollows(view).state?.topics ?? [])
+  }
+
   async openChanges() {
     return [...((await this.#view())?.native.changes.values() ?? [])]
   }
@@ -295,7 +301,10 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
     }),
-    appendIf: unless(saves, records.appendIf),
+    appendIf: unless(saves, async (...asked: Parameters<DeliveryRecords["appendIf"]>) => {
+      await opening.beforeSave?.(asked[1])
+      return await records.appendIf(...asked)
+    }),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
     recordPersonAttribution: unless(saves, records.recordPersonAttribution),
@@ -1028,6 +1037,18 @@ export async function claudeProcess(
   )
   claude.refreshStopState?.()
   await nextTurn()
+  const holdSave = (isHeld: (record: SavedBatch[number]) => boolean) => {
+    const opening = openings.at(-1)
+    if (opening === undefined) throw new Error("the session has no records open")
+    const reached = Promise.withResolvers<void>()
+    const letIn = Promise.withResolvers<void>()
+    opening.beforeSave = async (batch) => {
+      if (!batch.some(isHeld)) return
+      reached.resolve()
+      await letIn.promise
+    }
+    return { reached: reached.promise, letIn: letIn.resolve }
+  }
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {
     await writeSessionHandoff(handoff, next)
@@ -1147,18 +1168,8 @@ export async function claudeProcess(
         },
       }
     },
-    holdHandOverSave() {
-      const opening = openings.at(-1)
-      if (opening === undefined) throw new Error("the session has no records open")
-      const reached = Promise.withResolvers<void>()
-      const letIn = Promise.withResolvers<void>()
-      opening.beforeSave = async (batch) => {
-        if (!batch.some(({ kind }) => kind === "hand-over")) return
-        reached.resolve()
-        await letIn.promise
-      }
-      return { reached: reached.promise, letIn: letIn.resolve }
-    },
+    holdSave,
+    holdHandOverSave: () => holdSave(({ kind }) => kind === "hand-over"),
     refuses(what: Opening["refuses"]) {
       const opening = openings.at(-1)
       if (opening === undefined) throw new Error("the session has no records open")
@@ -1227,13 +1238,21 @@ export async function claudeProcess(
       jest.useFakeTimers()
       try {
         let hasEnded = false
+        const hurry = store.passTime(100)
+        let rest: (() => void)[] | undefined
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
         await turnsUntil(
           "the killed process to end, with no call of a store left on the fake clock",
           () => hasEnded && stores.every(({ areOver }) => areOver()),
-          { each: store.passTime(100) },
+          {
+            each: () => {
+              if (!hasEnded) return hurry()
+              rest ??= stores.map((one) => one.passTime(0))
+              for (const pass of rest) pass()
+            },
+          },
         )
         await ending
       } finally {

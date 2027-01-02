@@ -247,16 +247,16 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		markByID(asker.caller, asker.conversation, false)
 		markAll(asker.caller, "/api/v1/me/inbox/read", map[string]any{"read_through": now, "kind": []string{"agent"}})
 		markAll(asker.caller, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": now, "kind": []string{"agent"}})
-		if marks("user_agent_reply_read", "reply_id", asker.conversation.answer) || marks("user_agent_comment_thread_dismissed", "comment_id", asker.conversation.root) {
+		if marks("user_agent_reply_read", "reply_id", asker.conversation.answer) || marks("user_threads", "dismissed_at is not null and thread_id", asker.conversation.root) {
 			t.Errorf("%s has marked a conversation whose answers it may not read", asker.name)
 		}
 	}
-	if !marks("user_agent_reply_read", "reply_id", askedByHidden.answer) || !marks("user_agent_comment_thread_dismissed", "comment_id", askedByHidden.root) {
+	if !marks("user_agent_reply_read", "reply_id", askedByHidden.answer) || !marks("user_threads", "dismissed_at is not null and thread_id", askedByHidden.root) {
 		t.Errorf("%s has not marked the conversation that is addressed to it", addressed.name)
 	}
 	markAll(member, "/api/v1/me/inbox/dismiss", map[string]any{"threads": []string{"agent:" + askedForTheMember.root},
 		"seen_replies": map[string]any{"agent:" + askedForTheMember.root: map[string]any{"newest_reply": askedForTheMember.answer, "unread_replies": []string{askedForTheMember.answer}}}})
-	if !marks("user_agent_comment_thread_dismissed", "comment_id", askedForTheMember.root) {
+	if !marks("user_threads", "dismissed_at is not null and thread_id", askedForTheMember.root) {
 		t.Errorf("%s has not dismissed the conversation that the agent began for them", member.name)
 	}
 
@@ -265,7 +265,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		response := serve(reader, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after=2000-01-01T00:00:00Z,00000000-0000-4000-8000-000000000000", nil)
 		return fmt.Sprintf("%d %s", response.Code, response.Body.String())
 	}
-	apitest.SeedExec(t, f.Rig.Database, "take each dismissal of the conversations back", `delete from user_agent_comment_thread_dismissed where comment_id = any($1::uuid[])`,
+	apitest.SeedExec(t, f.Rig.Database, "take each dismissal of the conversations back", `update user_threads set dismissed_at = null where thread_id = any($1::uuid[])`,
 		[]string{askedForTheOutsider.root, askedForTheMember.root, askedByHidden.root})
 	withoutThem := map[string]string{}
 	for _, reader := range readers {
@@ -275,7 +275,9 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		apitest.SightOutsider: {askedForTheOutsider.root},
 		apitest.SightControl:  {askedForTheMember.root, askedByHidden.root},
 	} {
-		apitest.SeedExec(t, f.Rig.Database, "dismiss the conversations of "+login, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select $1, unnest($2::uuid[]), now() on conflict do nothing`,
+		apitest.SeedExec(t, f.Rig.Database, "dismiss the conversations of "+login, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+			select $1, id, 'comment', direct_session_id, created_at, now() from comments where id = any($2::uuid[])
+			on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at`,
 			model.CanonicalLogin(login), begun)
 	}
 	wantIn("/api/v1/me/replies?kind=agent&state=dismissed", "/api/v2/me/threads?kind=agent&state=dismissed")
@@ -299,7 +301,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 	for _, asker := range mayNotRead {
 		markByID(asker.caller, asker.conversation, true)
 		markAll(asker.caller, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": now, "restore": true, "kind": []string{"agent"}})
-		if !marks("user_agent_comment_thread_dismissed", "comment_id", asker.conversation.root) {
+		if !marks("user_threads", "dismissed_at is not null and thread_id", asker.conversation.root) {
 			t.Errorf("%s has taken back the dismissal of a conversation whose answers it may not read", asker.name)
 		}
 	}

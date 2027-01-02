@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A task goes on after its agent's launcher ended and Kubernetes restarted the container in the same
+  pod. The daemon kept no time for the start of a task's process, so the restarted container proved
+  nothing to it, and the task waited for ever for what the agent's last process left.
+time: 2027-01-02T06:34:00Z
+custom:
+  Issue: INFRA-8609

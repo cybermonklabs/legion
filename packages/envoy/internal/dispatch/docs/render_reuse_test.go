@@ -846,72 +846,74 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
+func TestRenderReuseARoomReloadedBeforeTheAppendNeverTakesTheWritesRendering(t *testing.T) {
 	t.Parallel()
-	for _, afterCommit := range []bool{false, true} {
-		name := "before the append"
-		if afterCommit {
-			name = "after the commit"
+	expectReloadedRoomLeavesTheWritesRendering(t, false)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRenderReuseARoomReloadedAfterTheCommitNeverTakesTheWritesRendering(t *testing.T) {
+	t.Parallel()
+	expectReloadedRoomLeavesTheWritesRendering(t, true)
+}
+
+func expectReloadedRoomLeavesTheWritesRendering(t *testing.T, afterCommit bool) {
+	t.Helper()
+	service, artifactID, sh := newWarmRenderReuseRoom(t)
+	reload := func() {
+		closeDocumentRoom(t, service, artifactID)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("reload the room: %v", err)
 		}
-		t.Run(name, func(t *testing.T) {
-			service, artifactID, sh := newWarmRenderReuseRoom(t)
-			reload := func() {
-				closeDocumentRoom(t, service, artifactID)
-				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-					t.Fatalf("reload the room: %v", err)
-				}
-			}
-			reloaded := false
-			if !afterCommit {
-				sh.onForkRead = func() {
-					if !reloaded {
-						reloaded = true
-						reload()
-					}
-				}
-			}
-			m := sh.measure()
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
-			sh.onForkRead = nil
-			if err := ledger.writes.Commit(ctx); err != nil {
-				t.Fatalf("commit the write: %v", err)
-			}
-			rendering := write.renderings[0]
-			if !rendering.warm() {
-				t.Fatal("the write's fork was not read warm, so nothing here is tested")
-			}
-			if afterCommit {
-				reload()
-				reloaded = true
-				editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph typed into the reloaded room.\n"))
-				waitForLandedAppends(t, service, artifactID)
-			}
-			if !reloaded {
-				t.Fatal("the room was never reloaded")
-			}
-			live := service.srv.GetDoc(artifactID)
-			roomRender := service.renderingOf(live)
-			if rendering.cursor == service.cursorOf(live) {
-				t.Error("the reloaded room is the room instance the write's fork read")
-			}
-			if afterCommit && roomRender.position(live) != rendering.seq {
-				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
-			}
-			ledger.publish()
-			sh.check(t)
-			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
-			sh.versions(t, write)
-		})
 	}
+	reloaded := false
+	if !afterCommit {
+		sh.onForkRead = func() {
+			if !reloaded {
+				reloaded = true
+				reload()
+			}
+		}
+	}
+	m := sh.measure()
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
+	sh.onForkRead = nil
+	if err := ledger.writes.Commit(ctx); err != nil {
+		t.Fatalf("commit the write: %v", err)
+	}
+	rendering := write.renderings[0]
+	if !rendering.warm() {
+		t.Fatal("the write's fork was not read warm, so nothing here is tested")
+	}
+	if afterCommit {
+		reload()
+		reloaded = true
+		editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph typed into the reloaded room.\n"))
+		waitForLandedAppends(t, service, artifactID)
+	}
+	if !reloaded {
+		t.Fatal("the room was never reloaded")
+	}
+	live := service.srv.GetDoc(artifactID)
+	roomRender := service.renderingOf(live)
+	if rendering.cursor == service.cursorOf(live) {
+		t.Error("the reloaded room is the room instance the write's fork read")
+	}
+	if afterCommit && roomRender.position(live) != rendering.seq {
+		t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
+	}
+	ledger.publish()
+	sh.check(t)
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
+	sh.versions(t, write)
 }
 
 // If this test fails because it is brittle, delete it.

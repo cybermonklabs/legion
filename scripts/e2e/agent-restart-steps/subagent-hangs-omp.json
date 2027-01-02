@@ -1,0 +1,49 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "tool": "eval",
+      "input": {
+        "language": "py",
+        "title": "agent-restart-call",
+        "code": "kid = agent(\"Do your one step.\", label='AgentRestartCall')\nprint('agent-restart-call', kid.wait())"
+      }
+    },
+    {
+      "bash": "for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 10
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps of the issue are done.\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "anyone": [
+    {
+      "bash": ": kid; sleep 3600",
+      "pty": true,
+      "timeout": 0
+    },
+    {
+      "say": "The steps are done."
+    }
+  ]
+}

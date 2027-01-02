@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -60,20 +59,17 @@ func (r *idleWakeRig) roleStates() map[claim.Token]string {
 	return states
 }
 
-var stoppedByAPause = string(api.ClaimQueued)
-
-func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
+func TestAReleaseOfAPausedProjectStartsNothingBeforeTheResume(t *testing.T) {
 	t.Parallel()
-	const check = "E17"
+	const check = "a release of a paused project"
 	turn := &idleRigPlan{TakeTurn: true}
 	implementer := []claim.Role{claim.RoleImplementer}
 	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: implementer, plan: turn},
-		idleRigSeed{name: "beta", roles: implementer, plan: turn},
-		idleRigSeed{name: "gamma", roles: implementer, plan: turn})
+		idleRigSeed{name: "beta", roles: implementer, plan: turn})
 	legion := buildLegion(t)
 	rig.launchAll()
-	issues := []idleRigIssue{rig.issue("alpha"), rig.issue("beta"), rig.issue("gamma")}
+	issues := []idleRigIssue{rig.issue("alpha"), rig.issue("beta")}
 	idleRigEventually(t, "each role up with no task it has not taken", func() bool {
 		claims := rig.claimsByToken()
 		took := rig.tookItsDelivery()
@@ -85,73 +81,49 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 		return true
 	})
 	sandboxes := rig.kube.sandboxNames()
-	original := rig.claimsByToken()
-	t.Logf("%s: the project's Sandboxes before the pause: %v", check, sandboxes)
+	original, registered := rig.claimsByToken(), rig.registrations()
 
-	if paused := rig.operatorCommand(check, legion, "project", "pause", "--reason", "E17: the project is paused before its release"); paused.code != 0 {
+	if paused := rig.operatorCommand(check, legion, "project", "pause", "--reason", check); paused.code != 0 {
 		t.Fatalf("legion project pause exited %d, want 0", paused.code)
 	}
-	wantOriginalProcesses := func(after string) {
-		t.Helper()
-		claims := rig.claimsByToken()
-		for _, issue := range issues {
-			token := rig.token(issue)
-			before, now := original[token], claims[token]
-			if before.Locator == nil || now.ProcessGone || now.Generation != before.Generation ||
-				now.Session != before.Session || !reflect.DeepEqual(now.Locator, before.Locator) {
-				t.Errorf("after %s, %s changed its original process: before %+v, after %+v", after, issue.key, before, now)
-			}
+	dry, report := rig.projectRelease(legion, "--dry-run")
+	if dry.code != 0 || !report.DryRun || report.ID != 0 {
+		t.Fatalf("legion project release --dry-run while paused exited %d with %+v (stderr %q), want 0 and a dry run's report", dry.code, report, dry.stderr)
+	}
+	claims := rig.claimsByToken()
+	for _, issue := range issues {
+		before, now := original[rig.token(issue)], claims[rig.token(issue)]
+		if before.Locator == nil || now.ProcessGone || now.Generation != before.Generation || now.Session != before.Session || !reflect.DeepEqual(now.Locator, before.Locator) {
+			t.Errorf("after the pause and the dry run, %s changed its original process: before %+v, after %+v", issue.key, before, now)
 		}
 	}
-	wantOriginalProcesses("Pause")
-	if stopped := rig.count(`select count(*) from project_pause_stops`); stopped != 0 {
-		t.Fatalf("the fresh pause recorded %d stops, want none", stopped)
+	if now := rig.kube.sandboxNames(); !slices.Equal(now, sandboxes) || rig.count(`select count(*) from project_releases`)+rig.count(`select count(*) from project_pause_stops`) != 0 {
+		t.Fatalf("after the pause and the dry run the cluster holds %v, want %v with no release and no stop recorded", now, sandboxes)
 	}
 
-	refusedWhilePaused := func(flags ...string) {
-		t.Helper()
-		ran := rig.operatorCommand(check, legion, append([]string{"project", "release"}, flags...)...)
-		status, refused := rig.operatorPost(check, api.ProjectReleaseRoute, api.ProjectReleaseRequest{DryRun: slices.Contains(flags, "--dry-run")})
-		t.Logf("%s: the project's Sandboxes after legion project release %v: %v", check, flags, rig.kube.sandboxNames())
-		if ran.code != 1 || !strings.Contains(ran.stderr, "409") || !strings.Contains(ran.stderr, "the project is paused") {
-			t.Errorf("legion project release %v while paused exited %d with stderr %q, want 1 and the daemon's 409", flags, ran.code, ran.stderr)
-		}
-		if status != http.StatusConflict || refused.Code != "PROJECT_PAUSED" || refused.Pause == nil {
-			t.Errorf("a release %v while paused answered %d %+v, want 409 PROJECT_PAUSED naming the pause", flags, status, refused)
-		}
-		if now := rig.kube.sandboxNames(); !slices.Equal(now, sandboxes) {
-			t.Errorf("the project's Sandboxes after the release %v are %v, want every one of %v", flags, now, sandboxes)
-		}
-		wantOriginalProcesses(fmt.Sprintf("refused Release %v", flags))
-		if n := rig.count(`select count(*) from project_releases`); n != 0 {
-			t.Errorf("the release %v while paused left %d records, want none", flags, n)
+	released, release := rig.projectRelease(legion, "--bound", "20s")
+	if released.code != 0 || release.FinishedAt == nil || release.ID == 0 {
+		t.Fatalf("legion project release while paused exited %d with %+v (stderr %q), want 0 and a finished release", released.code, release, released.stderr)
+	}
+	for _, issue := range issues {
+		if line := releaseLine(t, release, issue.pod); !line.Deleted() {
+			t.Errorf("the release's line of %s is %s, want it deleted", issue.pod, lineJSON(line))
 		}
 	}
-	refusedWhilePaused("--dry-run")
-	refusedWhilePaused()
-	if t.Failed() {
-		t.FailNow()
+	rig.startsNothing(t, "after the release of the paused project", rig.kube)
+	if n := rig.count(`select count(*) from project_pauses where ended_at is null`); n != 1 {
+		t.Fatalf("the store holds %d open pauses after the release, want the one", n)
 	}
 
 	if resumed := rig.operatorCommand(check, legion, "project", "resume"); resumed.code != 0 {
 		t.Fatalf("legion project resume exited %d, want 0", resumed.code)
 	}
-	released, release := rig.projectRelease(legion, "--bound", "20s")
-	t.Logf("%s: legion project release once the project resumed exited %d; stdout %s; stderr %q", check, released.code, released.stdout, released.stderr)
-	t.Logf("%s: the project's Sandboxes after it: %v", check, rig.kube.sandboxNames())
-	if released.code != 0 || release.FinishedAt == nil || release.ID == 0 {
-		t.Fatalf("legion project release once the project resumed exited %d with %+v, want 0 and a finished release", released.code, release)
-	}
-	for _, issue := range issues {
-		if line := releaseLine(t, release, issue.pod); !line.Deleted() {
-			t.Errorf("the release's line of %s is %+v, want it deleted", issue.pod, line)
-		}
-	}
+	rig.runsAgainOnce(t, releasedTokens(release), registered)
 }
 
-func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
+func TestAPauseDuringAReleaseStopsNoRoleAndHoldsTheProjectAfterIt(t *testing.T) {
 	t.Parallel()
-	const check = "E18"
+	const check = "a pause during a release"
 	implementer := []claim.Role{claim.RoleImplementer}
 	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
@@ -176,89 +148,50 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	working.Background = []string{"async-job"}
 	rig.agents.setPlan(waiting.key, string(waiting.role), working)
 	rig.awaitReported(token, "async-job")
+	registered := rig.registrations()
 
-	rig.awaitReportsSinceLastTurn()
-	rig.reportRunningTasks()
-	args := rig.releaseArgs("--bound", "40s")
-	done := make(chan idleRigCommand, 1)
-	go func() { done <- legionRun(legion, args...) }()
+	started := rig.startRelease("10m")
 	idleRigEventually(t, "the release holding "+waiting.pod+" for its background work, with "+clean.pod+" deleted", func() bool {
-		running, ok := rig.releaseNow()
-		if !ok || running.FinishedAt != nil {
-			return false
-		}
+		running, _ := rig.releaseNow()
 		line, ok := releaseLineNow(running, waiting.pod)
 		cleanLine, listed := releaseLineNow(running, clean.pod)
 		return ok && line.Outcome == api.ReleaseWaiting && listed && cleanLine.Deleted()
 	})
-	running, _ := rig.readRelease()
 	before := rig.roleStates()
-	t.Logf("%s: release %d holds %s for its background work and has deleted %s; each role's state before the pause: %v", check, running.ID, waiting.pod, clean.pod, before)
-
-	const reason = "E18: a pause while the release runs"
-	refusedPause := rig.operatorCommand(check, legion, "project", "pause", "--reason", reason)
-	status, refused := rig.operatorPost(check, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: reason})
-	after := rig.roleStates()
-	t.Logf("%s: each role's state after the refused pause: %v", check, after)
-	if refusedPause.code != 1 || !strings.Contains(refusedPause.stderr, "409") ||
-		!strings.Contains(refusedPause.stderr, fmt.Sprintf("project release %d runs", running.ID)) {
-		t.Errorf("legion project pause while release %d runs exited %d with stderr %q, want 1 and the daemon's 409 naming the release",
-			running.ID, refusedPause.code, refusedPause.stderr)
+	var paused api.ProjectPauseResponse
+	if ran := rig.operatorCommand(check, legion, "project", "pause", "--reason", check, "--json"); ran.code != 0 || json.Unmarshal([]byte(ran.stdout), &paused) != nil {
+		t.Fatalf("legion project pause while release %d runs exited %d printing %q (stderr %q), want the pause", started.ID, ran.code, ran.stdout, ran.stderr)
 	}
-	if status != http.StatusConflict || refused.Code != pause.CodeReleasing {
-		t.Errorf("a pause while release %d runs answered %d %+v, want 409 %s", running.ID, status, refused, pause.CodeReleasing)
+	resumed := rig.operatorCommand(check, legion, "project", "resume")
+	status, refused := rig.operatorPost(check, "/legion/v1/operator/project/resume", nil)
+	if resumed.code != 1 || !strings.Contains(resumed.stderr, fmt.Sprintf("project release %d runs", started.ID)) ||
+		status != http.StatusConflict || refused.Code != pause.CodeReleasing {
+		t.Fatalf("a resume while release %d runs exited %d with stderr %q and answered %d %+v, want 1 and 409 %s naming the release",
+			started.ID, resumed.code, resumed.stderr, status, refused, pause.CodeReleasing)
 	}
-	for token, state := range after {
-		if state == stoppedByAPause && before[token] != stoppedByAPause {
-			t.Errorf("the claim %s is %s after the refused pause (it was %s), want no role stopped by a pause", token, state, before[token])
-		}
+	if after := rig.roleStates(); !reflect.DeepEqual(after, before) {
+		t.Errorf("the pause and the refused resumes changed the roles' states from %v to %v, want none changed", before, after)
 	}
-	if !idleRigRunningWord(strings.Split(after[rig.token(waiting)], ":")[0]) {
-		t.Errorf("the role the release waits on is %s after the refused pause, want it running", after[rig.token(waiting)])
-	}
-	if n := rig.count(`select count(*) from project_pauses`) + rig.count(`select count(*) from project_pause_stops`); n != 0 {
-		t.Errorf("the refused pause left %d pause records, want none", n)
-	}
-	if t.Failed() {
-		t.FailNow()
+	if n := rig.count(`select count(*) from project_pause_stops`); n != 0 {
+		t.Errorf("the pause asked %d stops, want none", n)
 	}
 
 	rig.agents.setPlan(waiting.key, string(waiting.role), answers)
 	rig.awaitReported(token, "")
-	ran, finished := awaitReleaseCommand(t, done)
-	if finished.FinishedAt == nil || finished.ID != running.ID {
-		t.Fatalf("legion project release exited %d printing %q (stderr %q), want release %d finished", ran.code, ran.stdout, ran.stderr, running.ID)
+	release, _ := rig.awaitReleaseFinished()
+	if line := releaseLine(t, release, waiting.pod); release.ID != started.ID || !line.Deleted() {
+		t.Fatalf("release %d finished with the line %s, want release %d with the pod deleted", release.ID, lineJSON(line), started.ID)
 	}
-	released := rig.roleStates()
-	t.Logf("%s: legion project release exited %d; release %d finished at %s; each role's state: %v", check, ran.code, finished.ID,
-		finished.FinishedAt.UTC().Format(time.RFC3339), released)
-	idleRigEventually(t, "each claim the release stopped running again", func() bool {
-		states := rig.roleStates()
-		for token := range released {
-			if !idleRigRunningWord(strings.Split(states[token], ":")[0]) {
-				return false
-			}
-		}
-		return true
-	})
+	rig.startsNothing(t, "after the release's finish under the pause", rig.kube)
+	again, answered := rig.projectRelease(legion, "--pause", fmt.Sprint(paused.Pause.ID))
+	if again.code != 0 || answered.ID != started.ID || answered.FinishedAt == nil {
+		t.Fatalf("legion project release --pause %d after the finish exited %d with %+v (stderr %q), want 0 and release %d", paused.Pause.ID, again.code, answered, again.stderr, started.ID)
+	}
 
-	taken := rig.operatorCommand(check, legion, "project", "pause", "--reason", "E18: a pause once the release has finished")
-	paused := rig.roleStates()
-	t.Logf("%s: each role's state after the pause: %v", check, paused)
-	if taken.code != 0 || !strings.HasPrefix(taken.stdout, "project paused: ") {
-		t.Fatalf("legion project pause once release %d finished exited %d (stdout %q, stderr %q), want the pause taken", finished.ID, taken.code, taken.stdout, taken.stderr)
+	if ran := rig.operatorCommand(check, legion, "project", "resume"); ran.code != 0 {
+		t.Fatalf("legion project resume after the release exited %d with stderr %q, want 0", ran.code, ran.stderr)
 	}
-	if n := rig.count(`select count(*) from project_pauses where ended_at is null`); n != 1 {
-		t.Fatalf("the store holds %d open pauses after the pause was taken, want one", n)
-	}
-	if n := rig.count(`select count(*) from project_pause_stops`); n != 0 {
-		t.Errorf("the pause after the release asked %d stops, want none: a pause stops no running role", n)
-	}
-	for token := range released {
-		if paused[token] == stoppedByAPause {
-			t.Errorf("the claim %s, which the finish started again, is %s after the pause, want it not stopped", token, paused[token])
-		}
-	}
+	rig.runsAgainOnce(t, releasedTokens(release), registered)
 }
 
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {

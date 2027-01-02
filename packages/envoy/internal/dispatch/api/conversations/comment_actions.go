@@ -242,6 +242,9 @@ func ReopenRefusal(comment model.Comment) error {
 	return nil
 }
 
+const editedMentionRefusalText = "400 MENTION_INPUT for a new body that names an agent the comment does not mention yet " +
+	"by a session id over 1,024 bytes"
+
 type EditCommentInput struct {
 	Body          string               `json:"body" required:"true"`
 	Actor         *model.Actor         `json:"actor"`
@@ -343,6 +346,10 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		if _, had := existingTargets[target]; had {
 			continue
+		}
+		if err := conversationkit.CheckMentionRoute(target); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		addedMentions = append(addedMentions, conversationkit.MentionForTarget(target, "steer"))
 	}
@@ -658,6 +665,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 		return
 	}
 	projectionKind := ""
+	var made docs.AcceptedSuggestion
 	declared := model.CommentResolved
 	resolvedBy, err := core.EncodeJSON(actor)
 	if err != nil {
@@ -713,7 +721,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			}
 			var markErr error
 			if action == "accept" {
-				markErr = s.Deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				made, markErr = s.Deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
 				markErr = s.Deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			}
@@ -855,7 +863,11 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 	}
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := AcceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}
+		accepted := AcceptedComment{
+			ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)),
+			Sentence:      &made.Sentence,
+			BeforeVersion: &BeforeVersion{Number: made.Before.Number, Exact: made.Before.Exact},
+		}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -898,7 +910,19 @@ func acceptedVersionName(body, quote, replaceWith string) string {
 	return name
 }
 
+const acceptAnswerText = "sentence is the sentence that the accept changed, as it reads after the accept, with each further " +
+	"sentence that the accept changed or added. It is empty where the accept removed the whole sentence. " +
+	"before_version is the newest version from before the accept. Its exact is true where that version holds the text that " +
+	"the accept changed, and false where no version holds it."
+
 type AcceptedComment struct {
 	displaymodel.ShapedComment
-	Lost *bool `json:"lost"`
+	Lost          *bool          `json:"lost"`
+	Sentence      *string        `json:"sentence"`
+	BeforeVersion *BeforeVersion `json:"before_version"`
+}
+
+type BeforeVersion struct {
+	Number int  `json:"number"`
+	Exact  bool `json:"exact"`
 }

@@ -257,7 +257,7 @@ var PostReaders = []postReader{
 		return rig.publishedAboutOn(t, reply, contracts.LegacyAgentSubject("s-alpha"))
 	}},
 	{"", "textversions", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		rig.Answered(t, "the post's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": apitest.InventoryBody("An issue post, edited")}))
+		rig.Answered(t, "the post's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": apitest.InventoryBody("An issue post, edited"), "words_revision": nil}))
 		if err := filltest.ToHorizon(context.Background(), rig.Database, events.NewHorizon(rig.Database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("the keyword fill: %v", err)
 		}

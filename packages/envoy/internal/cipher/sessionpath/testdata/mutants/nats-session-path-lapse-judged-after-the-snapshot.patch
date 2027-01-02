@@ -4,12 +4,12 @@
 # must fail: TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt/an-introspection
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -23,7 +23,7 @@
+@@ -35,7 +35,7 @@
  
  const (
  	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
 -	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 +	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+ 	renewedAfter     = `interval '1 hour'`
+ 	holdsTheEnd      = `interval '25 hours'`
  )
- 
- const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,

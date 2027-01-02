@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -33,10 +34,14 @@ type host struct {
 	say     func(line string)
 	fails   func(error)
 	session func() sessionOf
+	newer   *newerCopy
+	clock   clock.Clock
+	isDue   chan struct{}
 
 	mu    sync.Mutex
 	list  *topicList
 	shown string
+	asks  []func(changes []nativeclient.TopicChange, known bool, err error)
 }
 
 func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
@@ -52,9 +57,11 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	i.topic, i.eventID, i.body = bodyOf(given.Mail)
 	switch m := given.Mail; {
 	case m.Message != nil:
-		i.project, i.isAlone = m.Message.Mail.OriginProject, m.Message.GivenAt != 0
+		mail := m.Message.Mail
+		i.project, i.isAlone, i.isOwn = mail.OriginProject, m.Message.GivenAt != 0, h.list.names(mail.OriginSubject)
 	case m.Unreadable != nil:
-		i.project = m.Unreadable.Mail.OriginProject
+		mail := m.Unreadable.Mail
+		i.project, i.isOwn = mail.OriginProject, h.list.names(mail.OriginSubject)
 	}
 	if line := gapLine(given.Mail); line != "" {
 		h.say(line)
@@ -65,8 +72,8 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 
 func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(error)) {
 	h.mu.Lock()
-	changes := h.list.takes(n)
-	report, isSettled, isEmpty := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty()
+	h.list.takes(n)
+	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
 	isNews := isSettled && report != h.shown
 	var refusals []string
 	if isNews {
@@ -75,8 +82,8 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 		refusals = h.list.saysRefused(n.Refused)
 	}
 	h.mu.Unlock()
-	if len(changes) > 0 {
-		h.session().Change(changes...)
+	if isDue {
+		h.wakes()
 	}
 	for _, refusal := range refusals {
 		h.say(refusal)
@@ -142,9 +149,58 @@ func gapOf(missing nativeclient.MissingMail) *nativeclient.SessionGap {
 
 func (h *host) WholeList(_ context.Context, answer func([]nativeclient.TopicChange, bool, error)) {
 	h.mu.Lock()
-	changes := h.list.whole()
+	h.asks = append(h.asks, answer)
 	h.mu.Unlock()
-	answer(changes, true, nil)
+	h.wakes()
+}
+
+func (h *host) wakes() {
+	select {
+	case h.isDue <- struct{}{}:
+	default:
+	}
+}
+
+func (h *host) watches(ctx context.Context) {
+	for ctx.Err() == nil {
+		if !h.owesChanges() {
+			h.newer.watches(ctx)
+		} else if h.newer.isAbsent(ctx) {
+			h.changesTheList()
+		}
+		next := h.clock.NewTimer(askedEvery)
+		select {
+		case <-next.C():
+		case <-h.isDue:
+		case <-ctx.Done():
+		}
+		next.Stop()
+	}
+}
+
+func (h *host) owesChanges() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.asks) > 0 || h.list.isDue()
+}
+
+func (h *host) changesTheList() {
+	h.mu.Lock()
+	asks := h.asks
+	h.asks = nil
+	var changes []nativeclient.TopicChange
+	if len(asks) > 0 {
+		changes = h.list.whole()
+	} else {
+		changes = h.list.changes()
+	}
+	h.mu.Unlock()
+	for _, answer := range asks {
+		answer(changes, true, nil)
+	}
+	if len(asks) == 0 && len(changes) > 0 {
+		h.session().Change(changes...)
+	}
 }
 
 func (h *host) Tell(w nativeclient.Word) {

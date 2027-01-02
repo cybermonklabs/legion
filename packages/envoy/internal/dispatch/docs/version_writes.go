@@ -55,23 +55,15 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	unwritten := func() (VersionResult, error) {
+	held, err := latest.holdsNow(ctx, tx, artifactID, rendered.markdown)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if held {
 		if err := refreshUnstoredAnchors(ctx, artifactID, rendered.tree); err != nil {
 			return VersionResult{}, err
 		}
 		return VersionResult{Version: latest.Version}, nil
-	}
-	if latest.holds(rendered.markdown) {
-		return unwritten()
-	}
-	if !pmdoc.OtherRenderer(latest.rendererVersion) {
-		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
-		if err != nil {
-			return VersionResult{}, err
-		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return unwritten()
-		}
 	}
 	mergeAuthor(capture.authors, actor)
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)

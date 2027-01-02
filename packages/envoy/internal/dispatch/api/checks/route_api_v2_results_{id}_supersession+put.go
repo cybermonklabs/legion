@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:                  routing.ScopeProject, ProjectOf: routing.ProjectPathResult,
 		IDs: &routing.IDRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, resultMissingRefusal,
+			core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultSupersessionInvalid, Code: apicode.ResultSupersessionInput},
 			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
 			{Condition: apicode.ResultSupersessionReviewer, Code: apicode.ResultSupersessionForbidden},

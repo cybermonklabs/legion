@@ -5,8 +5,8 @@ usage: load_fixture.py --corpus $TMPDIR/<dir> --database searchfix \\
          --dsn "$LEGION_TEST_PG_DSN" --server ./envoy-dispatch
 
 It creates the database, brings it to this tree's schema with the server's own migration runner -
-`envoy-dispatch rebuild-refs`, which calls store.Migrate before it does anything else, the
-same call the server makes at boot - and copies the corpus into `issues`, `artifacts`, `artifact_versions`,
+`envoy-dispatch rebuild-refs`, which calls store.Migrate before it does anything else, as
+`envoy-dispatch migrate` does - and copies the corpus into `issues`, `artifacts`, `artifact_versions`,
 `comments` and `asks`. Every `search` vector is filled by the schema's own triggers;
 nothing here writes a vector, an embedding, or anything an embedder would have written.
 

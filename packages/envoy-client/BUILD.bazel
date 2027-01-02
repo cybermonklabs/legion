@@ -60,6 +60,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
+    "//packages/envoy/scripts:serve-dispatch.sh": "test/dispatch-stack.ts",
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
 }
 
@@ -79,14 +80,18 @@ filegroup(
     srcs = glob(["test/kind-at-cut/captured/*.json"]),
 )
 
-_TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
-    "//packages/contracts:reads_envoy_client",
+_SERVER_READS = [
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+    "//packages/envoy/internal/dispatch/checkinreport:reads_envoy_client",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/natscred:testdata/refusals.json",
+]
+
+_TEST_DATA = _SETTINGS + _WORKSPACE_DATA + _SERVER_READS + [
+    "//packages/contracts:reads_envoy_client",
     "//scripts/e2e/lib:dispatch-log-line.ts",
 ]
 
@@ -182,6 +187,7 @@ _NATIVE_HUB = [
 ]
 
 _NATIVE_HUB_LIVE = [
+    "src/__tests__/native-own-sends-hub.test.ts",
     "src/__tests__/native-roles-hub.test.ts",
     "src/host/transport-path-hub.test.ts",
 ]
@@ -378,7 +384,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 600,
+    shares = 601,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",
@@ -884,6 +890,7 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
+    "//packages/envoy/scripts:serve-dispatch.sh",
     ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
@@ -1014,6 +1021,7 @@ filegroup(
         "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/runner-log.ts",
         "src/shell-quote.ts",
         "src/zod-schema-api.ts",
     ],
@@ -1027,6 +1035,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
+        "//packages/envoy/scripts:serve-dispatch.sh",
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
@@ -1039,6 +1048,12 @@ filegroup(
         "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "reads_ci_selector",
+    srcs = _SERVER_READS + ["//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json"],
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(

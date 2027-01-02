@@ -337,7 +337,7 @@ fi
   exec python3 "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
     --fd-env DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-    -- "$binary"
+    -- "${root}/packages/envoy/scripts/serve-dispatch.sh" "$binary"
 ) >"${workdir}/server.log" 2>&1 &
 server_pid=$!
 
@@ -402,9 +402,9 @@ printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
 
 findable=""
 for _ in $(seq 1 100); do
-  if api -G "${base}/api/v1/search/results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
+  if api -G "${base}/api/v2/search-results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
     --data-urlencode "keywords_only=true" |
-    jq -e --arg href "/issues/${issue_key}" '[.results[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
+    jq -e --arg href "/issues/${issue_key}" '[.items[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
     findable=yes
     break
   fi

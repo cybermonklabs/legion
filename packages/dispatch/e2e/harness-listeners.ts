@@ -100,10 +100,7 @@ function dispatchListeners(): HarnessListener[] {
   });
   const dispatchA = {
     ...dispatchServer,
-    env: {
-      ...inputs("a", undefined, undefined),
-      DISPATCH_E2E_MIGRATE_STEP: binaryB === undefined ? "0" : "1",
-    },
+    env: inputs("a", undefined, undefined),
     health: binaryB === undefined ? "/healthz" : "/readyz",
     heldAhead,
     id: "dispatch-a",
@@ -112,7 +109,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
-    env: { ...inputs("b", webDistB, binaryB), DISPATCH_E2E_MIGRATE_STEP: "0" },
+    env: { ...inputs("b", webDistB, binaryB), DISPATCH_E2E_COVERED_MIGRATIONS_BUILD: "" },
     heldAhead,
     id: "dispatch-b",
     key: "dispatchB",
@@ -226,7 +223,7 @@ export const harnessListeners: readonly HarnessListener[] = [
   ...(usesFakeBroker
     ? [
         {
-          argv: ["bun", script("fake-broker.ts")],
+          argv: ["bash", script("run-fake-broker.sh")],
           deployed: false,
           id: "fake-broker",
           key: "fakeBroker" as const,

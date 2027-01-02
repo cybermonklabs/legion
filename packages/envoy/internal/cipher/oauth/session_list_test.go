@@ -149,6 +149,7 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 		{"a_token_from_before_a_move", session, sessionpath.Standing{Path: "native", Refused: true}, []string{"projects"}, nil, false, answer{path: "native"}},
 		{"a_session_that_went_back", session, sessionpath.Standing{Path: "legacy"}, []string{"projects"}, nil, false, answer{path: "legacy"}},
 		{"another_problem", session, sessionpath.Standing{Path: "native", Problem: "program_too_old"}, []string{"projects"}, nil, false, answer{"native", "program_too_old", ""}},
+		{"an_old_path_that_has_ended", session, sessionpath.Standing{Path: "ended", Place: new(int64(2)), Problem: "old_path_ended"}, []string{"projects"}, nil, false, answer{"ended", "old_path_ended", ""}},
 		{"a_token_that_the_hub_takes_for_no_session", reads, onNative, []string{"projects"}, nil, true, answer{path: "native"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

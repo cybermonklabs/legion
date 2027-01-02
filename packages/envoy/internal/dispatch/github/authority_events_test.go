@@ -143,11 +143,9 @@ func TestGitHubAuthorityEventRepositoryIDsInvalidateAliasesOnly(t *testing.T) {
 func TestGitHubAuthorityEventTruncatedInstallationInvalidatesEveryRepository(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	exec(t, database, `insert into github_repository_generations (repository,repository_id,generation)
-		values ('acme/one',31,2),('acme/two',32,4)`)
-	exec(t, database, `insert into github_repository_visibility
-		(repository,repository_id,visibility,generation,validated_at)
-		select repository,repository_id,'PUBLIC',generation,clock_timestamp() from github_repository_generations`)
+	exec(t, database, `insert into github_repository_generations
+		(repository,repository_id,generation,visibility_repository_id,visibility,visibility_generation,visibility_checked_at)
+		values ('acme/one',31,2,31,'PUBLIC',2,clock_timestamp()),('acme/two',32,4,32,'PUBLIC',4,clock_timestamp())`)
 	ended := endAuthorityForTest(t, database, AuthorityChange{EveryRepository: true})
 	if ended.Repositories != 2 {
 		t.Fatalf("invalidated %d repositories, want both", ended.Repositories)

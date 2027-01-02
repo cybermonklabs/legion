@@ -357,6 +357,8 @@ func checkUntouched(r *untouchedRecord, o options) result {
 	for _, t := range cause.Targets {
 		reached := "the group's change does not reach it"
 		switch {
+		case t.NoResult && t.BuildService:
+			reached = "its job has no result: the build service lost an input of it"
 		case t.NoResult:
 			reached = "its job has no result: its Bazel ended for a fault of the build service"
 		case t.Unknown != "":
@@ -374,7 +376,7 @@ func checkUntouched(r *untouchedRecord, o options) result {
 	case !cause.Complete:
 		out.fail("a failed-target file is incomplete, so it cannot show that every other target passed")
 	case len(cause.NoResult) > 0 && verdict == mergebot.CauseRunsAgain:
-		out.fail("failed job %s has no result: its Bazel ended for a fault of the build service, so the run goes again", strings.Join(cause.NoResult, ", "))
+		out.fail("failed job %s has no result: its Bazel ended for a fault of the build service, or the build service lost an input of a failed target, so the run goes again", strings.Join(cause.NoResult, ", "))
 	case verdict == mergebot.CauseRunsAgain:
 		out.fail("a job of the run was cancelled beside the failures, so the tests it held did not pass")
 	default:

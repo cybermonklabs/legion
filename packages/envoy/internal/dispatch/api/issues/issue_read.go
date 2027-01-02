@@ -247,7 +247,8 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.DesignGates && !atCut {
-		first.Queue(core.IssueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
+		statement, arguments := core.SeenIssueDesignGates(ctx, key)
+		first.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 			scanned, err := core.ScanIssueDesignGates(rows)
 			read.DesignGates = scanned
 			return err
@@ -495,16 +496,15 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links, blockers []byte
+		var addresses []string
+		var blockers []byte
 		var claim issuekit.ClaimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &addresses, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.Targets()...)...); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
-			return nil, err
-		}
+		child.ExternalLinks = model.ExternalLinksAt(addresses)
 		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
 			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -88,6 +89,7 @@ type Deps struct {
 	Events                 *events.Broker
 	Identity               identity.Identity
 	Origins                text.Origins
+	Text                   doctext.Codec
 	Settle                 time.Duration
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
@@ -155,6 +157,7 @@ type Service struct {
 	events              *events.Broker
 	identity            identity.Identity
 	origins             text.Origins
+	codec               doctext.Codec
 	formGate            atomic.Pointer[FormGate]
 	settle              time.Duration
 	resumePeriod        time.Duration
@@ -199,13 +202,15 @@ type Service struct {
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
-	timers              map[uint64]clock.Timer
+	timers              map[uint64]settleTimer
 	settleLines         settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
 	spaceWaits          context.Context
 	endSpaceWaits       context.CancelFunc
+	settling            context.Context
+	endSettling         context.CancelFunc
 	suppressMu          sync.Mutex
 	suppressed          map[string][]*suppressSlot
 	serviceOrigins      sync.Map
@@ -347,6 +352,9 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
+	if deps.Text == nil {
+		deps.Text = doctext.Go()
+	}
 	roomIdleClock := deps.RoomIdleClock
 	if roomIdleClock == nil {
 		roomIdleClock = clock.Real()
@@ -385,6 +393,7 @@ func New(deps Deps) *Service {
 		events:            deps.Events,
 		identity:          deps.Identity,
 		origins:           deps.Origins,
+		codec:             deps.Text,
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
 		blockPassRun:      defaultBlockPassRun,
@@ -395,8 +404,8 @@ func New(deps Deps) *Service {
 		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		timers:            make(map[uint64]settleTimer),
+		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
@@ -424,6 +433,7 @@ func New(deps Deps) *Service {
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
+	service.settling, service.endSettling = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
 		"max_doc_connections", connectionCap)
@@ -528,6 +538,9 @@ func New(deps Deps) *Service {
 
 	return service
 }
+
+// Codec is the code that s reads and writes Markdown with.
+func (s *Service) Codec() doctext.Codec { return s.codec }
 
 func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
 	span, bounded := end.Within(clock.Real(), production)

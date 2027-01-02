@@ -43,21 +43,19 @@ const FirstLockTimeout = 2 * time.Second
 // table, and that its caller waits as long. Each wait is bounded, not the attempt: a build waits
 // more than once (for the table's writers, then for older snapshots), and an attempt that follows
 // a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
-// more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
-// next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
+// more than LockTimeoutRetryBudget in that one wait, so that attempt is the run's last, and the
+// next run tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
 // for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
 // snapshots is not cancelled once its attempt would take the run past the budget: the build still
 // makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
 // each up to IndexBuildLockTimeout. A runner whose release must not wait out a long build leaves
 // that build to a session of its own that gives way to the release's migrations
-// (Locking.GiveWayTo). Nothing stops a build or drop of a boot at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
-// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
-// (indexBuildSettings). Where that is longer than what is left of the app container's startup
-// probe of 30 minutes (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first. pgx's
+// (Locking.GiveWayTo). A drop goes on up to its statement_timeout (buildStatementTimeout: the bound
+// the migration declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build
+// until it ends (indexBuildSettings). Where that is longer than what is left of the time the run
+// has, as the migrate Job's deadline gives it (migrateDeadlineSeconds in
+// packages/envoy/infra/gcp/dispatch.go), the deadline ends the run first. pgx's
 // error-close path sends a CancelRequest before closing the connection, which can end the
 // statement and leave the index INVALID; abrupt process termination cannot run that path, so the
 // backend may run the statement on until it detects the lost connection.
@@ -80,9 +78,9 @@ const MigrationStatementTimeout = 5 * time.Minute
 // The default is twice IndexBuildLockTimeout, ten minutes, since a statement's first
 // lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
 // otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
-// behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a
-// drop that runs too long fails with its error and migration's name, rather than the kubelet ending
-// a pod whose backend still runs it. A drop that needs longer declares its own bound
+// behind serving pods outlasts. Ten minutes is under the 30 minutes that Dispatch's migrate Job has
+// by default, so a drop that runs too long fails with its error and migration's name before the
+// Job's deadline ends the whole run. A drop that needs longer declares its own bound
 // (-- pgmigrate:statement-timeout). A build, and the drop of its leftover, run with no statement
 // bound (indexBuildSettings): one that ends a build before it commits leaves the index INVALID.
 const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
@@ -1132,7 +1130,7 @@ func (e *LockTimeoutError) Error() string {
 	var b strings.Builder
 	next := "the next attempt"
 	if e.RunDeadline {
-		next = "the next start"
+		next = "the next run"
 	}
 	effect := " and applied nothing"
 	switch {
@@ -1192,11 +1190,11 @@ func (e *LockTimeoutError) Error() string {
 	}
 	switch {
 	case e.RunDeadline:
-		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
+		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next run tries the migration again: %v", e.Err)
 	case e.CallerRetries:
 		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
 	default:
-		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
+		fmt.Fprintf(&b, "; end the holder or let it finish, then run the migrations again: %v", e.Err)
 	}
 	return b.String()
 }

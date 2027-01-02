@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +61,103 @@ func TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheStartRefusesToEndTheOldPathWithoutNativeForNewSessions(t *testing.T) {
+	t.Parallel()
+	const profiles, first, named = "BROKER_NATS_SESSION_PROFILES", "BROKER_NATS_NEW_SESSION_PATH", "BROKER_NATS_NATIVE_SESSIONS"
+	settings := config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: "x 1.2", EndsOldPath: true}
+	if err := refuseSessionPathSettings(settings); err != nil {
+		t.Errorf("the settings that end the old path are refused: %v", err)
+	}
+	for _, path := range []sessionpath.Path{"", sessionpath.Legacy} {
+		settings.Rules.NewSessions = path
+		if err := refuseSessionPathSettings(settings); err == nil || !strings.Contains(err.Error(), profiles) || !strings.Contains(err.Error(), first) {
+			t.Errorf("with new sessions on %q the start says %v, want it refused with both settings", path, err)
+		}
+	}
+	settings.Rules.NewSessions, settings.Rules.OfferedTo = sessionpath.Native, []string{"ses_a"}
+	if err := refuseSessionPathSettings(settings); err == nil || !strings.Contains(err.Error(), first) {
+		t.Errorf("with %s the start says %v, want it refused", named, err)
+	}
+}
+
+func TestTheStartEndsTheOldPathOrNamesWhoIsLeftOnIt(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	pool, err := testpool.NewPool(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	settings := config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: "x 1.2"}
+	start := func(ends bool) (string, error) {
+		settings.EndsOldPath = ends
+		var log bytes.Buffer
+		err := newSessionPaths(pool, parsed.Query().Get("search_path"), settings, false, nil).endOldPath(t.Context(), "the start of example-pod", slog.New(slog.NewJSONHandler(&log, nil)))
+		return log.String(), err
+	}
+	hasEnded := func() (ended bool) {
+		if err := pool.QueryRow(t.Context(), `select ended from old_path`).Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		return ended
+	}
+	if _, err := pool.Exec(t.Context(), `insert into session_paths (session, path, link, set_at, used_at, holder, programs) values
+		('ses_old', 'legacy', repeat('a', 64), now(), now(), 'person:example-owner', '{legacy}'),
+		('ses_can', 'legacy', repeat('b', 64), now(), now(), 'service:example', '{legacy,native}'),
+		('ses_unseen', 'legacy', repeat('c', 64), now(), now(), null, null),
+		('ses.named', 'legacy', repeat('e', 64), now(), now(), 'person:example-owner', '{legacy,native}'),
+		('ses_later', 'example-later', repeat('f', 64), now(), now(), 'person:example-owner', '{legacy,native}'),
+		('ses_away', 'legacy', repeat('d', 64), now(), now() - interval '97 hours', null, null)`); err != nil {
+		t.Fatal(err)
+	}
+	if log, err := start(false); err != nil || log != "" || hasEnded() {
+		t.Errorf("a copy with the older setting said %v and logged %s; want it to start and to end nothing", err, log)
+	}
+	log, err := start(true)
+	if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_SESSION_PROFILES") || !strings.Contains(err.Error(), "5 sessions") || hasEnded() {
+		t.Errorf("the start said %v, and the old path has ended: %t; want it refused for 5 sessions", err, hasEnded())
+	}
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	for i, want := range []map[string]any{
+		{"session": "ses.named", "behind_it": "person:example-owner", "program": "can run native", "to_do": "end it: native cannot name it"},
+		{"session": "ses_can", "behind_it": "service:example", "program": "can run native", "to_do": "move it"},
+		{"session": "ses_later", "path": "example-later", "program": "can run native", "to_do": "start a release that knows its path: this one can neither move nor end it"},
+		{"session": "ses_old", "behind_it": "person:example-owner", "program": "can run only legacy", "to_do": "update its program, then move it"},
+		{"session": "ses_unseen", "behind_it": "", "program": "has not said what it can run", "to_do": "start or update its program, then move it"},
+	} {
+		var line map[string]any
+		if len(lines) != 5 || json.Unmarshal([]byte(lines[i]), &line) != nil {
+			t.Fatalf("the log is\n%s\nwant one line for each of 5 sessions", log)
+		}
+		if at, err := time.Parse(time.RFC3339, line["last_connected"].(string)); err != nil || time.Since(at) > time.Hour {
+			t.Errorf("line %d says that the session last connected at %v", i, line["last_connected"])
+		}
+		for field, value := range want {
+			if line[field] != value {
+				t.Errorf("line %d has %s %q, want %q", i, field, line[field], value)
+			}
+		}
+	}
+	if _, err := pool.Exec(t.Context(), `delete from session_paths where session <> 'ses_away'`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if log, err := start(true); err != nil || !hasEnded() || !strings.Contains(log, "the old path has ended") {
+			t.Errorf("with nobody left the start said %v and logged %s, and the old path has ended: %t", err, log, hasEnded())
+		}
+	}
+	if _, err := pool.Exec(t.Context(), `update old_path set ended = false; alter table session_paths rename to session_paths_away`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(true); err == nil || hasEnded() {
+		t.Errorf("where nobody can read the paths the start said %v, want it refused", err)
 	}
 }
 

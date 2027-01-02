@@ -101,6 +101,9 @@ The side that defines a shape holds its source; the other side is generated from
   The keeper fences each owner by adding empty lines to the database row and strips them before writing the source list locally.
   A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
 
+- Which sentences an accepted suggestion changes is found by the page before the accept and by the Dispatch server after it, each with its own cut.
+  `fixtures/accepted-sentences.json`, which a test in each language reads, holds each side to its own answer for the same cases, since the sentence on the card and the one that the command prints can differ.
+
 - Which label is an issue's own imported repository label is decided by the Dispatch server (`ownRepoLabel` in `internal/dispatch/api/issues/issuekit`); `ownRepoLabel` in `src/own-repo-label.ts` copies it by hand for the `dispatch` command and the web app, held to it by `fixtures/own-repo-label.json`, which a test in each language reads.
 
 - Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.

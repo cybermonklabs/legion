@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names revokes " +
@@ -29,13 +30,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"still revokes their own. 204. Needs the person and approve scopes; a " +
 			"credential scoped to one project is refused. 404 MACHINE_LOGIN_NOT_FOUND for a uuid the broker holds " +
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +
-			BrokerRelayText + ".",
+			brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: routing.KindItem, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: brokercall.RefusalAnswers(brokercall.RevokeMachineLogin)},
 		ApproveOnly: true,
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a machine login id"},
-		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		Refusals:    brokercall.Refusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokercall.RevokeMachineLogin),
 	}
 })

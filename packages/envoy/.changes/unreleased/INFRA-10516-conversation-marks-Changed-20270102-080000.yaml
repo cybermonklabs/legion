@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  One row of `user_threads` holds how far a person read a conversation with an agent and whether they
+  dismissed it. Before, the dismissal had a table of its own, and each read reply a row in another.
+  A reply that a person reads after one that they have not seen stays unread until they have seen both,
+  and so does a reply that the credential of a request hides from them. A dismissal, a restore and a
+  read of one person run one after the other. A server of the release before can run beside this one:
+  triggers keep the marks of both equal.
+time: 2027-01-02T08:00:00Z
+custom:
+    Issue: INFRA-10516

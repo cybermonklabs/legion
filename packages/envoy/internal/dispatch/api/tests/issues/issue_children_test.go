@@ -37,8 +37,8 @@ const mainIssueChildrenQuery = `
 			group by s.root
 		)
 		select c.key, c.title, c.status, r.done, r.total, r.active_at,
-		       coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
-		                 from issue_external_links l where l.issue_key = c.key), '[]')
+		       coalesce((select array_agg(l.url order by l.url)
+		                 from issue_external_links l where l.issue_key = c.key), '{}')
 		from issues c join rollup r on r.root = c.key
 		where c.parent_key = $1 order by c.key
 	`

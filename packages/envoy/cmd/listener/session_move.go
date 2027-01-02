@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	pathProblemTryAgain = "try_again"
+	pathProblemTryAgain     = "try_again"
+	pathProblemOldPathEnded = "old_path_ended"
 
 	handedOverCallBudget = 5 * time.Second
 	handedOverRetry      = 20 * time.Second
@@ -42,6 +43,7 @@ func (e *sideNotKnownError) Error() string { return e.lack.String() }
 type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
+	ended       bool
 	knownBefore bool
 	tookStay    uint64
 	lastPass    *passPlace
@@ -78,6 +80,7 @@ func askedBy(caller ciphertoken.Caller, admitted bool, sessionID string) session
 			TryAgain: caller.PathProblem == pathProblemTryAgain, OldOnly: caller.OnlyPath == "legacy",
 		},
 		install: caller.PathInstall,
+		ended:   caller.PathProblem == pathProblemOldPathEnded,
 	}
 }
 
@@ -217,7 +220,6 @@ func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
 // prepareFor is bus.SessionConsumers.PrepareAt by the session's side. stands says that the side is not
 // known, so start is that of the consumer as it stands, and nothing may be written for the session. A
 // start that the session's record promises (promised) is a place, whatever the record of its move says.
-// A session whose row is lost since its return is not refused, because only its registration stores a row again.
 func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq uint64, promised, wasStopped bool, asked sessionAsked, stay uint64) (start bus.SessionConsumerStart, create *bus.SessionConsumerCreate, stands bool, err error) {
 	side := m.askSide(ctx, sessionID, &asked.told)
 	switch side.Side {
@@ -293,6 +295,12 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	switch {
 	case errors.Is(err, errServedElsewhere) && asked.install != "":
 		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusal.PathTooOld}
+	case errors.Is(err, errServedElsewhere) && asked.ended:
+		return &deliveryRefusal{
+			status: http.StatusConflict,
+			Error:  fmt.Sprintf("the mail path of %s has ended, and the session gets no other one: start a new session in its place", sessionID),
+			Reason: refusal.PathEnded,
+		}
 	case errors.Is(err, errServedElsewhere):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
@@ -307,6 +315,12 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 		}
 	}
 	return nil
+}
+
+func (m *sessionDelivery) countRefusedPath(sessionID string, refused *deliveryRefusal) {
+	if m != nil && m.paths != nil && refused != nil && (refused.Reason == refusal.PathElsewhere || refused.Reason == refusal.PathTooOld) {
+		m.paths.Refused(sessionID)
+	}
 }
 
 type sessionWork struct {
@@ -445,4 +459,5 @@ func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
 		}
 		return 0
 	})
+	met.NewGaugeFunc("envoy_session_moves_late_old_path_sessions", "Sessions of which a program asked this listener for the old path within the last 5 minutes, and more than 30 minutes after the session's move to the new path had ended", func() int64 { return int64(paths.Measure().AskLate) })
 }

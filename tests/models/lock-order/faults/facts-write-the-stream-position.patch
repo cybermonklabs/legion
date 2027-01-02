@@ -1,13 +1,14 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -26,13 +26,14 @@
+@@ -26,6 +26,7 @@ module lock_order {
      "agentsession.workspace",
      "session_evidence_table",
      "outbox row",
 +    "position row",
+     "kept_approvals",
      "selected_claims.owner",
    )
- 
+@@ -33,7 +34,7 @@ module lock_order {
    /// The rows of an issue have no place in LOCK_ORDER: a transaction takes them at any time once it may
    /// write them.
    pure val ISSUE_ROW = "issue row"
@@ -16,7 +17,7 @@
  
    /// The classes that no serving transaction waits for: three are asked for with a try, and the migrate
    /// lock is taken before the daemon serves.
-@@ -182,6 +183,7 @@
+@@ -183,6 +184,7 @@ module lock_order {
    pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
  
    pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)

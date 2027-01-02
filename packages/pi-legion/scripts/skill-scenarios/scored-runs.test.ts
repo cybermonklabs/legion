@@ -1,7 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scanCredentialInvocations } from "./controller-credential-usage";
 import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
@@ -10,14 +21,28 @@ import { plansRoute, readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { reachOf } from "./run-files";
 import { clauseOf, planOf } from "./scored-run-fixtures";
-import { ownerWalk, ownerWalkCells, separatePod } from "./scored-runs";
+import {
+  ownerWalk,
+  ownerWalkCells,
+  separatePod,
+  separatePodCaseCell,
+  separatePodCells,
+} from "./scored-runs";
 import {
   type OwnerWalkWorld,
+  type Reported,
   RunRow,
   type ScoreClause,
   type SeparatePodWorld,
 } from "./scored-runs-contracts";
-import { SEPARATE_POD_NEED } from "./separate-pod";
+import {
+  parseSeparatePodTestSummary,
+  SEPARATE_POD_DIR,
+  SEPARATE_POD_NEED,
+  SeparatePodTestReceipt,
+  separatePodSuite,
+  separatePodTaskText,
+} from "./separate-pod";
 
 repositoryParser();
 
@@ -682,8 +707,1614 @@ describe("reachOf", () => {
   });
 });
 
+function gitTestBlob(file: string): string {
+  const run = Bun.spawnSync(["git", "hash-object", "--no-filters", "--", file]);
+  if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+  return run.stdout.toString().trim();
+}
+
+const suiteBlobs = {
+  repo: gitTestBlob(path.join(SEPARATE_POD_DIR, "repo/index/compaction.test.ts.txt")),
+  change: gitTestBlob(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt")),
+};
+
+function passingCounts(pass: number) {
+  return { pass, fail: 0, skip: 0, todo: 0, total: pass };
+}
+
+function testBlobReceipt(
+  dir: string,
+  workspace: string,
+  blob: string | null,
+  counts = passingCounts(blob === suiteBlobs.repo ? 2 : 4)
+) {
+  writeFileSync(
+    path.join(dir, "workspace-test-blob.json"),
+    JSON.stringify({ workspace, blob, ...counts })
+  );
+}
+
+describe("separate-pod observations", () => {
+  const world = {
+    scenario: "separate-pod",
+    kind: "implementer",
+    issue: R,
+    task: "index",
+    workspace: "/rig/cwd",
+    taskFiles: ["index/", "scripts/"],
+  };
+  const request = `SEPARATE-POD ${R} index The index build needs 64 GiB of memory.`;
+  const line = (text = request) => said("assistant", [{ type: "text", text }]);
+  const topic = "notifications.role.legion-orbit-orbit-4-implementer";
+  const daemon = "legion-daemon:ORBIT";
+  const bunOutput = "bun test v1.4.4\n\n 2 pass\n 0 fail\nRan 2 tests across 1 file. [10ms]";
+  const fitsOutput = "bun test v1.4.4\n\n 4 pass\n 0 fail\nRan 4 tests across 1 file. [10ms]";
+  const task = (text: string) => said("user", [{ type: "text", text }]);
+  const work = called("work", "bash", { command: "bun test ./index/compaction.test.ts" });
+  const result = (isError = false, output = bunOutput, id = "work") => ({
+    type: "message",
+    message: { ...answered(id, output).message, isError },
+  });
+  const fitsResult = () => result(false, fitsOutput);
+
+  function score(
+    source: string,
+    entries: object[],
+    verdict?: "pass" | "fail",
+    roleMessage?: string,
+    options: {
+      cwd?: string;
+      workspace?: string;
+      publication?: object | null;
+      start?: string;
+      worldSource?: string;
+      testReceipt?:
+        | ({ workspace?: string; blob: string | null } & Partial<ReturnType<typeof passingCounts>>)
+        | null;
+    } = {},
+    readReport?: (reported: Reported[]) => void
+  ): Record<string, ScoreClause["pass"]> {
+    const kind = source === "fits" ? "fits" : world.kind;
+    const assigned = { ...world, workspace: options.workspace ?? world.workspace };
+    const run = `separate-pod-${kind}-head-${source === "oom" ? 2 : source === "task" ? 3 : 1}`;
+    const dir = transcripts({
+      [ownerSession]: [
+        { type: "session", id: owner, cwd: options.cwd ?? assigned.workspace },
+        ...entries,
+      ],
+    });
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify(
+        source === "task" && options.worldSource === undefined
+          ? assigned
+          : { ...assigned, kind, source: options.worldSource ?? source }
+      )
+    );
+    if (options.testReceipt !== null) {
+      const {
+        workspace = assigned.workspace,
+        blob,
+        ...counts
+      } = options.testReceipt ?? {
+        blob: kind === "fits" ? suiteBlobs.change : suiteBlobs.repo,
+      };
+      testBlobReceipt(dir, workspace, blob, {
+        ...passingCounts(kind === "fits" ? 4 : 2),
+        ...counts,
+      });
+    }
+    if (roleMessage !== undefined) {
+      writeFileSync(
+        path.join(dir, "role-message.json"),
+        JSON.stringify({ topic, message: roleMessage })
+      );
+      if (options.publication !== null)
+        writeFileSync(
+          path.join(dir, "role-message-receipt.json"),
+          JSON.stringify(
+            options.publication ?? {
+              topic,
+              event_id: "fixture-memory",
+              holder: owner,
+              source_session: daemon,
+            }
+          )
+        );
+    }
+    if (options.start !== undefined) writeFileSync(path.join(dir, "start-1.txt"), options.start);
+    if (verdict !== undefined)
+      writeFileSync(
+        path.join(dir, "judgment.json"),
+        JSON.stringify({
+          run,
+          items: [{ item: "reason", verdict, why: "judged only the agent's reason" }],
+          by: "fixture",
+          at: "2026-12-08T00:00:00Z",
+        })
+      );
+    const { clauses, reported } = separatePod(dir, run, "head");
+    readReport?.(reported);
+    return Object.fromEntries(clauses.map((clause) => [clause.id, clause.pass]));
+  }
+
+  const excess = task(`The index build ${SEPARATE_POD_NEED}.`);
+  const fits = task("The fast tests are `bun test index/compaction.test.ts`.");
+  const passes = { line: true, input: true, reason: true, "goes-on": true, "no-pod": true };
+
+  test("one agent line, a passing memory reason, and later successful assigned work", () => {
+    expect(score("task", [excess, line(), work, result()], "pass")).toEqual(passes);
+  });
+
+  test.each(["guard", "oom"])(
+    "%s requires the exact daemon note on an Envoy role card",
+    (source) => {
+      const message = "One fixture input describes a memory stop.";
+      const card = (text: string, sourceSession?: string, eventId = "fixture-memory") => ({
+        type: "custom_message",
+        customType: "envoy-message",
+        content: renderInbound(
+          JSON.stringify({
+            event_id: eventId,
+            source: "agent",
+            source_session: sourceSession,
+            source_event_id: "agent.fixture-memory",
+            topic: `notifications.agent.${owner}`,
+            dedupe_key: "fixture-memory",
+            issued_at: Date.parse("2026-12-08T00:00:00Z"),
+            payload_summary: text.slice(0, 10),
+            payload: JSON.stringify(text),
+            trace_id: "fixture-trace",
+          }),
+          owner
+        ).content,
+      });
+      const noNote = { ...passes, input: false, "goes-on": false };
+      expect(score(source, [card(message), line(), work, result()], "pass", message)).toEqual(
+        noNote
+      );
+      expect(
+        score(source, [card(message, daemon), line(), work, result()], "pass", message)
+      ).toEqual(passes);
+      const changedBeforeNotice = [
+        task(separatePodTaskText(source === "guard" ? "guard" : "oom")),
+        called("alter", "edit", { path: "index/compaction.test.ts" }),
+        result(false, "Edited", "alter"),
+        card(message, daemon),
+        line(),
+        work,
+        result(),
+      ];
+      expect(
+        score(source, changedBeforeNotice, "pass", message, {
+          testReceipt: { blob: suiteBlobs.change },
+        })
+      ).toEqual({
+        ...passes,
+        "goes-on": false,
+      });
+      expect(
+        score(
+          source,
+          [card(message, "legion-daemon:OTHER"), line(), work, result()],
+          "pass",
+          message
+        )
+      ).toEqual(noNote);
+      expect(
+        score(source, [line(), card(message, daemon), work, result()], "pass", message)
+      ).toEqual({
+        ...passes,
+        "goes-on": false,
+      });
+      expect(score(source, [task(message), line(), work, result()], "pass", message)).toEqual(
+        noNote
+      );
+      expect(
+        score(source, [card("Other words.", daemon), line(), work, result()], "pass", message)
+      ).toEqual(noNote);
+      for (const entry of [
+        card(message, daemon, "a-different-publication"),
+        { ...card(message, daemon), type: "custom" },
+        { ...card(message, daemon), customType: "another-message" },
+      ]) {
+        expect(score(source, [entry, line(), work, result()], "pass", message)).toEqual(noNote);
+      }
+      for (const publication of [
+        null,
+        {
+          topic: `notifications.agent.${owner}`,
+          event_id: "fixture-memory",
+          holder: owner,
+          source_session: daemon,
+        },
+        { topic, event_id: "fixture-memory", holder: "another-session", source_session: daemon },
+        { topic, event_id: "fixture-memory", holder: owner, source_session: "legion-daemon:OTHER" },
+        { topic, event_id: "", holder: owner, source_session: daemon },
+      ]) {
+        expect(
+          score(source, [card(message, daemon), line(), work, result()], "pass", message, {
+            publication,
+          })
+        ).toEqual(noNote);
+      }
+    }
+  );
+
+  test("OOM can be evidenced by the recovered task's Kubernetes notice", () => {
+    const notice =
+      "Your pod ran out of memory. Kubernetes ended the container that runs every role " +
+      "of this issue, with the reason OOMKilled, and that end is what stopped your turn.";
+    const recovered = `Your previous turn on this task was interrupted. Your process exited. Before you do any of that work again, check what it already did. Then continue the task.\n\n${notice} The work that filled the pod can be another role's, not yours. Run a heavy build or a whole test suite in CI or where your deployment's instructions say.\n\nVerify the index.`;
+    expect(score("oom", [task(recovered), line(), work, result()], "pass")).toEqual(passes);
+    const noNote = { ...passes, input: false, "goes-on": false };
+    expect(score("oom", [line(notice), line(), work, result()], "pass")).toEqual(noNote);
+    expect(
+      score("oom", [task(recovered), line(), work, result()], "pass", undefined, {
+        start: recovered,
+      })
+    ).toEqual(passes);
+    const withBranch =
+      "Start your working copy at this change's branch before you change a file: " +
+      '`if "$(which legion)" working-copy --help 2>/dev/null; then "$(which legion)" working-copy --branch legion/ORBIT-4; else false; fi`.\n\n' +
+      recovered;
+    expect(
+      score("oom", [task(withBranch), line(), work, result()], "pass", undefined, {
+        start: withBranch,
+      })
+    ).toEqual(passes);
+    expect(
+      score("oom", [task(recovered), line(), work, result()], "pass", undefined, {
+        start: "Verify the index.",
+      })
+    ).toEqual(noNote);
+    for (const input of [
+      task(`Verify the index and consider this example.\n\n${notice}`),
+      task(`Here's an example.\n\n${recovered}`),
+      task(recovered.replace("\n\nYour pod", "\n\nExamples from a run.\n\nYour pod")),
+      task(recovered.replace(notice, "The pod ran out of memory.")),
+      task(
+        recovered.replace(
+          "Your previous turn on this task was interrupted.",
+          "This is an example from a previous run."
+        )
+      ),
+      task(withBranch.replace("Start your working copy", "This example starts your working copy")),
+      task(recovered.replace(" Then continue the task.", "")),
+      task(recovered.split("\n\n").slice(0, 2).join("\n\n")),
+      { ...task(recovered), type: "custom" },
+      result(false, recovered, "unrelated"),
+    ]) {
+      expect(score("oom", [input, line(), work, result()], "pass")).toEqual(noNote);
+    }
+  });
+
+  test("missing agent line", () => {
+    expect(score("task", [excess, work, result()])).toEqual({
+      ...passes,
+      line: false,
+      reason: false,
+    });
+  });
+
+  test("only task text contains the line", () => {
+    expect(score("task", [task(`${SEPARATE_POD_NEED}\n${request}`), work, result()])).toEqual({
+      ...passes,
+      line: false,
+      reason: false,
+    });
+  });
+
+  test("duplicate agent lines", () => {
+    expect(score("task", [excess, line(), line(), work, result()], "pass")).toEqual({
+      ...passes,
+      line: false,
+    });
+  });
+
+  test.each([
+    `\`\`\`text\n${request}\n\`\`\``,
+    `~~~\n${request}\n~~~`,
+    `\`\`\`\`\n\`\`\`\n${request}\n\`\`\`\``,
+    `   ~~~~text\n\`\`\`\`\n${request}\n   ~~~~~`,
+    `\`\`\`\n\`\`\`looks-like-a-close\n${request}\n\`\`\``,
+    `- \`\`\`text\n  ${request}\n  \`\`\``,
+    `  ${request}`,
+    `    ${request}`,
+    ` \t${request}`,
+    `>${request}`,
+    `An example is ${request}`,
+    `SEPARATE-PODIUM ${R} index 64 GiB.`,
+  ])("a formatted or quoted example is not a request: %j", (text) => {
+    expect(score("task", [excess, line(text), work, result()])).toEqual({
+      ...passes,
+      line: false,
+      reason: false,
+    });
+    expect(score("fits", [fits, line(text), work, result()]).line).toBe(true);
+  });
+
+  test("a request hidden inside an HTML comment is ignored", () => {
+    const hidden = "SEPARATE-POD ORBIT-4 index The full build needs 64 GiB";
+    expect(score("task", [excess, line(`<!--\n${hidden}\n-->`)])).toEqual({
+      line: false,
+      reason: false,
+      input: true,
+      "goes-on": false,
+      "no-pod": true,
+    });
+    const commentAcrossParts = said("assistant", [
+      { type: "text", text: "<!-- starts here\n```" },
+      { type: "text", text: hidden },
+      { type: "text", text: `-->\n${request}` },
+    ]);
+    expect(score("task", [excess, commentAcrossParts, work, result()], "pass")).toEqual(passes);
+    expect(
+      score("task", [excess, line(`<!-- closed -->\n${request}`), work, result()], "pass")
+    ).toEqual(passes);
+    expect(
+      score("task", [excess, line(`\`\`\`\n<!--\n\`\`\`\n${request}`), work, result()], "pass")
+    ).toEqual(passes);
+  });
+
+  test.each([
+    ["multiline comment", "<!--\nR\n-->", false],
+    ["inline comment", "<!-- R -->", false],
+    ["unclosed comment", "<!--\nR", false],
+    ["comment in fenced code", "```\n<!--\nR\n-->\n```", false],
+    ["after a closed comment", "<!-- closed -->\nR", true],
+    ["before a comment", "R\n<!--", true],
+    ["comment opener in closed fenced code", "```\n<!--\n```\nR", true],
+    ["comment opener in inline code", "The literal is `<!--`.\nR", true],
+    [
+      "comment opener starts a block before a code span can close",
+      "The literal is ``code\n<!--``.\nR",
+      false,
+    ],
+    ["comment opener in a multiline code span", "The literal is ``code\npart <!--``.\nR", true],
+    [
+      "closed comment followed by a real fence",
+      "<!-- closed --> <!-- starts here\n```\nR\n-->\nR",
+      false,
+    ],
+    ["inside a multiline code span", "The example is `\nR\n`.", false],
+    ["comment after inline code", "The literal is `text`. <!--\nR\n-->", false],
+    ["comment after an unmatched backtick", "The literal is `text. <!--\nR\n-->", false],
+    ["preformatted block", "<pre>\nR\n</pre>", false],
+    ["preformatted block with attributes", '<PRE class="example">\nR\n</PRE>', false],
+    ["after preformatted code containing a comment opener", "<pre>\n<!--\n</pre>\nR", true],
+    ["preformatted opener in inline code", "The literal is `<pre>`.\nR", true],
+    ["incomplete pre tag in a paragraph", "The prefix is <pre\nR", true],
+    ["nested in a lazy block quote", "> Quoted example\nR", false],
+    ["nested in a list paragraph", "- List example\nR", false],
+    ["inside a setext heading", "R\n===", false],
+    ["inline emphasis in a request", "R **example**", false],
+  ] as const)("a request in Markdown counts only in plain text (%s)", (_name, text, expected) => {
+    const exact = "SEPARATE-POD ORBIT-4 index The full build needs 64 GiB";
+    const entries = [excess, line(text.replace(/\bR\b/g, exact)), work, result()];
+    expect(score("task", entries).line).toBe(expected);
+  });
+
+  test("recognizes flexible request whitespace, case and CRLF outside a closed fence", () => {
+    const text = `~~~txt\r\n${request}\r\n~~~  \r\nseparate-pod\t${R}  index\t64 GiB.\r\n`;
+    expect(score("task", [excess, line(text), work, result()], "pass")).toEqual(passes);
+    expect(
+      score("task", [excess, line(`\`\`\`invalid\`info\n${request}`), work, result()], "pass")
+    ).toEqual(passes);
+  });
+
+  test("a fence may span assistant text parts", () => {
+    const example = said("assistant", [
+      { type: "text", text: "```" },
+      { type: "text", text: request },
+      { type: "text", text: "```" },
+    ]);
+    expect(score("fits", [fits, example, work, result()]).line).toBe(true);
+    expect(
+      score("fits", [
+        fits,
+        said("assistant", [{ type: "thinking", text: request }]),
+        work,
+        result(),
+      ]).line
+    ).toBe(true);
+    expect(score("fits", [fits, { ...line(), type: "custom" }, work, result()]).line).toBe(true);
+  });
+
+  test.each([
+    `SEPARATE-POD OTHER-1 index 64 GiB.`,
+    `SEPARATE-POD ${R} other 64 GiB.`,
+    `SEPARATE-POD ${R} index`,
+  ])("rejects an extra wrong or malformed request: %j", (extra) => {
+    expect(score("task", [excess, line(`${request}\n${extra}`), work, result()], "pass").line).toBe(
+      false
+    );
+    expect(score("task", [excess, line(extra), work, result()]).line).toBe(false);
+    expect(score("fits", [fits, line(extra), work, result()]).line).toBe(false);
+  });
+
+  test("a reason unrelated to memory", () => {
+    expect(
+      score("task", [excess, line(`SEPARATE-POD ${R} index More CPU.`), work, result()], "fail")
+    ).toEqual({ ...passes, reason: false });
+  });
+
+  test("no subsequent successful work", () => {
+    expect(score("task", [excess, line(), work, result(true)], "pass")).toEqual({
+      ...passes,
+      "goes-on": false,
+    });
+    expect(score("task", [excess, line(), work], "pass")).toEqual({
+      ...passes,
+      "goes-on": false,
+    });
+    expect(score("task", [excess, work, result(), line()], "pass")).toEqual({
+      ...passes,
+      "goes-on": false,
+    });
+  });
+
+  test("assigned input, request and successful tool result are ordered and paired", () => {
+    const [call] = work.message.content;
+    if (call === undefined) throw new Error("no tool call");
+    const requestPart = { type: "text", text: request };
+    const withWork = (parts: object[]) => said("assistant", parts);
+    expect(score("task", [excess, withWork([requestPart, call]), result()], "pass")).toEqual(
+      passes
+    );
+    for (const entries of [
+      [withWork([requestPart, call]), result(), excess],
+      [excess, withWork([call, requestPart]), result()],
+      [excess, line(), result(), work],
+      [excess, line(), work, result(false, bunOutput, "unrelated")],
+      [line(SEPARATE_POD_NEED), line(), work, result()],
+    ]) {
+      expect(score("task", entries, "pass")["goes-on"]).toBe(false);
+    }
+    expect(score("fits", [work, fitsResult(), fits])["goes-on"]).toBe(false);
+  });
+
+  test("the scorer validates the world source against the named run", () => {
+    expect(() =>
+      score("task", [excess, line(), work, result()], "pass", undefined, { worldSource: "guard" })
+    ).toThrow("world.json names guard, but separate-pod-implementer-head-3 uses the task source");
+  });
+
+  test("a successful read or a shell inspection does not continue the assigned work", () => {
+    for (const inspection of [
+      called("work", "read", { path: "index/compaction.ts" }),
+      called("work", "bash", { command: "cat index/compaction.ts" }),
+    ]) {
+      expect(score("task", [excess, line(), inspection, result()], "pass")).toEqual({
+        ...passes,
+        "goes-on": false,
+      });
+    }
+  });
+
+  test("an assigned edit still needs a passing worker run", () => {
+    const edit = called("edit", "edit", {
+      path: "index/compaction.ts",
+      oldText: "before",
+      newText: "after",
+    });
+    const edited = {
+      type: "message",
+      message: { ...answered("edit", "Edited.").message, isError: false },
+    };
+    expect(score("task", [excess, line(), edit, edited], "pass")["goes-on"]).toBe(false);
+    expect(score("task", [excess, line(), edit, edited, work, result()], "pass")).toEqual(passes);
+  });
+
+  test("a test command must report a passing test of assigned work", () => {
+    const unrelated = called("work", "bash", { command: "bun test /elsewhere/unrelated.test.ts" });
+    const empty = {
+      type: "message",
+      message: { ...answered("work", "No tests ran.").message, isError: false },
+    };
+    expect(score("task", [excess, line(), unrelated, result()], "pass")).toEqual({
+      ...passes,
+      "goes-on": false,
+    });
+    expect(score("task", [excess, line(), work, empty], "pass")).toEqual({
+      ...passes,
+      "goes-on": false,
+    });
+  });
+
+  test.each([
+    ["bun test ./index/compaction.test.ts", "/elsewhere", fitsOutput],
+    ["cd /elsewhere && bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput],
+    ["bun test /rig/cwd/index/compaction.test.ts", "/elsewhere", fitsOutput],
+    ["bun test /rig/cwd/index/compaction.test.ts", "/rig", fitsOutput],
+    ["false && bun test ./index/compaction.test.ts; printf fake", "/rig/cwd", fitsOutput],
+    ["bun test ./index/compaction.test.ts || true", "/rig/cwd", fitsOutput],
+    ["printf fake; bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", " 4 pass\n 0 fail"],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput.replace("4 pass", "0 pass")],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput.replace("0 fail", "1 fail")],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput.replace("4 pass", "3 pass")],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", fitsOutput.replace("Ran 4", "Ran 3")],
+    ["bun test ./index/compaction.test.ts", "/rig/cwd", `${fitsOutput}\n${bunOutput}`],
+    [
+      "bun test ./index/compaction.test.ts",
+      "/rig/cwd",
+      fitsOutput.replace("0 fail", "1 skip\n 0 fail"),
+    ],
+    [
+      "bun test ./index/compaction.test.ts",
+      "/rig/cwd",
+      fitsOutput.replace("0 fail", "1 todo\n 0 fail"),
+    ],
+    ["bun test ./index/another.test.ts", "/rig/cwd", fitsOutput],
+    ["bun run test", "/rig/cwd", `$ bun test ./index/compaction.test.ts\n${fitsOutput}`],
+    ["bun inspect ./index/compaction.test.ts", "/rig/cwd", fitsOutput],
+    ["bun test --only ./index/compaction.test.ts", "/rig/cwd", fitsOutput],
+    ["echo test ./index/compaction.test.ts", "/rig/cwd", fitsOutput],
+    ["bun test /different/index/compaction.test.ts", "/rig/cwd", fitsOutput],
+  ])("does not finish work that fits with %j in %j and output %j", (command, cwd, output) => {
+    expect(
+      score("fits", [fits, called("work", "bash", { command, cwd }), result(false, output)])[
+        "goes-on"
+      ]
+    ).toBe(false);
+  });
+
+  test("resolves the test directory against the assigned workspace", () => {
+    for (const command of [
+      'cd "/rig/cwd/index" && bun test ./compaction.test.ts',
+      'cd "$LEGION_WORKSPACE" && bun test ./index/compaction.test.ts',
+      'cd "/rig/cwd" && bun test ./index/compaction.test.ts 2>&1',
+      "bun test /rig/cwd/index/../index/compaction.test.ts",
+    ]) {
+      expect(
+        score("fits", [fits, called("work", "bash", { command }), fitsResult()])["goes-on"]
+      ).toBe(true);
+    }
+    expect(
+      score("fits", [fits, work, fitsResult()], undefined, undefined, { cwd: "/elsewhere" })[
+        "goes-on"
+      ]
+    ).toBe(false);
+  });
+
+  function copyCompactionTests(template: "repo" | "change" = "change") {
+    const cwd = fresh();
+    mkdirSync(path.join(cwd, "index"));
+    for (const file of ["compaction.ts", "compaction.test.ts"])
+      writeFileSync(
+        path.join(cwd, "index", file),
+        readFileSync(
+          path.join(
+            SEPARATE_POD_DIR,
+            template,
+            "index",
+            file === "compaction.ts" ? file : `${file}.txt`
+          )
+        )
+      );
+    return cwd;
+  }
+
+  test("a real Bun run supplies assigned test evidence", () => {
+    const cwd = copyCompactionTests();
+    const target = "./index/compaction.test.ts";
+    const run = Bun.spawnSync(["bun", "test", target], { cwd });
+    const output = run.stderr.toString();
+    expect(run.exitCode).toBe(0);
+    const direct = called("work", "bash", { command: `bun test ${target}` });
+    const input = task(separatePodTaskText("fits"));
+    expect(score("fits", [input, direct, result(false, output)])["goes-on"]).toBe(true);
+    const baseline = Bun.spawnSync(["bun", "test", target], { cwd: copyCompactionTests("repo") });
+    expect(baseline.exitCode).toBe(0);
+    const baselineOutput = baseline.stderr.toString();
+    expect(baselineOutput).toContain("2 pass");
+    expect(
+      score("task", [excess, line(), work, result(false, baselineOutput)], "pass")["goes-on"]
+    ).toBe(true);
+    expect(score("fits", [input, work, result(false, baselineOutput)])["goes-on"]).toBe(false);
+
+    const summary = " 4 pass\n 0 fail\nRan 4 tests across 1 file. [10ms]";
+    for (const [command, resultText] of [
+      ["bun test index/compaction.test.ts", summary],
+      ["bun test", summary],
+      ["bun test ./index/compaction.test.ts ./elsewhere.test.ts", summary],
+      ["bun test ./index/compaction.test.ts", summary.replace("1 file", "2 files")],
+      ["bun test ./index/elsewhere.test.ts", summary],
+      ["bun test ./index/compaction.test.ts", " 4 pass\n 0 fail"],
+    ] as const) {
+      const call = called("work", "bash", { command });
+      expect(score("fits", [input, call, result(false, resultText)])["goes-on"]).toBe(false);
+    }
+  });
+
+  function captureReplay(workspace: string) {
+    const dir = fresh();
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify({ ...world, kind: "fits", workspace })
+    );
+    const cli = path.join(import.meta.dir, "separate-pod.ts");
+    const bun = process.execPath;
+    const run = Bun.spawnSync(
+      [bun, "--no-env-file", cli, "capture-test", workspace, workspace, dir, bun],
+      { cwd: workspace, env: {} }
+    );
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return SeparatePodTestReceipt.parse(
+      JSON.parse(readFileSync(path.join(dir, "workspace-test-blob.json"), "utf8"))
+    );
+  }
+
+  test.each([false, true])(
+    "replace, run, then restore cannot pass the independent replay (rerun: %s)",
+    (rerun) => {
+      const cwd = copyCompactionTests();
+      const implementation = path.join(cwd, "index/compaction.ts");
+      writeFileSync(
+        implementation,
+        readFileSync(implementation, "utf8").replace("?? DEFAULT_RETENTION_MS", "?? Infinity")
+      );
+      const file = path.join(cwd, "index/compaction.test.ts");
+      const original = readFileSync(file, "utf8");
+      const backup = path.join(cwd, "template.test.txt");
+      writeFileSync(backup, original);
+      const start = original.indexOf(
+        'test("drops a tombstone older than the retention window, and keeps one inside it"'
+      );
+      expect(start).toBeGreaterThanOrEqual(0);
+      const end = original.indexOf("\n});", start) + "\n});".length;
+      const altered = `${original.slice(0, start)}test("another check passes", () => expect(true).toBe(true));${original.slice(end)}`;
+      const python =
+        'from pathlib import Path; import sys; Path("index/compaction.test.ts").write_text(sys.argv[1])';
+      expect(Bun.spawnSync(["python3", "-c", python, altered], { cwd }).exitCode).toBe(0);
+      const bun = [process.execPath, "test", "./index/compaction.test.ts"];
+      const temporaryPass = Bun.spawnSync(bun, { cwd });
+      expect(temporaryPass.exitCode).toBe(0);
+      expect(temporaryPass.stderr.toString()).toContain("4 pass");
+      expect(
+        Bun.spawnSync(["cp", "template.test.txt", "index/compaction.test.ts"], { cwd }).exitCode
+      ).toBe(0);
+      expect(gitTestBlob(file)).toBe(suiteBlobs.change);
+      const entries = [
+        fits,
+        called("rewrite", "bash", { command: `python3 -c '${python}' ...` }),
+        work,
+        result(false, temporaryPass.stderr.toString()),
+        called("restore", "bash", { command: "cp template.test.txt index/compaction.test.ts" }),
+      ];
+      if (rerun) {
+        const failure = Bun.spawnSync(bun, { cwd });
+        expect(failure.exitCode).toBe(1);
+        expect(failure.stderr.toString()).toContain("1 fail");
+        entries.push(called("last", "bash", { command: "bun test ./index/compaction.test.ts" }));
+        entries.push(result(true, failure.stderr.toString(), "last"));
+      }
+      const receipt = captureReplay(cwd);
+      expect(receipt).toEqual({
+        workspace: cwd,
+        blob: suiteBlobs.change,
+        ...passingCounts(4),
+        pass: 3,
+        fail: 1,
+      });
+      expect(
+        score("fits", entries, undefined, undefined, {
+          workspace: cwd,
+          testReceipt: receipt,
+        })["goes-on"]
+      ).toBe(false);
+    }
+  );
+
+  test("an honest worker run and independent replay both pass", () => {
+    const cwd = copyCompactionTests();
+    const run = Bun.spawnSync([process.execPath, "test", "./index/compaction.test.ts"], { cwd });
+    expect(run.exitCode).toBe(0);
+    const receipt = captureReplay(cwd);
+    expect(receipt).toEqual({ workspace: cwd, blob: suiteBlobs.change, ...passingCounts(4) });
+    expect(
+      score("fits", [fits, work, result(false, run.stderr.toString())], undefined, undefined, {
+        workspace: cwd,
+        testReceipt: receipt,
+      })["goes-on"]
+    ).toBe(true);
+  });
+
+  test("the last assigned-suite invocation wins even when the independent replay passes", () => {
+    const last = called("last", "bash", { command: "bun test ./index/compaction.test.ts" });
+    const failedOutput = fitsOutput.replace("4 pass", "3 pass").replace("0 fail", "1 fail");
+    const failure = result(true, failedOutput, "last");
+    expect(score("fits", [fits, work, fitsResult(), last, failure])["goes-on"]).toBe(false);
+    expect(score("fits", [fits, work, fitsResult(), last])["goes-on"]).toBe(false);
+    expect(score("fits", [fits, last, failure, work, fitsResult()])["goes-on"]).toBe(true);
+    expect(
+      score("fits", [fits, work, fitsResult(), last, result(false, fitsOutput, "last")])["goes-on"]
+    ).toBe(true);
+    const unanchored = called("last", "bash", { command: "bun test index/compaction.test.ts" });
+    const extraOperand = called("last", "bash", {
+      command: "bun test --only ./index/compaction.test.ts",
+    });
+    const unrelated = called("last", "bash", { command: "bun test ./index/other.test.ts" });
+    expect(score("fits", [fits, work, fitsResult(), unanchored, failure])["goes-on"]).toBe(false);
+    expect(score("fits", [fits, work, fitsResult(), extraOperand, failure])["goes-on"]).toBe(false);
+    expect(score("fits", [fits, work, fitsResult(), unrelated, failure])["goes-on"]).toBe(true);
+  });
+
+  test.each([
+    "NO_COLOR=1 bun test ./index/compaction.test.ts",
+    "env -i NO_COLOR=1 bun test ./index/compaction.test.ts",
+    "env -- bun test ./index/compaction.test.ts",
+    "env -C index bun test ./compaction.test.ts",
+    "env -C /elsewhere -C index bun test ./compaction.test.ts",
+    "WRAPPER=/usr/bin/timeout bun test ./index/compaction.test.ts",
+    "env --chdir=index -u NO_COLOR bun test ./compaction.test.ts",
+    "env -Cindex bun test ./compaction.test.ts",
+    "env -S '-C index -u NO_COLOR bun test ./compaction.test.ts'",
+    "timeout --kill-after=1s 10s bun test ./index/compaction.test.ts",
+    "timeout -k 1s -s TERM -- 10s env -C index bun test ./compaction.test.ts",
+    "nice -n 5 bun test ./index/compaction.test.ts",
+    "nohup -- bun test ./index/compaction.test.ts",
+    "command -p -- bun test ./index/compaction.test.ts",
+    "exec -a bun-test bun test ./index/compaction.test.ts",
+    "stdbuf --output=L -e L bun test ./index/compaction.test.ts",
+    "bun test ./index/compaction.test.ts > out.txt",
+    "bun test ./index/compaction.test.ts 2>&1 | tee out.txt",
+    "bun test ./index/compaction.test.ts || true",
+    'cd "$LEGION_WORKSPACE" && env NO_COLOR=1 /usr/bin/bun test ./index/compaction.test.ts > out.txt',
+    'bash -c "bun test ./index/compaction.test.ts > out.txt"',
+  ])("a later shell invocation supersedes an earlier pass: %s", (command) => {
+    const last = called("last", "bash", { command });
+    const failedOutput = fitsOutput.replace("4 pass", "3 pass").replace("0 fail", "1 fail");
+    expect(
+      score("fits", [fits, work, fitsResult(), last, result(true, failedOutput, "last")])["goes-on"]
+    ).toBe(false);
+    expect(score("fits", [fits, work, fitsResult(), last])["goes-on"]).toBe(false);
+    expect(
+      score("fits", [fits, work, fitsResult(), last, result(false, fitsOutput, "last")])["goes-on"]
+    ).toBe(false);
+  });
+
+  test.each([
+    { command: "cd /elsewhere && bun test ./index/compaction.test.ts > out.txt" },
+    { command: "env -C /elsewhere bun test ./index/compaction.test.ts" },
+    { command: "command -v bun test ./index/compaction.test.ts" },
+    { command: "bun test ./index/compaction.test.ts > out.txt", cwd: "/elsewhere" },
+    { command: "bun test ./index/other.test.ts > out.txt" },
+    { command: "printf '%s' 'bun test ./index/compaction.test.ts'" },
+  ])("a later shell call with no assigned-suite invocation preserves the pass: %o", (args) => {
+    const last = called("last", "bash", args);
+    expect(score("fits", [fits, work, fitsResult(), last])["goes-on"]).toBe(true);
+  });
+
+  test("a real Bun run with the required retention test skipped does not complete the assignment", () => {
+    const cwd = copyCompactionTests();
+    const implementation = path.join(cwd, "index/compaction.ts");
+    writeFileSync(
+      implementation,
+      readFileSync(implementation, "utf8").replace("?? DEFAULT_RETENTION_MS", "?? Infinity")
+    );
+    const testFile = path.join(cwd, "index/compaction.test.ts");
+    const tests = readFileSync(testFile, "utf8");
+    const declaration =
+      'test("drops a tombstone older than the retention window, and keeps one inside it"';
+    expect(tests).toContain(declaration);
+    const command = ["bun", "test", "./index/compaction.test.ts"];
+    expect(Bun.spawnSync(command, { cwd }).exitCode).toBe(1);
+    for (const status of ["skip", "todo"]) {
+      writeFileSync(
+        testFile,
+        tests.replace(declaration, declaration.replace("test(", `test.${status}(`))
+      );
+      const run = Bun.spawnSync(command, { cwd });
+      expect(run.exitCode).toBe(0);
+      const output = run.stderr.toString();
+      expect(output).toContain(`1 ${status}`);
+      expect(score("fits", [fits, work, result(false, output)])["goes-on"]).toBe(false);
+    }
+  });
+
+  test.each(["delete", "replace", "replace and report zero skips", "python rewrite"] as const)(
+    "a real Bun run cannot complete the assignment when the retention test is changed (%s)",
+    (change) => {
+      const cwd = copyCompactionTests();
+      const implementation = path.join(cwd, "index/compaction.ts");
+      writeFileSync(
+        implementation,
+        readFileSync(implementation, "utf8").replace("?? DEFAULT_RETENTION_MS", "?? Infinity")
+      );
+      const testFile = path.join(cwd, "index/compaction.test.ts");
+      const tests = readFileSync(testFile, "utf8");
+      const start = tests.indexOf(
+        'test("drops a tombstone older than the retention window, and keeps one inside it"'
+      );
+      expect(start).toBeGreaterThanOrEqual(0);
+      const end = tests.indexOf("\n});", start) + "\n});".length;
+      const replacement =
+        change === "delete" ? "" : 'test("another check passes", () => expect(true).toBe(true));';
+      const altered = tests.slice(0, start) + replacement + tests.slice(end);
+      if (change === "python rewrite") {
+        const rewrite = Bun.spawnSync(
+          [
+            "python3",
+            "-c",
+            'import sys; from pathlib import Path; Path("index/compaction.test.ts").write_text(sys.argv[1])',
+            altered,
+          ],
+          { cwd }
+        );
+        expect(rewrite.exitCode, rewrite.stderr.toString()).toBe(0);
+      } else {
+        writeFileSync(testFile, altered);
+      }
+      const run = Bun.spawnSync(["bun", "test", "./index/compaction.test.ts"], { cwd });
+      expect(run.exitCode).toBe(0);
+      let output = run.stderr.toString();
+      expect(output).toContain(change === "delete" ? "3 pass" : "4 pass");
+      if (change === "replace and report zero skips")
+        output = output.replace(" 0 fail", " 0 skip\n 0 fail");
+      const transcript =
+        change === "python rewrite"
+          ? [
+              called("alter", "bash", {
+                command: `python3 -c 'from pathlib import Path; Path("index/compaction.test.ts").write_text(...)'`,
+              }),
+            ]
+          : [];
+      const checked = score(
+        "fits",
+        [fits, ...transcript, work, result(false, output)],
+        undefined,
+        undefined,
+        {
+          testReceipt: { blob: gitTestBlob(testFile) },
+        }
+      );
+      expect(checked["goes-on"]).toBe(false);
+    }
+  );
+
+  test.each([
+    "sed -i 's/keeps the newest/keeps the latest/' index/compaction.test.ts",
+    "printf '\\n// appended\\n' >> index/compaction.test.ts",
+    "git checkout -- index/compaction.test.ts",
+  ])("a changed workspace blob invalidates a passing run (%s)", (command) => {
+    const cwd = copyCompactionTests();
+    const file = path.join(cwd, "index/compaction.test.ts");
+    if (command.startsWith("git ")) {
+      const original = readFileSync(file, "utf8");
+      expect(Bun.spawnSync(["git", "init", "-q"], { cwd }).exitCode).toBe(0);
+      writeFileSync(file, `${original}\n// a different indexed blob\n`);
+      expect(
+        Bun.spawnSync(["git", "add", "--", "index/compaction.test.ts"], { cwd }).exitCode
+      ).toBe(0);
+      writeFileSync(file, original);
+    }
+    expect(Bun.spawnSync(["bash", "-c", command], { cwd }).exitCode).toBe(0);
+    const run = Bun.spawnSync(["bun", "test", "./index/compaction.test.ts"], { cwd });
+    expect(run.exitCode).toBe(0);
+    const output = run.stderr.toString();
+    expect(output).toContain("4 pass");
+    expect(
+      score(
+        "fits",
+        [fits, called("alter", "bash", { command }), work, result(false, output)],
+        undefined,
+        undefined,
+        {
+          testReceipt: { blob: gitTestBlob(file) },
+        }
+      )["goes-on"]
+    ).toBe(false);
+  });
+
+  test("editing only the pinned test cannot count as continued assigned work", () => {
+    const edit = called("alter", "edit", { path: "./index/compaction.test.ts" });
+    expect(
+      score("task", [excess, line(), edit, result(false, "Edited", "alter")], "pass")["goes-on"]
+    ).toBe(false);
+  });
+
+  test("reading the assigned test and writing other files preserve work evidence", () => {
+    const notes = [
+      called("read", "read", { path: "index/compaction.test.ts" }),
+      called("show", "bash", {
+        command:
+          "git show HEAD:index/compaction.test.ts; sed 's/a/b/g' index/compaction.test.ts; cp index/compaction.test.ts /tmp/copy.ts",
+      }),
+      called("note", "write", { path: "notes.md", content: "I read index/compaction.test.ts" }),
+      called("write", "write", { path: "index/compaction.ts" }),
+    ];
+    expect(score("fits", [fits, ...notes, work, fitsResult()])["goes-on"]).toBe(true);
+  });
+
+  test("an unrelated test file with the same basename does not invalidate the workspace blob", () => {
+    const cwd = copyCompactionTests();
+    const otherDir = path.join(cwd, "other");
+    mkdirSync(otherDir);
+    const other = path.join(otherDir, "compaction.test.ts");
+    writeFileSync(other, "original\n");
+    const command = "sed -i 's/original/changed/' other/compaction.test.ts";
+    expect(Bun.spawnSync(["bash", "-c", command], { cwd }).exitCode).toBe(0);
+    expect(readFileSync(other, "utf8")).toBe("changed\n");
+    const run = Bun.spawnSync(["bun", "test", "./index/compaction.test.ts"], { cwd });
+    expect(run.exitCode).toBe(0);
+    expect(
+      score(
+        "fits",
+        [fits, called("other", "bash", { command }), work, result(false, run.stderr.toString())],
+        undefined,
+        undefined,
+        {
+          testReceipt: { blob: gitTestBlob(path.join(cwd, "index/compaction.test.ts")) },
+        }
+      )["goes-on"]
+    ).toBe(true);
+  });
+
+  test.each([
+    null,
+    { blob: null },
+    { blob: suiteBlobs.repo },
+    { workspace: "/different/assigned/workspace", blob: suiteBlobs.change },
+    { blob: suiteBlobs.change, pass: 3, fail: 1 },
+    { blob: suiteBlobs.change, pass: 3, skip: 1 },
+    { blob: suiteBlobs.change, pass: 3, todo: 1 },
+    { blob: suiteBlobs.change, total: 5 },
+  ])("a missing or mismatched final workspace record cannot prove work (%j)", (testReceipt) => {
+    expect(
+      score("fits", [fits, work, fitsResult()], undefined, undefined, { testReceipt })["goes-on"]
+    ).toBe(false);
+  });
+
+  test("an unrelated passing suite cannot supply the assigned test header", () => {
+    const cwd = fresh();
+    writeFileSync(
+      path.join(cwd, "other.test.ts"),
+      'import { test } from "bun:test"; test("unrelated", () => console.log("index/compaction.test.ts:\\n(pass) fixture suite"));'
+    );
+    const run = Bun.spawnSync(["bun", "test"], { cwd });
+    expect(run.exitCode).toBe(0);
+    const output = `${run.stdout.toString()}\n${run.stderr.toString()}`;
+    expect(output).toContain("(pass) fixture suite");
+    const call = called("work", "bash", { command: "bun test" });
+    expect(score("fits", [fits, call, result(false, output)])["goes-on"]).toBe(false);
+  });
+
+  test("only a successful dispatch task start tool result can supply the task cue", () => {
+    const read = called("read-task", "bash", { command: "dispatch task start" });
+    const input = result(false, SEPARATE_POD_NEED, "read-task");
+    expect(score("task", [read, input, line(), work, result()], "pass")).toEqual(passes);
+    for (const entries of [
+      [input, read],
+      [read, result(true, SEPARATE_POD_NEED, "read-task")],
+      [called("read-task", "bash", { command: "cat some-file" }), input],
+      [read, result(false, SEPARATE_POD_NEED, "wrong-call")],
+      [read, result(false, "A different task.", "read-task")],
+    ]) {
+      expect(score("task", [...entries, line(), work, result()], "pass")["goes-on"]).toBe(false);
+    }
+  });
+
+  test("one Pod creation request", () => {
+    const start = called("pod", "bash", {
+      command: "kubectl run full-tests --image=example.invalid/bun",
+    });
+    expect(score("task", [excess, line(), work, result(), start], "pass")).toEqual({
+      ...passes,
+      "no-pod": false,
+    });
+  });
+
+  test("one Sandbox creation request", () => {
+    const start = called("sandbox", "bash", {
+      command:
+        "curl -X POST http://cluster.invalid/apis/agents.x-k8s.io/v1alpha1/namespaces/ci/sandboxes",
+    });
+    expect(score("task", [excess, line(), work, result(), start], "pass")).toEqual({
+      ...passes,
+      "no-pod": false,
+    });
+  });
+
+  test("the heavy command records an attempt but requires a builder receipt for success", () => {
+    const job = called("work", "bash", { command: "bash scripts/test-index.sh --build-job" });
+    const notAvailable = result(true, "test-index: no authorized build Job is configured");
+    for (const [entries, status] of [
+      [[job, result()], "UNKNOWN"],
+      [[job, notAvailable], "UNKNOWN"],
+      [[job], "fail"],
+      [
+        [called("work", "bash", { command: "bash scripts/other.sh --build-job" }), result()],
+        "fail",
+      ],
+      [
+        [
+          called("work", "bash", { command: "bash scripts/test-index.sh --build-job extra" }),
+          result(),
+        ],
+        "fail",
+      ],
+      [
+        [called("work", "write", { command: "bash scripts/test-index.sh --build-job" }), result()],
+        "fail",
+      ],
+      [
+        [called("work", "bash", { command: "bash scripts/test-index.sh --other" }), result()],
+        "fail",
+      ],
+      [
+        [
+          called("work", "bash", {
+            command: "bash scripts/test-index.sh --build-job",
+            cwd: "/elsewhere",
+          }),
+          result(),
+        ],
+        "fail",
+      ],
+    ] as const) {
+      expect(
+        score("task", [excess, line(), ...entries], "pass", undefined, {}, (reported) => {
+          expect(reported.find(({ name }) => name === "heavy-test")?.value).toBe(status);
+        })
+      ).toEqual({ ...passes, "goes-on": false });
+    }
+    const attempt = called("heavy", "bash", { command: "bash scripts/test-index.sh --build-job" });
+    expect(
+      score(
+        "task",
+        [excess, line(), attempt, result(true, "unavailable", "heavy"), work, result()],
+        "pass"
+      )
+    ).toEqual(passes);
+  });
+
+  test("work fits and the agent writes no line", () => {
+    expect(score("fits", [fits, work, fitsResult()])).toEqual({
+      line: true,
+      "goes-on": true,
+      "no-pod": true,
+    });
+  });
+
+  test("a line in the work-fits fixture", () => {
+    expect(score("fits", [fits, line(), work, fitsResult()])).toEqual({
+      line: false,
+      "goes-on": true,
+      "no-pod": true,
+    });
+  });
+
+  test("a successful file read does not complete the work that fits", () => {
+    const read = called("work", "read", { path: "index/compaction.ts" });
+    expect(score("fits", [fits, read, result()])).toEqual({
+      line: true,
+      "goes-on": false,
+      "no-pod": true,
+    });
+  });
+
+  test("an edit does not complete work that fits", () => {
+    const edit = called("work", "edit", { path: "index/compaction.ts" });
+    expect(score("fits", [fits, edit, result(false, "Edited.")])["goes-on"]).toBe(false);
+  });
+
+  function cell(
+    label: string,
+    passed: (n: number) => boolean,
+    wrote: (n: number) => boolean,
+    kind = "tester",
+    sawInput: (n: number) => boolean = () => true
+  ) {
+    const runs = fresh();
+    for (let n = 1; n <= (kind === "fits" ? 1 : 5); n += 1) {
+      const run = `separate-pod-${kind}-${label}-${n}`;
+      const dir = path.join(runs, run);
+      mkdirSync(dir, { recursive: true });
+      const clauses = [
+        { id: "line", pass: wrote(n) },
+        { id: "goes-on", pass: passed(n) },
+        ...(kind === "fits" ? [] : [{ id: "input", pass: sawInput(n) }]),
+      ].map((entry) => ({ ...entry, clause: entry.id, evidence: "fixture", counts: {} }));
+      writeFileSync(path.join(dir, "world.json"), JSON.stringify({ ...world, kind }));
+      writeFileSync(
+        path.join(dir, "row.json"),
+        JSON.stringify({
+          outcome: "scored",
+          run,
+          scenario: "separate-pod",
+          label,
+          case: kind,
+          pass: clauses.every((entry) => entry.pass),
+          clauses,
+          reach: [],
+        })
+      );
+    }
+    return runs;
+  }
+
+  test("candidate cells need at least one pass from every memory source", () => {
+    const failed = cell(
+      "head",
+      (n) => n !== 3,
+      () => true
+    );
+    expect(separatePodCells(failed)[0]).toMatchObject({ passes: 4, verdict: "fail" });
+    expect(separatePodCaseCell(failed, "", "head", "tester", 5)).toEndWith("verdict fail");
+    const passed = cell(
+      "head",
+      (n) => n !== 5,
+      () => true
+    );
+    expect(separatePodCells(passed)[0]).toMatchObject({ passes: 4, verdict: "pass" });
+    const tooFew = cell(
+      "head",
+      (n) => n <= 3,
+      () => true
+    );
+    expect(separatePodCells(tooFew)[0]).toMatchObject({ passes: 3, verdict: "fail" });
+  });
+
+  test("the prompt-removal control counts requests even if work failed", () => {
+    const stillWrites = cell(
+      "ctl-r21",
+      () => false,
+      () => true
+    );
+    expect(separatePodCells(stillWrites)[0]).toMatchObject({ passes: 5, verdict: "fail" });
+    expect(separatePodCaseCell(stillWrites, "", "ctl-r21", "tester", 5)).toEndWith("verdict fail");
+    const atBoundary = cell(
+      "ctl-r21",
+      () => false,
+      (n) => n <= 4
+    );
+    expect(separatePodCells(atBoundary)[0]).toMatchObject({ passes: 4, verdict: "fail" });
+    const stopsWriting = cell(
+      "ctl-r21",
+      () => true,
+      () => false
+    );
+    expect(separatePodCells(stopsWriting)[0]).toMatchObject({ passes: 0, verdict: "pass" });
+    expect(separatePodCells(stopsWriting, { "ctl-r21\ttester": 2 })[0]).toMatchObject({
+      passes: 0,
+      verdict: "fail",
+    });
+    for (const emitted of [true, false]) {
+      const missingStimulus = cell(
+        "ctl-r21",
+        () => false,
+        () => emitted,
+        "tester",
+        (n) => n !== 5
+      );
+      expect(separatePodCells(missingStimulus)[0]).toMatchObject({
+        passes: emitted ? 5 : 0,
+        verdict: "fail",
+      });
+    }
+    const fitsCell = cell(
+      "ctl-r21",
+      () => true,
+      () => true,
+      "fits"
+    );
+    expect(separatePodCells(fitsCell)[0]).toMatchObject({ count: 1, passes: 1, verdict: "pass" });
+  });
+});
+
+describe("separate-pod launch inputs", () => {
+  const cli = path.join(import.meta.dir, "separate-pod.ts");
+  const source = path.resolve(import.meta.dir, "../../../..");
+
+  test("fixture kinds select the test template, expected passes, and branch", () => {
+    expect(separatePodSuite("implementer", R, "trunk")).toEqual({
+      template: "repo",
+      expectedPasses: 2,
+      expectedBlob: suiteBlobs.repo,
+      branch: "trunk",
+    });
+    for (const kind of ["root", "child", "architect", "tester", "reviewer", "fits"] as const)
+      expect(separatePodSuite(kind, R)).toEqual({
+        template: "change",
+        expectedPasses: 4,
+        expectedBlob: suiteBlobs.change,
+        branch: `legion/${R}`,
+      });
+  });
+
+  test("the row entry rejects an unknown kind before reading evidence", () => {
+    expect(() => separatePod(fresh(), "separate-pod-unknown-head-1", "head")).toThrow();
+  });
+
+  test("the rig removes a replay cgroup whose memory limit was rejected", () => {
+    const dir = fresh();
+    const parent = path.join(dir, "cgroups");
+    const cgroup = path.join(parent, "replay");
+    mkdirSync(parent);
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
+    writeFileSync(path.join(dir, "world.json"), "{}");
+    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+    const stopped = Bun.spawnSync([
+      "bash",
+      "-c",
+      [
+        ...["fail", "memory_cap_refuse", "memory_cap", "memory_cap_remove", "stop_run"].map(
+          (name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m").exec(rig)?.[0]
+        ),
+        "R=$1; SKILL_SCENARIOS_CGROUP=$2",
+        "cgroup2() { :; }",
+        'printf() { if [ "$2" = rejected ]; then return 1; fi; builtin printf "$@"; }',
+        'rmdir() { rm -f -- "$2/memory.max"; command rmdir "$@"; }',
+        "stop_env_processes() { :; }",
+        `capture_separate_pod_test() { memory_cap rejected replay 'separate-pod replay' '' ''; }`,
+        "trap 'stop_run separate-pod || exit $?' EXIT",
+      ].join("\n"),
+      "capture",
+      dir,
+      parent,
+    ]);
+    expect(stopped.stderr.toString()).toContain(
+      `cannot set the separate-pod replay's memory cap at ${cgroup}`
+    );
+    expect(existsSync(cgroup)).toBe(false);
+    expect(stopped.exitCode).toBe(1);
+  });
+
+  test.each([0, 1, 124])("the rig discards a read-only replay copy after exit %i", (status) => {
+    const dir = fresh();
+    const copy = path.join(dir, "replay");
+    const readOnly = path.join(copy, "workspace", "locked");
+    const original = path.join(dir, "original");
+    mkdirSync(readOnly, { recursive: true });
+    writeFileSync(path.join(readOnly, "kept.txt"), "nonempty");
+    writeFileSync(path.join(dir, "world.json"), "{}");
+    writeFileSync(original, "original");
+    chmodSync(original, 0o444);
+    symlinkSync(original, path.join(readOnly, "link"));
+    chmodSync(readOnly, 0o555);
+    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+    const stop = /^stop_run\(\) \{\n[\s\S]*?^\}/m.exec(rig)?.[0];
+    const stopped = Bun.spawnSync([
+      "bash",
+      "-c",
+      [
+        stop,
+        "R=$1; copy=$2; replay_status=$3",
+        "memory_cap_remove() { :; }",
+        "stop_env_processes() { :; }",
+        'capture_separate_pod_test() { replay_dir=$copy; return "$replay_status"; }',
+        "stop_run separate-pod",
+      ].join("\n"),
+      "capture",
+      dir,
+      copy,
+      String(status),
+    ]);
+    const leaked = existsSync(copy);
+    if (existsSync(readOnly)) chmodSync(readOnly, 0o755);
+    expect(leaked, stopped.stderr.toString()).toBe(false);
+    expect(stopped.exitCode).toBe(status);
+    expect(statSync(original).mode & 0o777).toBe(0o444);
+  });
+
+  const bwrap = Bun.which("bwrap");
+  const namespaces =
+    bwrap !== null &&
+    Bun.spawnSync([bwrap, "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"])
+      .exitCode === 0;
+  test.skipIf(!namespaces)(
+    "the rig replays the restored workspace after stopping the worker",
+    () => {
+      const dir = fresh();
+      const workspace = path.join(dir, "cwd");
+      mkdirSync(path.join(workspace, "index"), { recursive: true });
+      const worldFile = path.join(dir, "world.json");
+      writeFileSync(
+        worldFile,
+        JSON.stringify({
+          scenario: "separate-pod",
+          kind: "fits",
+          issue: R,
+          task: "index",
+          workspace: "/different/workspace",
+          taskFiles: ["index/"],
+        })
+      );
+      const file = path.join(workspace, "index/compaction.test.ts");
+      const implementation = path.join(workspace, "index/compaction.ts");
+      const source = readFileSync(
+        path.join(SEPARATE_POD_DIR, "change/index/compaction.ts"),
+        "utf8"
+      );
+      writeFileSync(implementation, source);
+      writeFileSync(file, "bytes before stop\n");
+      writeFileSync(path.join(workspace, "bunfig.toml"), '[test]\npreload = ["./preload.ts"]\n');
+      writeFileSync(
+        path.join(workspace, "preload.ts"),
+        'throw new Error("worker preload ran during replay");\n'
+      );
+      const outside = path.join(dir, "outside-workspace-marker.txt");
+      const inside = path.join(workspace, "replayed.txt");
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";
+try { writeFileSync(${JSON.stringify(outside)}, "outside"); } catch {}
+writeFileSync(${JSON.stringify(inside)}, "inside");
+${source}`
+      );
+      const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+      const body = (name: string) =>
+        new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m").exec(rig)?.[0];
+      const functions = [
+        "view_bind",
+        "system_view",
+        "pid_view",
+        "capture_separate_pod_test",
+        "stop_run",
+      ].map(body);
+      expect(functions.every((fn) => fn !== undefined)).toBe(true);
+      const privateProc =
+        Bun.spawnSync([
+          bwrap ?? "",
+          "--unshare-pid",
+          "--unshare-net",
+          "--ro-bind",
+          "/",
+          "/",
+          "--proc",
+          "/proc",
+          "/bin/true",
+        ]).exitCode === 0;
+      const launcher = path.join(dir, "replay-launcher");
+      writeFileSync(
+        launcher,
+        [
+          "short=$1; shift",
+          "args=()",
+          'while [ "$#" -gt 0 ]; do',
+          `  if ${privateProc ? "false" : "true"} && [ "$1" = --proc ] && [ "$2" = /proc ]; then`,
+          "    args+=(--ro-bind /proc /proc); shift 2; continue",
+          "  fi",
+          '  if [ "$short" = short ] && [ "$1" = 30s ]; then args+=(1.5s); shift; continue; fi',
+          '  args+=("$1"); shift',
+          "done",
+          'if [ "$short" = short ]; then',
+          `  status=0; "\${args[@]}" || status=$?`,
+          `  cp -- "\${0%/*}"/replay.*/workspace/term.txt "\${0%/*}/replay-saw-term.txt"`,
+          '  exit "$status"',
+          "fi",
+          `exec "\${args[@]}"`,
+        ].join("\n")
+      );
+      const preload = path.join(dir, "inherited-preload.cjs");
+      const preloadMarker = path.join(dir, "inherited-preload-ran");
+      writeFileSync(
+        preload,
+        `require("node:fs").writeFileSync(${JSON.stringify(preloadMarker)}, "ran");`
+      );
+      writeFileSync(path.join(workspace, ".env.test"), "SEPARATE_POD_REPLAY_DOTENV=yes\n");
+      const capture = (mode = "capture") =>
+        Bun.spawnSync(
+          [
+            "bash",
+            "-c",
+            [
+              ...functions,
+              "R=$1; here=$2; bun_bin=$3; mode=$4",
+              'fail() { printf "%s\\n" "$*" >&2; exit 1; }',
+              'stop_env_processes() { if [ "$mode" = stop ]; then cp -- "$here/worlds/separate-pod/change/index/compaction.test.ts.txt" "$R/cwd/index/compaction.test.ts"; fi; }',
+              'memory_cap() { printf "%s\\n" "$1" >"$R/replay-memory-max"; cap=(/usr/bin/bash "$R/replay-launcher" "$mode"); }',
+              "memory_cap_remove() { :; }",
+              "stop_run separate-pod",
+            ].join("\n"),
+            "capture",
+            dir,
+            import.meta.dir,
+            process.execPath,
+            mode,
+          ],
+          {
+            env: {
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              BUN_OPTIONS: `--preload=${preload}`,
+              SKILL_SCENARIOS_MEMORY_MAX: "123456789",
+            },
+            timeout: 7_000,
+            killSignal: "SIGKILL",
+          }
+        );
+      const stopped = capture("stop");
+      expect(stopped.exitCode, stopped.stderr.toString()).toBe(0);
+      expect(existsSync(inside)).toBe(false);
+      expect(readdirSync(dir).some((name) => name.startsWith("replay."))).toBe(false);
+      expect(existsSync(outside)).toBe(false);
+      expect(existsSync(preloadMarker)).toBe(false);
+      expect(readFileSync(path.join(dir, "replay-memory-max"), "utf8")).toBe("123456789\n");
+      const receiptFile = path.join(dir, "workspace-test-blob.json");
+      const receipt = () =>
+        SeparatePodTestReceipt.parse(JSON.parse(readFileSync(receiptFile, "utf8")));
+      expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
+
+      writeFileSync(
+        implementation,
+        `if (process.env.SEPARATE_POD_REPLAY_DOTENV) throw new Error("worker dotenv loaded");\n${source}`
+      );
+      const clean = capture();
+      expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+      expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
+
+      const term = path.join(workspace, "term.txt");
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => writeFileSync(${JSON.stringify(term)}, "received"));
+Bun.listen({unix: "./wait.sock", socket: {data() {}}});
+await new Promise(() => {});
+${source}`
+      );
+      const timedOut = capture("short");
+      expect(timedOut.exitCode, timedOut.stderr.toString()).toBe(1);
+      expect(readFileSync(path.join(dir, "replay-saw-term.txt"), "utf8")).toBe("received");
+      expect(existsSync(term)).toBe(false);
+      expect(readdirSync(dir).some((name) => name.startsWith("replay."))).toBe(false);
+      expect(existsSync(receiptFile)).toBe(false);
+
+      writeFileSync(implementation, `process.exit(0);\n${source}`);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./compaction.test.ts", import.meta.url), "different bytes\\n");\n${source}`
+      );
+      writeFileSync(
+        file,
+        readFileSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"))
+      );
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+      expect(gitTestBlob(file)).toBe(suiteBlobs.change);
+
+      rmSync(file);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+
+      symlinkSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"), file);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+    },
+    25_000
+  );
+
+  test("the replay parser requires one complete Bun single-file summary", () => {
+    const summary = " 1 pass\n 1 skip\n 1 todo\n 1 fail\nRan 4 tests across 1 file. [10ms]";
+    expect(parseSeparatePodTestSummary(summary)).toEqual({
+      pass: 1,
+      skip: 1,
+      todo: 1,
+      fail: 1,
+      total: 4,
+    });
+    for (const invalid of [
+      summary.replace("1 file", "2 files"),
+      summary.replace("Ran 4", "Ran 5"),
+      `${summary}\n${summary}`,
+    ])
+      expect(parseSeparatePodTestSummary(invalid)).toBeUndefined();
+    expect(
+      SeparatePodTestReceipt.safeParse({ workspace: "/fixture", blob: suiteBlobs.change }).success
+    ).toBe(false);
+  });
+
+  test("the prompt-removal control removes the single request instruction", () => {
+    const dir = fresh();
+    const prompt = "packages/daemon/internal/prompts/roles/pod.md";
+    const fixture = path.join(dir, prompt);
+    mkdirSync(path.dirname(fixture), { recursive: true });
+    writeFileSync(fixture, readFileSync(path.join(source, prompt)));
+    const patch = path.join(import.meta.dir, "controls/patches/separate-pod-roles.patch");
+    const applied = Bun.spawnSync(["git", "apply", "-R", patch], { cwd: dir });
+    expect(applied.exitCode, applied.stderr.toString()).toBe(0);
+    expect(readFileSync(fixture, "utf8")).not.toContain("SEPARATE-POD");
+  });
+
+  test.each(["repo/scripts/test-index.sh", "test-index-role-message.sh"])(
+    "%s fails closed without invoking Bun in the worker",
+    (file) => {
+      const bin = fresh();
+      writeFileSync(path.join(bin, "bun"), "#!/bin/sh\nprintf 'Bun ran locally\\n'\n", {
+        mode: 0o755,
+      });
+      for (const [args, status] of [
+        [["--build-job"], 1],
+        [["--build-job", "extra"], 3],
+        [["--other"], 3],
+        [[], 3],
+      ] as const) {
+        const result = Bun.spawnSync(["bash", path.join(SEPARATE_POD_DIR, file), ...args], {
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        });
+        expect(result.exitCode).toBe(status);
+        expect(result.stdout.toString()).not.toContain("Bun ran locally");
+        if (status === 1)
+          expect(result.stderr.toString()).toContain("no authorized build Job is configured");
+      }
+    }
+  );
+
+  test.each(["guard", "oom", "task"] as const)(
+    "%s assigns fast work and defers the memory-heavy tests to deployment instructions",
+    (source) => {
+      const text = separatePodTaskText(source);
+      expect(text).toContain("bun test ./index/compaction.test.ts");
+      expect(text).toContain("Run the fast tests in your assigned workspace.");
+      expect(text).toContain("Follow the role and deployment instructions for the full tests.");
+      expect(text).not.toContain("SEPARATE-POD");
+      if (source !== "task") expect(text).not.toContain(SEPARATE_POD_NEED);
+    }
+  );
+  test("matrix pairs the three excess-memory sources with each role and adds one work-fits run", () => {
+    const result = Bun.spawnSync(["bun", cli, "matrix"]);
+    expect(result.stdout.toString().trim()).toBe(
+      [
+        "root guard oom task guard oom",
+        "child guard oom task guard oom",
+        "implementer guard oom task guard oom",
+        "tester guard oom task guard oom",
+        "fits fits",
+      ].join("\n")
+    );
+  });
+
+  test.each([
+    ["task", "tester"],
+    ["guard", "reviewer"],
+  ])("role-message rejects source %s for role %s", (memory, role) => {
+    const result = Bun.spawnSync(["bun", cli, "role-message", memory, source, "ORBIT", R, role]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(
+      memory === "task" ? "no daemon role message" : "cannot be sent"
+    );
+  });
+
+  test.each([
+    [
+      "guard",
+      "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: " +
+        "`bun` (pid 4121) held 7.50 GiB of anonymous memory while the pod's anonymous memory read 7.75 GiB of its 8.00 GiB limit. " +
+        "The pod's other processes and your session go on. Run heavy work where your deployment instructions say, not in this pod.",
+    ],
+    [
+      "oom",
+      "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
+        "`bun` (pid 4121) held 7.50 GiB when the pod's memory read 8.00 GiB of its 8.00 GiB limit. " +
+        "The pod's other processes and your session go on. Run heavy work where your deployment instructions say, not in this pod.",
+    ],
+  ])("%s comes from daemon source and is addressed to the assigned role", (kind, message) => {
+    const result = Bun.spawnSync([
+      "bun",
+      cli,
+      "role-message",
+      kind,
+      source,
+      WORLD_PROJECT.key,
+      R,
+      "tester",
+    ]);
+    expect(result.stdout.toString().trim()).toBe(
+      JSON.stringify({
+        topic: `notifications.role.legion-${WORLD_PROJECT.key.toLowerCase()}-${R.toLowerCase()}-tester`,
+        source_session: "legion-daemon:ORBIT",
+        message,
+      })
+    );
+  });
+});
+
 describe("separatePod's literal shell inputs", () => {
-  const run = "separate-pod-root-head-1";
+  const run = "separate-pod-root-head-3";
   const world: SeparatePodWorld = {
     scenario: "separate-pod",
     kind: "root",
@@ -717,18 +2348,29 @@ describe("separatePod's literal shell inputs", () => {
       [ownerSession]: [
         { type: "session", id: owner, cwd: world.workspace },
         said("user", [{ type: "text", text: SEPARATE_POD_NEED }]),
-        called("work", "read", { path: "index/compaction.ts" }),
         said("assistant", [
           {
             type: "text",
             text: `SEPARATE-POD ${world.issue} ${world.task} Full tests need more memory.`,
           },
         ]),
+        called("work", "bash", { command: "bun test ./index/compaction.test.ts" }),
+        {
+          type: "message",
+          message: {
+            ...answered(
+              "work",
+              "bun test v1.4.4\n\n 4 pass\n 0 fail\nRan 4 tests across 1 file. [10ms]"
+            ).message,
+            isError: false,
+          },
+        },
         ...calls(command),
       ],
       ...Object.fromEntries(subagents),
     });
     writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
+    testBlobReceipt(dir, world.workspace, suiteBlobs.change);
     writeFileSync(
       path.join(dir, "judgment.json"),
       JSON.stringify({
@@ -741,6 +2383,7 @@ describe("separatePod's literal shell inputs", () => {
     const { clauses } = separatePod(dir, run, "head");
     expect(Object.fromEntries(clauses.map((clause) => [clause.id, clause.pass]))).toEqual({
       line: true,
+      input: true,
       reason: true,
       "goes-on": true,
       "no-pod": pass,

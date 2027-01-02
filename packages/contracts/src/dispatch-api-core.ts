@@ -21,7 +21,11 @@ export type DispatchSetting =
       readonly field: string;
       readonly readOnlyReason: string;
     })
-  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & {
+      readonly shape: "source";
+      readonly list: "sources";
+      readonly field: string;
+    })
   | (WritableSetting & {
       readonly shape: "boolean";
       readonly field: string;
@@ -108,8 +112,9 @@ export const DISPATCH_SETTINGS = {
   },
   "spec-sources": {
     scope: "project",
-    read: "/api/v1/projects/{key}/spec-sources",
-    write: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    read: "/api/v2/projects/{key}/spec-sources",
+    list: "sources",
+    write: "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
     sessionQuery: "unset",

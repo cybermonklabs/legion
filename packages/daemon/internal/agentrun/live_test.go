@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -482,12 +481,18 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 		t.Errorf("a person stopped the work, and after the restart the agent was told %q, and the turn %q runs", told()[earlier:], turn)
 	}
 	const next = "Say what became of your background job, in one sentence."
-	ends := len(r.daemon.ends())
+	asked := func() int {
+		return len(slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, asksStart) }))
+	}
+	ends, questions := len(r.daemon.ends()), asked()
 	r.liveTurn(t, next)
 	eventually(t, time.Minute, "the next message got no turn", func() bool { return len(r.daemon.ends()) > ends && r.daemon.last().Turn == "" })
 	time.Sleep(15 * time.Second)
-	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || len(r.daemon.ends()) != ends+1 {
-		t.Errorf("the agent was told %q in %d turns, want its jobs once, before the next message", got, len(r.daemon.ends())-ends)
+	eventually(t, time.Minute, "a turn still runs", func() bool { return r.daemon.last().Turn == "" })
+	turns := len(r.daemon.ends()) - ends - (asked() - questions)
+	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || turns != 1 {
+		t.Errorf("the agent was told %q in %d turns, not counting a question of the launcher about the task that this agent "+
+			"cannot start, want its jobs once, before the next message", got, turns)
 	}
 	wantHeld(t, r.rig)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
@@ -562,7 +567,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	before := len(r.daemon.ends())
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "25", "Now end your turn at once."
+	seconds, then := "25", "Now end your turn at once, with no other tool call in this turn: do not wait for the command, and do not look at it again."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "After that one call, call no other tool in this turn: answer this message at once with a text, all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command. This holds for this turn only: when the output reaches you later, write it into the file as I asked."
 	}
@@ -684,7 +689,7 @@ func runs(text string) bool {
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	return slices.ContainsFunc(commands, func(path string) bool {
 		command, _ := os.ReadFile(path)
-		return strings.Contains(string(command), text)
+		return strings.Contains(strings.ReplaceAll(string(command), "\x00", " "), text)
 	})
 }
 
@@ -895,6 +900,8 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
 		`check_for_update_on_startup = false`,
+		`[features]`,
+		`shell_snapshot = false`,
 		`[model_providers.gateway]`,
 		`name = "gateway"`,
 		`base_url = "` + gateway + `/v1"`,
@@ -1000,9 +1007,6 @@ func (r *liveRun) open(t *testing.T) {
 	r.seen = &recorder{Program: program, updates: updates, subagents: make(map[acp.SessionId]bool),
 		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
-	if r.said != nil {
-		r.host.rewrite = r.said.rewrite
-	}
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -1164,7 +1168,6 @@ func (p *recorder) threads() []string {
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess
-	rewrite   func(line []byte) []byte
 }
 
 // Start starts the adapter in a group of its own. The test is the child subreaper of what it starts, as the
@@ -1197,10 +1200,7 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	}
 	_, _ = inRead.Close(), outWrite.Close()
 	leader, _, _ := statOf(cmd.Process.Pid)
-	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
-	if h.rewrite != nil {
-		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
-	}
+	p := &liveProcess{cmd: cmd, in: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.exited)
@@ -1271,7 +1271,6 @@ func (h *liveHost) end() {
 type liveProcess struct {
 	cmd     *exec.Cmd
 	in, out *os.File
-	to      io.Writer
 	exited  chan struct{}
 	err     error
 	// leader is the start of the program, which tells it from a process that takes its number later.
@@ -1284,7 +1283,7 @@ type liveProcess struct {
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
-func (p *liveProcess) Write(b []byte) (int, error) { return p.to.Write(b) }
+func (p *liveProcess) Write(b []byte) (int, error) { return p.in.Write(b) }
 func (p *liveProcess) Close() error                { return errors.Join(p.in.Close(), p.out.Close()) }
 
 func (p *liveProcess) Wait() error {
@@ -1362,30 +1361,6 @@ func reap(ctx context.Context, pid int) error {
 			return ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
-	}
-}
-
-// lineWriter gives the program each line that the runner writes after rewrite changed it.
-type lineWriter struct {
-	mu      sync.Mutex
-	to      io.Writer
-	rewrite func(line []byte) []byte
-	held    []byte
-}
-
-func (w *lineWriter) Write(b []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.held = append(w.held, b...)
-	for {
-		end := bytes.IndexByte(w.held, '\n')
-		if end < 0 {
-			return len(b), nil
-		}
-		if _, err := w.to.Write(w.rewrite(w.held[:end+1])); err != nil {
-			return 0, err
-		}
-		w.held = w.held[end+1:]
 	}
 }
 

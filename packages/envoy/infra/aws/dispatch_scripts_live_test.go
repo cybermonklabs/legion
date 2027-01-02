@@ -1239,6 +1239,7 @@ func TestTheStartCommandAsRendered(t *testing.T) {
 	r := newScriptRig(t)
 	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
 	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
+test "$*" != migrate || { echo migrated; exit; }
 test "$#" -eq 0 || exit 2
 printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
 `), 0o755))
@@ -1250,5 +1251,5 @@ printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
 	code, out := r.run(t, entry, env)
 	require.Zero(t, code, out)
 	inputs := readOracleValues(t, "oracle/dispatch.values.json")
-	require.Equal(t, "started\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
+	require.Equal(t, "migrated\nstarted\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
 }

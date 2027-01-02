@@ -208,7 +208,7 @@ func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 			Store: f.Database, Publisher: apitest.AcceptingPublisher{}, Broker: f.Deps.Events,
 			Listen:     f.Database.Pool.Listener,
 			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent,
+			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent, OwnSubjectEvents: api.ServerBackgroundForTest(f.Served).OwnSubjectEvents,
 		}).Run(ctx)
 	}()
 	defer func() {

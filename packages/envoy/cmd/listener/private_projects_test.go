@@ -260,13 +260,18 @@ func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *http
 
 func (p *privateRig) callIdentity(t *testing.T, subject, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	recorder := httptest.NewRecorder()
+	p.identity.ServeHTTP(recorder, p.identityRequest(t, subject, method, path, body))
+	return recorder
+}
+
+func (p *privateRig) identityRequest(t *testing.T, subject, method, path, body string) *http.Request {
+	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, subject))
-	recorder := httptest.NewRecorder()
-	p.identity.ServeHTTP(recorder, request)
-	return recorder
+	return request
 }
 
 func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {

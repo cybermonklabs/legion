@@ -362,9 +362,12 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := envoybustest.ProvisionWebhookRedelivery(natsClient.JS(), 1); err != nil {
+		t.Fatalf("provision the redelivery bucket: %v", err)
+	}
 	sweep := redeliver.Sweeper{GitHub: hookClient, Clock: c, Logger: slog.Default(),
 		Open: func(ctx context.Context) (envoybustest.KeyValue, error) {
-			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), 1)
+			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS())
 		},
 	}
 	if _, err := sweep.Sweep(ctx, redeliver.Options{}); err != nil {

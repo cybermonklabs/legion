@@ -47,6 +47,8 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
+const IssueKeyQuery = `select key from issues where key = $1`
+
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
 const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
@@ -85,20 +87,11 @@ func IssueCandidateChildren(parent, columns, alias, seen string) string {
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-var IssueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
+var IssueAdvancesTerms = core.AdvancesTerms(prioritystore.AdvancesLiveJoin)
 
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, IssueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = core.AdvancesTerms(IssueAdvancesLiveAtCut)
 
 const IssueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
-
-var issueAdvancesWalk = `advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
-		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + core.ParentDepthCapSQL + `
-	)`
 
 const PrioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
@@ -326,16 +319,14 @@ func readIssueRows(ctx context.Context, q core.Queryer, statement string, keys [
 		return err
 	}
 	defer rows.Close()
-	var links []byte
-	columns := append([]any{&links}, extra...)
+	var addresses []string
+	columns := append([]any{&addresses}, extra...)
 	for rows.Next() {
 		issue, _, err := ScanIssueRow(rows, columns...)
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
-		}
+		issue.ExternalLinks = model.ExternalLinksAt(addresses)
 		each(issue)
 	}
 	return rows.Err()
@@ -365,6 +356,11 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.Visible {
 			viewerParam = "$2"
 			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
+			advances = core.AdvancesTermsSeen(prioritystore.AdvancesLiveJoin, viewerParam)
+			if form.AtCut {
+				advances = PrioritiesLiveAtCutTerm + `,
+		` + core.AdvancesTermsSeen(IssueAdvancesLiveAtCut, viewerParam)
+			}
 		}
 		if !form.Progress {
 			progress = ""
@@ -399,8 +395,8 @@ var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`,
 		       `+IssueRowLinksColumn+`,
 		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, IssueAdvancesTerms, core.IssueComponentsTerms, IssueProgressLateral, false)
 
-const IssueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
-		                 from issue_external_links l where l.issue_key = i.key), '[]')`
+const IssueRowLinksColumn = `coalesce((select array_agg(l.url order by l.url)
+		                 from issue_external_links l where l.issue_key = i.key), '{}')`
 
 func issueRowSelect(subjects, extra, where, advances, components, progress string, atCut bool) string {
 	return IssueRowSelectForViewer(subjects, extra, where, advances, components, progress, atCut, "")
@@ -476,7 +472,7 @@ var IssueRowJoins = `
 		` + refs.IssuePriorityJoin + `
 		where `
 
-const IssueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
+const IssueExternalLinksStatement = `select url from issue_external_links where issue_key = $1 order by url`
 
 func ScanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
 	var issue model.Issue
@@ -525,18 +521,11 @@ func ScanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 }
 
 func ScanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
-	links := []model.ExternalLink{}
-	for rows.Next() {
-		var link model.ExternalLink
-		if err := rows.Scan(&link.URL, &link.Kind); err != nil {
-			return nil, err
-		}
-		links = append(links, link)
-	}
-	if err := rows.Err(); err != nil {
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return nil, err
 	}
-	return links, nil
+	return model.ExternalLinksAt(addresses), nil
 }
 
 func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {

@@ -7,11 +7,14 @@ import {
   type HandledIdentity,
   namesOf,
 } from "@legion/envoy-client/host/identity";
+import { createRelayLosses } from "@legion/envoy-client/host/path-loss";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import { hostRecord, type RecordView } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
+import { systemClock } from "@legion/envoy-client/native/clock";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { until } from "@legion/test-fixtures/wait";
 import {
   ConfirmedJournal,
   earlierRow,
@@ -81,6 +84,7 @@ function runtimeOver(
     manager,
     log: () => undefined,
     outage: untoldOutage(),
+    lastAskAt: () => undefined,
     ...options,
   });
   open.push(runtime);
@@ -393,6 +397,31 @@ test("a follow keeps its saved time until the topic is left, and an earlier time
   await runtime.saveFollows({ topics: [], unfollowed: [topic] });
   await runtime.saveFollows({ topics: [topic] });
   expect([await timeAfter(50), await timeAfter(10)]).toEqual([50, 50]);
+});
+
+test("a fork keeps its parent's topics where the sign-in's answer comes before its records are opened", async () => {
+  const journal = new ConfirmedJournal();
+  const parent = await upgraded(journal);
+  await parent.saveFollows({ topics: ["notifications.team.beta"] });
+  await journal.save();
+  const session = "ses_new_fork";
+  const losses = createRelayLosses();
+  losses.onPath(session, "relay", 3);
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened().rows, session));
+  losses.open(session, {
+    mail: async () => fork,
+    harness: { note: () => expect.unreachable("no loss is owed") },
+    clock: systemClock,
+    view: fork.view,
+    save: (answer) => fork.save("native-session", answer),
+    log: (line) => expect.unreachable(line),
+  });
+  await until(
+    "the number to be saved",
+    async () => (await fork.view()).native.pathAnswer?.place === 3
+  );
+  expect(savedFollows(await fork.view()).state?.topics).toEqual(["notifications.team.beta"]);
+  losses.close();
 });
 
 test("a fork of a conversation begun on this build inherits its latest follows and shown cards, and no other record", async () => {

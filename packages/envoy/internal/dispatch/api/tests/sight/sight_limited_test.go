@@ -31,7 +31,7 @@ const (
 	sightLimitedUnseeingReader = "limited-agent-for-HIDDEN"
 )
 
-// TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1 to Part12 walk every row that the
+// TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1 to Part16 walk every row that the
 // server mounts, as TestTheMountedServerHoldsAHiddenViewerOnEveryRow does, in its world and with
 // its planted words, but for one thing: HIDDEN never turns private. It stays public and its list
 // names the member, so no project is private, and a person who joins now as a limited member of
@@ -93,6 +93,22 @@ func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart12(t *testing.T) {
 	holdSightWalkIn(t, sightWhilePublic)
 }
 
+func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart13(t *testing.T) {
+	holdSightWalkIn(t, sightWhilePublic)
+}
+
+func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart14(t *testing.T) {
+	holdSightWalkIn(t, sightWhilePublic)
+}
+
+func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart15(t *testing.T) {
+	holdSightWalkIn(t, sightWhilePublic)
+}
+
+func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart16(t *testing.T) {
+	holdSightWalkIn(t, sightWhilePublic)
+}
+
 func (world sightWorld) tests() []func(*testing.T) {
 	if world == sightWhilePrivate {
 		return sightWalkTests()
@@ -110,6 +126,10 @@ func (world sightWorld) tests() []func(*testing.T) {
 		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart10,
 		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart11,
 		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart12,
+		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart13,
+		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart14,
+		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart15,
+		TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart16,
 	}
 }
 

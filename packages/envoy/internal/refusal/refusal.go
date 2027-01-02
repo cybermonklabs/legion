@@ -74,6 +74,7 @@ var (
 	TooLarge                  = newCause("too_large", false)
 	ConsumerLimit             = newCause("consumer_limit", true)
 	PathTooOld                = newCause("path_too_old", false)
+	PathEnded                 = newCause("path_ended", false)
 	PathElsewhere             = newCause("path_elsewhere", false)
 	PathUnknown               = newCause("path_unknown", false)
 	RegistryUnavailable       = newCause("registry_unavailable", true)

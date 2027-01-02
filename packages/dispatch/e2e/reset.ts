@@ -80,6 +80,7 @@ const tables = [
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
   "user_agent_comment_thread_dismissed",
+  "user_agents",
   "user_threads",
   "events",
   "session_titles",
@@ -205,8 +206,6 @@ const tables = [
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
   "merge_window_base_moves_owed",
-  "merge_window_file_bootstrap_budget",
-  "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
@@ -214,7 +213,6 @@ const tables = [
   "merge_window_event_positions",
   "merge_window_event_stream",
   "merge_window_events",
-  "merge_window_file_failures",
   "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
@@ -261,7 +259,6 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
-  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -375,7 +372,7 @@ function scopedTables(): string {
 const rowLocked = ["meaning_vectors"];
 
 const keptBuildAssets =
-  "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
+  "`migrate` publishes each build's assets here once, before its server starts (migration 0136), and in two-process mode each server answers the other build's chunks from here: a reset must not delete what those runs published";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
@@ -577,11 +574,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
   },
-  task_run_starts_fill_unreadable: {
-    class: "server",
-    reason:
-      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
-  },
   text_tree_rebuild: {
     class: "server",
     reason: "records the hourly display-tree fill of each version",
@@ -593,12 +585,12 @@ const kept: Readonly<Record<string, Kept>> = {
   },
   schema_migrations: {
     class: "server",
-    reason: "the schema's own rows: boot applies every version it does not hold",
+    reason: "the schema's own rows: `migrate` applies every version it does not hold",
   },
   release_pass_receipts: {
     class: "server",
     reason:
-      "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
+      "written only by the release passes of `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a server started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
   search_word_counts: { class: "restored", reason: keptWordCounts },
   search_word_projects: { class: "restored", reason: keptWordCounts },

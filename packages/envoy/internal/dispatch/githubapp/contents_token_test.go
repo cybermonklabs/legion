@@ -142,8 +142,8 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 		t.Fatalf("the listed repository scope was not read: %+v", sent)
 	}
 	want := RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK, Rate: RateHeaders{
-		Resource: "core", Limit: 5000, Remaining: 4990, Used: 10, Reset: 1765000000,
-		HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
+		Resource: "core", Limit: 5000, Remaining: 4990, Reset: 1765000000,
+		HasResource: true, HasLimit: true, HasRemaining: true, HasReset: true,
 	}}
 	if verification != want {
 		t.Fatalf("scoped token's first request = %+v, want %+v", verification, want)

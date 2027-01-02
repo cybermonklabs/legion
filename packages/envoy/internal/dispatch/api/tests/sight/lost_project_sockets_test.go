@@ -96,7 +96,7 @@ func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 		apitest.RequireTaken(t, "rename the private issue",
 			rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+rig.Private.Issue, map[string]any{"title": words}), http.StatusOK)
 		apitest.RequireTaken(t, "edit the private document",
-			rig.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", apitest.InsertAtEnd(words)), http.StatusOK)
+			rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", apitest.InsertAtEnd(words)), http.StatusOK)
 	}
 	write("Written while both tokens list the project")
 	for token, open := range sockets {

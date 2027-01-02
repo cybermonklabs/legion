@@ -32,9 +32,13 @@ package advisorystore
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a create and a board move only try their issue rank keys, after their
-// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the lock on a value
+// by which a pull request finds an issue comes after those: the insert of an issue and of a link
+// takes it in its triggers, and a write of a pull request takes it shared
+// (lock_unfound_item_sources) after its repository's, its pull request's and its owners' locks and
+// before its first write of a head or a delivery row, whose triggers take the change log's lock; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
-// triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
+// triggers of priority_members and issue_resolved take it at the commit and each fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
 // commit can take after it (below); and the locks of the sessions and then of the people of
 // person_nodes come after that one and after the lock of a command bar item, which its guards take
@@ -49,7 +53,7 @@ package advisorystore
 // where a migration's own statements, and the triggers its writes fire, take other classes, as
 // the fill of legion_current takes the observations' lock (migration 20261222194310);
 // and it only ever tries the key, polling on a connection that holds
-// nothing (store's pollSessionKey). A boot raises the event ids after its migrations, in a
+// nothing (store's pollSessionKey). A server's start raises the event ids in a
 // transaction that takes no other lock and only tries the raise's key (events.RaiseIDs). A GitHub
 // installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
 // across its send and the record of GitHub's answer, and takes no other lock while it does
@@ -105,8 +109,6 @@ package advisorystore
 // of them take turns before either commits, or takes no priority members' lock, as the embed
 // worker, the passes over the vectors and the block index's window arm (docs' windowItem and
 // windowDocument) do.
-// This package's README.md states it between its order markers
-// (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
@@ -138,6 +140,7 @@ var Order = []string{
 	OwnerIssue.Name,
 	OwnerProject.Name,
 	IssueRank.Name,
+	SourceValue.Name,
 	ProjectCopies.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,

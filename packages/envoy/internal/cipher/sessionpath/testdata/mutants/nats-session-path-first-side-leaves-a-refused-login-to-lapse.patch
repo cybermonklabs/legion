@@ -3,12 +3,12 @@
 # must fail: TestAStoredOldPathIsServedWhateverTheTokenSays/turned-away
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -240,7 +240,7 @@
- 		case path == "":
- 			path = Legacy
- 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
--		case path == Legacy:
-+		case path == Legacy && !l.Refused:
+@@ -297,7 +297,7 @@
+ 		case h.path == "":
+ 			h.path = Legacy
+ 			kept, err = s.storeFirst(ctx, l, h.path, logindb.NewID(), l.programs())
+-		case h.path == Legacy:
++		case h.path == Legacy && !l.Refused:
  			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
  		}
  		if err != nil {

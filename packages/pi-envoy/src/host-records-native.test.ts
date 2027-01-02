@@ -6,7 +6,11 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
+import {
+  HELD_REPORT_AFTER_MS,
+  HELD_REPORT_DEADLINE_MS,
+  HELD_REPORT_GAP_MS,
+} from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
@@ -273,6 +277,63 @@ describe("the servers of each path", () => {
         await goesOnByRelay(clock, session);
       });
     })
+  );
+
+  test(
+    "without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing",
+    inRow(async () => {
+      let { host } = await start("lost-path");
+      const told: number[] = [];
+      for (const label of ["lost-path-relay", "lost-path-again"]) {
+        const journal = host.journal().reopened("all");
+        await host.kill();
+        const answers = [{ envoy_path: "legacy", envoy_path_place: 0 }];
+        ({ host } = await released(label, answers, { journal }));
+        const open = host;
+        await until(
+          "the registration at the listener",
+          rowProbe(() => open.registrations.length > 0)
+        );
+        await settlement(open, open.relay(1, sessionMail(label)));
+        const saved = () => open.journal().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
+        await until(
+          "the number to be saved",
+          rowProbe(() =>
+            JSON.stringify(saved()).includes('"pathAnswer":{"path":"relay","place":0}')
+          )
+        );
+        told.push(open.shown("may be missing").length);
+      }
+      expect(told).toEqual([1, 0]);
+    })
+  );
+
+  test.each(["a start", "a switch"])(
+    "without one, a fork that opens by %s keeps its parent's topics where the sign-in's answer carries a number",
+    async (by) =>
+      inRow(async () => {
+        const numbered = { envoy_path: "legacy", envoy_path_place: 3 };
+        const parent = await released("fork-parent", [numbered, numbered]);
+        await parent.host.follow(TOPIC);
+        await settle();
+        const rows = structuredClone(parent.host.journal().reopened().rows);
+        const fork = new ConfirmedJournal(rows, NEXT_SESSION);
+        let { host } = parent;
+        if (by === "a switch") await host.switchTo(fork, "resume");
+        else {
+          await host.kill();
+          ({ host } = await released("fork", [numbered], { journal: fork }));
+        }
+        await settle();
+        await host.beat();
+        expect(host.listed(TOPIC)).toBe(true);
+        const saved = host
+          .journal()
+          .rows.flatMap((row) => hostRecordsFromEntry(row) ?? [])
+          .map((record) => JSON.stringify(record))
+          .filter((record) => record.includes(NEXT_SESSION));
+        expect(saved.join()).toContain('"pathAnswer":{"path":"relay","place":3}');
+      })()
   );
 
   test.each(["the next start", "a /resume"])(
@@ -640,6 +701,58 @@ describe("mail on the native path", () => {
       await isReported(0, 1, 0);
       expect(host.typed.map(({ text }) => text)).toEqual([WORDS]);
     })
+  );
+
+  test.each([{ end: "stops" }, { end: "is left" }, { end: "moves to a new id with no notice" }])(
+    "a session that $end while a person's message waits for the record leaves Dispatch's 1",
+    async ({ end }) =>
+      await inRow(async () => {
+        const dispatch = new RecordedDispatch();
+        const answer = dispatch.answer.bind(dispatch);
+        const counts: number[] = [];
+        dispatch.answer = (url, init) => {
+          if (init?.method !== "PATCH" || !url.pathname.endsWith(`/agents/${RECORDED_SESSION}`)) {
+            return answer(url, init);
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          if (held !== undefined) counts.push(held.count);
+          return Response.json({ outcome: "changed" });
+        };
+        const { host, envoy } = await start(`held-${end}`, new StandInEnvoy(), { dispatch });
+        const raw = personMail({ body: WORDS });
+        dispatch.stores(raw);
+        const journal = host.journal();
+        journal.hold((row) => names(row, RECORDED_MESSAGE));
+        const { elapse } = holdPlainTimeouts();
+        const passes = async (ms: number): Promise<void> => {
+          setSystemTime(new Date(Date.now() + ms));
+          await elapse();
+        };
+        void envoy.library.give("m-1", raw);
+        await until(
+          "the message to wait for the record",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        await passes(HELD_REPORT_AFTER_MS);
+        await until(
+          "the report of the held message",
+          rowProbe(() => counts.at(-1) === 1)
+        );
+        await passes(HELD_REPORT_GAP_MS);
+
+        if (end === "stops") await host.shutDown();
+        else if (end === "is left") {
+          await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        } else {
+          host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+          await passes(HELD_REPORT_GAP_MS);
+          await settle();
+          await host.beat();
+        }
+        await passes(HELD_REPORT_DEADLINE_MS);
+        await settle();
+        expect(counts).toEqual([0, 1]);
+      })()
   );
 
   test(
@@ -2707,6 +2820,68 @@ describe("a session on the native path whose messages envoy-agent brought before
         session: RECORDED_SESSION,
         taken_over: true,
       });
+    })
+  );
+});
+
+describe("a session whose way back to the relay no move has led", () => {
+  const LOST = "Messages to this session";
+
+  test.each([
+    { first: "native", later: [["legacy", 0]], lines: 1 },
+    { first: "native", later: [["legacy", 1]], lines: 1 },
+    { first: "native", later: [["legacy", 3]], lines: 0 },
+    { first: "native", later: [["legacy", null]], lines: 0 },
+    {
+      first: "native",
+      later: [
+        ["legacy", 3],
+        ["native", 1],
+      ],
+      lines: 1,
+    },
+    {
+      first: "native",
+      later: [
+        ["legacy", 3],
+        ["legacy", 0],
+      ],
+      lines: 0,
+    },
+    { first: "native", later: [["native", 1]], lines: 0 },
+    { first: "legacy", later: [["native", 1]], lines: 1 },
+  ] as const)(
+    "reads $lines times that messages may be missing, where it stood on $first with the number 2 and starts again with $later",
+    async ({ first, later, lines }) => {
+      await inRow(async () => {
+        const on = (path: "native" | "legacy", place: number | null): StandInEnvoy => {
+          const envoy = new StandInEnvoy(path);
+          envoy.place = place;
+          return envoy;
+        };
+        let { host } = await start("path-loss", on(first, 2));
+        for (const [path, place] of later)
+          ({ host } = await startAgain("path-loss-again", host, on(path, place)));
+        await until(
+          "the word about the lost mail",
+          rowProbe(() => host.shown(LOST).length >= lines)
+        );
+        await settle();
+        expect(host.shown(LOST)).toHaveLength(lines);
+      })();
+    }
+  );
+
+  test(
+    "reads it in a running program too",
+    inRow(async () => {
+      const { host, envoy } = await start("path-loss-running");
+      envoy.place = 0;
+      await envoy.moveToRelay();
+      await until(
+        "the word about the lost mail",
+        rowProbe(() => host.shown(LOST).length > 0)
+      );
     })
   );
 });

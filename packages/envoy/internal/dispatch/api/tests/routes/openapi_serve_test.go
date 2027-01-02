@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
@@ -62,7 +64,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		api.Register(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
+		testcleanup.Add(t, app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared}).Wait)
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -138,7 +140,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	if !reflect.DeepEqual(documents[0], documents[1]) {
 		t.Error("the declaration changed a document member other than x-dispatch-invocations")
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,8 +556,15 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 	}
 }
 
+// TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving: once a token stops resolving
+// (revoked, expired, or its lookup fails), every public read that a private cache revalidates with
+// it answers without the caller it named before. One server answers the three transitions, so it
+// renders the /api/v2 OpenAPI document once and not once for each. Each transition signs in with a
+// token of its own and keeps a private cache of its own, and the lookup failure, which breaks the
+// lookup of every token, comes last.
 func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testing.T) {
 	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true, Register: apptest.RegisterModules})
 	for _, transition := range []struct {
 		name   string
 		change string
@@ -566,7 +575,6 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 		{"lookup failure", `alter table agent_tokens rename column token_hash to unavailable_token_hash`, http.StatusInternalServerError},
 	} {
 		t.Run(transition.name, func(t *testing.T) {
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true, Register: apptest.RegisterModules})
 			token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 			hash := sha256.Sum256([]byte(token))
 			type cachedPublicRead struct {
