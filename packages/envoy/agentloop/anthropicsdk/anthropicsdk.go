@@ -41,6 +41,8 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
 	switch effort {
+	case "unset":
+		return options
 	case "off":
 		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
 		options.Effort = "low"

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -139,8 +140,8 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 	return writes
 }
 
-// TestEveryWriteRouteIsBehindTheFence walks every write route both versions mount, the test hooks
-// in (served.routes()), each built into its own chain as register builds it (routeHandler) with
+// TestEveryWriteRouteIsBehindTheFence walks every composed write route of both versions, the test
+// hooks in, each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
 // daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
 // Idempotency-Key, on the daemon's own broker token (LiveDaemonTokenOf). Each answers 409
@@ -160,7 +161,7 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 // daemon first among them, whose answer alone cannot show the wrapper.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	const daemonToken = "the-fence-walk-daemon-token"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(caller.Jkt, fenceTestProject))
@@ -169,7 +170,9 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
 	}
 
-	routes := api.ServerRoutesForTest(rig.Served)
+	isAWrite := func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet }
+	visits := apptest.VisitsOf(t, true, isAWrite)
+	routes := testserver.ServedRoutes(rig.Served)
 	mounted := map[string]bool{}
 	rig.Served.Hooks.FenceMounted = func(name string) { mounted[name] = true }
 	var unmounted []string
@@ -178,7 +181,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	writes, refusedOutside, fenced := 0, 0, 0
 	outside := map[string]int{}
 	for _, served := range routes {
-		if served.Method == http.MethodGet {
+		if !isAWrite(served) {
 			continue
 		}
 		raise := core.CallerKindFactsOfForTest(served.Caller.Kind).FenceRefuses != nil
@@ -192,6 +195,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})))
+		visits.Add(served)
 		for _, write := range fenceWritesOf(served, fixture) {
 			writes++
 			route := write.row
