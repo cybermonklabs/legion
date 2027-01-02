@@ -139,16 +139,23 @@ test("a past version is drawn with the server's block ids, the same at each draw
       const withBlocks = await blocksOfVersion(artifactID, version.number, true);
       for (const draw of [1, 2]) {
         const page = await alice.newPage();
+        let asked = 0;
         try {
-          await page.route(/\/api\/v1\/artifacts\/[^/]+\/versions\/\d+(?:\?|$)/, async (route) => {
-            const url = new URL(route.request().url());
-            url.searchParams.set("blocks", "true");
-            await route.continue({ url: url.toString() });
-          });
+          await page.route(
+            (url) =>
+              url.pathname === `/api/v2/artifacts/${artifactID}` && url.searchParams.has("version"),
+            async (route) => {
+              asked += 1;
+              const url = new URL(route.request().url());
+              url.searchParams.append("include", "blocks");
+              await route.continue({ url: url.toString() });
+            }
+          );
           expect(
             await drawnBlockIDs(page, issue.key, version.number, version.marker),
-            `draw ${draw} of version ${version.number} with blocks=true`
+            `draw ${draw} of version ${version.number} with its blocks`
           ).toEqual(withBlocks.map((block) => block.id));
+          expect(asked, "the page read the version with its blocks").toBeGreaterThan(0);
         } finally {
           await page.close();
         }
