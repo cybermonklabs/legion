@@ -8,6 +8,7 @@ agent-report.sh --program omp --case killed --control daemon-sends --spec-file a
 agent-report.sh --program omp --case killed-launcher --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case wait-killed --spec-file agent-report-texts/waiting.md
 agent-report.sh --program omp --case wait-killed --control unsaved --spec-file agent-report-texts/waiting.md
+agent-report.sh --program omp --case wait-killed-launcher --spec-file agent-report-texts/waiting.md
 agent-report.sh --program omp --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case refused --spec-file agent-report-texts/refused.md
@@ -22,6 +23,7 @@ alone agent-report.sh --program omp --case no-answer --spec-file agent-report-te
 alone agent-report.sh --program omp --case no-answer --control told-twice --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program omp --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program omp --case wait-killed-daemon-down --spec-file agent-report-texts/waiting.md
 first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
@@ -32,6 +34,7 @@ agent-report.sh --program claude-code --case killed --control daemon-sends --spe
 agent-report.sh --program claude-code --case killed-launcher --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case wait-killed --spec-file agent-report-texts/waiting.md
 agent-report.sh --program claude-code --case wait-killed --control unsaved --spec-file agent-report-texts/waiting.md
+agent-report.sh --program claude-code --case wait-killed-launcher --spec-file agent-report-texts/waiting.md
 agent-report.sh --program claude-code --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
@@ -46,3 +49,4 @@ alone agent-report.sh --program claude-code --case no-answer --spec-file agent-r
 alone agent-report.sh --program claude-code --case no-answer --control told-twice --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program claude-code --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case wait-killed-daemon-down --spec-file agent-report-texts/waiting.md

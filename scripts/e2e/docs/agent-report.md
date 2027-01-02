@@ -83,21 +83,24 @@ When the pod is still there 30 minutes after the answer, the case does not hold 
 `replaced-waiting` is the same for an agent with an unfinished task and no report.
 Its text makes the agent declare a wait of 45 minutes before it reports.
 While the wait stands in Dispatch, the daemon's log must name the unfinished task of the implementer (`unfinishedTask`), and no report, as what holds the pod.
-The pod must still be the same one after `pod_update_grace_minutes`, no agent may have started again, Dispatch must count one report, and the pod must be replaced after it.
+The pod must still be the same one after `pod_update_grace_minutes`, no agent may start again before the task has ended, Dispatch must count one report, and the pod must be replaced after it.
 
 With `--control end-pod`, both delete the pod instead of waiting (`do ISSUE end-pod`), and the run passes only when the judge says that the pod was replaced too early.
 
 **A declared wait.**
-The text of these two cases makes the agent declare a wait of 25 minutes before it reports.
+The text of these four cases makes the agent declare a wait of 25 minutes before it reports.
 
 |Case|What happens after the agent saved its wait|
 |---|---|
 |`wait-lost-answer`|Dispatch takes the wait, and nobody gets its answer for 2 minutes|
 |`wait-killed`|Away for 5 minutes, and the agent program is killed|
+|`wait-killed-daemon-down`|The daemon stops, the agent program is killed, and 5 minutes later the fault ends; the daemon starts again when the wait has its answer|
+|`wait-killed-launcher`|Away for 5 minutes, and the agent program and the launcher are killed|
 
-In both, Dispatch must have one wait of that start, with the key, the words and the time that the agent saved.
+In all four, Dispatch must have one wait of that start, with the key, the words and the time that the agent saved.
 No agent may start before the wait is over, and then Dispatch must count one report.
-In `wait-killed` the daemon starts an agent after the wait, so that report is from the second launch.
+In the three cases with a killed agent the daemon starts another one after the wait, so that report must be from a later launch.
+As for a report, the run shows nothing when the daemon was up as the wait arrived in `wait-killed-daemon-down`, or when the launcher did not start again in `wait-killed-launcher`.
 With `--control unsaved`, `wait-killed` deletes the saved wait from the disk after the kill, and the run passes only when the judge says that nobody can send it.
 
 **A lost disk.**
@@ -130,10 +133,11 @@ After the restart no message with another idempotency key comes; a repeat with t
 With `--control told-twice`, the pod of the daemon sends a copy of that message with another key (`do ISSUE copy-notice`), and the run passes only when the judge counts two.
 `dispatch report` printed the error in the answer in which it said that the report is saved (`"saved":true`, with the report's key).
 A reading of the daemon earlier than 30 minutes after the save, or a report that Dispatch has before the restart, shows nothing, and the run exits 2.
-Both restart the project's daemon and `killed-daemon-down` stops it, and every case of the project needs it, so `agent-report.runs` marks these three `alone`: they run one by one after the other cases.
+Both restart the project's daemon and the two `daemon-down` cases stop it, and every case of the project needs it, so `agent-report.runs` marks these four `alone`: they run one by one after the other cases.
 
 `AGENT_REPORT_HOLD` changes the seconds of the fault, of the watch after the loss in `lost-disk-counted` and `lost-disk-unread`, or of the watch after the save in `no-answer` and `no-answer-pull`, and the line `ok` of a case names them.
-Each case holds for one issue, so the cases can run side by side, apart from the three that stop or restart the daemon.
+It changes nothing in `replaced` and `replaced-waiting`, whose time is `pod_update_grace_minutes`.
+Each case holds for one issue, so the cases can run side by side, apart from the four that stop or restart the daemon.
 The receipt in Dispatch is compared with the answer on the disk, and with what the report of that answer says, when a reading saw them: the launcher removes both when the agent no longer needs them.
 
 ## The fault
