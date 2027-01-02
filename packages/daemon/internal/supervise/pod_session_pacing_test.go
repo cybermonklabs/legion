@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -209,6 +210,42 @@ func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
 	}
 	if queued := r.recordsFor("agent-secrets: the pod's session registration is queued", session); len(queued) != 1 {
 		t.Fatalf("queued log lines for %s = %d, want 1", session, len(queued))
+	}
+}
+
+func TestARetryConfirmedBeforeReadinessWakesTheReadyWorkerOnce(t *testing.T) {
+	t.Parallel()
+	const pod, key = "pod-retry-before-ready", "retry-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	r := newSeamRig(t, pod)
+	wakes := make(chan bool, 3)
+	r.h.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	r.h.deps.TaskWorkerKeyReady = func(token claim.Token) {
+		c := r.h.m.Published()
+		wakes <- token == r.h.token && c.State == StateReady && r.h.m.TaskWorkerKey(c) == key
+	}
+	r.h.restart()
+	r.broker.setStatus(session, http.StatusServiceUnavailable)
+	r.h.rt.ScriptSpawn(r.inPod(1))
+	r.h.launch()
+	if err := r.hello(key); err != nil {
+		t.Fatal(err)
+	}
+	r.h.register()
+	r.h.wantState(StateRegistered)
+	if c := r.h.m.Published(); r.h.m.TaskWorkerKey(c) != "" {
+		t.Fatal("the failed registration supplied a worker key")
+	}
+
+	r.broker.setStatus(session, http.StatusOK)
+	r.timers.fire()
+	testwait.Returns(t, "the retry's verified registration to settle", r.h.m.Wait)
+	if c := r.h.store.load(r.h.token); c.PodSessionRegistered != c.Locator.Incarnation || len(wakes) != 0 {
+		t.Fatal("the retry did not record the process, or woke it before it was ready")
+	}
+
+	r.h.ready()
+	if len(wakes) != 1 || !<-wakes {
+		t.Fatal("readiness did not wake the exact worker with its confirmed key once")
 	}
 }
 
