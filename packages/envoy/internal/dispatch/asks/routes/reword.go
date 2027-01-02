@@ -30,12 +30,19 @@ func (input EditAskInput) empty() bool {
 }
 
 func refuseTwoEdits(input askops.EditAskV2Input) error {
+	handsOn, closes := input.AskedOf != nil, input.State != nil
 	switch {
-	case input.AskedOf == nil:
-		return nil
-	case input.Rewords():
+	case closes && (handsOn || input.Rewords()):
+		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask that closes it (state) neither rewords it nor hands it on (asked_of); send them as separate requests")
+	case closes && (input.WordsRevision != nil || input.DeleteCount != nil):
+		return apicode.Refuse(apicode.InvalidAsk, "words_revision and delete_count go with a reword: a close (state) changes no words")
+	case closes && *input.State != "resolved" && *input.State != "retracted":
+		return apicode.RefuseInput("state", apicode.InvalidResolution, "state must be resolved or retracted, not %s", strconv.Quote(*input.State))
+	case !closes && input.Reason != nil:
+		return apicode.Refuse(apicode.InvalidAsk, "reason goes with state: it says why the ask is closed")
+	case handsOn && input.Rewords():
 		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
-	case input.WordsRevision != nil:
+	case handsOn && input.WordsRevision != nil:
 		return apicode.Refuse(apicode.InvalidAsk, "words_revision goes with a reword: a hand-on (asked_of) changes no words")
 	}
 	return nil
@@ -55,7 +62,7 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-// EditV2 rewords an ask or hands it on, on /api/v2.
+// EditV2 rewords an ask, hands it on or closes it, on /api/v2.
 func (h *Routes) EditV2(r *http.Request, input askops.EditAskV2Input) (displaymodel.AskEditV2, error) {
 	id, err := h.readableAsk(r)
 	if err != nil {
@@ -65,12 +72,18 @@ func (h *Routes) EditV2(r *http.Request, input askops.EditAskV2Input) (displaymo
 	if err := refuseTwoEdits(input); err != nil {
 		return displaymodel.AskEditV2{}, err
 	}
-	if input.AskedOf != nil {
+	switch {
+	case input.State != nil:
+		var ask asks.Ask
+		if ask, err = h.Asks.Reads.AskUnchecked(r.Context(), id); err == nil {
+			err = h.putResolution(r, ask, ResolveAskStateInput{State: *input.State, Reason: textOf(input.Reason), Actor: input.Actor}, written)
+		}
+	case input.AskedOf != nil:
 		var person model.Actor
 		if person, err = h.Kit.Person(r); err == nil {
 			err = h.handTo(r, person, id, *input.AskedOf, written.ReadBack)
 		}
-	} else {
+	default:
 		_, err = h.reword(r, EditAskInput{
 			Question: input.Question, Options: input.Options, Multiple: input.Multiple, Urgency: input.Urgency,
 			Actor: input.Actor, DeleteCount: input.DeleteCount,
