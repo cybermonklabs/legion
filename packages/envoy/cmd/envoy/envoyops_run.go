@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/clikit"
@@ -46,6 +47,22 @@ func emitValue(cmd *cobra.Command, kind clikit.Kind, value any, text string) err
 		return clikit.Failure(clikit.Problem{Code: "INVALID_ANSWER", Detail: "The result could not be encoded."})
 	}
 	return emit(cmd, kind, append(body, '\n'), text)
+}
+
+func storedText(answer []byte, target string) string {
+	var kept struct {
+		EventID   string `json:"event_id"`
+		KeptUntil int64  `json:"kept_until"`
+	}
+	_ = json.Unmarshal(answer, &kept)
+	what, until := "the message", ""
+	if kept.EventID != "" {
+		what = kept.EventID
+	}
+	if kept.KeptUntil > 0 {
+		until = " until " + time.UnixMilli(kept.KeptUntil).UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Stored %s for %s: no live session took it, and the listener keeps it%s\n", what, target, until)
 }
 
 func opsFailure(err error) error {

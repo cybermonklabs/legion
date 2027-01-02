@@ -304,9 +304,9 @@ type SendInput struct {
 
 // Send sends one direct message, naming the reply address as source_session. In a Go harness
 // the socket's turn and reply grant decide the key and whether the message may go. A keyed send
-// whose first attempt gets no answer is sent once more with the same key. A kept message (KEPT)
-// and a taken key (KEY_TAKEN) return the listener's result beside the *listenerclient.Error:
-// Raw, Status and Headers, and for KEPT the decoded Value.
+// whose first attempt gets no answer is sent once more with the same key. A kept message (KEPT,
+// which Stored reports) and a taken key (KEY_TAKEN) return the listener's result beside the
+// *listenerclient.Error: Raw, Status and Headers, and for KEPT the decoded Value.
 func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[listenerwire.SendResponse], error) {
 	var none listenerclient.Result[listenerwire.SendResponse]
 	if strings.TrimSpace(in.Session) == "" {
@@ -330,6 +330,15 @@ func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[lis
 	return result, failure(err, "envoy session send", in.Session, ready)
 }
 
+// Stored says whether err is the listener's 202 answer to a send or a publish: the listener stored
+// the message and no live session took it. The envoy command counts it as done (exit 0) and prints
+// the listener's bytes, which the result beside err holds, and Broadcast counts such a step in
+// BroadcastResult.Stored.
+func Stored(err error) bool {
+	var listener *listenerclient.Error
+	return errors.As(err, &listener) && listener.Code == "KEPT"
+}
+
 // PublishInput is one publication to Topic. A nil Keep sends no keep member; Payload is the
 // publication's payload member.
 type PublishInput struct {
@@ -340,8 +349,8 @@ type PublishInput struct {
 }
 
 // Publish publishes one message to a topic, naming the owner session as source_session. A kept
-// message (KEPT) and a taken key (KEY_TAKEN) return the listener's result beside the
-// *listenerclient.Error: Raw, Status and Headers, and for KEPT the decoded Value.
+// message (KEPT, which Stored reports) and a taken key (KEY_TAKEN) return the listener's result
+// beside the *listenerclient.Error: Raw, Status and Headers, and for KEPT the decoded Value.
 func (o *Ops) Publish(ctx context.Context, in PublishInput) (listenerclient.Result[listenerwire.PublishResponse], error) {
 	var none listenerclient.Result[listenerwire.PublishResponse]
 	if strings.TrimSpace(in.Topic) == "" {
@@ -624,10 +633,10 @@ func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (Broadcas
 	return BroadcastPreview{Query: query, Sessions: &list}, nil
 }
 
-// BroadcastStep is the write to one recipient: Answer when it was sent, else Err. Its JSON is
-// {"session_id","key","answer"} for a sent step, answer being the listener's bytes as they came,
-// and {"session_id","key","applied","problem"} for a failed one, problem being Problem(Err)
-// completed with problem.Complete.
+// BroadcastStep is the write to one recipient: Answer when it was sent or stored, else Err. Its
+// JSON is {"session_id","key","answer"} for a sent or stored step, answer being the listener's
+// bytes as they came, and {"session_id","key","applied","problem"} for a failed one, problem being
+// Problem(Err) completed with problem.Complete.
 type BroadcastStep struct {
 	Session string
 	Key     string
@@ -657,8 +666,8 @@ func (s BroadcastStep) MarshalJSON() ([]byte, error) {
 	}{s.Session, s.Key, s.Applied(), problem.Complete(Problem(s.Err))})
 }
 
-// Applied says whether the step's write took effect: yes for a sent step, else its error's
-// applied value (yes for a kept message, unknown when the write may have landed).
+// Applied says whether the step's write took effect: yes for a sent or stored step, else its
+// error's applied value (unknown when the write may have landed).
 func (s BroadcastStep) Applied() string {
 	if s.Err == nil {
 		return listenerclient.AppliedYes
@@ -678,12 +687,14 @@ func (s BroadcastStep) Applied() string {
 }
 
 // BroadcastResult is a broadcast's outcome: the invocation id, the total of the listing it sent
-// to, and each recipient's step, sent or failed. Its JSON is {"invocation_id","total","sent",
+// to, and each recipient's step: sent, stored (a 202 answer: the listener stored the message and
+// no live session took it) or failed. Its JSON is {"invocation_id","total","sent","stored",
 // "failed"}, with an empty list for no step.
 type BroadcastResult struct {
 	InvocationID string          `json:"invocation_id"`
 	Total        int             `json:"total"`
 	Sent         []BroadcastStep `json:"sent"`
+	Stored       []BroadcastStep `json:"stored"`
 	Failed       []BroadcastStep `json:"failed"`
 }
 
@@ -694,26 +705,29 @@ func (r BroadcastResult) MarshalJSON() ([]byte, error) {
 	if out.Sent == nil {
 		out.Sent = []BroadcastStep{}
 	}
+	if out.Stored == nil {
+		out.Stored = []BroadcastStep{}
+	}
 	if out.Failed == nil {
 		out.Failed = []BroadcastStep{}
 	}
 	return json.Marshal(out)
 }
 
-// BroadcastError is a broadcast that wrote and whose writes did not all succeed: Result holds
-// every step. Problem gives its steps, each {step: session id, applied, key}.
+// BroadcastError is a broadcast that wrote and whose writes were not each sent or stored: Result
+// holds every step. Problem gives its steps, each {step: session id, applied, key}.
 type BroadcastError struct {
 	Result BroadcastResult
 }
 
 func (e *BroadcastError) Error() string {
-	return fmt.Sprintf("the broadcast sent to %d of %d sessions", len(e.Result.Sent), len(e.Result.Sent)+len(e.Result.Failed))
+	return fmt.Sprintf("the broadcast sent to %d of %d sessions", len(e.Result.Sent), e.Result.steps())
 }
 
 // Broadcast reads the recipients again and sends to each, with each recipient's own key, or in a
 // Go harness message turn the reply grant's key to the grant's destination. A failure before the
-// first write is the error; a failed write is a step in Failed, the others still go, and the
-// error is a *BroadcastError holding the same result. In an agent session of unknown identity it
+// first write is the error; a 202 answer is a step in Stored, not a failure; a failed write is a
+// step in Failed, the others still go, and the error is a *BroadcastError holding the same result. In an agent session of unknown identity it
 // fails with UNKNOWN_IDENTITY before any request.
 func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult, error) {
 	invocation := in.InvocationID
@@ -759,19 +773,25 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 		}
 		write.Key, step.grant = key, ready.grant
 		answer, err := client.Send(p.at(ctx, write), listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, ready.resolved.detection.ReplyAddress), TargetSession: recipient.SessionID})
-		if err != nil {
+		switch {
+		case Stored(err):
+			step.Answer = &answer
+			result.Stored = append(result.Stored, step)
+		case err != nil:
 			step.Err = failure(err, "envoy session send", recipient.SessionID, ready)
 			result.Failed = append(result.Failed, step)
-			continue
+		default:
+			step.Answer = &answer
+			result.Sent = append(result.Sent, step)
 		}
-		step.Answer = &answer
-		result.Sent = append(result.Sent, step)
 	}
 	if len(result.Failed) > 0 {
 		return result, &BroadcastError{Result: result}
 	}
 	return result, nil
 }
+
+func (r BroadcastResult) steps() int { return len(r.Sent) + len(r.Stored) + len(r.Failed) }
 
 // FollowResult is a subscription's answer: the socket's answer and the GET /session answer that
 // the write's own connection read and checked the write against.
@@ -1065,6 +1085,10 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: keyOf(step)})
 		outcomes = append(outcomes, step.Session+": sent")
 	}
+	for _, step := range result.Stored {
+		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: keyOf(step)})
+		outcomes = append(outcomes, step.Session+": stored, not delivered yet")
+	}
 	for _, step := range result.Failed {
 		applied := problem.Applied(step.Applied())
 		code := Problem(step.Err).Code
@@ -1085,7 +1109,11 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 			reruns = append(reruns, "envoy session send "+step.Session+" --idempotency-key "+step.Key)
 		}
 	}
-	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(outcomes, "; "))
+	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions", len(result.Sent), result.steps())
+	if len(result.Stored) > 0 {
+		p.Detail += fmt.Sprintf(" and stored %d", len(result.Stored))
+	}
+	p.Detail += ": " + strings.Join(outcomes, "; ") + "."
 	if len(reruns) > 0 {
 		var whose []string
 		for _, applied := range []problem.Applied{problem.AppliedUnknown, problem.AppliedAnswerLost} {

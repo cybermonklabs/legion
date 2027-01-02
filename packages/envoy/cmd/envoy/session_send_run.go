@@ -22,6 +22,9 @@ func runSessionSend(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	result, err := ops.Send(cmd.Context(), envoyops.SendInput{Session: args[0], Message: messageFields(cmd, text, key)})
+	if envoyops.Stored(err) {
+		return emit(cmd, clikit.Resource, result.Raw, storedText(result.Raw, args[0]))
+	}
 	if err != nil {
 		return opsFailure(err)
 	}

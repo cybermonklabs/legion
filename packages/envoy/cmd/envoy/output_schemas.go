@@ -25,6 +25,7 @@ var outputSchemas = map[string]map[string]any{
 		"query": object(nil, map[string]any{}), "invocation_id": text(),
 		"items": arrayOf(object(nil, map[string]any{})), "total": map[string]any{"type": "integer"},
 		"sent":   arrayOf(object([]string{"session_id", "key"}, map[string]any{"session_id": text(), "key": text()})),
+		"stored": arrayOf(object([]string{"session_id", "key"}, map[string]any{"session_id": text(), "key": text()})),
 		"failed": arrayOf(object([]string{"session_id", "key"}, map[string]any{"session_id": text(), "key": text()})),
 	}),
 	"session-view": object([]string{"session_id"}, map[string]any{

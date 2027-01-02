@@ -45,6 +45,10 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 	for _, step := range result.Sent {
 		fmt.Fprintf(&text, "Sent to %s (key %s)\n", step.Session, step.Key)
 	}
+	for _, step := range result.Stored {
+		fmt.Fprintf(&text, "Stored for %s (key %s): no live session took it\n", step.Session, step.Key)
+	}
+	fmt.Fprintf(&text, "Sent %d and stored %d of %d sessions.\n", len(result.Sent), len(result.Stored), len(result.Sent)+len(result.Stored))
 	fmt.Fprintf(&text, "Invocation ID: %s\n", result.InvocationID)
 	return emitValue(cmd, clikit.Composite, result, text.String())
 }

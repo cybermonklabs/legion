@@ -886,7 +886,7 @@ func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 	failed := `{"type":"urn:legion:cli:problem:SERVER_REFUSED","title":"Command failed","detail":"Busy.","status":503,"code":"SERVER_REFUSED","applied":"unknown","retryable":true,"idempotency_key":"` + keyC + `",` +
 		`"hint":"The message may have landed. Send it again with the same idempotency key, the same message and the same target, while the listener still holds the key: envoy session send ` + sessionC + ` --idempotency-key ` + keyC + `. The listener does not deliver one key twice."}`
 	want := `{"invocation_id":"` + invocation + `","total":2,"sent":[{"session_id":"` + sessionB + `","key":"` + keyB + `","answer":` + sent + `}],` +
-		`"failed":[{"session_id":"` + sessionC + `","key":"` + keyC + `","applied":"unknown","problem":` + failed + `}]}`
+		`"stored":[],"failed":[{"session_id":"` + sessionC + `","key":"` + keyC + `","applied":"unknown","problem":` + failed + `}]}`
 	got, err2 := json.Marshal(result)
 	if err2 != nil || string(got) != want {
 		t.Errorf("json.Marshal(result) =\n%s\nwant\n%s", got, want)
@@ -899,7 +899,7 @@ func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 		t.Errorf("Problem(err) =\n%s\nwant\n%s", steps, wantSteps)
 	}
 	empty, _ := json.Marshal(envoyops.BroadcastResult{InvocationID: invocation})
-	if want := `{"invocation_id":"` + invocation + `","total":0,"sent":[],"failed":[]}`; string(empty) != want {
+	if want := `{"invocation_id":"` + invocation + `","total":0,"sent":[],"stored":[],"failed":[]}`; string(empty) != want {
 		t.Errorf("an empty result = %s, want %s", empty, want)
 	}
 }

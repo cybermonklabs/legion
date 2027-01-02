@@ -34,6 +34,9 @@ func runTopicPublish(cmd *cobra.Command, args []string) error {
 		in.Payload = &payload
 	}
 	result, err := ops.Publish(cmd.Context(), in)
+	if envoyops.Stored(err) {
+		return emit(cmd, clikit.Resource, result.Raw, storedText(result.Raw, args[0]))
+	}
 	if err != nil {
 		return publishFailure(args[0], opsFailure(err))
 	}
