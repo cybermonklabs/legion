@@ -18,8 +18,9 @@ func (target ArtifactTarget) RefPrefix() string {
 
 // Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
 // says that issue_key is null, because an issue's artifacts hold their project's key too, and that
-// session_id is null, because the planner reads artifacts_project_documents only for a condition
-// that states its whole predicate.
+// session_id is null, because the planner reads the indexes of a project's own artifacts
+// (artifacts_project_own_created_order, artifacts_project_documents) only for a condition that
+// states their whole predicate.
 func (target ArtifactTarget) Owned() (where, owner string) {
 	switch {
 	case target.Session != "":

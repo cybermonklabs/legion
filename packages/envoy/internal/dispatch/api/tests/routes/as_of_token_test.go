@@ -28,13 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cutTokenRoutes are one route of each API version and one case of a route with cases. What a cut
-// token's as_of does is decided once, before any route's handler.
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
-// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
-// cutTokenRoutes, a case at the address of its route. It holds every other route of kind answers to
-// a read in the harness, whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -196,6 +191,7 @@ func missingCallerScope(credential *model.Credential, route core.ApiRouteForTest
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	apitest.CreateArtifactIssue(t, rig.Handler)
 	caller := testserver.NewBrokerCaller(t)
 	clock := apitest.DatabaseClock(t, rig.Database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
@@ -206,8 +202,6 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		t.Fatalf("the table holds %d routes, want every one of the %d the server mounts", len(table), mounted)
 	}
 	table = core.RoutesAndEntries(table)
-	// The chain that every row shares answers a cut token, so one row of each class and API version
-	// stands for its class under each as_of that the token may send.
 	samples := map[string]core.ApiRouteForTest{}
 	for _, route := range table {
 		class := fmt.Sprintf("%s on /api/v%d", cutClassOf(credential, route), route.Version)
@@ -225,7 +219,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		t.Run(pass.name, func(t *testing.T) {
 			query, rows, want := "", table, len(table)
 			if pass.asOf != "" {
-				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
+				query = url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 				rows, want = slices.Collect(maps.Values(samples)), len(samples)
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
@@ -246,7 +240,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						own(w, r)
 					}
 				}
-				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+query, token, testserver.RouteProbePayload(route))
+				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbeTarget(route, query), token, testserver.RouteProbePayload(route))
 				request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 				response := httptest.NewRecorder()
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)
