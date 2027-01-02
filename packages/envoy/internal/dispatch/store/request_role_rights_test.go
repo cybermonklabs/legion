@@ -74,75 +74,99 @@ const requestRoleStateSQL = `
 
 const keepRolesApart = `create or replace function public.dispatch_equal_request_roles() returns void language sql as 'select'`
 
-const roleFilesInAPart = 60
+const roleFileParts = 6
 
 // TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration: a server of the release before may work as dispatch_open while
 // the files of a later one run, so each file has to leave the roles equal. A new database makes them equal once, after its
-// last file, so that has to leave the same rights. The files run in parts side by side: each part starts from a database that
-// made the roles equal once, and the part before it has to end with the rights of that start.
+// last file, so that has to leave the same rights. The files run in parts, each a test of its own, so that the shards share
+// them: a part starts from a database that made the roles equal once, and has to end with the rights of the next one's start.
 func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration(t *testing.T) {
 	t.Parallel()
-	t.Run("as the runner applies them", func(t *testing.T) {
-		t.Parallel()
-		before := migrationBefore(t, openRoleMigration)
-		migrations := shippedMigrations(t)
-		first := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version > before })
-		parts := slices.Collect(slices.Chunk(migrations[first:], roleFilesInAPart))
-		once, each := make([][]string, len(parts)+1), make([][]string, len(parts))
-		t.Run("in parts", func(t *testing.T) {
-			for index, part := range parts {
-				t.Run(part[0].Name, func(t *testing.T) {
-					t.Parallel()
-					database := openMigratedTestStore(t, before)
-					if index > 0 {
-						if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
-							t.Fatal(err)
-						}
-						once[index] = readNames(t, database.Pool, requestRoleStateSQL)
-					}
-					if _, err := database.prepareVersionTable(t.Context(), migrations); err != nil {
-						t.Fatal(err)
-					}
-					for _, migration := range part {
-						if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
-							t.Fatalf("apply %s: %v", migration.Name, err)
-						}
-						if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
-							t.Fatalf("after %s: %s", migration.Name, strings.Join(differences, "; "))
-						}
-					}
-					each[index] = readNames(t, database.Pool, requestRoleStateSQL)
-				})
-			}
-		})
-		if t.Failed() {
-			return
+	requireEqualRolesAfterEachFile(t, 1)
+}
+
+func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigrationPart2(t *testing.T) {
+	t.Parallel()
+	requireEqualRolesAfterEachFile(t, 2)
+}
+
+func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigrationPart3(t *testing.T) {
+	t.Parallel()
+	requireEqualRolesAfterEachFile(t, 3)
+}
+
+func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigrationPart4(t *testing.T) {
+	t.Parallel()
+	requireEqualRolesAfterEachFile(t, 4)
+}
+
+func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigrationPart5(t *testing.T) {
+	t.Parallel()
+	requireEqualRolesAfterEachFile(t, 5)
+}
+
+func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigrationPart6(t *testing.T) {
+	t.Parallel()
+	requireEqualRolesAfterEachFile(t, roleFileParts)
+}
+
+func requireEqualRolesAfterEachFile(t *testing.T, part int) {
+	t.Helper()
+	before := migrationBefore(t, openRoleMigration)
+	migrations := shippedMigrations(t)
+	files := migrations[slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version > before }):]
+	from, to := len(files)*(part-1)/roleFileParts, len(files)*part/roleFileParts
+	equalOnceAfter := func(count int) *Store {
+		t.Helper()
+		database := openMigratedTestStore(t, before)
+		if count == 0 {
+			return database
 		}
-		once[len(parts)] = readNames(t, openTestStore(t).Pool, requestRoleStateSQL)
-		for index, part := range parts {
-			if found := roleStateDifferences(once[index+1], each[index]); len(found) != 0 {
-				t.Errorf("after %s: %d differences:\n%s", part[len(part)-1].Name, len(found), strings.Join(found, "\n"))
-			}
-		}
-	})
-	t.Run("control: nothing makes the rights equal", func(t *testing.T) {
-		t.Parallel()
-		database := openTestStore(t)
-		makesEqual := readNames(t, database.Pool, equalRolesFunctionSQL)[0]
-		changeRow(t, database, keepRolesApart)
-		if err := applyLaterFile(t, database, "20991231000001_later_right", `revoke insert on public.comments from dispatch_app`); err != nil {
+		if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, files[count-1].Version)); err != nil {
 			t.Fatal(err)
 		}
-		if len(readNames(t, database.Pool, roleDifferencesSQL)) == 0 {
-			t.Error("the roles stay equal without the function that makes them so, so the comparison sees nothing")
+		return database
+	}
+	database := equalOnceAfter(from)
+	if _, err := database.prepareVersionTable(t.Context(), migrations); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range files[from:to] {
+		if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
-		apart := readNames(t, database.Pool, requestRoleStateSQL)
-		changeRow(t, database, makesEqual)
-		changeRow(t, database, `select public.dispatch_equal_request_roles()`)
-		if len(roleStateDifferences(readNames(t, database.Pool, requestRoleStateSQL), apart)) == 0 {
-			t.Error("the rights are the same without the call, so the comparison of two databases sees nothing")
+		if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
+			t.Fatalf("after %s: %s", migration.Name, strings.Join(differences, "; "))
 		}
-	})
+	}
+	var once *Store
+	if part == roleFileParts {
+		once = openTestStore(t)
+	} else {
+		once = equalOnceAfter(to)
+	}
+	if found := roleStateDifferences(readNames(t, once.Pool, requestRoleStateSQL), readNames(t, database.Pool, requestRoleStateSQL)); len(found) != 0 {
+		t.Errorf("after %s: %d differences:\n%s", files[to-1].Name, len(found), strings.Join(found, "\n"))
+	}
+}
+
+func TestTheComparisonsOfTheRequestRolesSeeADifference(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	makesEqual := readNames(t, database.Pool, equalRolesFunctionSQL)[0]
+	changeRow(t, database, keepRolesApart)
+	if err := applyLaterFile(t, database, "20991231000001_later_right", `revoke insert on public.comments from dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	if len(readNames(t, database.Pool, roleDifferencesSQL)) == 0 {
+		t.Error("the roles stay equal without the function that makes them so, so the comparison sees nothing")
+	}
+	apart := readNames(t, database.Pool, requestRoleStateSQL)
+	changeRow(t, database, makesEqual)
+	changeRow(t, database, `select public.dispatch_equal_request_roles()`)
+	if len(roleStateDifferences(readNames(t, database.Pool, requestRoleStateSQL), apart)) == 0 {
+		t.Error("the rights are the same without the call, so the comparison of two databases sees nothing")
+	}
 }
 
 func roleStateDifferences(once, each []string) (found []string) {
