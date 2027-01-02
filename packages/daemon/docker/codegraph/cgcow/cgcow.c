@@ -1317,6 +1317,20 @@ static int checkpoint_previous_wal(const char *pointer) {
     return st.st_size == 0 ? SQLITE_OK : SQLITE_IOERR_TRUNCATE;
 }
 
+static int publish_container(int dir, const char *staging, const char *container) {
+    if (renameat2(dir, staging, dir, container, RENAME_NOREPLACE) == 0) return 0;
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return -1;
+
+    /* Some filesystems accept plain rename but reject RENAME_NOREPLACE.
+     * Link publishes the synced inode only if the destination is absent. */
+    if (linkat(dir, staging, dir, container, 0)) return -1;
+    if (unlinkat(dir, staging, 0) == 0) return 0;
+    int error = errno;
+    unlinkat(dir, container, 0);
+    errno = error;
+    return -1;
+}
+
 static bool destination_path(const char *name, char *path, char *dir) {
     if (!name) return false;
     const char *leaf = filename(name);
@@ -1459,7 +1473,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     container_fd = -1;
     if (close_error) goto failed;
     phase = "publish container";
-    if (renameat2(index_fd, filename(staging), index_fd, filename(container), RENAME_NOREPLACE)) goto failed;
+    if (publish_container(index_fd, filename(staging), filename(container))) goto failed;
     created_path = container;
 
     phase = "create pointer";
