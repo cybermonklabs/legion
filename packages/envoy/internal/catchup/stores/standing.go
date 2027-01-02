@@ -117,7 +117,7 @@ type standingReadings struct {
 }
 
 type openedKey struct {
-	opened[bus.StreamValue]
+	openedRead[bus.StreamValue]
 	key   string
 	asked *bus.SubjectIndex
 }
@@ -181,7 +181,7 @@ func (s *Store) openFanout(ctx context.Context, key string) (openedKey, error) {
 		return openedKey{}, err
 	}
 	value, err := openRead(ctx, s, fanoutStream, newest(ctx, fanoutStream, "$KV."+native.FanoutBucket+"."+key))
-	return openedKey{opened: value, key: key}, err
+	return openedKey{openedRead: value, key: key}, err
 }
 
 func (s *Store) openKind(ctx context.Context, kind, session string) (openedKey, error) {

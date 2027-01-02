@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"

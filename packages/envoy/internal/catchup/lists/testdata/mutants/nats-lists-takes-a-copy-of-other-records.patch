@@ -5,7 +5,7 @@
 # must fail: TestListsFromABackup
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -108,7 +108,7 @@
+@@ -107,7 +107,7 @@
  }
  
  func (k *Keeper) derive(c *call, r *reading) error {

@@ -3,7 +3,7 @@
 # must fail: TestAListThatLandsWhileASessionIsReadIsNoLoss
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -80,6 +80,10 @@
+@@ -79,6 +79,10 @@
  func stands(at stores.Record) bool { return at.Value.Data != nil }
  
  func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
@@ -14,7 +14,7 @@
  	got, unread := c.store.ReadStanding(ctx, session)
  	if unread != nil {
  		err := unread.Err
-@@ -91,7 +95,7 @@
+@@ -90,7 +94,7 @@
  	r := &reading{State: State{
  		Session: session, Gap: c.gap, ask: c.ask, Place: got.Place, Row: got.Row, RowStands: got.RowAt.Value.Data != nil,
  		FanoutID: got.RowAt.Info.ID, FanoutRecovery: stores.RecoveryOf(got.RowAt.Info),

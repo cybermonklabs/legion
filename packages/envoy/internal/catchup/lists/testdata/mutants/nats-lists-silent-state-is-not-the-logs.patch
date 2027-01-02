@@ -3,7 +3,7 @@
 # must fail: TestARenewalTellsWhetherTheLogTakesNothing/the_log_does_not_tell_its_state
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -83,7 +83,7 @@
+@@ -82,7 +82,7 @@
  	got, unread := c.store.ReadStanding(ctx, session)
  	if unread != nil {
  		err := unread.Err

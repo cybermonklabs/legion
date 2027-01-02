@@ -75,7 +75,7 @@ func (s *Store) openRecord(ctx context.Context, key string, again bool) (openedK
 		got, asked, err = s.lastRecord(ctx, api, key, before.ID, again)
 		return got, err
 	})
-	return openedKey{opened: value, key: key, asked: asked}, err
+	return openedKey{openedRead: value, key: key, asked: asked}, err
 }
 
 func (s *Store) settledRecord(value openedKey, after bus.StreamInfo, connection reconnects) (Record, error) {

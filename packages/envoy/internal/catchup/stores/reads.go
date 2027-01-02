@@ -13,29 +13,29 @@ type readFacts[T any] struct {
 	index bus.StreamInfo
 }
 
-type opened[T any] struct {
+type openedRead[T any] struct {
 	got       readFacts[T]
 	before    bus.StreamInfo
 	consulted []bus.StreamInfo
 	err       error
 }
 
-func openRead[T any](ctx context.Context, s *Store, stream string, read func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[T], error)) (opened[T], error) {
+func openRead[T any](ctx context.Context, s *Store, stream string, read func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[T], error)) (openedRead[T], error) {
 	before, err := s.stateBefore(ctx, stream)
 	if err != nil {
-		return opened[T]{}, err
+		return openedRead[T]{}, err
 	}
-	o := opened[T]{before: before}
+	o := openedRead[T]{before: before}
 	api := s.api
 	api.Indexed = func(index bus.StreamInfo) { o.consulted = append(o.consulted, index) }
 	o.got, o.err = read(api, before)
 	if o.err != nil && recoveryStore(stream) == "" {
-		return opened[T]{}, o.err
+		return openedRead[T]{}, o.err
 	}
 	return o, nil
 }
 
-func (o opened[T]) settledBy(after bus.StreamInfo) error {
+func (o openedRead[T]) settledBy(after bus.StreamInfo) error {
 	if err := sameStore(o.before, after); err != nil {
 		return err
 	}
