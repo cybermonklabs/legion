@@ -17,6 +17,7 @@ import (
 
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -147,6 +148,46 @@ func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	return value.Elem().Interface(), nil
 }
 
+// FormAsJSON is a form's fields as one JSON object, which Huma and the layers before it then read as they
+// read a JSON body: text where the member of typ is text, and where typ declares none, so that a handler can
+// refuse that field by its name; any other field is the JSON that it holds. It leaves out the field that only
+// says how the page chose the file.
+func FormAsJSON(typ reflect.Type, values map[string][]string) ([]byte, error) {
+	members := map[string]reflect.Type{}
+	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
+	object := map[string]json.RawMessage{}
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if name == contracts.DispatchUploadSourceField {
+			continue
+		}
+		given := values[name]
+		if len(given) != 1 {
+			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s is given %d times; it takes one value", name, len(given))
+		}
+		if refusal := core.UnstorableText(name, given[0]); refusal != nil {
+			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s", refusal.Error())
+		}
+		field, isJSON := formField(members[name], given[0])
+		if !isJSON {
+			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s holds no JSON value", name)
+		}
+		object[name] = field
+	}
+	return json.Marshal(object)
+}
+
+// formField is the JSON of a field whose member is of typ, which is nil for one that no type declares.
+func formField(typ reflect.Type, given string) (field json.RawMessage, isJSON bool) {
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ != nil && typ.Kind() != reflect.String {
+		return json.RawMessage(given), json.Valid([]byte(given))
+	}
+	encoded, err := json.Marshal(given)
+	return encoded, err == nil
+}
+
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
 	members := map[string]reflect.Type{}
 	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
@@ -159,22 +200,11 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 		if len(given) != 1 {
 			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
-		member := members[name]
-		if member.Kind() == reflect.Pointer {
-			member = member.Elem()
-		}
-		if member.Kind() == reflect.String {
-			encoded, err := json.Marshal(given[0])
-			if err != nil {
-				return nil, fmt.Errorf("encode the upload's field %s: %w", name, err)
-			}
-			object[name] = encoded
-			continue
-		}
-		if !json.Valid([]byte(given[0])) {
+		field, isJSON := formField(members[name], given[0])
+		if !isJSON {
 			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
 		}
-		object[name] = json.RawMessage(given[0])
+		object[name] = field
 	}
 	return json.Marshal(object)
 }
