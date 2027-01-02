@@ -197,10 +197,12 @@ func readableEvent(viewer string) string {
 // position's Unsettled on. floor is the earliest start an after read renders (Changes' floor), not
 // a full read's own start: an after read lists an item from that window whatever start the read
 // that took its cursor named. An after read takes its next position in its own snapshot (Changes).
-func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
+func PositionAt(ctx context.Context, q store.Queryer, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsSessionAnswers, func(q store.Queryer) error {
+		return q.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled)
+	}); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -210,11 +212,6 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 		position.Unsettled = unsettled.UTC()
 	}
 	return position, nil
-}
-
-// queryRower is what PositionAt reads through: a pool, or an after read's transaction.
-type queryRower interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
@@ -496,34 +493,36 @@ func Changes(
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		var err error
-		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
+		return store.AsOwner(ctx, tx, store.OwnerReadsSessionAnswers, func(tx pgx.Tx) error {
+			var err error
+			if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
+				return err
+			}
+			if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
+				return err
+			} else if gained {
+				return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
+			}
+			if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
+				return err
+			}
+			unseen := hidden
+			if !unseen {
+				unseen, err = OutOfSight(ctx, tx, viewer, session)
+			}
+			if err != nil || unseen {
+				return err
+			}
+			touched, err := readTouched(ctx, tx, viewer, session, after, upTo, floor)
+			if err != nil {
+				return err
+			}
+			if touched.empty() {
+				return nil
+			}
+			change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, touched, after.ID, change.Next.ID, floor, commandOutcomes)
 			return err
-		}
-		if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
-			return err
-		} else if gained {
-			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
-		}
-		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
-			return err
-		}
-		unseen := hidden
-		if !unseen {
-			unseen, err = OutOfSight(ctx, tx, viewer, session)
-		}
-		if err != nil || unseen {
-			return err
-		}
-		touched, err := readTouched(ctx, tx, viewer, session, after, upTo, floor)
-		if err != nil {
-			return err
-		}
-		if touched.empty() {
-			return nil
-		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, touched, after.ID, change.Next.ID, floor, commandOutcomes)
-		return err
+		})
 	})
 	if err != nil {
 		return Change{}, fmt.Errorf("read session %q answers after %s: %w", session, after.Cursor(), err)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -42,23 +43,21 @@ func (s *Server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentOpenAsksQuery, sessionIDs, credential)
-	if err != nil {
-		return nil, fmt.Errorf("query agent open asks: %w", err)
-	}
-	defer rows.Close()
-
 	counts := make(map[string]int)
-	for rows.Next() {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerTalliesSeenAgents, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, agentOpenAsksQuery, sessionIDs, credential)
+		if err != nil {
+			return err
+		}
 		var sessionID string
 		var count int
-		if err := rows.Scan(&sessionID, &count); err != nil {
-			return nil, fmt.Errorf("scan agent open asks: %w", err)
-		}
-		counts[sessionID] = count
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent open asks: %w", err)
+		_, err = pgx.ForEachRow(rows, []any{&sessionID, &count}, func() error {
+			counts[sessionID] = count
+			return nil
+		})
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("count the open asks of agents: %w", err)
 	}
 	return counts, nil
 }
@@ -76,26 +75,26 @@ const agentLastActivityQuery = `
 	`
 
 func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentLastActivityQuery, sessionIDs)
-	if err != nil {
-		return nil, fmt.Errorf("query agent activity: %w", err)
-	}
-	defer rows.Close()
-
 	activity := make(map[string]time.Time)
-	for rows.Next() {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerTalliesSeenAgents, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, agentLastActivityQuery, sessionIDs)
+		if err != nil {
+			return err
+		}
 		var sessionID string
 		var createdAt time.Time
-		if err := rows.Scan(&sessionID, &createdAt); err != nil {
-			return nil, fmt.Errorf("scan agent activity: %w", err)
-		}
-		activity[sessionID] = createdAt
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent activity: %w", err)
+		_, err = pgx.ForEachRow(rows, []any{&sessionID, &createdAt}, func() error {
+			activity[sessionID] = createdAt
+			return nil
+		})
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read the last activity of agents: %w", err)
 	}
 	return activity, nil
 }
+
+const limitedMembersAgentsText = "A limited member gets only the agents that signed in for them."
 
 var newestHeartbeatFirst = core.QuerySort{Field: "last_seen", Descending: true}
 
@@ -176,7 +175,7 @@ func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids 
 	if len(listed) == len(ids) {
 		return listed, nil
 	}
-	titles, err := s.SeenSessionTitles(ctx, s.Database(), slices.DeleteFunc(slices.Clone(ids), roster.Lists))
+	titles, err := s.SeenSessionTitles(ctx, s.StoreOf(ctx).Pool, slices.DeleteFunc(slices.Clone(ids), roster.Lists))
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of sessions that are not listed: %w", err)
 	}
@@ -259,13 +258,16 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 		return sessions, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
-		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
-	}
-	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var hidden []string
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
+			access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		hidden, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
 	}
 	if len(hidden) == 0 {
@@ -383,16 +385,19 @@ func (s *Server) heldOfSessions(ctx context.Context, ids []string) (map[string]*
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	read, err := s.Database().Query(ctx, sessionsHeldStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
-	}
 	byID := map[string]*core.HeldMessages{}
-	var id string
-	var held core.HeldMessages
-	if _, err := pgx.ForEachRow(read, []any{&id, &held.Count, &held.Reason}, func() error {
-		byID[id] = &core.HeldMessages{Count: held.Count, Reason: held.Reason}
-		return nil
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerTalliesSeenAgents, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, sessionsHeldStatement, ids)
+		if err != nil {
+			return err
+		}
+		var id string
+		var held core.HeldMessages
+		_, err = pgx.ForEachRow(rows, []any{&id, &held.Count, &held.Reason}, func() error {
+			byID[id] = &core.HeldMessages{Count: held.Count, Reason: held.Reason}
+			return nil
+		})
+		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
 	}

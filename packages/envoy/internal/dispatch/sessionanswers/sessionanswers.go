@@ -101,9 +101,10 @@ const Window = 72 * time.Hour
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		items, err = list(ctx, tx, viewer, session, since, nil, commandOutcomes)
-		return err
+		return store.AsOwnerIn(ctx, tx, store.OwnerReadsSessionAnswers, func(q store.Queryer) (err error) {
+			items, err = list(ctx, q, viewer, session, since, nil, commandOutcomes)
+			return err
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
@@ -125,19 +126,20 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 	var position Position
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
+		return store.AsOwnerIn(ctx, tx, store.OwnerReadsSessionAnswers, func(q store.Queryer) (err error) {
+			if position, err = PositionAt(ctx, q, viewer, horizon, floor); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
+				return err
+			}
+			moved, err := movedAfter(ctx, q, position.ID)
+			if err != nil {
+				return err
+			}
+			items, err = list(ctx, q, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
 			return err
-		}
-		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
-			return err
-		}
-		moved, err := movedAfter(ctx, tx, position.ID)
-		if err != nil {
-			return err
-		}
-		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
-		return err
+		})
 	})
 	if err != nil {
 		return Position{}, nil, fmt.Errorf("read session %q answers: %w", session, err)
@@ -161,9 +163,9 @@ type asOfPosition struct {
 }
 
 // movedAfter reads the posts that receipts after the event id bound name (movedPostsQuery).
-func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, error) {
+func movedAfter(ctx context.Context, q store.Queryer, bound int64) ([]string, error) {
 	var moved []string
-	if err := db.QueryRow(ctx, movedPostsQuery, bound).Scan(&moved); err != nil {
+	if err := q.QueryRow(ctx, movedPostsQuery, bound).Scan(&moved); err != nil {
 		return nil, fmt.Errorf("read the posts moved after event %d: %w", bound, err)
 	}
 	return moved, nil

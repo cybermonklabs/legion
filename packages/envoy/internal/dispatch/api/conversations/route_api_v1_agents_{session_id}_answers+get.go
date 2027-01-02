@@ -8,13 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/agents/{session_id}/answers",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightOpenOnly,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/agents/{session_id}/answers",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightFiltered,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsSessionAnswers},
 	Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived. " +
 		"It reads the ask.answered, comment.created, message.created, message.answered and ask.resolved events a person wrote of which Dispatch recorded the session as a recipient (the issue's route, its claim, a credit on its primary document, the author or a follower of what the event answers, or a party an answer names, which each write records at its commit, and which for an event of a server with DISPATCH_RECIPIENTS_AT_COMMIT=off or of an older build the outbox records once its copy reached the session's subject, or the recipients' catch-up pass from the copies an older outbox recorded), from that record, so that a recipient recorded at the commit is read whether or not a copy reached the session; " +
 		"the session's message deliveries the listener took (targeted and broadcast messages, handed to the running session or queued for it) and its comment deliveries (mentions) in those same two states; " +

@@ -24,7 +24,7 @@ func (s *Server) sessionAnswersAtTheCut(ctx context.Context, items []displaymode
 		return nil
 	}
 	slices.Sort(ids)
-	wordingUnknown, err := asof.IDsAt(ctx, s.Deps.Store.Pool, asof.AsksWordingUnknownStatement, slices.Compact(ids), cut)
+	wordingUnknown, err := asof.IDsAt(ctx, s.StoreOf(ctx).Pool, asof.AsksWordingUnknownStatement, slices.Compact(ids), cut)
 	if err != nil {
 		return fmt.Errorf("read which asks of an agent's answers have no wording at the cut: %w", err)
 	}

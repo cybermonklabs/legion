@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -154,6 +155,60 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 				check(t, asked, func(reader *eventfulPodReader, event func()) { reader.BindingsInMemory, reader.atSeries = true, event })
 			})
 		}
+	}
+}
+
+// TestALimitedMemberGetsNothingOfAnAgentThatTheyLoseWhileTheirReadWaits lets a limited member lose an agent during the wait for the
+// pod bindings: somebody else signs in to it, or the member leaves a private project, which each of their agents has reached.
+func TestALimitedMemberGetsNothingOfAnAgentThatTheyLoseWhileTheirReadWaits(t *testing.T) {
+	t.Parallel()
+	ids := "?id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
+	for loss, leaves := range map[string]bool{"somebody else signs in to it": false, "the member leaves a project": true} {
+		t.Run(loss, func(t *testing.T) {
+			t.Parallel()
+			reader := &eventfulPodReader{}
+			f, get, turn := newAgainRig(t, reader, nil)
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "restricted", apitest.SightSeen)
+			apitest.SeedExec(t, f.Rig.Database, "sign two agents in for the member", `insert into session_owners (session_id, login) values ($1, $3), ($2, $3)`,
+				againLeaves, againStays, apitest.SightOutsider)
+			turn()
+			lose := func() {
+				apitest.SeedExec(t, f.Rig.Database, "sign somebody else in to the agent", `insert into session_owners (session_id, login) values ($1, 'alice')`, againLeaves)
+			}
+			regain := func() {
+				apitest.SeedExec(t, f.Rig.Database, "take the other sign-in away", `delete from session_owners where session_id = $1 and login = 'alice'`, againLeaves)
+			}
+			if leaves {
+				listing := func(what string, write func(context.Context, pgx.Tx, *events.Broker, string, string, string, model.Actor) (model.ProjectAccess, model.Event, error)) func() {
+					return func() {
+						apitest.AccessWrite(t, f.Rig.Database, what, func(tx pgx.Tx) error {
+							_, _, err := write(t.Context(), tx, f.Rig.Deps.Events, apitest.SightSeen, access.PrincipalPerson, apitest.SightOutsider, model.Actor{Kind: "user", ID: "alice"})
+							return err
+						})
+					}
+				}
+				lose, regain = listing("take the member off SEEN's list", access.RemovePrincipal), listing("put the member on SEEN's list", access.AddPrincipal)
+			}
+			for _, target := range []string{
+				"/api/v1/agents", "/api/v1/agents/states" + ids, "/api/v2/agents/states" + ids, "/api/v1/agents/known" + ids, "/api/v2/known-sessions" + ids,
+			} {
+				for _, lost := range []bool{false, true} {
+					if lost {
+						reader.atBindings = lose
+					}
+					body := get(target)
+					if lost && reader.atBindings != nil {
+						t.Fatalf("UNKNOWN: GET %s did not make the wait that the loss happens in", target)
+					}
+					for agent, holds := range map[string]bool{againLeaves: !lost, againStays: !lost || !leaves} {
+						if strings.Contains(body, `"`+agent+`"`) != holds {
+							t.Errorf("GET %s, with the loss during the wait: %t, answers %s, want %s in it: %t", target, lost, body, agent, holds)
+						}
+					}
+				}
+				regain()
+			}
+		})
 	}
 }
 

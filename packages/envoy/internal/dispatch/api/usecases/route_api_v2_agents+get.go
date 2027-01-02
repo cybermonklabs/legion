@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOpenOnly,
-		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics, store.OwnerTalliesSeenAgents, store.OwnerFindsKnownSessions},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
 		Handler:     (&Server{Server: s}).listAgentsV2,

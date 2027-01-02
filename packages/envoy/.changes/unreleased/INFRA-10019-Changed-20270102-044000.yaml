@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The lists of agents (`/api/v1/agents`, `/api/v1/agents/states`, `/api/v1/agents/known`, `/api/v2/agents/states`, `/api/v2/known-sessions`) and the answers that an agent got (`/agents/{session_id}/answers`, v1 and v2) answer a limited member with their own agents and with what those agents got in the member's projects.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-10019

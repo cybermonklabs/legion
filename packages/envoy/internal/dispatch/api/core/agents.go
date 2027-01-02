@@ -129,7 +129,7 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return RosterVisibility{}, nil, err
 	}
 	result = before
-	if result.Seen, _, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
+	if result.Seen, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||
@@ -217,7 +217,7 @@ func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility Ro
 		return nil, err
 	}
 	var own []string
-	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
 		if err != nil {
 			return err
