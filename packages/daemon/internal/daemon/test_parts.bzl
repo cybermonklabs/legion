@@ -146,6 +146,9 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_planner_launch_end_session_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession",
+    "daemon_planner_launch_end_unstarted_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted",
+    "daemon_planner_launch_end_unstopped_test": "TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenAfterThePlanDropsIt",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 

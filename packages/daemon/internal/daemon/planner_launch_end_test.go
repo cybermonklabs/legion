@@ -1,0 +1,163 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const plannerlessPlan = `:::plan_task{#work role="implementer" merges="false" workspace="worktree"}
+Implement the change.
+:::
+`
+
+const plannerAgainPlan = `:::plan_task{#planner role="planner" workspace="worktree"}
+Plan the change again.
+:::
+
+` + plannerlessPlan
+
+type defaultPlannerLaunch struct {
+	task, attempt string
+	launch        uint64
+	claim         claim.Token
+}
+
+func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t)
+	planner := awaitDefaultPlannerLaunch(r, client, true)
+	artifact := r.document("plan.md", plannerlessPlan)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
+	ended := awaitDefaultPlannerEnd(r, client, planner)
+	saved := savedDefaultPlannerLaunch(r, planner)
+	if ended.Retired || ended.ScopeEndedAt != nil || ended.Session != "" || ended.EndedAt == nil ||
+		saved.ExecutionEndedAt == nil || !ended.EndedAt.Equal(*saved.ExecutionEndedAt) {
+		t.Fatalf("Dispatch holds the planner's launch as %+v, the daemon as %+v, want the observed end of its process", ended, saved)
+	}
+	updateTypedPlan(r, artifact, 2, plannerAgainPlan, http.StatusOK)
+}
+
+func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
+	t.Parallel()
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		r.rt.OnSpawn = func(ctx context.Context) error {
+			if task, ok := taskLaunchFrom(ctx); ok && task.Definition.Role == string(claim.RolePlanner) {
+				return runtime.ErrNoProcessStarted
+			}
+			return nil
+		}
+	})
+	planner := awaitDefaultPlannerLaunch(r, client, false)
+	artifact := r.document("plan.md", plannerlessPlan)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
+	ended := awaitDefaultPlannerEnd(r, client, planner)
+	saved := savedDefaultPlannerLaunch(r, planner)
+	if ended.Retired || ended.ScopeEndedAt == nil || ended.EndedAt == nil || !ended.EndedAt.Equal(*ended.ScopeEndedAt) ||
+		saved.ScopeEnd == nil || saved.ScopeEnd.Kind != "not_started" || !saved.ScopeEnd.At.Equal(*ended.ScopeEndedAt) ||
+		saved.ExecutionEndedAt != nil {
+		t.Fatalf("Dispatch holds the planner's launch as %+v, the daemon as %+v, want the no-start the daemon recorded", ended, saved)
+	}
+	updateTypedPlan(r, artifact, 2, plannerAgainPlan, http.StatusOK)
+}
+
+func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenAfterThePlanDropsIt(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t)
+	planner := awaitDefaultPlannerLaunch(r, client, true)
+	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
+	artifact := r.document("plan.md", plannerlessPlan)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon's refused stop of the planner", func() bool {
+		return slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool { return call.Locator.Claim == planner.claim })
+	})
+	if held := defaultPlannerLaunchIn(readTypedPlan(t, client, r.key), planner); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
+		t.Fatalf("Dispatch ended the planner's launch, whose process the daemon could not stop: %+v", held)
+	}
+	if saved := savedDefaultPlannerLaunch(r, planner); saved.EndedAt != nil || saved.ExecutionEndedAt != nil || saved.ScopeEnd != nil {
+		t.Fatalf("the daemon ended the planner's launch, whose process it could not stop: %+v", saved)
+	}
+	again := r.upload("plan.md", plannerAgainPlan, r.live(artifact).Token)
+	if status, body := r.registerPlan(artifact, again.version); status == http.StatusOK || !strings.Contains(body, "cannot be re-added") {
+		t.Fatalf("re-adding the planner while its launch runs = %d %s, want a refusal", status, body)
+	}
+}
+
+func awaitDefaultPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, spawned bool) defaultPlannerLaunch {
+	t := r.t
+	t.Helper()
+	approveTypedPlan(r)
+	var planner defaultPlannerLaunch
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the default plan's planner launch", func() bool {
+		view := readTypedPlan(t, client, r.key)
+		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "planner" })
+		if view.Plan == nil || view.Plan.Source != "default" || i < 0 || view.Tasks[i].Attempt == "" {
+			return false
+		}
+		slot := view.Tasks[i]
+		attempt, found := taskAttemptOf(view, slot.Attempt)
+		if !found || len(attempt.Launches) != 1 || attempt.Launches[0].Session != "" || attempt.Launches[0].EndedAt != nil {
+			return false
+		}
+		saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || saved.Launch != attempt.Launches[0].Number || saved.Session != "" || saved.EndedAt != nil {
+			return false
+		}
+		tried := slices.ContainsFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })
+		if !tried || spawned != (saved.ProcessLocator != nil) {
+			return false
+		}
+		planner = defaultPlannerLaunch{task: slot.Key, attempt: slot.Attempt, launch: saved.Launch, claim: saved.Claim}
+		return true
+	})
+	return planner
+}
+
+func awaitDefaultPlannerEnd(r *tasksRig, client *dispatch.HTTPClient, planner defaultPlannerLaunch) dispatch.WorkflowLaunch {
+	t := r.t
+	t.Helper()
+	var ended dispatch.WorkflowLaunch
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to end the dropped planner's launch", func() bool {
+		ended = defaultPlannerLaunchIn(readTypedPlan(t, client, r.key), planner)
+		return ended.Retired || ended.EndedAt != nil || ended.ScopeEndedAt != nil
+	})
+	return ended
+}
+
+func defaultPlannerLaunchIn(view dispatch.WorkflowSnapshot, planner defaultPlannerLaunch) dispatch.WorkflowLaunch {
+	attempt, _ := taskAttemptOf(view, planner.attempt)
+	for _, launch := range attempt.Launches {
+		if launch.Number == planner.launch {
+			return launch
+		}
+	}
+	return dispatch.WorkflowLaunch{}
+}
+
+func savedDefaultPlannerLaunch(r *tasksRig, planner defaultPlannerLaunch) store.SavedTaskLaunch {
+	r.t.Helper()
+	saved, found, err := r.st.LatestTaskLaunch(r.t.Context(), r.key, planner.task, planner.attempt)
+	if err != nil || !found || saved.Launch != planner.launch {
+		r.t.Fatalf("read the daemon's planner launch %+v = %+v, %t, %v", planner, saved, found, err)
+	}
+	return saved
+}
