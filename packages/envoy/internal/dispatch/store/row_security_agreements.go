@@ -17,12 +17,12 @@ func beforeAgreements(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeAgreements() RowSecurityList {
-	return beforeAgreements(beforeEventTypes(contentNewestRegistry(), milestoneRecordType))
+	return beforeAgreements(beforeEventTypes(contentLeftThrough(""), milestoneRecordType))
 }
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
 func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
-	classes := contentNewestRegistry()
+	classes := contentLeftThrough("")
 	if stamp, err = classes.stampSQL("agreements"); err != nil {
 		return
 	}
