@@ -136,7 +136,7 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 - `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
 - `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
 - `topic_not_in_project`: Dispatch's rights do not cover the role's project.
-- `outage`: a message, or the question who holds a role, has waited since `since`, at least five minutes. In that time the role service has taken no message and has not said who holds any role.
+- `outage`: a message, or the question who holds a role, has waited since `since`, at least five minutes. In that time the role service has taken no message, or, where only such questions wait, has not said who holds any role.
 
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends and such questions the line stands for: its own, and those since the line before it with the same reason. Those that no later line follows are not counted anywhere.

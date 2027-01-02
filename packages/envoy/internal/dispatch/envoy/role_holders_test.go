@@ -296,15 +296,27 @@ func TestAFailedReadAndAFailedSendCountInOneOutage(t *testing.T) {
 		})
 	}
 	for name, answer := range map[string][]byte{"a lease": lease, "nobody": nobody} {
-		t.Run("a read that is answered with "+name+" ends the wait of a send", func(t *testing.T) {
+		t.Run("a read that is answered with "+name+" ends the wait of a read", func(t *testing.T) {
 			t.Parallel()
 			rig := newRig(t)
+			rig.read(t.Context(), unavailable, nil)
+			rig.clock.Advance(4 * time.Minute)
+			rig.read(t.Context(), answer, nil)
+			rig.clock.Advance(time.Minute)
+			rig.read(t.Context(), unavailable, nil)
+			requireLastRoleLine(t, rig.logged, 2, "", 1, "the failed read after the answered one")
+		})
+		t.Run("a read that is answered with "+name+" does not end the wait of a send", func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t)
+			began := rig.clock.Now()
 			rig.send(native.RoleSendOutcomeUnavailable)
 			rig.clock.Advance(4 * time.Minute)
 			rig.read(t.Context(), answer, nil)
 			rig.clock.Advance(time.Minute)
 			rig.send(native.RoleSendOutcomeUnavailable)
-			requireLastRoleLine(t, rig.logged, 2, "", 1, "the send after the answered read")
+			line := requireLastRoleLine(t, rig.logged, 2, outage, 1, "five minutes in which no message was taken")
+			require.True(t, began.Equal(line.attrs["since"].(time.Time)), "%v", line)
 		})
 	}
 	t.Run("a send that is taken ends the wait of a read", func(t *testing.T) {

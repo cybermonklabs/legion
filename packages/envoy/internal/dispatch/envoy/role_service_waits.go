@@ -3,6 +3,7 @@ package envoy
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -43,7 +44,7 @@ func (l roleLines) count(now time.Time, reason string) (count int, due bool) {
 	return line.held + 1, true
 }
 
-// roleWaits counts how long the role service has answered neither a send nor a read.
+// roleWaits counts how long a message or a read of who holds a role has waited for the role service.
 type roleWaits struct {
 	clock clock.Clock
 	log   *slog.Logger
@@ -57,7 +58,14 @@ func newRoleWaits(clk clock.Clock, log *slog.Logger) *roleWaits {
 	return &roleWaits{clock: clk, log: log, waiting: map[roleMessage]roleWait{}, lines: roleLines{}}
 }
 
+// answered ends the waits of reads alone: the role service can say who holds a role while it takes no message.
 func (w *roleWaits) answered() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.waiting, func(message roleMessage, _ roleWait) bool { return message.publicationID == "" })
+}
+
+func (w *roleWaits) taken() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	clear(w.waiting)

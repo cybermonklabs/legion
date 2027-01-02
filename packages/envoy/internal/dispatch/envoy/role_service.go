@@ -93,8 +93,8 @@ func NewRoleSender(caller RoleCaller, service RoleServiceClient, clk clock.Clock
 	}
 }
 
-// NewRoleClients are a sender and a reader on one connection. They share one count of how long the role service has
-// not answered, so that an outage is told also while only reads meet it.
+// NewRoleClients are a sender and a reader on one connection. They share their waits, so that an outage is told also
+// while only reads meet it, and a message that the role service takes ends it for both.
 func NewRoleClients(caller RoleCaller, service interface {
 	RoleServiceClient
 	RoleReadClient
@@ -199,7 +199,7 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 	case answer.LacksRight():
 		s.waits.fault(answer.Reason, words)
 	default:
-		s.waits.answered()
+		s.waits.taken()
 	}
 	return answer
 }
