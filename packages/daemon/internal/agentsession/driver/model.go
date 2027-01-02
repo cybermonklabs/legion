@@ -95,7 +95,7 @@ func (s *session) callModel(e core.CallModel) error {
 			return nil
 		}
 		req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
-			_, _, _ = callID, name, snapshot
+			live.ToolInput(sid, turn, step, drafts.id(callID), name, snapshot)
 			return nil
 		}
 		req.OnWait = func(until time.Time) {

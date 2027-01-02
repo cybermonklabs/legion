@@ -77,7 +77,7 @@ func (c *caller) sendToolInput(id string, d *argumentDraft, snapshot json.RawMes
 	if c.failure() != nil {
 		return
 	}
-	_ = id
+	c.callback("OnToolInput", func() error { return c.onToolInput(id, d.name, snapshot) })
 }
 
 func (d *argumentDraft) write(delta string) {
