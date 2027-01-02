@@ -209,7 +209,7 @@ judge_v1() {
     if $ran == [] or any($ran[]; .way != "v1") then "UNKNOWN the implementer does not run in the way of Legion v1"
     elif $report == null then "UNKNOWN the agent did not report its first task"
     elif $end == null then "UNKNOWN the turn of the first report has no end"
-    elif [$said[$report:$end][] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("^\\s*sleep 6\\s*$")))] | length < 8 then "UNKNOWN the agent ran fewer than 8 commands of 6 seconds after its report in that turn"
+    elif [$said[$report:$end][] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("^\\s*sleep 6\\s*(#.*)?$")))] | length < 8 then "UNKNOWN the agent ran fewer than 8 commands of 6 seconds after its report in that turn"
     elif any($reported[0].tasks[]; .role == "implementer" and .key != $first.task_key and (.ready or .launch_ready)) | not then "UNKNOWN the second task was not ready in the turn of the first report"
     elif $told == null then "UNKNOWN the second task never came, so nobody knows that it waited for the end of the turn"
     elif $told < $end then "UNKNOWN the control passed: the agent of Legion v1 got its second task in the turn of its first report"
@@ -362,7 +362,7 @@ test_start() {
   same "the control of lost-retro" "$(judge_retro "$work/planted-retro")" "$want"
 
   reports_v1() { jq -cn --argjson at "$1" '{$at, id: "r\($at)", kind: "call", name: "mcp__legion__legion", text: "{\"op\":\"handoff_complete\",\"summary\":\"done\"}"}'; }
-  sleeps() { local at; for at in $(seq "$1" "$2"); do call_at "$at" 'sleep 6'; done | paste -sd ,; }
+  sleeps() { local at; for at in $(seq "$1" "$2"); do call_at "$at" "sleep 6 # $((at - 10))"; done | paste -sd ,; }
   text_of() { line_at "$1" message "Do it. Task report identity: {\"run\":\"$2\",\"launch\":1}"; }
   slots() { jq -c --argjson ready "$1" '.tasks = [{key: "key-a", role: "implementer"}, ({key: "key-b", role: "implementer"} + $ready)]'; }
   one=v1

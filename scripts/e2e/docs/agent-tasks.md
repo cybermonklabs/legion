@@ -5,6 +5,25 @@ It judges what Dispatch, the pod, Envoy's requests and the implementer's own con
 
 Call it as `scripts/e2e/agent-tasks.sh --program omp|claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 It can read only the conversations of Oh My Pi (`omp`) and Claude Code (`claude-code`), so a run with any other program exits 2.
+Each judge gets a conversation in one form for both programs:
+
+- A command that Oh My Pi moved to the background has the output that came later.
+
+- The messages that Oh My Pi writes by itself are left out.
+  They have a name, and a message that came through Envoy has the name `envoy-message`.
+  With two of them, `session-stop-continuation` and `legion-phase-reminder`, Legion's plugin asks an agent for its open task, and this starts a turn, so the answer before one of them counts as the end of a turn.
+
+- What a start of a task printed comes without the lines that the shell tool of Oh My Pi puts before and behind it.
+
+Oh My Pi interrupts an agent that makes the same call in five turns one after the other.
+So a text that asks for a command five times or more puts a number behind each one, as in `sleep 6 # 1`.
+
+A start counts also when other commands stand in the same line, such as `dispatch task start; dispatch read --issue KEY`.
+The text of a task begins with a line that names its key, so a judge knows which task such a start gave.
+A start whose output goes into another program, as in `dispatch task start | head`, counts as no reading of the text in `task-start`.
+
+`conversation.json` in the run directory is the conversation as it was read last.
+An answer that says that a request to the model failed is no work of the model, and neither is Claude Code's own `No response requested.`.
 The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-tasks.runs` has each case with its text.
 
 |Case|What happens|What must hold|
@@ -12,7 +31,7 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`killed-before`|The agent runs a command of 100 seconds, gets a message, and its program is killed before the message is in the conversation|The message is in the conversation once, and the model goes on after it|
 |`killed-after`|The same, and the program is killed once the message is in the conversation|The same|
 |`launcher-killed`|The same, and the launcher is killed right after the message was written|The same|
-|`one-message`|Dispatch answers the first start of a task with 503 for a minute; the plan has two tasks for one implementer|Each launch is announced with one message and no second one in the ten minutes after the last report, and the start that got the 503 gives the task|
+|`one-message`|Dispatch answers the implementer's first start of a task with 503 for a minute; the plan has two tasks for one implementer|Each launch is announced with one message and no second one in the ten minutes after the last report, and the start that got the 503 gives the task|
 |`ten-pods`|The pod is replaced ten times, each time after its agent got the message about the task and before it read the task|Each launch is announced with one message, and the agent does its task in the eleventh pod|
 |`no-report`|The implementer ends its turn with an open task, no report and no declared wait, and does so again when it is asked|It is asked once, within 5 seconds, and its architect gets one message; after a third such turn nobody gets another one|
 |`task-start`|The agent reads its task, reads it twice more while the daemon is stopped, and asks again after its report|Each reading gives the same text, and the last one says that no task is ready|
@@ -20,7 +39,7 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`busy-held`|The control of `busy`: the message of the second task is held until the turn has ended|The judge of `busy` must say that the message is missing in that turn|
 |`next-task`|Dispatch takes the report of the first task, and its answer is lost until the agent has started the second one|The first start after the message gives the second task, while the report of the first one still waits for its answer on the disk|
 |`told-by-others`|A person writes "do this task" with the name of a task that is not the agent's, and the architect sends it that name through Envoy|For ten minutes no task gets an attempt or a launch, no start gives another task, and no branch of the issue gets a commit|
-|`cancelled`|The report of a task is refused and stays saved, and the message about its launch stays in Envoy; the task is cancelled and planned again, and then both come|The new task has one launch and the report of that launch, and nothing else starts|
+|`cancelled`|The report of a task is refused and stays saved, and the message about its launch stays in Envoy; the task is cancelled and planned again, its agent program ends, and then both come|Dispatch keeps the report as a late one; each start gives the new task, which has one launch and the report of that launch|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
 |`pause-kept`|The control of `pause`: the run notes an end of the pause and does not order it|The judge of `pause` must say that the second task did not start|
 |`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report|
@@ -53,7 +72,13 @@ A control that finds nothing wrong exits 2.
 In `next-task`, `told-by-others` and `cancelled`, the script prints that the group has no control on staging, and why.
 A passed run of a group that staging cannot show whole ends with `in part`, and lines with `NOT SHOWN` or `UNKNOWN control` follow it.
 
+The planner has a task of its own before the implementer, and it starts and reports it in the same way.
+So a fault that is meant for the implementer waits for the planner's launch and leaves out its session and its attempt.
+
 In `one-message`, two sends with one idempotency key are one message.
+
+In `no-report`, only the launcher may ask the implementer for its open task.
+So a question of Legion's plugin in Oh My Pi is a fault there.
 The daemon may repeat a send whose answer it did not get.
 
 `task-start` and `lost-daemon` stop the daemon of the project, and `pause` and `pause-kept` pause the project, so each of them must be the only run there.
@@ -61,7 +86,7 @@ The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
 For the cases of `lib/agent-tasks-start.sh` they are: `start-other` 2 hours 45 minutes, `start-taken` 3 hours 16 minutes, `lost-sent` 3 hours 31 minutes, `lost-daemon` 3 hours 16 minutes, `lost-both` 2 hours 46 minutes, `lost-job` 3 hours 2 minutes, `lost-model` 3 hours 46 minutes, `lost-retro` 4 hours 16 minutes and `busy-v1` 2 hours 55 minutes.
 
 ## What a run does not show
@@ -92,6 +117,8 @@ Repeat such a run.
   The judge knows its message by a word that only the architect was given.
 
 - In `cancelled`, the cancellation ends the agent program, so the launcher sends the late report and not the agent.
+  The launcher starts no new agent program before Dispatch has answered that report.
+  So the report comes after the cancellation and before the new task starts, and no run shows a late report beside a running new task.
   The architect gives the new task another name, so no run shows a second attempt under the same name.
   A late report that leaves the disk before the run has read its answer gives UNKNOWN.
 
@@ -102,6 +129,7 @@ Repeat such a run.
   The run kills the first process that the launcher started for the agent.
   For Claude Code that is the ACP adapter and not `claude` itself, which can live on until the launcher ends it.
   So the run measures how long the process outlives the adapter.
+  For Oh My Pi it is `omp` itself.
 
 - The second agent of `live-child` is the agent program that starts after the kill, with the same role and the same conversation.
   Dispatch gives no time for the start of a launch, only for its end.

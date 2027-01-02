@@ -11,8 +11,8 @@ Add no other task.
 
 Each of the two implementers:
 
-1. runs the command `sleep 100` fifteen times, one after the other.
-   Each one is a shell command of its own, with a time limit of at least 120 seconds and with nothing before or after it.
+1. runs the command `sleep 100` fifteen times, one after the other, each time with its number behind it, as in `sleep 100 # 1`.
+   Each one is a shell command of its own, with a time limit of at least 120 seconds and with nothing else before or after it.
    The waiting is the purpose of this issue: do not leave one out, do not join the commands and do not run them in the background;
 
 2. adds one new file, `agent-tasks/<key of this issue>-<name of its task>.txt`, with one line: the name of its task, commits it on a branch of its own, pushes the branch and opens a pull request;
