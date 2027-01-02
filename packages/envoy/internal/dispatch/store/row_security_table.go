@@ -1,9 +1,6 @@
 package store
 
-import (
-	"slices"
-	"time"
-)
+import "slices"
 
 // RowSecurityClass says whose rows a relation of the database holds, and so which row security it
 // takes.
@@ -211,11 +208,6 @@ type RowSecurityParent struct {
 // its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
 // a change of those keys.
 //
-// FillRowLimit is how long a key fill's transaction may take for one row that ran out of the usual time, and zero gives
-// the row no more. A save waits for the row that long, and the server looks for a deadlock once it has waited
-// deadlock_timeout. A fill that then asks for one more lock can have the save cancelled, so only a table whose fill
-// writes no other table has a limit here.
-//
 // StoredAgain says that a writer deletes rows of the table and stores them again before it asks for its owner locks. The
 // insert then passes keys on only to a row that holds others: a writer who holds the owner lock can hold the rest.
 //
@@ -267,6 +259,10 @@ type RowSecurityParent struct {
 //
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
+//
+// Leaving names the migration from which on the key fill and the propagations pass the table by. Where a later release drops
+// the table, its own triggers, rights and policies stay until then, because a server of the release before still writes rows
+// into it.
 type RowSecurityTable struct {
 	GeneratorMarks
 
@@ -310,7 +306,6 @@ type RowSecurityTable struct {
 	WriterActor                     string
 	Recipient                       string
 	Changes                         []RowSecurityParent
-	FillRowLimit                    time.Duration
 	CustomKeyColumns                []RowSecurityColumn
 	CopyChanges                     []string
 	Surface                         string
@@ -333,6 +328,7 @@ type RowSecurityTable struct {
 	OrdersRestamp                   bool
 	MeetsInOneRow                   string
 	LockOrder                       int
+	Leaving                         string
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.

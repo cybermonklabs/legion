@@ -374,14 +374,24 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 		<-stopped
 	}()
 	pause := func() {
-		clock.AwaitArmed(t, "the fill to pause after a try that did not finish", 1)
+		testwait.UntilBeforeAnswer(t, "the fill pauses after a try that did not finish", "the fill", filled, func() (int, bool) {
+			armed := len(clock.Armed())
+			return armed, armed != 0
+		})
 		clock.Advance(keyFillPause)
 	}
 	for range keyFillShrinks {
 		pause()
 	}
 	for try := range keyFillRowTries {
-		testwait.Receive(t, "a try to hold the row", holds)
+		testwait.UntilBeforeAnswer(t, fmt.Sprintf("try %d holds the row", try+1), "the fill", filled, func() (held, met bool) {
+			select {
+			case <-holds:
+				return true, true
+			default:
+				return false, false
+			}
+		})
 		wrote := make(chan error, 1)
 		go func() {
 			_, err := database.Pool.Exec(ctx, `update turn_fill set turns = turns + 1 where id = 1`)

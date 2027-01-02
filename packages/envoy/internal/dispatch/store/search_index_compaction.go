@@ -470,11 +470,9 @@ const (
 // number, at most SearchItemsUnwrittenKept. A note is left out while a transaction that is as old as
 // its save is still open, so an open writer makes no write-out due that would clear nothing.
 //
-// Moved is where the sequence search_items_moved stands, 0 before its first move. A key fill moves it on
-// for rows that it moved and does not note, after they are in the indexes' memory. So does the migration
-// that made the notes, for the rows saved before it. So a process begins with 0 as the value that it has
-// written out, which makes its first pass write them out. A write-out writes the rows of an open
-// transaction too, so one that begins after Moved was read leaves none of those rows in a memory.
+// Moved is where the sequence search_items_moved stands, 0 before its first move. The migration that made
+// the notes moves it on, for the rows saved before it. So a process begins with 0 as the value that it has
+// written out, which makes its first pass write them out.
 //
 // joinsInWrites is whether an index that takes writes still joins segments in one
 // (LeaveSearchIndexJoinsToSteps). rebuilt is whether pg_repack is rebuilding search_items

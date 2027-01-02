@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 )
 
 //carry:part row_security_table.go
@@ -194,11 +193,11 @@ var RowSecurityClasses = RowSecurityList{
 	"comment_fallback_copies":        {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_list_marks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"comment_mentions":               {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
-	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
+	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_watermarks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
-	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true, LockOrder: 2800},
+	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true, LockOrder: 2800, Leaving: "20270102034500_kept_decisions_leave_the_key_fill"},
 	"definitions":                    {Class: RowSecurityLink, EachTarget: true, Unfound: heldByForeignKey, Key: "subject_project", Parents: from{askOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.person`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.person)", KeyOrder: []string{"id"}, LockOrder: 1000},
 	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
 	"delivery_session_group_members": {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
@@ -448,7 +447,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector"},
 	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
-	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
+	"search_items":                         {Class: RowSecurityServer, Holds: "the names and the text of every project's items", Requests: true, Leaving: "20270102084000_search_items_unkeyed"},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},

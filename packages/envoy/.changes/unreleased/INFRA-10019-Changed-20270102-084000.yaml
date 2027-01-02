@@ -1,0 +1,5 @@
+kind: Changed
+body: Who may find an item by its words is decided by the issue, document, comment, question or message that the item is made from, and the table that search reads stores no copy of who may read it.
+time: 2027-01-02T08:40:00.000000Z
+custom:
+  Issue: INFRA-10019

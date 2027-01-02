@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +31,6 @@ type keyFill struct {
 	unsourced  string
 	counts     []string
 	around     aroundBatch
-	rowLimit   time.Duration
 	afterMarks bool
 	turn       string
 	writes     []string
@@ -55,7 +53,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	var add func(string)
 	add = func(name string) {
 		table, found := l[name]
-		if !found || seen[name] || !table.installed() {
+		if !found || seen[name] || !table.installed() || table.Leaving != "" {
 			return
 		}
 		seen[name] = true
@@ -81,7 +79,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if name == "events" && l.judgesReplyPreviews() {
 			fills = append(fills, l.replyPreviews())
 		}
-		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
+		fill := keyFill{table: name, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
 				update public.` + name + ` set maker_key = maker_key
@@ -146,9 +144,8 @@ const (
 	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
-	keyFillRowTransactionSetting = `select set_config('transaction_timeout', $1, true)`
-	keyFillRoomToGrow            = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 3`
-	keyFillLockSetting           = `select set_config('lock_timeout',
+	keyFillRoomToGrow  = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 3`
+	keyFillLockSetting = `select set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
 	keyFillHeldTries        = 60
 	keyFillXidPoll          = 50 * time.Millisecond
@@ -441,6 +438,32 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
+// the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
+// batch walks over them again.
+func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
+	var leaving []string
+	for name, table := range classes {
+		if table.Leaving != "" || table.View {
+			leaving = append(leaving, name)
+		}
+	}
+	if len(leaving) == 0 {
+		return nil
+	}
+	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
+		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
+		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (
+			select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place) where not `+ofLeaving+`)
+		where exists (select from unnest(string_to_array(waits_for, E'\n')) line where `+ofLeaving+`)`, leaving); err != nil {
+		return fmt.Errorf("drop the rows that the key fill waits for in tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	return nil
+}
+
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
 	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
 
@@ -522,6 +545,9 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 const unsourcedRowsLeft = "dispatch: the key fill leaves rows without their source"
 
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
+	if err := s.endStepsOfLeavingTables(ctx, classes); err != nil {
+		return err
+	}
 	var failed []error
 	held := map[string]bool{}
 	for _, fill := range fills {
@@ -681,13 +707,12 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		ready = s.noSessionTupleMark(log, fill.table)
 	}
 	if err := s.walkBlocks(ctx, blockWalk{
-		over:     fill.over,
-		peek:     peek,
-		prepare:  prepare,
-		around:   fill.around,
-		guard:    guard,
-		ready:    ready,
-		rowLimit: fill.rowLimit,
+		over:    fill.over,
+		peek:    peek,
+		prepare: prepare,
+		around:  fill.around,
+		guard:   guard,
+		ready:   ready,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled, coalesce(unsourced, 0) from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled, &place.unsourced)
@@ -909,7 +934,6 @@ type blockWalk struct {
 	committed func(blockPlace)
 	after     func(context.Context) error
 	settings  string
-	rowLimit  time.Duration
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
@@ -937,7 +961,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			}
 		case ReadSQLState(err).Is(keyFillRanOut...):
 			if !step.shrink() && !step.tries.again(err) {
-				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), walk.rowLimit, step.ran, err)
+				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), step.ran, err)
 			}
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
@@ -966,12 +990,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
 		return false, err
 	}
-	if walk.rowLimit != 0 && step.tries.ranOut != 0 {
-		_, err = tx.Exec(ctx, keyFillRowTransactionSetting, strconv.FormatInt(walk.rowLimit.Milliseconds(), 10))
-	} else {
-		_, err = tx.Exec(ctx, keyFillTransactionSetting)
-	}
-	if err != nil {
+	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
 		return false, err
 	}
 	if err := boundStatement(ctx, tx); err != nil {

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -250,7 +249,7 @@ func beginKeyFills(t *testing.T, database *Store) {
 	t.Helper()
 	tables := []string{"message_deliveries", "comment_deliveries"}
 	for name, class := range RowSecurityClasses {
-		if class.Writer {
+		if class.Writer && class.Leaving == "" {
 			tables = append(tables, name)
 		}
 	}
@@ -313,9 +312,6 @@ type firstKeysPair struct {
 }
 
 func firstKeysPairs() []firstKeysPair {
-	question := func(id string) firstKeysStatement {
-		return firstKeysStatement{`update asks set question = 'A reworded question?', edited_at = now() where id = $1`, []any{id}}
-	}
 	return []firstKeysPair{
 		{
 			name: "the deletion of a comment and the relay of its delivery", table: "comments", rows: 1,
@@ -328,21 +324,6 @@ func firstKeysPairs() []firstKeysPair {
 				[]any{firstKeysOne, firstKeysCarol}},
 			otherWrites: firstKeysStatement{`update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1 and state = 'pending'`, []any{firstKeysOne}},
 			changeNext:  firstKeysStatement{`update comment_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where comment_id = $1 and state = 'pending'`, []any{firstKeysOne}},
-		},
-		{
-			name: "a document that settles two questions and the search worker that indexes them", table: "asks", rows: 2,
-			plant: func(t *testing.T, database *Store) {
-				for _, id := range []string{firstKeysOne, firstKeysTwo} {
-					plant(t, database, "asks", map[string]any{"id": id, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "question": "An old question?", "state": "open"})
-				}
-			},
-			change: question(firstKeysOne),
-			otherWrites: firstKeysStatement{upsertSearchItemsQuery, []any{
-				[]string{"ask", "ask"}, []string{firstKeysTwo, firstKeysOne}, []string{"SEEDA", "SEEDA"}, []string{"KEYCASE-1", "KEYCASE-1"},
-				[]string{firstKeysCarol, firstKeysCarol}, []time.Time{time.Unix(0, 0), time.Unix(0, 0)}, []string{"ask", "ask"},
-				[]string{firstKeysTwo, firstKeysOne}, []string{"", ""}, []string{"An old question?", "An old question?"}, []string{"", ""},
-			}},
-			changeNext: question(firstKeysTwo),
 		},
 		{
 			name: replyDeletionPair, table: "messages", filled: 1, rows: 2,

@@ -520,40 +520,24 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 }
 
 func contentCopiedSourceKeyCase() rowSecurityKeyCase {
-	const file = "32000000-0000-4000-8000-000000000001"
 	const comment = "31000000-0000-4000-8000-000000000001"
 	const reply = "30000000-0000-4000-8000-000000000003"
 	return rowSecurityKeyCase{
-		Name:   "copied-words-live-index-and-party-intersection",
-		Tables: []string{"comments", "comment_deliveries", "message_deliveries", "events", "delivery_intents", "search_items", "request_keys", "request_key_steps"},
-		MoveUnchanged: map[string]string{
-			"comments":           "No request gives a comment another issue or document.",
-			"comment_deliveries": "A delivery retains the source comment's copied home.",
-			"message_deliveries": "No request changes the keys of a written message, and its delivery retains the copied home and quote targets.",
-			"events":             "An event retains its copied payload protection.",
-			"delivery_intents":   "A delivery intent retains its copied post protection.",
-			"request_keys":       "A keyed answer retains its copied response protection.",
-			"request_key_steps":  "A recorded step retains the issue protection copied when it was written.",
-		},
+		Name:              "copied-words-and-party-intersection",
+		Tables:            []string{"comments", "comment_deliveries", "message_deliveries", "events", "delivery_intents", "request_keys", "request_key_steps"},
+		MoveNotApplicable: "No request gives a comment another issue or document or changes the keys of a written message, and the other rows retain the protection that they copied when they were written.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			messagesAlone(t, database)
 			contentExec(t, database, `insert into messages (id, target, author, body) values ('30000000-0000-4000-8000-000000000001', 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'copied source'), ('30000000-0000-4000-8000-000000000002', 'person:dave', '{"kind":"user","id":"carol"}', 'owner source')`)
 			contentExec(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote) values ($1, 'person:eve', '{"kind":"user","id":"carol","project":"BETA"}', 'copied reply', '30000000-0000-4000-8000-000000000001', 'copied source'), ('30000000-0000-4000-8000-000000000004', 'person:eve', '{"kind":"user","id":"carol"}', 'owner reply', '30000000-0000-4000-8000-000000000002', 'owner source')`, reply)
-			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'conversation', 'indexed-file', 'indexed file', 'doc', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
 			contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'comment words')`, comment)
 			contentExec(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, comment)
 			contentExec(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, reply)
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $1::text), false, 1)`, reply)
 			contentExec(t, database, `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery, state) values ('message', $1, 'person:dave', 1, 'person:dave', 'surface-delivery', 'mention', 'btw', 'pending')`, reply)
-			contentExec(t, database, `insert into search_items (kind, id, written_at, node_kind, node_id, name, text, search) values
-				('message', $1::text, '2026-01-02', 'message', $1::text, 'reply marker', 'copied reply', to_tsvector('simple', 'copied reply')),
-				('document', $2::text, '2026-01-02', 'document', $2::text, 'file marker', 'indexed words', to_tsvector('simple', 'indexed words'))`, reply, file)
 			contentExec(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery, source_relation, source_id) values ('carol', 'surface-copy', 'surface-digest', 'POST', '/api/v2/messages', jsonb_build_object('message_id', $1::text), 'messages', $1::text)`, reply)
 			contentExec(t, database, `insert into request_key_steps (login, idempotency_key, entry) values ('carol', 'surface-copy', '{"key":"KEYCASE-1","step":"copied step"}')`)
-		},
-		Move: func(t *testing.T, database *Store) {
-			contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'indexed words', '[{"kind":"user","id":"carol","project":"GAMMA"}]')`, file)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.delivery', '{"kind":"user","id":"carol"}', jsonb_build_object('message_id', $1::text, 'attempt', 1, 'error', 'writer error'), false, 2)`, reply)
@@ -562,7 +546,6 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `update comment_deliveries set state = 'failed'`)
 			contentExec(t, database, `update events set payload = payload || '{"writer_update":true}'`)
 			contentExec(t, database, `update delivery_intents set state = 'sent'`)
-			contentExec(t, database, `update search_items set name = 'updated ' || name`)
 			contentExec(t, database, `update request_key_steps set moved = '{"updated":true}'`)
 			contentExec(t, database, `update request_keys set attempt = attempt + 1`)
 		},
@@ -573,17 +556,12 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from delivery_intents`, "BETA {ALPHA}")
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from request_keys`, "BETA {ALPHA,SEEDA}")
 			contentWant(t, database, `select project_key from request_key_steps`, "SEEDA")
-			indexed, words := "ALPHA {}", "comment words"
-			switch phase {
-			case "moved":
-				indexed = "GAMMA {}"
-			case "old-write":
+			words := "comment words"
+			if phase == "old-write" {
 				words += " updated"
 			}
 			contentWant(t, database, `select project_key from comments`, "SEEDA")
 			contentWant(t, database, `select body from comments`, words)
-			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from search_items where kind = 'message'`, "BETA {ALPHA}")
-			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from search_items where kind = 'document'`, indexed)
 			contentWant(t, database, `select parties::text || ' ' || target_parties::text from messages where id = '30000000-0000-4000-8000-000000000004'`, "{person:carol,person:dave,person:eve} {person:carol,person:dave}")
 			contentWant(t, database, `select body from messages where id = '`+reply+`'`, "copied reply")
 		},

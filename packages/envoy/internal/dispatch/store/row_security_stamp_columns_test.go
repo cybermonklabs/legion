@@ -179,7 +179,6 @@ var stampStates = map[string][]string{
 	"delivery_intents":        {`post_id = '` + movedComment + `'`},
 	"embedding_window_states": {`owner_key = 'comment/` + movedComment + `#b1'`},
 	"embeddings":              {`id = 'comment/` + movedComment + `#b1'`},
-	"search_items":            {`id = '` + movedComment + `'`},
 	"search_text_versions":    {`kind = 'comment', id = '` + movedComment + `', project_key = ''`},
 	"word_questions": {
 		`event_id = 900000001`,

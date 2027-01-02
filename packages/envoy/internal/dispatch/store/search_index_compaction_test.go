@@ -1949,14 +1949,14 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 
 // TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
 // table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
-// which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
-// person's move of a comment changes the access keys of its row in the same write. The row that finds no room on its page
-// gives each index an entry, and is noted; the one that stays on its page gives none, and is not.
+// which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. An
+// update that changes no indexed column gives each index an entry where the row finds no room on its page, and the row is
+// noted. Where the row stays on its page, the update gives none, and the row is not noted.
 //
 // Negative control: with the rights of its caller the function ends the worker's save.
 func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	t.Parallel()
-	const moved, saved = "30000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000002"
+	const rewritten, saved = "30000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000002"
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
 	for _, direction := range []string{"down", "up"} {
@@ -1964,9 +1964,8 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 		seedSearchItemsExec(t, s, "no right on what a later migration makes", `alter default privileges in schema public revoke all on tables from dispatch_app;
 			alter default privileges in schema public revoke all on sequences from dispatch_app`)
 	}
-	beginKeyFills(t, s)
 	seedContentProjects(t, s)
-	contentExec(t, s, `insert into comments (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{moved, saved})
+	contentExec(t, s, `insert into comments (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{rewritten, saved})
 	login := func() *pgx.Conn {
 		t.Helper()
 		conn := connectForTest(t, ctx, s)
@@ -1981,30 +1980,29 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 			[]time.Time{time.Unix(0, 0)}, one("comment"), one(id), one(""), one(text), one("'"+text+"':1"))
 		return err
 	}
-	requireStep := func(what string, err error, project string, notes ...string) {
+	requireStep := func(what string, err error, notes ...string) {
 		t.Helper()
-		var keyed string
-		if readErr := s.Pool.QueryRow(ctx, `select coalesce((select subject_project from search_items where id = $1), '')`, moved).Scan(&keyed); err != nil || readErr != nil || keyed != project {
-			t.Errorf("%s ends with %v and leaves the moved comment's row in the project %q (%v), want no error and %q", what, err, keyed, readErr, project)
+		if err != nil {
+			t.Errorf("%s ends with %v, want no error", what, err)
 		}
 		requireNotes(t, s, "after "+what, notes...)
 		seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
 	}
-	move := func(issue string) error {
-		_, err := login().Exec(ctx, `update comments set issue_key = $2 where id = $1`, moved, issue)
+	rewrite := func() error {
+		_, err := login().Exec(ctx, `update search_items set subject_project = subject_project where id = $1`, rewritten)
 		return err
 	}
 	worker := login()
-	requireStep("the first save", save(worker, moved, "lantern"), "SEEDA", moved)
+	requireStep("the first save", save(worker, rewritten, "lantern"), rewritten)
 	seedSearchItemsExec(t, s, "as many rows as fill the page", `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'issue', 'KEYCASE-' || n, 'SEEDA', 'KEYCASE-1', now(), 'issue', 'KEYCASE-1', 'filler', '' from generate_series(3, 400) n`)
 	seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
-	requireStep("the move of a row that finds no room on its page", move("KEYCASE-2"), "SEEDB", moved)
-	requireStep("the move of a row that stays on its page", move("KEYCASE-1"), "SEEDA")
-	requireStep("a save beside it", save(worker, saved, "lantern"), "SEEDA", saved)
-	requireStep("a save of another text", save(worker, saved, "harbour"), "SEEDA", saved)
+	requireStep("the update of a row that finds no room on its page", rewrite(), rewritten)
+	requireStep("the update of a row that stays on its page", rewrite())
+	requireStep("a save beside it", save(worker, saved, "lantern"), saved)
+	requireStep("a save of another text", save(worker, saved, "harbour"), saved)
 	_, err := worker.Exec(ctx, deleteSearchItemsQuery, []string{"comment"}, []string{saved})
-	requireStep("the deletion of a row", err, "SEEDA")
+	requireStep("the deletion of a row", err)
 
 	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
 	if err := save(worker, saved, "lantern"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {

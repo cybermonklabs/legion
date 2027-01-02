@@ -11,6 +11,7 @@ import (
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+	t.Parallel()
 	rendered := map[string]bool{}
 	matchRequestRules(t, rendered)
 	posts, err := RowSecurityDirectPostMigrations()
@@ -29,12 +30,20 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
 		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
 		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		searchItemsUnstampedMigration:        RowSecuritySearchItemsUnstampedSQL,
 	} {
 		sql, err := render()
 		if err != nil {
 			t.Fatal(err)
 		}
 		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
+	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 	for _, stage := range []struct {
 		name string

@@ -48,9 +48,9 @@ func runSearchIndexWriteOutOn(ctx context.Context, c clock.Clock, writer searchI
 // moved, so nothing else makes the first pass write out. The one keyword list looks each noted row up and
 // scores it itself, so the number of notes bounds that work.
 //
-// Where a key fill moved rows, which it does not note, the next pass writes the indexes out at once. The
-// migration that made the notes says the same of the rows saved before it. A process cannot know which of
-// these moves another one has written out, so its first pass writes out after any of them.
+// Where the migration that made the notes moved the sequence on, for the rows saved before it, the first
+// pass of each process writes the indexes out at once. A process cannot know whether another one has done
+// so already.
 //
 // Where upkeep.OneList is false, no search reads the notes, while new searches of an index wait behind a
 // write-out that waits for a long one. So a pass then writes out only at store.SearchItemsUnwrittenKept

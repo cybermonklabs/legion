@@ -233,24 +233,6 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestAKeyFillWithALongerLimitForOneRowWritesNoOtherTable(t *testing.T) {
-	fills := slices.DeleteFunc(scheduledKeyFills(t), func(fill keyFill) bool { return fill.rowLimit == 0 })
-	if len(fills) == 0 {
-		t.Fatal("no key fill has a longer limit for one row")
-	}
-	proof := openKeyFillProof(t, fills)
-	for _, fill := range fills {
-		if fed := RowSecurityClasses.fedBy(fill.table); len(fed) != 1 {
-			t.Errorf("the fill %s passes keys on to %v, want it to write its own table alone: a lock that it asks for after a long computation can have a save that waits for its row cancelled",
-				fill.progress, slices.Sorted(maps.Keys(fed)))
-		}
-		if _, err := proof.run(t, fill, keyFillDearest, keyFillDearest); err != nil {
-			t.Errorf("fill one row of %s, where a write of another table stops the fill: %v", fill.over, err)
-		}
-	}
-}
-
 func scheduledKeyFills(t *testing.T) []keyFill {
 	t.Helper()
 	fills := rowSecurityKeyFills()
@@ -398,7 +380,7 @@ type keyFillMeter struct {
 func (m *keyFillMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if data.SQL == keyFillTransactionSetting || data.SQL == keyFillRowTransactionSetting {
+	if data.SQL == keyFillTransactionSetting {
 		m.began, m.open, m.saved = time.Now(), true, m.filled
 		m.tries++
 	}
