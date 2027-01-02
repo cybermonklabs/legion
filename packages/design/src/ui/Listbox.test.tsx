@@ -146,6 +146,43 @@ test("the caller's keys move the active option the search box names, pick it, an
   }
 });
 
+test("a listbox is no Tab stop of its own, so a list that scrolls leaves Tab to the next control, unless its caller makes it one", () => {
+  const view = render(
+    <>
+      <Listbox aria-label="Owners options" />
+      <Listbox aria-label="Priority options" tabIndex={0} />
+    </>
+  );
+  try {
+    expect(screen.getByRole("listbox", { name: "Owners options" }).getAttribute("tabindex")).toBe(
+      "-1"
+    );
+    expect(screen.getByRole("listbox", { name: "Priority options" }).getAttribute("tabindex")).toBe(
+      "0"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on a listbox's row or its empty room leaves the focus where it was", () => {
+  const view = render(
+    <Listbox aria-label="Owners options">
+      <ListboxOption active={false} mark="check" selected={false}>
+        Nobody
+      </ListboxOption>
+      <ListboxRow active={false}>CORE-1</ListboxRow>
+    </Listbox>
+  );
+  try {
+    expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole("option", { name: "Nobody" }))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole("option", { name: "CORE-1" }))).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a held option says so and its mark and words stay", () => {
   const view = render(
     <Listbox aria-label="Owners options">

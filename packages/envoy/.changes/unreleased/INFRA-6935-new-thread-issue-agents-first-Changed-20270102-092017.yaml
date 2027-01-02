@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  New thread's agent list in an issue's Threads tab puts the issue's own agents first: the live
+  agents that took part in it and its roles that no live session holds. Every other agent that the
+  `@` picker offers follows them. The list keeps its order while New thread is open: a later read of
+  the registry changes a row's words in place and adds every new agent at the end of the whole list,
+  one of the issue's own agents too, and a chosen agent that leaves the registry keeps its row and
+  stays chosen. One Tab from the filter reaches the message box: a list of choices that scrolls is
+  no longer a Tab stop of its own, here and in every other list. The list is now the single-choice
+  form of the shared recipient list that the Inbox's New message dialog draws in its own form.
+time: 2027-01-02T09:20:17Z
+custom:
+  Issue: INFRA-6935
