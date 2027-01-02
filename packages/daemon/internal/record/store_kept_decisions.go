@@ -41,7 +41,7 @@ func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision Par
 }
 
 func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
-	reopened, err := s.KeptAskReopened(ctx, tx, decision.Mark())
+	reopened, err := KeptDecisionTakenBack(ctx, tx, s, decision.Mark())
 	if err != nil || reopened {
 		return err
 	}
@@ -110,6 +110,37 @@ func (s *Postgres) KeptAskReopened(ctx context.Context, tx pgx.Tx, mark Decision
 		return false, fmt.Errorf("read whether %s opened after its kept decision: %w", mark.Ref, err)
 	}
 	return reopened, nil
+}
+
+const parkedApprovalTakenBack = `exists (
+	select 1 from processed_events withdrawal where withdrawal.source = '` + approvalWithdrawnSource + `'
+	and withdrawal.event_id::jsonb->>'artifact' = kept.artifact
+	and (withdrawal.event_id::jsonb->>'at')::timestamptz = kept.at
+	and (coalesce(withdrawal.event_id::jsonb->>'ask', '') = '' or not exists (
+		select 1 from processed_events answer where answer.source = '` + approvalAnswerSource + `'
+		and answer.event_id::jsonb->>'issue' = kept.issue
+		and answer.event_id::jsonb->>'artifact' = kept.artifact
+		and (answer.event_id::jsonb->>'at')::timestamptz = kept.at
+		and (kept.seq is null or (answer.event_id::jsonb->>'seq')::bigint = kept.seq)
+		and (kept.version is null or (answer.event_id::jsonb->>'version')::integer = kept.version)
+		and coalesce(answer.event_id::jsonb->>'ask', '') not in ('', withdrawal.event_id::jsonb->>'ask'))))`
+
+// KeptDecisionTakenBack reports whether a kept decision's answer was withdrawn or its ask reopened.
+func KeptDecisionTakenBack(ctx context.Context, tx pgx.Tx, store Store, mark DecisionMark) (bool, error) {
+	if mark.Decision != DecisionDesignApproved {
+		return store.KeptAskReopened(ctx, tx, mark)
+	}
+	if mark.Artifact == "" || mark.At.IsZero() {
+		return false, nil
+	}
+	var taken bool
+	err := tx.QueryRow(ctx, `select `+parkedApprovalTakenBack+`
+		from (values ($1::text, $2::text, $3::timestamptz, nullif($4::bigint, 0), nullif($5::integer, 0)))
+		as kept(issue, artifact, at, seq, version)`, mark.Issue, mark.Artifact, mark.At, mark.Seq, mark.Version).Scan(&taken)
+	if err != nil {
+		return false, fmt.Errorf("read whether a person took back the approval on %s: %w", mark.Ref, err)
+	}
+	return taken, nil
 }
 
 func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {
@@ -364,6 +395,13 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 			values ($1, jsonb_build_object('artifact', $2::text, 'at', $3::timestamptz, 'ask', $4::text, 'version', $5::integer)::text)
 			on conflict do nothing`, approvalWithdrawnSource, document, answerAt, ask, version); err != nil {
 			return ApprovalWithdrawal{}, fmt.Errorf("remember that a person took back the answer on %s of %s: %w", issue, document, err)
+		}
+	}
+	if len(named) > 0 {
+		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
+			where kept.issue = $1 and kept.decision = $2 and kept.at = $3 and kept.artifact = any($4::text[])
+			and `+parkedApprovalTakenBack, issue, DecisionDesignApproved, answerAt, named); err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("forget the parked approval on %s: %w", issue, err)
 		}
 	}
 	var withdrawal ApprovalWithdrawal

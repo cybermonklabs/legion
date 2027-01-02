@@ -367,7 +367,7 @@ func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.K
 		}
 	}
 	for _, mark := range kept.Decisions {
-		reopened, err := r.records.KeptAskReopened(ctx, tx, mark)
+		reopened, err := record.KeptDecisionTakenBack(ctx, tx, r.records, mark)
 		if err != nil {
 			return record.KeptDecisions{}, err
 		}
