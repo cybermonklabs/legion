@@ -326,20 +326,36 @@ interface Answered extends Sent {
   readonly status: number;
 }
 
+function writeTo(request: Request, paths: readonly string[]): Sent | undefined {
+  const { pathname: path } = new URL(request.url());
+  const method = request.method();
+  return method === "GET" || !paths.includes(path)
+    ? undefined
+    : { method: method as WriteMethod, path };
+}
+
 function answersAt(page: Page, paths: readonly string[]): Answered[] {
   const answers: Answered[] = [];
   page.on("response", (response) => {
     const request = response.request();
-    const { pathname: path } = new URL(response.url());
-    if (request.method() === "GET" || !paths.includes(path)) return;
+    const write = writeTo(request, paths);
+    if (write === undefined) return;
     answers.push({
+      ...write,
       key: request.headers()["idempotency-key"],
-      method: request.method() as WriteMethod,
-      path,
       status: response.status(),
     });
   });
   return answers;
+}
+
+function writesTo(page: Page, paths: readonly string[]): Sent[] {
+  const sent: Sent[] = [];
+  page.on("request", (request) => {
+    const write = writeTo(request, paths);
+    if (write !== undefined) sent.push(write);
+  });
+  return sent;
 }
 
 const ADDRESSES = { alive: "still answers", ended: "has ended" } as const;
@@ -381,7 +397,7 @@ function unsavedLines(page: Page): Promise<string[]> {
 
 async function keptByEarlierPage(
   page: Page,
-  { at, earlier, held, lacks = [], now, once, press }: Pressed,
+  { at, earlier, held, lacks, now, once, press }: Pressed,
   arrived: boolean
 ): Promise<Sent & { readonly key: string }> {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -399,7 +415,7 @@ async function keptByEarlierPage(
   await page.goto(at);
   await press(page);
   const first = await out.promise;
-  const key = lacks.length > 0 ? randomUUID() : (first.headers()["idempotency-key"] ?? "");
+  const key = lacks === undefined ? (first.headers()["idempotency-key"] ?? "") : randomUUID();
   const request = { body: first.postDataJSON() as unknown, ...now, ...earlier };
   expect(await held(), "the write reached the server before the reload").not.toEqual(once);
   if (arrived) {
@@ -411,7 +427,7 @@ async function keptByEarlierPage(
     expect(stored.ok(), `${request.path} answered ${await stored.text()}`).toBe(true);
     expect(await held(), "the first try's one effect").toEqual(once);
   }
-  await putBack(page, key, now, request, lacks);
+  await putBack(page, key, now, request, lacks ?? []);
   return { key, method: request.method, path: request.path };
 }
 
@@ -430,6 +446,7 @@ for (const [what, seed] of Object.entries(PRESSED)) {
         const { key, path } = toEarlier;
         if (address === "ended") await endAddress(page, path);
         const answers = answersAt(page, [now.path, path]);
+        const sent = writesTo(page, [now.path, path]);
         await page.reload();
 
         const expected =
@@ -453,7 +470,8 @@ for (const [what, seed] of Object.entries(PRESSED)) {
           await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
           await expect.poll(() => unsavedLines(page), { message: "a line is unsaved" }).toEqual([]);
         }
-        expect(answers, "what the page sent after the reload").toEqual(expected);
+        expect(answers, "the answers after the reload").toEqual(expected);
+        expect(sent, "what the page sent after the reload").toHaveLength(expected.length);
         expect(await held(), "what the server holds").toEqual(once);
         if (!inDoubt) await expect(page.getByText(MAY_BE_THERE)).toHaveCount(0);
       } finally {
@@ -496,14 +514,14 @@ for (const turned of [false, true]) {
       await aDayLater(key);
       if (turned) await turnIntoQuestion(page);
       const asked = now.path.replace(/comments$/u, "asks");
-      const answers = answersAt(page, [now.path, path, asked]);
+      const sent = writesTo(page, [now.path, path, asked]);
       await page.reload();
       const line = page.locator("[data-tree-line]").filter({ hasText: /Not confirmed/ });
       await expect(line).toContainText(
         `${turned ? "your first words" : "this"} may be saved as another row already`
       );
       await expect(line).toContainText(WORDS);
-      expect(answers, "what the page sent after the reload").toEqual([]);
+      expect(sent, "what the page sent after the reload").toEqual([]);
       expect(await held(), "what the server holds").toEqual(once);
     } finally {
       await alice.close();
@@ -528,10 +546,11 @@ test("new words in the outline that an earlier page kept for a day, and whose ol
     expect(putBackWords.ok(), await putBackWords.text()).toBe(true);
     await aDayLater(key);
     const answers = answersAt(page, [now.path, path]);
+    const sent = writesTo(page, [now.path, path]);
     await page.reload();
     const row = page.locator("[data-tree-row]").filter({ hasText: WORDS });
     await expect(row).toContainText("this change may have been saved before");
-    expect(answers, "what the page sent before the press").toEqual([]);
+    expect(sent, "what the page sent before the press").toEqual([]);
     expect(await held(), "what the server holds before the press").toEqual([OLD_WORDS, 2]);
 
     await row.getByRole("button", { exact: true, name: "Save it" }).click();
@@ -737,10 +756,11 @@ for (const arrived of [false, true]) {
       });
       const now = { method: "PATCH", path: `/api/v2/comments/${id}` };
       const answers = answersAt(page, [now.path, request.path]);
+      const sent = writesTo(page, [now.path, request.path]);
       await page.goto(`/issues/${issue}/conversation?conversation=tree`);
       await expect(page.locator(`[data-tree-row="comment/${id}"]`)).toContainText(WORDS);
       if (!arrived) {
-        expect(answers, "a send before the person opens the row").toEqual([]);
+        expect(sent, "a send before the person opens the row").toEqual([]);
         await expect(await editWords(page, id)).toHaveValue(WORDS);
         await page.keyboard.press("Escape");
       }
@@ -748,6 +768,7 @@ for (const arrived of [false, true]) {
       await expect.poll(() => unsavedLines(page), { message: "a line is unsaved" }).toEqual([]);
       expect(await keptWrites(page), "a kept write is left").toBe(0);
       expect(answers).toEqual(arrived ? [] : [{ key: expect.any(String), ...now, status: 200 }]);
+      expect(sent).toHaveLength(answers.length);
     } finally {
       await alice.close();
     }

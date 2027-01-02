@@ -578,7 +578,6 @@ for (const kind of KINDS) {
       tab.write(true, "Written once.");
       await dispatch.settle("lose");
       tab.close();
-      keptBy(false);
       jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
       const again = dispatch.openTab();
       await dispatch.settleAll([again]);
@@ -713,7 +712,9 @@ for (const kind of KINDS) {
       expect(
         (JSON.parse(inStore) as Line[]).map(({ failed }) => failed),
         "the words by which a tab of an earlier build knows that the line is not to go again"
-      ).toEqual([TREE_WORDS.notes.savedElsewhere]);
+      ).toEqual([
+        "Your first words are saved as another row; what stands here and under it is not.",
+      ]);
     } finally {
       dispatch.end();
       jest.useRealTimers();
