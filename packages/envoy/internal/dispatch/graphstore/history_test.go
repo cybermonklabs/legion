@@ -201,6 +201,10 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 	pool := database.Pool
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('OTHER', 'Other', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			select 'CORE-' || number, 'CORE', number, 'Named', '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 14) number`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'issue', key, 'issue', 'project', 'live', now(), created_by, 0 from issues`,
 		`alter table events enable row level security`,
 		`create policy seen_projects on events for select to dispatch_app
 			using (project_key = any((select dispatch_viewer_projects())::text[]))`,
@@ -243,22 +247,22 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 		{"alice beside the agent's event in OTHER", &alice, other, [2]model.Actor{alice, alice}},
 		{"no writer beside the agent's event in OTHER", nil, other, [2]model.Actor{agent, agent}},
 	} {
-		block, issue := fmt.Sprintf("CORE/writers#b%d", number), fmt.Sprintf("CORE-%d", number+1)
+		naming, issue := fmt.Sprintf("CORE-%d", number+8), fmt.Sprintf("CORE-%d", number+1)
 		var who any
 		if row.who != nil {
 			who = *row.who
 		}
 		if _, err := pool.Exec(ctx, `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('block', $1, 'mentions', 'issue', $2, now(), $3, $4)
-		`, block, issue, who, row.event); err != nil {
+			values ('issue', $1, 'mentions', 'issue', $2, now(), $3, $4)
+		`, naming, issue, who, row.event); err != nil {
 			t.Fatalf("write the tuple with %s: %v", row.name, err)
 		}
 		for index, reader := range readers {
 			for read, answer := range map[string]func() ([]Tuple, error){
-				"CurrentOut": func() ([]Tuple, error) { return CurrentOut(reader.ctx, reader.pool, "block", block, nil) },
+				"CurrentOut": func() ([]Tuple, error) { return CurrentOut(reader.ctx, reader.pool, "issue", naming, nil) },
 				"CurrentIn":  func() ([]Tuple, error) { return CurrentIn(reader.ctx, reader.pool, "issue", issue, nil) },
-				"History":    func() ([]Tuple, error) { return History(reader.ctx, reader.pool, "block", block, "mentions") },
+				"History":    func() ([]Tuple, error) { return History(reader.ctx, reader.pool, "issue", naming, "mentions") },
 			} {
 				tuples, err := answer()
 				if err != nil {

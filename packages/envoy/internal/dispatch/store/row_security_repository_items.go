@@ -40,9 +40,6 @@ func activateRepositoryItems(classes RowSecurityList) {
 	for _, name := range []string{"merge_window_stack_lending", "pull_request_heads", "pull_request_items"} {
 		table := classes[name]
 		table.TargetOnly, table.SourceRule, table.Activated = true, true, true
-		if table.Class != RowSecurityServer {
-			table.ClosedLater = policyLater
-		}
 		classes[name] = table
 	}
 }

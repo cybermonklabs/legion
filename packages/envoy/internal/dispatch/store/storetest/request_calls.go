@@ -217,7 +217,9 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
+var viewerFunctions = []string{
+	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
+}
 
 // viewerProjectsUnread takes the place of dispatch_viewer_projects while another function is proved, or a statement runs that
 // calls one. The real one reads every project to say whether the viewer sees them all, and a counter does not tell that read
@@ -387,6 +389,17 @@ const (
 
 	catalogueIssueNode = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
+	catalogueSharedNodes = `insert into public.graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+			owner, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select kind, id, kind, 'project', 'live', attributes::jsonb, timestamptz '2026-01-01 00:00:00+00', '{"kind":"system","id":"dispatch"}', 1,
+			'deployment', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', '{}'), ('constraint', 'cat-constraint', '{}')) named(kind, id, attributes) on conflict do nothing`
+	catalogueSharedTuples = `insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
+			owner, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select from_kind, from_id, kind, to_kind, to_id, timestamptz '2026-01-01 00:00:00+00', '{"kind":"system","id":"dispatch"}', 1, true,
+			'deployment', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', 'constrained_by', 'constraint', 'cat-constraint'), ('lens_kind', 'cat-lens', 'words', 'value', 'catalogue'))
+			named(from_kind, from_id, kind, to_kind, to_id)`
 	catalogueExternalLink = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents   = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
@@ -461,11 +474,16 @@ const (
 	catalogueAllButUnseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'CATUNSEEN'), true)`
 )
 
+const catalogueRepositoryNames = `insert into public.github_repository_observations
+	(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at)
+	values ('github_delivery', 'catalogue-renamed', 1, 'acme/catalogue', 'acme/catalogue-before', 'renamed', now(), now()),
+		('github_delivery', 'catalogue-unseen-renamed', 2, 'acme/unseen', 'acme/unseen-before', 'renamed', now(), now())`
+
 // cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
 // a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
 // acme/unseen-result in a result of a check.
 var cataloguePullRequests = []string{
-	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject,
+	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject, catalogueRepositoryNames,
 	`insert into public.issues (key, project_key, number, title, created_by, rank) values
 		('CATUNSEEN-1', 'CATUNSEEN', 1, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000001'),
 		('CATUNSEEN-2', 'CATUNSEEN', 2, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000002')`,
@@ -835,6 +853,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_write_event_keys('CAT-1', 'cat-session', 0, 10)`),
 	},
+	"dispatch_shared_catalogue": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue()`),
+	},
+	"dispatch_shared_catalogue_tuples": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue_tuples()`),
+	},
 	"dispatch_status_comments": {
 		Rows:  []string{catalogueComments},
 		Calls: ownerCalls(`select * from public.dispatch_status_comments()`),
@@ -849,6 +875,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, 'CAT', 'a', true, null, 'session:cat-session')`,
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
+	},
+	"dispatch_viewer_closed_repositories": {
+		Rows:  cataloguePullRequests,
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueAllButUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
+	},
+	"dispatch_viewer_hidden_named_repositories": {
+		Rows:  cataloguePullRequests,
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueAllButUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
 	},
 	"dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
@@ -885,11 +919,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"issue_resolved_recompute": {
-		Rows:  []string{catalogueIssues, catalogueIssueComponents},
-		Calls: ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Rows:   []string{catalogueIssues, catalogueIssueComponents, `select public.issue_resolved_recompute(array['CAT-1'], true)`},
+		Calls:  ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Unread: map[string]string{"priority_members": "only a comment of the function names it"},
 	},
 	"priority_members_recompute": {
-		Rows:  []string{catalogueIssues},
+		Rows:  []string{catalogueIssues, cataloguePriority, `select public.priority_members_recompute(array['CAT-1'], null, true)`},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
 	},
 	"pull_request_item_admission": {

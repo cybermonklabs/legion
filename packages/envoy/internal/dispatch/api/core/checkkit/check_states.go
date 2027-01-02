@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,7 +20,7 @@ type CheckStateSubject struct {
 	Current      bool                    `json:"-" dispatch:"private"`
 }
 
-func CheckStateSubjects(ctx context.Context, q core.Queryer, heads []delivery.AttributedHead) ([]CheckStateSubject, error) {
+func CheckStateSubjects(ctx context.Context, q store.Queryer, heads []delivery.AttributedHead) ([]CheckStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*CheckStateSubject{}
 	var order []subjectKey

@@ -17,7 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() { refs.SeedStoreThroughItsWriters = seedStoreThroughItsWriters }
+func init() {
+	refs.SeedStoreThroughItsWriters = seedStoreThroughItsWriters
+	refs.StateNodesThroughTheBackfill = stateNodesThroughTheBackfill
+}
+
+func stateNodesThroughTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("state the store from its rows through its backfill: %v", err)
+	}
+}
 
 func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
@@ -40,9 +50,7 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 			t.Fatalf("seed the rows that address people, agents and an old message: %v", err)
 		}
 	}
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("state the store from those rows through its backfill: %v", err)
-	}
+	stateNodesThroughTheBackfill(t, ctx, database)
 	seedReasoning(t, ctx, database)
 	seedRun(t, ctx, database)
 }

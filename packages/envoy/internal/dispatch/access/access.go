@@ -555,7 +555,7 @@ func RoleProjectClause(keyExpr, viewerParam string) string {
 func RoleClause(roleExpr, viewerParam string) string {
 	holder := `exists (
 			select 1 from graph_tuples holder
-			where holder.from_kind = 'role' and holder.from_id = (` + roleExpr + `) and holder.kind = 'held_by'
+			where holder.from_kind = 'role' and holder.from_id = ` + store.SearchValue(roleExpr) + ` and holder.kind = 'held_by'
 				and holder.to_kind = 'session' and holder.asserted
 				and not exists (
 					select 1 from graph_tuples later

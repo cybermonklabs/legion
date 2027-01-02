@@ -295,6 +295,7 @@ var seedColumnValues = map[string]string{
 	"github_repository_observations.queried_repository":  "'s' || seed.n",
 	"github_repository_observations.repository":          "''",
 	"github_repository_observations.source":              "'repository_authority_rest'",
+	"merge_window_stack_lending.lender_pr":               "seed.n + 1",
 	"near_copy_checks.kind":                              "'issue'",
 	"route_roster.sessions":                              "'[]'",
 }

@@ -113,7 +113,7 @@ func ThreadFollows(root string) string { return newestFollows(`'comment'`, root)
 func newestFollows(kind, id string) string {
 	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
 		from graph_tuples link
-		where link.from_kind = ` + kind + ` and link.from_id = ` + id + `
+		where link.from_kind = ` + kind + ` and link.from_id = (select ` + id + `)
 		  and link.kind = 'followed_by' and link.to_kind = 'session'
 		order by link.to_id, link.seq desc offset 0`
 }

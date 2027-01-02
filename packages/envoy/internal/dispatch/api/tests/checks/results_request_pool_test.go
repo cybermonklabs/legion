@@ -47,7 +47,7 @@ func newRequestPoolResults(t *testing.T, open func(testing.TB, *store.Store) *st
 		Register: testserver.BesideRequests(t, rig.roles.Load, open, api.RegisterForTest),
 	})
 	storetest.CloseTables(t, rig.Database, "branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims",
-		"pull_request_former_heads", "pull_request_heads", "pull_request_link_reads")
+		"pull_request_former_heads", "pull_request_link_reads")
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		testserver.SetDefaultRepository(t, rig.Handler, project, parityRepo)
 	}

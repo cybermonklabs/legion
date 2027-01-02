@@ -48,7 +48,7 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 			Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
 		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
 	}
-	return policies, nil
+	return append(policies, sharedCataloguePolicies(classes, name)...), nil
 }
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
@@ -119,7 +119,7 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", nil
 	}
 	relation := pgx.Identifier{"public", name}.Sanitize()

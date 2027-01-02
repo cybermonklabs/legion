@@ -34,7 +34,7 @@ func blockFirstVersion(alias, artifact, block string) string {
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + version + ` - 1
+		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + store.SearchValue(version+` - 1`) + ` offset 0
 	))`
 }
 

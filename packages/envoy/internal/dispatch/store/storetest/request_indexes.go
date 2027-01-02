@@ -243,9 +243,16 @@ func namedRepositoryReads() []indexException {
 		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
 		"spec_sources":               "one row per source of a project, added by a person",
 	} {
-		for _, function := range []string{"pull_request_item_admission", "pull_request_items_admission"} {
+		for _, function := range []string{
+			"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories",
+			"pull_request_item_admission", "pull_request_items_admission",
+		} {
 			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a hidden project names", sizeBound: bound})
 		}
+	}
+	for _, function := range []string{"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories"} {
+		reads = append(reads, indexException{table: "github_repository_observations", function: function, reason: "it gives a repository by each name that GitHub ever gave it",
+			sizeBound: "one row per rename of a repository, and one per repository and name that GitHub was asked about"})
 	}
 	return reads
 }
@@ -277,8 +284,14 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
 	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
+	"internal/dispatch/store.LockAdvisoriesAndRead":                {"pull_request_heads"},
+	"internal/dispatch/workflowstore.ReadTaskPullHead":             {"pull_request_heads"},
+	"internal/dispatch/workflowstore.readTaskRows":                 {"pull_request_heads"},
 
 	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readOpenPullsForClose":        {"pull_request_heads"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readOtherPullObservations":    {"pull_request_heads"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readTaskPulls":                {"pull_request_heads"},
 	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 

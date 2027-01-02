@@ -58,7 +58,7 @@ var (
 	openRepoMerge      = strings.Repeat("f3", 20)
 
 	storedHeadsTables = []string{
-		"branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims", "pull_request_former_heads", "pull_request_heads", "pull_request_link_reads",
+		"branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims", "pull_request_former_heads", "pull_request_link_reads",
 	}
 	refusedTables = []string{
 		"applied_deliveries", "branch_commits", "check_states_owed", "commit_holds", "commit_pull_reads", "merge_window_repositories", "project_repository_ids",
