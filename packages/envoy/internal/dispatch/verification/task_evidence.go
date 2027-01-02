@@ -41,9 +41,6 @@ func (d *decider) taskEvidence() error {
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		role, acceptance := cmp.Or(task.Role, task.Type), task.Role == workflowstore.RoleAcceptance
-		if elsewhere != nil && !acceptance && d.neededTasksOwnPull(*task, elsewhere) {
-			elsewhere = nil
-		}
 		var unattested []string
 		if !acceptance {
 			unattested = d.unattestedWhenMade(a, *task)
@@ -117,54 +114,6 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *r
 		}
 	}
 	return nil
-}
-
-func (d *decider) neededTasksOwnPull(task workflowstore.PlanTask, pull *report.ResultPullRequest) bool {
-	own := map[string]bool{}
-	for i := range d.workflow.Attempts {
-		if a := &d.workflow.Attempts[i]; d.namedHere(workflowstore.ResultPullRequest(a)) {
-			own[a.TaskKey] = true
-		}
-	}
-	if len(task.Attests) == 0 || len(own) == 0 || d.workflow.Plan == nil {
-		return false
-	}
-	needed := map[string]bool{}
-	var queue []string
-	for _, planned := range d.workflow.Plan.Tasks {
-		if own[planned.TaskKey()] && planned.Needs != nil {
-			queue = append(queue, *planned.Needs...)
-		}
-	}
-	for len(queue) > 0 {
-		work := d.workflow.PlanTask(queue[0])
-		queue = queue[1:]
-		if work == nil || needed[work.TaskKey()] {
-			continue
-		}
-		needed[work.TaskKey()] = true
-		if work.Needs != nil {
-			queue = append(queue, *work.Needs...)
-		}
-	}
-	for _, name := range task.Attests {
-		work := d.workflow.PlanTask(name)
-		if work == nil || own[work.TaskKey()] || !needed[work.TaskKey()] || !d.taskNames(work.TaskKey(), pull) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d *decider) taskNames(key string, pull *report.ResultPullRequest) bool {
-	for i := range d.workflow.Attempts {
-		a := &d.workflow.Attempts[i]
-		if named := workflowstore.ResultPullRequest(a); a.TaskKey == key && named != nil && named.Number == pull.Number &&
-			strings.EqualFold(named.Repository, pull.Repository) {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {
