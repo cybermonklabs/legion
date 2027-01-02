@@ -67,8 +67,8 @@ import (
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
 // Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
-// read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
-// commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+// read as none at another: the commit keys a head write stores with the pull request's
+// item (pull_request_items.commit_reading_version, storedCommitKeys), and the body inputs a
 // listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
 // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
 // another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those

@@ -43,6 +43,12 @@ func claimMarkExec(t *testing.T, q claimMarkWriter, sql string, args ...any) {
 	}
 }
 
+func storeKeysOfTheCommits(t *testing.T, q claimMarkWriter, repo string, number int, keys ...string) {
+	t.Helper()
+	claimMarkExec(t, q, `select store_pull_request_commit_keys(repo, number, head_sha, base_ref, $3, '{}', $4) from pull_request_heads where repo = $1 and number = $2`,
+		repo, number, append([]string{}, keys...), attributiontext.Version)
+}
+
 func holdPullRequest(t *testing.T, tx pgx.Tx, repo string, number int) {
 	t.Helper()
 	if err := store.LockAdvisory(t.Context(), tx, store.PullRequestHeadLockOf(repo, number)); err != nil {
@@ -224,11 +230,9 @@ func TestAnIssueClaimsThePullRequestThatARemovedRowNamed(t *testing.T) {
 func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/removed", 932
-	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source,
-			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
-		values ('acme/removed', 932, 'first', 'legion/OWN-KEY', 'main', 'open', 'Work', 'OWN-KEY', 'branch', array['HIDE-7'], '{}', 'first', 'main', RULE-VERSION)`
 	const headWithoutCommits = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
 		values ('acme/removed', 932, 'first', 'legion/OWN-KEY', 'main', 'open', 'Work', 'OWN-KEY', 'branch')`
+	const head = headWithoutCommits + `; select store_pull_request_commit_keys('acme/removed', 932, 'first', 'main', array['HIDE-7'], '{}', RULE-VERSION)`
 	const uncreditedHead = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source)
 		values ('acme/removed', 932, 'first', 'work', 'main', 'open', 'Work', 'none')`
 	const pushed = `update pull_request_heads set head_sha = 'second' where number = 932`
@@ -240,10 +244,9 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		from pull_request_heads h where h.number = i.number;
 		select refresh_pull_request_item_claims('acme/removed', 932)`
 	const read = settled + `; ` + wordsStored
-	const listed = `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref, commit_keys_version = RULE-VERSION,
-		commit_keys = '{}', commit_trailer_keys = '{}' where number = 932`
-	const listedNaming = `update pull_request_heads set head_sha = 'named', commit_keys_head = 'named', commit_keys_base = base_ref,
-		commit_keys_version = RULE-VERSION, commit_keys = array['HIDE-7'], commit_trailer_keys = '{}' where number = 932`
+	const listed = `select store_pull_request_commit_keys(repo, number, head_sha, base_ref, '{}', '{}', RULE-VERSION) from pull_request_heads where number = 932`
+	const listedNaming = `update pull_request_heads set head_sha = 'named' where number = 932;
+		select store_pull_request_commit_keys('acme/removed', 932, 'named', 'main', array['HIDE-7'], '{}', RULE-VERSION)`
 	const headDeleted = `delete from pull_request_heads where number = 932`
 	const staleDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,

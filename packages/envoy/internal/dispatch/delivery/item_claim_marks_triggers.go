@@ -3,8 +3,10 @@
 package delivery
 
 import (
+	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -38,7 +40,8 @@ func itemClaimRemovedHeadsSQL(removed string) string {
             'own_unread', n.words_unread and not n.own_decided,
             'own_words_unread', n.words_unread))
         from (
-            select ` + itemClaimHeadColumns + `, h.read_via
+            select ` + itemClaimHeadColumns + `,
+        h.commit_keys, h.commit_trailer_keys, coalesce(h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version) + `, false) as commits_current, h.read_via
             from jsonb_populate_recordset(null::public.pull_request_heads, ` + removed + `) h
         ) h
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named

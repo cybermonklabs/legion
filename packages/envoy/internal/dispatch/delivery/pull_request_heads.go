@@ -528,15 +528,12 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
 		return written, writeHeadLifetime(ctx, tx, head)
 	}
-	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, stored)
+	row, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
 	}
-	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
-	if err != nil {
-		return headWritten{}, err
-	}
-	if applied && stored && !head.AttributionComplete && left != nil && issue == nil {
+	applied = row.applied
+	if applied && stored && !head.AttributionComplete && left != nil && row.issue == nil {
 		records, head.IssueKey, head.AttributionSource = broker != nil, nil, string(sourceNone)
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
@@ -545,10 +542,15 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if head.taskBase != nil && !applied {
 		return written, nil
 	}
-	if err := writeCommitReadMark(ctx, tx, head, applied, idsBefore); err != nil {
+	if err := writeCommitReadMark(ctx, tx, head, applied, row.before); err != nil {
 		return headWritten{}, err
 	}
 	if applied {
+		if row.recreated {
+			if _, err := tx.Exec(ctx, forgetCommitKeys, head.Repo, head.Number); err != nil {
+				return headWritten{}, err
+			}
+		}
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeNamedIssue, head.Repo, head.Number, head.windowClaimKey,
 				head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
@@ -573,7 +575,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			return headWritten{}, err
 		}
 	}
-	if head.attributionCheck != nil && applied && (overtaken || marked) {
+	if head.attributionCheck != nil && applied && (overtaken || row.marked) {
 		if err := oweChangedHeadReads(ctx, tx, head, overtaken); err != nil {
 			return headWritten{}, err
 		}
@@ -625,20 +627,6 @@ func (h PullRequestHead) itemSources() itemSources {
 }
 
 const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`
-
-// commitReadIdentityBefore is the IDs of the stored row that a commit read writes, nil where it
-// writes no stored row.
-func commitReadIdentityBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead, stored bool) (*pullIdentity, error) {
-	if !head.commitRead || !stored {
-		return nil, nil
-	}
-	var ids pullIdentity
-	if err := tx.QueryRow(ctx, `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
-		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number).Scan(&ids.repositoryID, &ids.pullID); err != nil {
-		return nil, fmt.Errorf("read the IDs of %s#%d: %w", head.Repo, head.Number, err)
-	}
-	return &ids, nil
-}
 
 // writeCommitReadMark marks a row whose IDs a result's commit read wrote: the row it made, or the
 // stored row whose IDs it changed. No launch or report takes the pull request's identity from a

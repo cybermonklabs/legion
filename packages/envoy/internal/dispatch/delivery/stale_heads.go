@@ -61,7 +61,7 @@ const PullRequestHeadBatch = 200
 //   - an issue's move to another repository, a link to a GitHub issue the pull request's body
 //     cites, and an issue created after the pull request named its key;
 //   - the same three Dispatch changes on a row an event keeps without attributing it, which reads
-//     nothing of Dispatch: while the row stores no commit keys at its head, an event that cannot
+//     nothing of Dispatch: while its item stores no commit keys at its head, an event that cannot
 //     change its inputs keeps the issue its last read decided (keptHeadRead), so each of the three
 //     reaches the row only at the next write that attributes it;
 //   - a refresh whose read of the commit messages failed: it stamps the row, so the commit

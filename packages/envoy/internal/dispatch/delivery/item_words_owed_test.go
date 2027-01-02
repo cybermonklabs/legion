@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -346,9 +345,7 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			p.event(t, "opened")
 			p.recordRun(t, unreadRemovalNumber)
 			if tc.stored {
-				claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
-					commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
-					gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
+				storeKeysOfTheCommits(t, p.pool, gadgetsRepo, unreadRemovalNumber)
 				p.drain(t)
 			}
 			if tc.edited != "" {
@@ -496,9 +493,7 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: commits})
 	p.event(t, "opened")
 	p.recordRun(t, unreadRemovalNumber)
-	claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
-		commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
-		gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
+	storeKeysOfTheCommits(t, p.pool, gadgetsRepo, unreadRemovalNumber)
 	change := func(hours int, title string) {
 		t.Helper()
 		p.title, p.updated = title, firstSourceMerged.Add(time.Duration(hours)*time.Hour).Format(time.RFC3339)
@@ -663,10 +658,8 @@ func TestAKeyThatALaterListLacksCountsUntilAWholeRead(t *testing.T) {
 	p.requireHidden(t, "read whole", false)
 	listAt := func(head string, keys ...string) {
 		t.Helper()
-		keys = append([]string{}, keys...)
-		claimMarkExec(t, p.pool, `update pull_request_heads set head_sha = $3, commit_keys_head = $3, commit_keys_base = base_ref,
-			commit_keys = $4, commit_trailer_keys = '{}', commit_keys_version = $5 where repo = $1 and number = $2`,
-			p.key.Repo, p.key.Number, head, keys, attributiontext.Version)
+		claimMarkExec(t, p.pool, `update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`, p.key.Repo, p.key.Number, head)
+		storeKeysOfTheCommits(t, p.pool, p.key.Repo, p.key.Number, keys...)
 		p.drain(t)
 	}
 	const second, third, fourth = "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"

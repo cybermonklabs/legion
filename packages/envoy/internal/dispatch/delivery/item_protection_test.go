@@ -549,18 +549,21 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	t.Parallel()
 	const number = 894
-	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
-			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
-		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', $3, '{}', 'first', 'main', $4)`
+	storeHead := func(t *testing.T, rig *itemProtectionRig, keys ...string) {
+		t.Helper()
+		claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title)
+			values ($1, $2, 'first', 'work', 'main', 'open', 'Work')`, gadgetsRepo, number)
+		storeKeysOfTheCommits(t, rig.pool, gadgetsRepo, number, keys...)
+	}
 	for _, tc := range []struct {
 		name  string
 		store func(*testing.T, *itemProtectionRig)
 	}{
 		{"a key of the stored head's list", func(t *testing.T, rig *itemProtectionRig) {
-			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{hiddenIssue}, attributiontext.Version)
+			storeHead(t, rig, hiddenIssue)
 		}},
 		{"a key of a commit that an event brought", func(t *testing.T, rig *itemProtectionRig) {
-			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{}, attributiontext.Version)
+			storeHead(t, rig)
 			claimMarkExec(t, rig.pool, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
 			claimMarkExec(t, rig.pool, `update pull_request_items i set own_inputs = jsonb_build_object('version', $3::integer, 'head_sha', h.head_sha,
 					'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,
@@ -602,6 +605,61 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 				t.Errorf("a reader without HIDE sees it: %+v", use)
 			}
 		})
+	}
+}
+
+// TestAResponseKeepsTheKeysOfAListThatWasCutOff reads a pull request four times for one request. GitHub cuts the first two lists of
+// commits off, and each names an issue that the other does not. Both count until the third read has every commit, and the fourth,
+// which is cut off again, brings back no key that the third took away.
+func TestAResponseKeepsTheKeysOfAListThatWasCutOff(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 896
+	pull, commits := firstSourcePull{title: "Work", branch: "work", merged: true}, 0
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/pulls/896", func(w http.ResponseWriter, _ *http.Request) {
+		payload := firstSourcePullJSON(number, pull)
+		payload["commits"] = commits
+		mustEncode(t, w, payload)
+	})
+	fake.handle("GET /repos/acme/gadgets/pulls/896/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+	})
+	client, attributor := fake.newTestClient(), NewAttributor()
+	requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+	var answers HeadAnswers
+	for _, answer := range []struct {
+		name    string
+		listed  []string
+		commits int
+		want    []string
+	}{
+		{"a list that was cut off and names " + hiddenIssue, slices.Repeat([]string{"feat: work after " + hiddenIssue}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"HIDE"}},
+		{"another one that names " + rig.own + " alone", slices.Repeat([]string{"feat: work after " + rig.own}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"GDGT", "HIDE"}},
+		{"a whole list that names " + rig.own, []string{"feat: work after " + rig.own}, 1, []string{"GDGT"}},
+		{"a list that was cut off after the whole one", slices.Repeat([]string{"feat: work after " + rig.own}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"GDGT"}},
+	} {
+		pull.commits, commits = answer.listed, answer.commits
+		pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
+			gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
+		if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
+			t.Fatalf("read %s: %+v %v", answer.name, pulls, err)
+		}
+		if evidence := pulls.Heads[0].itemEvidence; !evidence.commitsRead || evidence.whole != (len(answer.listed) == answer.commits) {
+			t.Fatalf("%s: the answer read commits: %t, and all of them: %t", answer.name, evidence.commitsRead, evidence.whole)
+		}
+		answers.Add(pulls)
+		use := readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+		for _, project := range []string{"GDGT", "HIDE"} {
+			if got, want := slices.Contains(use.TargetProjectKeys, project), slices.Contains(answer.want, project); got != want {
+				t.Errorf("after %s the pull request is for readers of %s: %t, want %t", answer.name, project, got, want)
+			}
+		}
+	}
+	var stored int
+	if err := rig.pool.QueryRow(rig.ctx, `select (select count(*) from pull_request_heads where repo = $1 and number = $2)
+		+ (select count(*) from pull_request_items where repo = $1 and number = $2)`, gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the request stored %d rows, %v; want none", stored, err)
 	}
 }
 

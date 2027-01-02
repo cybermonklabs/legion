@@ -1,0 +1,2 @@
+-- 20270102114503_pull_request_commit_reading_copy_01.up.sql: part 1 of 20 of the copy of the stored readings. It locks no table.
+select public.copy_pull_request_commit_readings(0);

@@ -35,6 +35,7 @@
 ["TestTwoBuildsKeepADependencyBothWays"]	120
 ["TestTwoBuildsKeepTheClaimsOfAPullRequest"]	120
 ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]	120
+["TestTwoBuildsKeepTheKeysOfTheCommits"]	120
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
 ["TestTwoBuildsNameTheEarlierCommitsOfAPullRequest"]	120

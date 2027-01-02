@@ -5,18 +5,8 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const pullClaimsUnlikeTheWords = `
@@ -31,27 +21,19 @@ const pullsNotClaimedByTheirIssue = `
 	where not exists (select from pull_request_items i where i.repo = $1 and i.number = named.number and named.issue = any(i.item_claim_issue_keys))`
 
 type pullClaimsRoll struct {
-	*twoBuilds
-	github    *rulesetWakeGitHub
-	commits   sync.Map
-	publisher *envoybustest.Client
-	env       map[string]string
-	served    []*dispatchProcess
-	heads     map[int]string
-	sent      int
-	named     []string
-	longest   time.Duration
-	slowPush  time.Duration
+	*pullsRoll
+	named             []string
+	longest, slowPush time.Duration
 }
 
 func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
-		r := newPullClaimsRoll(t, earlier)
+		r := &pullClaimsRoll{pullsRoll: newPullsRoll(t, earlier, time.Hour)}
 		old := r.serve(r.startPrevious(t, r.env))
 		old.createProject(t, "ACME", "Acme")
-		deadlocks := rollDeadlocks(t, r.database)
+		r.deadlocks = rollDeadlocks(t, r.database)
 
 		r.round(t, old)
 		page := lanePage(t)
@@ -92,56 +74,8 @@ func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 		}
 
 		stop(t, current)
-		for _, process := range r.served {
-			if lines := process.linesMatching(lineWant{what: "an SQL error", holds: func(line dispatchlog.Line) bool {
-				return line.Level == "ERROR" && strings.Contains(line.Raw, "SQLSTATE") && line.Message != indexBuildFailedLine
-			}}); len(lines) != 0 {
-				t.Errorf("a build logged %d SQL errors:\n%s", len(lines), rawLines(lines))
-			}
-			if lines := missingObjectLines(process.Output.String()); len(lines) != 0 {
-				t.Errorf("a build used an object that the schema lacks:\n%s", strings.Join(lines, "\n"))
-			}
-		}
-		if ended := rollDeadlocks(t, r.database); ended != deadlocks {
-			t.Errorf("PostgreSQL ended %d statements on a deadlock, want none", ended-deadlocks)
-		}
+		r.requireNoErrors(t)
 	})
-}
-
-func newPullClaimsRoll(t *testing.T, earlier previousBuild) *pullClaimsRoll {
-	t.Helper()
-	b := unmigratedPair(t, earlier)
-	_, pemText := githubtest.Key(t)
-	r := &pullClaimsRoll{
-		twoBuilds: b, github: &rulesetWakeGitHub{pulls: &windowOffGitHub{t: t}, required: []string{"build"}},
-		publisher: connectEventPublisher(t, b.nats), heads: map[int]string{},
-	}
-	r.env = map[string]string{
-		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: r.answer}),
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1h",
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_PPROF_PORT":                       "0",
-		"DISPATCH_APP_CLIENT_ID":                    "Iv1.pull-claims",
-		"DISPATCH_APP_PEM_B64":                      pemText,
-	}
-	return r
-}
-
-func (r *pullClaimsRoll) answer(w http.ResponseWriter, request *http.Request) {
-	if commits, ok := r.commits.Load(request.URL.Path); ok {
-		_, _ = fmt.Fprint(w, commits)
-		return
-	}
-	if pull := r.github.pulls.pull(request.URL.Path); pull != "" {
-		_, _ = fmt.Fprint(w, pull)
-		return
-	}
-	r.github.serve(w, request)
-}
-
-func (r *pullClaimsRoll) serve(process *dispatchProcess) *dispatchProcess {
-	r.served = append(r.served, process)
-	return process
 }
 
 func (r *pullClaimsRoll) round(t *testing.T, process *dispatchProcess) {
@@ -178,42 +112,8 @@ func (r *pullClaimsRoll) timed(write func()) {
 
 func (r *pullClaimsRoll) push(t *testing.T, number int, action, issue string) {
 	t.Helper()
-	r.sent++
-	head := fmt.Sprintf("%040x", r.sent)
-	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
-	pull := map[string]any{
-		"id": float64(1_000_000_000 + number), "number": float64(number), "state": "open", "title": issue + ": the work", "body": "",
-		"user": map[string]any{"login": "octocat"}, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, number),
-		"head": map[string]any{"sha": head, "ref": fmt.Sprintf("branch-%d", number), "repo": map[string]any{"full_name": windowOffRepo}},
-		"base": map[string]any{"ref": "main", "sha": windowOffBase, "repo": repo}, "draft": false, "merged": false,
-		"updated_at": time.Date(2026, 1, 1, 0, r.sent, 0, 0, time.UTC).Format(time.RFC3339),
-	}
-	r.commits.Store(fmt.Sprintf("%s/pulls/%d/commits", windowOffRepoPath, number), jsonBody(t, []map[string]any{{
-		"sha": head, "commit": map[string]any{"message": "the work\n\nIssue: " + issue, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}},
-	}}))
-	r.github.pulls.answerPull(number, pull)
-	body := map[string]any{"action": action, "number": float64(number), "repository": repo, "pull_request": pull}
-	if action == "synchronize" {
-		body["before"], body["after"] = r.heads[number], head
-	}
-	r.heads[number] = head
-	id := fmt.Sprintf("pull-claims-%d", r.sent)
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: id, EventID: id, TraceID: id, Body: body}, "@legion")
-	if len(envelopes) != 1 {
-		t.Fatalf("the %s of #%d makes %d envelopes, want one", action, number, len(envelopes))
-	}
 	began := time.Now()
-	ack, err := r.publisher.PublishAckWithin(t.Context(), envelopes[0])
-	if err != nil {
-		t.Fatalf("publish the %s of #%d: %v", action, number, err)
-	}
-	testwait.Until(t, fmt.Sprintf("a build to take the %s of #%d", action, number), func() (uint64, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
-		if err != nil {
-			return 0, false
-		}
-		return info.AckFloor.Stream, info.AckFloor.Stream >= ack.Sequence
-	})
+	r.send(t, pullEvent{number: number, action: action, head: fmt.Sprintf("%040x", r.sent+1), title: issue + ": the work", message: "the work\n\nIssue: " + issue})
 	r.slowPush = max(r.slowPush, time.Since(began))
 }
 
