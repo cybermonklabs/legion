@@ -57,7 +57,7 @@ func TestUnsubscribeReadsAStreamRefusalAsTheListenersRefusal(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: CodeStreamRefused, Error: streamRefusedReason})
 			}))
 			defer listener.Close()
-			_, err := New(listener.URL).Unsubscribe(context.Background(), "s1", []string{"notifications.team.sealed"})
+			_, err := New(listener.URL).Unsubscribe(context.Background(), "s1", []string{"notifications.team.sealed"}, Asker{})
 			if err == nil || (status == http.StatusConflict && err.Error() != streamRefusedReason) || errors.Is(err, ErrUnavailable) != (status == http.StatusServiceUnavailable) {
 				t.Fatalf("unsubscribe answered %d: %v; want the 409's refusal verbatim, only the 503 an outage", status, err)
 			}

@@ -10,6 +10,7 @@ depends_on:
   daemon-state: build
   daemon-supervision: build
   dispatch-legion: build
+  dispatch-lib: build
   dispatch-posts: build
   dispatch-server: runtime
   envoy: build

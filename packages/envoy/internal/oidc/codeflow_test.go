@@ -638,12 +638,16 @@ func TestCodeFlowRevokeReportsTheIssuersRefusalWithoutTheToken(t *testing.T) {
 		status int
 		code   string
 		want   string
-	}{{http.StatusBadRequest, "invalid_request", "HTTP 400 invalid_request"}, {http.StatusServiceUnavailable, "", "HTTP 503"}} {
+	}{
+		{http.StatusBadRequest, "invalid_request", "HTTP 400 invalid_request"},
+		{http.StatusBadRequest, "https://demouser7q:demopass9z-not-a-secret@id.example.test", "HTTP 400"},
+		{http.StatusServiceUnavailable, "", "HTTP 503"},
+	} {
 		issuer, flow := newCodeFlowFor(t)
 		issuer.FailRevocation(refusal.status, refusal.code)
 		token := "plain-refresh-token-" + refusal.code
 		err := flow.Revoke(context.Background(), token)
-		if err == nil || !strings.Contains(err.Error(), refusal.want) || strings.Contains(err.Error(), token) {
+		if err == nil || !strings.HasSuffix(err.Error(), refusal.want) || strings.Contains(err.Error(), token) {
 			t.Errorf("Revoke against an issuer answering %d %q: err = %v, want one naming %s and not the token", refusal.status, refusal.code, err, refusal.want)
 		}
 	}

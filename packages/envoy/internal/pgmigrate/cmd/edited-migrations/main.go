@@ -18,13 +18,12 @@ import (
 
 var stores = []struct {
 	name, dir, former string
-	rule              pgmigrate.EditRule
 	isNew             bool
 }{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
-	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
-	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", pgmigrate.ReplacesRule, true},
+	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", false},
+	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", false},
+	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", true},
+	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", true},
 }
 
 const forwardNames = "*.up.sql"
@@ -62,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
 		return 0
 	}
-	failed := false
+	failed, dispatchRefused := false, false
 	for _, store := range stores {
 		if store.isNew {
 			fresh, err := newIn(root, base, store.dir, store.former, othersDirs(store.name))
@@ -75,17 +74,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(root, base, store.name, store.dir, store.former, store.rule)
+		check, err := checkStore(root, base, store.name, store.dir, store.former)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
 		}
 		check.Write(stdout)
-		if check.Compared == 0 || len(check.Refusals) > 0 {
-			failed = true
-		}
+		dispatchRefused = dispatchRefused || store.name == "dispatch" && len(check.Refusals) > 0
+		failed = failed || len(check.Refusals) > 0 || check.Compared == 0
 	}
 	if failed {
+		if dispatchRefused {
+			fmt.Fprintln(stdout, "edited-migrations: for Dispatch's store, change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there, or has not run in production and a later migration restores each database that ran it, which a test shows; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
+		}
 		fmt.Fprintln(stdout, "edited-migrations: NOT OK")
 		return 1
 	}
@@ -184,7 +185,7 @@ func (b *changeBase) read(dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-func checkStore(root string, base *changeBase, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
+func checkStore(root string, base *changeBase, store, dir, former string) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" && !base.holds(dir) {
 		baseDir = former
@@ -201,7 +202,7 @@ func checkStore(root string, base *changeBase, store, dir, former string, rule p
 	if err != nil {
 		return nil, err
 	}
-	return pgmigrate.CheckEdits(store, rule, baseSet, head), nil
+	return pgmigrate.CheckEdits(store, baseSet, head), nil
 }
 
 func newIn(root string, base *changeBase, dir, former string, others []string) (int, error) {

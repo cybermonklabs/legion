@@ -12,7 +12,8 @@ depends_on:
   envoy-listener: runtime
   pi-legion: build
   pi-shared: build
-  release-engineering: runtime
+  release-engineering: build
   skills: build
+  test-fixtures: build
 paths: [packages/claude-envoy]
 ---

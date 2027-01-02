@@ -23,10 +23,8 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	})
 	kept, parked := r.issue(1), r.issue(2)
 	worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
-	r.seed(r.root(kept, phase.Implementing), r.running(kept, claim.RoleImplementer, supervise.StateIdle))
-	r.seed(r.root(parked, phase.Implementing), r.running(parked, claim.RoleImplementer, supervise.StateIdle))
 	r.o.orphanSweep = 200 * time.Millisecond
-	r.boot()
+	r.bootTaskImplementers(kept, parked)
 
 	r.pauseProject()
 	for _, issue := range []string{kept, parked} {
@@ -51,8 +49,8 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	}
 
 	r.board.show(parked, "backlog")
-	r.applyFact("dispatch", "park", intake.DispatchIssue{Key: parked, Seq: 2, Type: "task", Status: "backlog", Title: parked,
-		Rank: "U", HandedOver: true, ResolvedRepo: liveRepo})
+	r.applyFact("dispatch", "park", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{Key: parked, Seq: pauseTaskWorkRevision + 1,
+		Type: "task", Status: "backlog", Title: parked, Rank: "U", HandedOver: true, ResolvedRepo: liveRepo}))
 	r.eventually("the second issue to stand in backlog", func() bool {
 		return r.count(`select count(*) from issues where key = $1 and status = 'backlog'`, parked) == 1
 	})

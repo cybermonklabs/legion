@@ -146,6 +146,7 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User
 	}
+	req.Received = r.deps.now()
 	req.ServerTags = tags
 	return req
 }
@@ -156,7 +157,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	t.Helper()
 	req := r.request(t, occupant, tags)
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, r.deps.now(), decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now())
 	return decision, user, refused
 }
 
@@ -572,14 +573,14 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-wildcard", "$SYS", pingWildcard, false},
 		{"without-jsz", "$SYS", withoutJsz, false},
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
-		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
+		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, "$SYS", user.Audience)

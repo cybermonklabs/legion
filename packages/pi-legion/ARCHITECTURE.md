@@ -74,6 +74,8 @@ The daemon's profile and the operator's controller machine install both plugins,
 
 The scenario parsers build against each selected checkout's Go metadata, not the module layout of the checkout that supplies their templates.
 The shared Go import materializer under `scripts/e2e/lib` changes only parsed import literals in scratch copies, so old served builds keep their dependency pins and API-specific glue while canonical templates stay unchanged.
+Ask-route overlays are selected from the checkout's declarations in the legacy API, shared core or extracted asks packages.
+Each form owns its anchor adapter; a partial or mixed declaration set is refused rather than built against another form.
 
 ## Where to start
 

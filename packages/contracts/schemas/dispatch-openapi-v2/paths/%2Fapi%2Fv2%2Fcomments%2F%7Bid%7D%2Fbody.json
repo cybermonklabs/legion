@@ -23,6 +23,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -33,6 +42,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -42,10 +60,28 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -63,6 +99,15 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -107,11 +152,12 @@
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
   "put": {
-    "description": "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, its author alone (403 NOT_AUTHOR), over the body its editor read: If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner lock it reads the body as that GET would answer it then and compares that answer's ETag, which covers the block ids and their index as well as the body, so of two saves made at one ETag only the first is written, and a save over a read made before an index of the comment's blocks is refused though the body stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag If-Match names, as PATCH /api/v1/comments/{id} takes base_revision, so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it, and the edit appends comment.edited. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers what GET /api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored one, sent with no blocks or with the comment's current blocks where they start, answers the body as it stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH /api/v2/comments/{id} makes, with its projection of the thread's margin record. A process of a build that has no body route answers this method 404 NO_ROUTE.",
+    "description": "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, its author alone (403 NOT_AUTHOR), over the body its editor read: If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner lock it reads the body as that GET would answer it then and compares that answer's ETag, which covers the block ids and their index as well as the body, so of two saves made at one ETag only the first is written, and a save over a read made before an index of the comment's blocks is refused though the body stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag If-Match names, as PATCH /api/v1/comments/{id} takes base_revision, so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it, and the edit appends comment.edited. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers what GET /api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored one, sent with no blocks or with the comment's current blocks where they start, answers the body as it stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, for a comment the caller may not read: one of a project it does not read, or of an agent's conversation that the conversation's rule does not let it read. Otherwise this is the edit PATCH /api/v2/comments/{id} makes, with its projection of the thread's margin record. A process of a build that has no body route answers this method 404 NO_ROUTE.",
     "operationId": "putApiV2CommentsByIdBody",
     "parameters": [
       {
@@ -119,6 +165,36 @@
         "in": "path",
         "required": true,
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
           "type": "string"
         }
       },
@@ -144,16 +220,34 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -164,15 +258,24 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -181,15 +284,24 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -218,6 +330,9 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -249,9 +364,11 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"

@@ -903,6 +903,7 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
+      getEntries: () => [...fixture.entries],
       getBranch: () => [...(options.branch ?? [])],
     },
     models: routerModels(fixture.models),
@@ -4760,7 +4761,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(readyBodies[1]?.body).not.toHaveProperty("capabilities");
   });
 
-  test("an Oh My Pi pane replays its bound report when the session registers again", async () => {
+  test.each(["accepted", "refused"] as const)("a saved report replays: %s", async (outcome) => {
     const sessionId = "ses_report_regain";
     const issue = "REPO-43";
     const run = "00000000-0000-4000-8000-000000000131";
@@ -4789,6 +4790,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         });
         if (offline) throw new TypeError("Dispatch did not answer");
         replayed.resolve();
+        if (outcome === "refused") {
+          return Response.json(
+            { code: "RUN_REPORT_CONFLICT", error: "the run ended" },
+            { status: 409 }
+          );
+        }
         return Response.json({
           id: "00000000-0000-4000-8000-000000000133",
           issue,
@@ -4841,6 +4848,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     pane.intervals[0]?.();
     await settled("the re-registered pane to replay its report", replayed.promise);
     expect(sent).toEqual([expected, expected]);
+    if (outcome === "refused") {
+      await until("the refusal to reach the agent", () => pane.sentMessages.length > 0);
+      expect(pane.sentMessages).toEqual([
+        {
+          customType: "legion-task-report",
+          content: expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+          display: true,
+        },
+      ]);
+      expect(pane.sentMessageOptions).toEqual([{ deliverAs: "steer", triggerTurn: true }]);
+    }
     expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);
     expect(pane.requests.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete");
   });

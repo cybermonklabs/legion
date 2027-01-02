@@ -49,6 +49,7 @@ func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size in
 		size -= bus.MessageBytes(msg)
 	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	item.Payload = ""
 	for _, apply := range change {
 		apply(&item)
 	}
@@ -251,10 +252,10 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		notice := noticeEventOf(t, rig, bandSeq)
 		first := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{first}, notice)
+		standIn.reply(first, bus.RelayReplyReceived)
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		fenceFrame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(first, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyDone)
 		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
@@ -303,10 +304,10 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 
 			sent := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{sent}, notice)
+			standIn.reply(sent, bus.RelayReplyReceived)
 			fence, fenceSeq := rig.storeEvent(t, agent)
 			fenceFrame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{fenceFrame}, fence)
-			standIn.reply(sent, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyDone)
 			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)
@@ -334,8 +335,9 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 }
 
 // A notice of a message with a holder epoch names it on every send, a redelivery included, until an
-// edge socket answers that the notice is not the one it builds (notice_not_canonical): from then on
-// the relay sends the message's notice as a build before the epoch makes it. A session's own nak and
+// edge socket answers that the notice is not the one it builds (notice_not_canonical): from then on,
+// after a restart of the relay too, it sends the message's notice as a build before the epoch makes
+// it. A session's own nak and
 // an edge that could not read the stream each have it sent again with its epoch. Control: a relay
 // that leaves the epoch out on each delivery after the first fails those two rows.
 func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
@@ -415,6 +417,12 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 				again = standIn.receive(t, 1)[0]
 				if want.IssuedAt = again.item.IssuedAt; again.seq != bandSeq || !reflect.DeepEqual(again.item, want) {
 					t.Errorf("after the session's own nak of the older form the notice is %+v at sequence %d, want %+v at %d: the relay sends no form that the edge refused", again.item, again.seq, want, bandSeq)
+				}
+				rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-2"))
+				again = standIn.receive(t, 1)[0]
+				delivered := again.msg.Header.Get(bus.RelayHeaderDelivered)
+				if want.IssuedAt = again.item.IssuedAt; again.seq != bandSeq || delivered != "1" || !reflect.DeepEqual(again.item, want) {
+					t.Errorf("after a restart of the relay the notice is %+v at sequence %d, delivery %s, want %+v at %d, delivery 1", again.item, again.seq, delivered, want, bandSeq)
 				}
 			}
 			standIn.reply(again, bus.RelayReplyReceived)

@@ -170,13 +170,13 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
       TestTaskProgressTransactionEndsBeforeFiveSeconds \
       TestTaskProgressLargeVersionsUseBoundedTransactions \
       TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees
-    dispatch_task_form_go_rows progress-cut ./internal/dispatch/api \
+    dispatch_task_form_go_rows progress-cut ./internal/dispatch/api/tests/issues \
       TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays
     dispatch_task_form_go_rows progress-seed ./cmd/dispatch-seed \
       TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable
   fi
   if dispatch_task_form_selected go-excerpts; then
-    dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api \
+    dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api/tests/graph \
       TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut \
       TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText \
       TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides \

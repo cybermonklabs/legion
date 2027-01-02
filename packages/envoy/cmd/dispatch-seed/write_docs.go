@@ -18,7 +18,7 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
+	return r.inItemBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				if err := r.writeDocument(ctx, tx, index); err != nil {
@@ -32,7 +32,7 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 type indexedVersion struct {
 	number   int
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 }
 
 type drawnDocument struct {
@@ -67,20 +67,18 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 			r.tableRow = tableRow
 			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets})
 			markdown, schemaVersion = rendered, pmdoc.DocumentSince(tree)
-			if record != nil && document.Primary && number == document.Versions {
+			if document.Primary && number == document.Versions {
 				drawn.latestTree = tree
 			}
-		case record != nil && r.form.HasTextForm():
+		case r.form.HasTextForm():
 			tree, err := pmdoc.ParseRendering(markdown)
 			if err != nil {
 				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
 			}
 			schemaVersion = pmdoc.DocumentSince(tree)
 		}
-		if record != nil {
-			if err := record(number, markdown, schemaVersion); err != nil {
-				return drawnDocument{}, err
-			}
+		if err := record(number, markdown, schemaVersion); err != nil {
+			return drawnDocument{}, err
 		}
 	}
 	return drawn, nil
@@ -255,7 +253,7 @@ func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version i
 
 const versionStep = 36 * time.Hour
 
-func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, *pmdoc.Node, error) {
+func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset, string, *pmdoc.Node, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
@@ -272,11 +270,9 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		return "", nil, "", nil, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
 	tables := 0
 	firstTable := ""
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+	for _, offset := range offsets {
 		if offset.Type == "table" {
 			tables++
 			if firstTable == "" {
@@ -284,9 +280,9 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 			}
 		}
 	}
-	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
+	if offsets[1].ID != firstParagraphBlock || offsets[1].Type != "paragraph" || tables != tablesPerVersion {
 		return "", nil, "", nil, fmt.Errorf("the version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
-			blocks[1].ID, blocks[1].Type, tables)
+			offsets[1].ID, offsets[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
@@ -295,7 +291,7 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 	if len(rows[firstTable]) < 2 {
 		return "", nil, "", nil, fmt.Errorf("the first table of the version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, tree, nil
+	return rendered, offsets, rows[firstTable][1].ID, tree, nil
 }
 
 const (

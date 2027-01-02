@@ -677,6 +677,7 @@ test.each([
   (_label, content, summary) => {
     expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
       content: summary,
+      eventKind: "notice",
       id: "task",
       origin: "Claude Code task notification",
       role: "event",
@@ -687,6 +688,7 @@ test.each([
 )
 
 const wordlessTask = {
+  eventKind: "notice",
   id: "task",
   origin: "Claude Code task notification",
   role: "event",
@@ -894,8 +896,75 @@ test("Claude renders native context and one compaction summary in live and repla
         ["The next answer."],
       ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
     )
+    expect(replay.map((message): string | null => message.eventKind ?? null)).toEqual([
+      ...Array.from({ length: 13 }, () => "notice"),
+      "compaction",
+      "notice",
+      null,
+    ])
     const wire = JSON.stringify(live.frames(SESSION))
     for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code teammate's message shows live under the teammate's name with its words, as a card, and the same after a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const shown = [
+    { text: "Claude Code teammate researcher:", type: "text" as const },
+    { text: "The survey is done.", type: "text" as const },
+  ]
+  const drawn = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).findLast((message) => message.id === "e:mailbox")
+  try {
+    live.mod.push({
+      at: 1_000,
+      door: "delivery",
+      kind: "append",
+      message: {
+        content: [
+          {
+            text: '<teammate-message teammate_id="researcher">The survey is done.',
+            type: "text",
+          },
+        ],
+        name: "teammate_mailbox",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+      uuid: "mailbox",
+    })
+    await watchThenWrite(
+      live,
+      path,
+      journalLine(SESSION, "mailbox", 1_000, {
+        attachment: {
+          messages: [{ from: "researcher", text: "The survey is done." }],
+          type: "teammate_mailbox",
+        },
+        type: "attachment",
+      }),
+      "e:mailbox",
+    )
+    await waitFor(
+      async () => JSON.stringify(drawn(live.frames(SESSION))?.parts) === JSON.stringify(shown),
+      "the teammate's name and words",
+    )
+    expect(drawn(live.frames(SESSION))).not.toHaveProperty("eventKind")
+    await live.control(SESSION, replayRequest, "_INBOX.teammate")
+    await waitFor(async () => live.answered("_INBOX.teammate") !== undefined, "the replay")
+    const replayed = drawn(live.answered("_INBOX.teammate")?.frames ?? [])
+    expect(replayed?.parts).toEqual(shown)
+    expect(replayed).not.toHaveProperty("eventKind")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -2442,12 +2511,13 @@ test("a message that is let go as its session moves goes out under the statement
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  let heldSources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
   const live = running(undefined, SESSION, {
     followsSessionId: false,
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
     transcriptSources: (_session: string, runtime?: string) =>
-      runtime === SESSION ? UNKNOWN_TRANSCRIPT_SOURCES : sources,
+      runtime === SESSION ? heldSources : sources,
   })
   const at = () =>
     live
@@ -2459,14 +2529,15 @@ test("a message that is let go as its session moves goes out under the statement
     await settle()
     expect(at()).toBe(-1)
     sources = { kind: "none" }
+    heldSources = { kind: "incomplete", sessions: ["late-held-source"] }
     live.mod.moveSession(CLEARED)
     await waitFor(async () => at() >= 0, "the message that the move lets go")
-    expect(
-      live
-        .frames(SESSION)
-        .slice(0, at())
-        .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : [])),
-    ).not.toContainEqual({ kind: "none" })
+    const stated = live
+      .frames(SESSION)
+      .slice(0, at())
+      .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : []))
+    expect(stated.at(-1)).toEqual(heldSources)
+    expect(stated).not.toContainEqual({ kind: "none" })
   } finally {
     live.runner.stop()
     live.mod.close()

@@ -12,5 +12,6 @@ depends_on:
   envoy-listener: runtime
   pi-envoy: runtime
   skills: runtime
+  test-fixtures: build
 paths: [packages/pi-shared]
 ---

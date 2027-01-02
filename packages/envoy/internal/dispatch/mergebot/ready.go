@@ -26,6 +26,8 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NotCompleted       []string
+	NotCompletedRuns   []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -52,6 +54,8 @@ type Readiness struct {
 	Reason LeftOutReason
 	Check  string
 	Fact   string
+
+	Copied bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
@@ -119,6 +123,10 @@ type Readiness struct {
 //     repository until the bot reads the Dispatch check's verdict, a check that names no branch
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+//     A check is not among them where its newest standing result at the pull request's head or
+//     at a head that a push replaced (pull_request_former_heads) is a failure: a merge of the
+//     base can leave a manual check with no result at the new head, and that does not clear its
+//     failure (INFRA-4843). A result at a commit that is none of those heads does not decide it.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
 }
@@ -188,6 +196,10 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 }
 
 func issueReadiness(results IssueResults) Readiness {
+	return issueReadinessWithWait(results, false)
+}
+
+func issueReadinessWithWait(results IssueResults, allowWaiting bool) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
@@ -197,17 +209,26 @@ func issueReadiness(results IssueResults) Readiness {
 	if results.AcceptanceRequired && !results.AcceptancePassed {
 		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
-	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
+	if slices.ContainsFunc(results.Failing, func(check string) bool {
+		return !slices.Contains(results.NoBranchNoResult, check) && !(allowWaiting && slices.Contains(results.NotCompleted, check))
+	}) {
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
 }
 
+func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot) ([]mergewindow.RunningCheck, bool) {
+	if s.DefaultBranch == "" || pr.CrossRepository || pr.ClaimIssueMissing || !pr.Rank.Known {
+		return nil, false
+	}
+	return mergewindow.RunningHolder(pr, s.RequiredChecks, mergewindow.RequiredHeadChecks(s.RequiredChecks), s.Rules.CheckApps, s.ApprovalCheck)
+}
+
 func notPassed(name string) Readiness {
 	if name == CIOKCheck {
-		return Readiness{Reason: LeftOutCIOKNotPassed}
+		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
 }
 
 func notRead(fact string) Readiness {
