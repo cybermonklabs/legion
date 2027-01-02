@@ -99,8 +99,15 @@ func TestBrokerDescriptionPrintsAnOlderBrokersRefusals(t *testing.T) {
 		if BrokerDescription(description, corpusSession, corpusPerson) != description {
 			t.Errorf("older broker refusal %d was withheld", i+1)
 		}
-		if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
-			t.Errorf("older broker refusal %d did not replace the description naming another person", i+1)
+		if strings.Contains(description, "'"+corpusSession+"'") {
+			if got := BrokerDescription(description, "other-session", corpusPerson); got == "" || got == description {
+				t.Errorf("older broker refusal %d did not replace the description naming another session", i+1)
+			}
+		}
+		if strings.Contains(description, corpusPerson) {
+			if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
+				t.Errorf("older broker refusal %d did not replace the description naming another person", i+1)
+			}
 		}
 	}
 }

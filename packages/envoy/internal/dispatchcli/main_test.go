@@ -104,6 +104,9 @@ func TestProgramFixture(t *testing.T) {
 	if binary == "" {
 		t.Skip("DISPATCH_FRAME_FIXTURE names the Bazel-built command")
 	}
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(binary) {
+		binary = filepath.Join(runfiles, filepath.FromSlash(binary))
+	}
 	root := t.TempDir()
 	for _, row := range []struct {
 		args   []string

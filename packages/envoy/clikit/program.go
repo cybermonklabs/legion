@@ -15,7 +15,9 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// Program adds help, completion and exit handling to a single Cobra tree.
+// Program adds help, completion and exit handling to a single Cobra tree. Tools, when set, is
+// printed as the member tools of the whole catalogue (help --json with no path), inside its
+// contract digest; dispatch sets it to the declarations of its tool specs.
 type Program struct {
 	Root        *cobra.Command
 	Version     string
@@ -28,6 +30,7 @@ type Program struct {
 	VersionJSON func() any
 	Migration   []MigrationRow
 	HeldRights  func() (held []Right, known bool)
+	Tools       any
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
 	showAll     bool
