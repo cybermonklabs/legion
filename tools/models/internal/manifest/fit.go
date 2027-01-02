@@ -502,38 +502,12 @@ func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool,
 		lanes()
 		return
 	}
-	files := []string{filepath.Clean(m.Quint.Main)}
-	for _, main := range []string{stageMain(d.Simulate), stageMain(d.Exhaustive), inductiveMain(d.Inductive), faultsMain(d.Faults)} {
-		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
-			files = append(files, file)
-		}
-	}
+	files := d.QuintTypecheckFiles(m.Quint.Main)
 	bounds := make([]time.Duration, len(files))
 	for i := range bounds {
 		bounds[i] = checker.Timeout
 	}
 	s.series(bounds, lanes)
-}
-
-func stageMain(b *Search) string {
-	if b == nil {
-		return ""
-	}
-	return b.Main
-}
-
-func inductiveMain(i *Inductive) string {
-	if i == nil {
-		return ""
-	}
-	return i.Main
-}
-
-func faultsMain(f *FaultModule) string {
-	if f == nil {
-		return ""
-	}
-	return f.Main
 }
 
 func (s *schedule) testLane(m Model, depth string, runs func(string) bool) {

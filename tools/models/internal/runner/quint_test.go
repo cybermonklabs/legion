@@ -29,9 +29,9 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	s, m := quintFixture(t)
 	const script = "checks.qnt"
 	m.Quint.Tests = []string{script}
-	m.Leg = manifest.Leg{Part: manifest.PartScripted}
-	m.Stages = []string{"typecheck", "test"}
-	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Seed: "0x9518", Samples: "300"}}
+	m.Leg = manifest.Leg{Part: manifest.PartScripted, Members: []string{"planted"}}
+	m.Stages = []string{"test"}
+	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Main: "sim.qnt", Seed: "0x9518", Samples: "300"}}
 	s.options.Jobs = 1
 	file(t, s.Root, filepath.Join(m.Dir, script), "module separate_checks { run sampleTest = true }\n")
 
@@ -39,15 +39,6 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 		commands = append(commands, c.Args[1])
 		switch c.Args[1] {
-		case "typecheck":
-			if want := filepath.Join(c.Dir, m.Quint.Main); c.Args[2] != want {
-				t.Errorf("quint typecheck file = %q, want %q", c.Args[2], want)
-			}
-			if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
-				t.Error(err)
-				return checker.Output{Code: -1, Problem: err.Error()}
-			}
-			return checker.Output{}
 		case "test":
 			if want := filepath.Join(c.Dir, script); c.Args[2] != want {
 				t.Errorf("quint test file = %q, want %q", c.Args[2], want)
@@ -65,11 +56,42 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	}
 
 	s.model(t.Context(), m, nil)
-	if want := []string{"typecheck", "test"}; !slices.Equal(commands, want) {
+	if want := []string{"test"}; !slices.Equal(commands, want) {
 		t.Errorf("Quint commands = %v, want %v", commands, want)
 	}
-	if got := rowsOf(s.results.Rows); !slices.Equal(got, []string{"typecheck PASS", "test PASS"}) {
-		t.Errorf("verdicts = %v, want passing typecheck and test", got)
+	if got := rowsOf(s.results.Rows); !slices.Equal(got, []string{"test PASS"}) {
+		t.Errorf("verdicts = %v, want passing scripted test", got)
+	}
+}
+
+func TestCIFaultPartResumesWithTheSameSearchBounds(t *testing.T) {
+	s, m := quintFixture(t)
+	m.Leg = manifest.Leg{Name: "mutant", Part: manifest.PartFaults, Seed: "0x8877"}
+	m.Stages = []string{"simulate"}
+	m.Depths["ci"] = manifest.Depth{
+		Simulate: &manifest.Search{Main: "sim.qnt", Module: "sim", Seed: "0x51a7", Samples: "10000", Steps: "40"},
+	}
+	m.Faults = []manifest.Fault{{Name: "unguarded", Patch: "model/guard.patch", Violates: "mutex"}}
+	file(t, s.Root, "model/sim.qnt", "module sim {\n  val mutex = true\n}\n")
+	file(t, s.Root, "model/guard.patch", "--- a/model/sim.qnt\n+++ b/model/sim.qnt\n@@ -1,3 +1,3 @@\n module sim {\n-  val mutex = true\n+  val mutex = false\n }\n")
+	s.options.Jobs = 1
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		for _, arg := range []string{"run", "--seed=0x8877", "--max-samples=10000", "--max-steps=40", "--main", "sim", "--invariant=mutex", filepath.Join(c.Dir, "sim.qnt")} {
+			if !slices.Contains(c.Args, arg) {
+				t.Errorf("quint run missing %q: %v", arg, c.Args)
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(c.Dir, "sim.qnt")); err != nil || !strings.Contains(string(got), "val mutex = false") {
+			t.Errorf("simulation did not read the patched model: %s, %v", got, err)
+		}
+		return checker.Output{Code: 1, Text: "[violation] Found an issue (2ms).\n  ❌ mutex\n"}
+	}
+	s.model(t.Context(), m, nil)
+	if rows := s.results.Rows; len(rows) != 1 || rows[0].Fault != "unguarded" || rows[0].Seed != "0x8877" || s.results.ExitCode() != 0 {
+		t.Fatalf("fault results = %+v", rows)
 	}
 }
 

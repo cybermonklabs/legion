@@ -113,6 +113,9 @@ func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manife
 	if len(m.Faults) == 0 {
 		return fmt.Errorf("fault part %s has no selected faults", m.Leg.Name)
 	}
+	if m.Leg.Seed != "" {
+		bounds.Seed = m.Leg.Seed
+	}
 	q, err := s.newSearch(ctx, m.Model, "simulate", bounds)
 	if err != nil {
 		return err

@@ -168,7 +168,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if !d.has(stage) {
 				continue
 			}
-			if err := v.stage(d.get(stage), facts, name, stage, field+"."+stage); err != nil {
+			if err := v.stage(d, facts, name, stage, field+"."+stage); err != nil {
 				return err
 			}
 		}
@@ -280,12 +280,13 @@ func (v validator) depthSettings(d object, name, field string) error {
 	return nil
 }
 
-func (v validator) stage(value any, facts modelFacts, depth, stage, field string) error {
+func (v validator) stage(d object, facts modelFacts, depth, stage, field string) error {
+	value := d.get(stage)
 	var bounds object
 	var err error
 	var ints []string
 	if stage == "simulate" {
-		required, optional := "samples steps", "main module trace_module timeout"
+		required, optional := "samples steps", "main module trace_main trace_module timeout"
 		if depth == "ci" {
 			required, optional = "seed "+required, optional+" sharded_samples"
 		}
@@ -347,6 +348,14 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			return err
 		}
 	}
+	if bounds.has("trace_main") {
+		if !bounds.has("trace_module") {
+			return v.error(field+".trace_main", "requires trace_module")
+		}
+		if _, err := v.path(bounds.get("trace_main"), field+".trace_main", facts.dir, "file"); err != nil {
+			return err
+		}
+	}
 	for _, key := range []string{"module", "trace_module", "temporal_module"} {
 		if bounds.has(key) && !identPattern.matches(bounds.get(key)) {
 			return v.error(field+"."+key, "expected a Quint module name")
@@ -371,6 +380,11 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	if bounds.has("trace_module") {
 		entries = append(entries, b.Entry(config, stage, Property{Kind: "witness"}))
 	}
+	legs, _ := d.get("legs").([]any)
+	combinedWitness := stage == "simulate" && slices.ContainsFunc(legs, func(item any) bool {
+		leg, _ := item.(object)
+		return Part(leg.text("part")) == PartWitness
+	})
 	if bounds.has("temporal_module") {
 		entries = append(entries, b.Entry(config, stage, Property{Temporal: true}))
 	}
@@ -382,7 +396,8 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		var missing, mismatched []string
 		for _, p := range facts.props {
 			prop := p.routing()
-			if !prop.ChecksAt(depth) || !reads(p) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
+			combinedHold := combinedWitness && entry.ModuleField == "trace_module" && p.kind == "hold"
+			if !prop.ChecksAt(depth) || !reads(p) || (!combinedHold && b.Entry(config, stage, prop).ModuleField != entry.ModuleField) {
 				continue
 			}
 			if defs[p.name] == "" {

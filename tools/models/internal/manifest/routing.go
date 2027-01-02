@@ -50,6 +50,9 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	}
 	if stage == "simulate" && (p.Kind != "hold" || p.Stage == "inductive") && !p.Temporal && s.TraceModule != "" {
 		e.Module, e.ModuleField = s.TraceModule, "trace_module"
+		if s.TraceMain != "" {
+			e.Main = s.TraceMain
+		}
 	}
 	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
 		e.Module, e.ModuleField = s.TemporalModule, "temporal_module"
@@ -62,7 +65,7 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 
 func entryBounds(bounds object) Search {
 	return Search{Main: bounds.text("main"), Module: bounds.text("module"),
-		TraceModule: bounds.text("trace_module"), TemporalModule: bounds.text("temporal_module")}
+		TraceMain: bounds.text("trace_main"), TraceModule: bounds.text("trace_module"), TemporalModule: bounds.text("temporal_module")}
 }
 
 func entryConfig(config object) Quint {

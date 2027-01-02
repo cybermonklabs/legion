@@ -52,35 +52,47 @@ func deepLists(t *testing.T, root string, models []manifest.Model, o Options, r 
 // --jobs, so the run that finds the mismatch is the notice to correct HostedRunner.
 func TestSelectFitsDeepLegs(t *testing.T) {
 	m := catalogModel(t, "agentsession")
-	hosted := manifest.Fit(m, "deep", "", manifest.HostedRunner)
-	if !hosted.Fits || hosted.Jobs != 4 {
-		t.Fatalf("Fit on HostedRunner = %+v, want --jobs 4", hosted)
-	}
-	var checks []DeepCheck
-	for _, p := range m.Properties {
-		if p.ChecksAt("deep") {
-			checks = append(checks, DeepCheck{Name: p.Name, Check: DeepCheckID(m.ID, p.Name)})
+	var want []ListLeg
+	var holds manifest.FitResult
+	for _, name := range []string{"holds", "witnesses"} {
+		part, ok := m.Depths["deep"].Leg(name)
+		if !ok {
+			t.Fatalf("agentsession has no deep %s leg", name)
 		}
+		hosted := manifest.Fit(m, "deep", name, manifest.HostedRunner)
+		if !hosted.Fits || hosted.Jobs != 4 {
+			t.Fatalf("Fit on HostedRunner for %s = %+v, want --jobs 4", name, hosted)
+		}
+		if name == "holds" {
+			holds = hosted
+		}
+		var checks []DeepCheck
+		for _, p := range m.Properties {
+			if p.ChecksAt("deep") && slices.Contains(part.Properties, p.Name) {
+				checks = append(checks, DeepCheck{Name: p.Name, Check: DeepCheckID(m.ID, p.Name)})
+			}
+		}
+		want = append(want, ListLeg{ID: m.ID + "/" + name, Model: m.ID, Leg: name, Route: RouteRunner, Jobs: 4, Java: true, Properties: checks,
+			Reason: fmt.Sprintf("the fit rule's worst case at --jobs 4 is %g minutes and %g GiB of heaps", hosted.WorstMinutes, hosted.HeapGiB)})
 	}
 	r := manifest.HostedRunner
-	want := ListLeg{ID: m.ID, Model: m.ID, Route: RouteRunner, Jobs: 4, Java: true, Properties: checks,
-		Reason: fmt.Sprintf("the fit rule's worst case at --jobs 4 is %g minutes and %g GiB of heaps", hosted.WorstMinutes, hosted.HeapGiB)}
-	if got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &r); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	if got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &r); !reflect.DeepEqual(got, want) {
 		t.Fatalf("on HostedRunner: %+v, want %+v", got, want)
 	}
+	smallMemory := int(holds.HeapGiB) + 1
 	for _, tc := range []struct {
 		name  string
 		r     manifest.Runner
 		names []string
 	}{
-		{"12 GiB", manifest.Runner{CPUs: 4, MemoryGiB: 12, LimitMinutes: 360}, []string{"11.5", "12 GiB", "HostedRunner", "15 GiB", "--jobs 4"}},
+		{"less memory", manifest.Runner{CPUs: 4, MemoryGiB: smallMemory, LimitMinutes: 360}, []string{fmt.Sprintf("%g of %d GiB", holds.HeapGiB+1, smallMemory-1), "HostedRunner", "15 GiB", "--jobs 4"}},
 		{"3 CPUs", manifest.Runner{CPUs: 3, MemoryGiB: 15, LimitMinutes: 360}, []string{"3 CPUs", "HostedRunner", "4 CPUs", "--jobs 4"}},
 		{"2 GiB", manifest.Runner{CPUs: 4, MemoryGiB: 2, LimitMinutes: 360}, []string{"2 GiB", "HostedRunner", "15 GiB", "--jobs 4"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &tc.r)
-			if len(got) != 1 || got[0].Route != RouteUnfit || got[0].Jobs != 4 {
-				t.Fatalf("got %+v, want one unfit leg at --jobs 4", got)
+			if len(got) != 2 || got[0].Leg != "holds" || got[0].Route != RouteUnfit || got[0].Jobs != 4 {
+				t.Fatalf("got %+v, want the holds leg unfit at its hosted --jobs 4", got)
 			}
 			for _, name := range tc.names {
 				if !strings.Contains(got[0].Reason, name) {

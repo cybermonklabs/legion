@@ -25,26 +25,9 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
-	files := []string{filepath.Clean(m.Quint.Main)}
-	add := func(main string) {
-		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
-			files = append(files, file)
-		}
-	}
-	for _, stage := range []*manifest.Search{depth.Simulate, depth.Exhaustive} {
-		if stage != nil {
-			add(stage.Main)
-		}
-	}
-	if depth.Inductive != nil {
-		add(depth.Inductive.Main)
-	}
-	if depth.Faults != nil {
-		add(depth.Faults.Main)
-	}
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
-	for _, file := range files {
+	for _, file := range depth.QuintTypecheckFiles(m.Quint.Main) {
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}

@@ -462,7 +462,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 		rows       []string
 		exit       int
 	}{
-		{"scripted", "scripted", []string{"typecheck PASS", "test PASS"}, 0},
+		{"scripted", "scripted", []string{"typecheck PASS", "typecheck PASS", "test PASS"}, 0},
 		{"proof", "inductive", []string{"proved inductive PASS"}, 0},
 		{"hold", "hold", []string{"mutex simulate PASS"}, 0},
 		{"unconfirmed hold", "hold", []string{"simulate NORESULT"}, 1},
@@ -475,6 +475,10 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			s, m, _ := inductiveFixture(t)
 			ci := m.Depths["ci"]
 			ci.Exhaustive, ci.Inductive.Faults = nil, false
+			if tc.part == "scripted" {
+				ci.Simulate.Main = "sim.qnt"
+				file(t, s.Root, filepath.Join(m.Dir, "sim.qnt"), "module sim { val ok = true }\n")
+			}
 			ci.Legs = []manifest.Leg{
 				{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
 				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"proved"}},
@@ -484,8 +488,10 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			}
 			m.Depths["ci"] = ci
 			capture := (answers{base: indOK, simCatches: tc.name == "caught fault"}).capture(t)
+			var typechecked []string
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if c.Args[1] == "typecheck" {
+					typechecked = append(typechecked, filepath.Base(c.Args[2]))
 					if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -503,6 +509,9 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 				t.Fatalf("part %s did not select one model: %v (%v)", tc.part, chosen, err)
 			}
 			s.model(t.Context(), chosen[0], nil)
+			if tc.part == "scripted" && !slices.Equal(typechecked, []string{m.Quint.Main, ci.Simulate.Main}) {
+				t.Errorf("whole scripted part typechecked %v, want %s and %s", typechecked, m.Quint.Main, ci.Simulate.Main)
+			}
 			if rows, exit := rowsOf(s.results.Rows), s.results.ExitCode(); !slices.Equal(rows, tc.rows) || exit != tc.exit {
 				t.Fatalf("rows %q, exit %d; want %q, exit %d; report: %+v", rows, exit, tc.rows, tc.exit, s.results.Rows)
 			}
