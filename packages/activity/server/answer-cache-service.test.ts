@@ -1,13 +1,16 @@
 import { expect } from "bun:test";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { answerCachePath, openAnswerCache } from "./answer-cache";
 import { processRow } from "./process-row";
 import { childProcesses, startService } from "./service.fixture";
 
-const temp = temporaryDirectories("activity-answer-cache-service");
+const temp = temporaryDirectories("activity-answer-cache-service", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 const warmCommand = "--surface experiment-answers";
 
 /** The process ID of the service's warm process, or undefined while none runs. */
