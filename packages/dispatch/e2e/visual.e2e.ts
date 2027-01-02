@@ -97,7 +97,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         ],
         stylePath: TIME_PAINT,
         threshold: 0,
-        maxDiffPixels: 20,
+        maxDiffPixels: 0,
         timeout: 0,
       };
       const name = `${route.name}-${colorScheme}.png`;
