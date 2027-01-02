@@ -27,6 +27,7 @@ import { AskCard } from "./AskCard";
 import {
   answerDraft,
   answerDraftsSignedIn,
+  dropAnswerDraft,
   reloadAnswerDrafts,
   setAnswerDraft,
   setAnswerPick,
@@ -852,6 +853,46 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
     expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
     expect(writes.rows()).toHaveLength(1);
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+});
+
+test("an answer that the earlier page kept shows its pick and words on its card, which says that it may have been saved also where Dispatch has already taken its key", async () => {
+  const mayBeSaved = "Dispatch has not confirmed your answer: it may have been saved.";
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const { state: _state, ...body } = (kept.request as { body: Record<string, unknown> }).body;
+  dropAnswerDraft(open.id);
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, {
+    ...kept,
+    carried: "POST",
+    request: { body, method: "POST", path: `/api/v1/asks/${open.id}/answer` },
+  });
+  const page = render(answerPage(client, open));
+  try {
+    const note = await screen.findByText(mayBeSaved, { exact: false });
+    expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
+    answerAsk.mockRejectedValue(
+      new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" })
+    );
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        `${mayBeSaved} With a Retry, it can be saved twice.`
+      )
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+    expect(within(row).getByRole("note", { name: "Your text:" })).toHaveTextContent(
+      "Ship it today."
+    );
   } finally {
     page.unmount();
     writes.clear();

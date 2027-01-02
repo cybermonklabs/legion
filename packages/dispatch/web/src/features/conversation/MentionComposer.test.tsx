@@ -1,4 +1,14 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
@@ -32,6 +42,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { reloadWith } from "../../__tests__/reloaded-write";
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -103,6 +114,7 @@ import type {
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { askKeptByTheEarlierPage } from "./held-sends-fixture";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
@@ -4140,6 +4152,64 @@ test("a host that re-addresses the composer in Send's task cannot re-address the
     createAgentMessage.mockRestore();
     createAsk.mockRestore();
   }
+});
+
+describe.each([
+  ["an issue's question", { issueKey: "CORE-1", kind: "issue" }, "CORE-1"],
+  [
+    "a document's question",
+    { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
+    "artifact-1",
+  ],
+] as const)("%s that the earlier page kept", (_name, owner, to) => {
+  const mutationKey = ["margin-composer", "kept-ask"];
+  const words = "Which port?\nThe second one is taken.";
+  const mayBePosted =
+    "Dispatch has not confirmed your comment: it may have been posted. With a Retry, it can be posted twice.";
+  const keyReused = new ApiError(422, {
+    code: "KEY_REUSED",
+    error: "the key names another write",
+  });
+
+  test("goes once to the new address under its key where it never arrived", async () => {
+    const { after, before, key, kept } = await askKeptByTheEarlierPage(mutationKey, owner, words);
+    const landed = Promise.withResolvers<unknown>();
+    after.mockImplementation(() => landed.promise);
+    const { client, writes } = reloadWith(key, kept, 1_000);
+    const { view } = renderComposer({ kind: "ask", mutationKey, owner, queryClient: client });
+    try {
+      await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+      const [asked, body, bounds] = after.mock.calls[0] ?? [];
+      expect({ asked, key: bounds?.key, question: body?.question }).toEqual({
+        asked: to,
+        key,
+        question: words,
+      });
+      await act(async () => landed.resolve({ id: "ask-1" }));
+      await waitFor(() => expect(writes.rows()).toEqual([]));
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(before).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
+  });
+
+  test("is not posted again where it arrived without its answer: its box says that it may have been posted and keeps the words", async () => {
+    const { after, before, key, kept } = await askKeptByTheEarlierPage(mutationKey, owner, words);
+    after.mockRejectedValue(keyReused);
+    const { client, writes } = reloadWith(key, kept, 1_000);
+    const { view } = renderComposer({ kind: "ask", mutationKey, owner, queryClient: client });
+    try {
+      expect(await screen.findByText(mayBePosted)).toBeVisible();
+      expect(screen.getByLabelText("Question")).toHaveValue(words);
+      expect(after.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key]);
+      expect(before).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
+  });
 });
 
 test("the kind switch hands the pick to the host and shows why the host refused it", async () => {

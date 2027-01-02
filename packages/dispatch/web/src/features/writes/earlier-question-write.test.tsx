@@ -1,0 +1,113 @@
+import { afterEach, expect, test } from "bun:test";
+import { act, screen, waitFor, within } from "@testing-library/react";
+
+import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
+import { answerRoute } from "../../__tests__/send-answers";
+import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
+
+type AskRoute = (id: string, body: unknown, bounds: WriteBounds) => Promise<unknown>;
+
+interface EarlierWrite {
+  readonly name: string;
+  readonly now: WriteRequest;
+  readonly request: WriteRequest;
+  readonly subject: string;
+}
+
+const TEXT = "The second one. Its port is free.";
+
+const EARLIER: readonly EarlierWrite[] = [
+  {
+    name: "an answer",
+    now: {
+      body: { expected_edited_at: null, selected: ["8080"], state: "answered", text: TEXT },
+      method: "PUT",
+      path: "/api/v2/asks/ask-1/state",
+    },
+    request: {
+      body: { expected_edited_at: null, selected: ["8080"], text: TEXT },
+      method: "POST",
+      path: "/api/v1/asks/ask-1/answer",
+    },
+    subject: "answer:ask-1",
+  },
+  {
+    name: "a decline with a note",
+    now: {
+      body: { reason: TEXT, state: "declined" },
+      method: "PUT",
+      path: "/api/v2/asks/ask-1/state",
+    },
+    request: { body: { note: TEXT }, method: "POST", path: "/api/v1/asks/ask-1/decline" },
+    subject: "decline:ask-1",
+  },
+  {
+    name: "a decline without a note",
+    now: { body: { state: "declined" }, method: "PUT", path: "/api/v2/asks/ask-1/state" },
+    request: { body: {}, method: "POST", path: "/api/v1/asks/ask-1/decline" },
+    subject: "decline:ask-1",
+  },
+  {
+    name: "a hand-on",
+    now: { body: { asked_of: "bob" }, method: "PATCH", path: "/api/v2/asks/ask-1" },
+    request: {
+      body: { asked_of: "bob" },
+      method: "PUT",
+      path: "/api/v1/asks/ask-1/asked-of",
+      repeatActsAgain: true,
+    },
+    subject: "hand-on:ask-1",
+  },
+];
+
+afterEach(closePage);
+
+async function reloaded({ name, now, request, subject }: EarlierWrite, answer: AskRoute) {
+  const before = answerRoute<AskRoute>(request.method, request.path).mockImplementation(
+    () => new Promise(() => {})
+  );
+  const { key, kept } = await keptBeforeReload({ label: name, request, subject });
+  before.mockClear();
+  const after = answerRoute<AskRoute>(now.method, now.path).mockImplementation(answer);
+  reload(key, kept, 1_000);
+  return { after, before, key };
+}
+
+test.each(EARLIER)(
+  "$name that the earlier page kept, and that never arrived, is made once, at the new address and under its key",
+  async (write) => {
+    const made = Promise.withResolvers<unknown>();
+    const { after, before, key } = await reloaded(write, () => made.promise);
+
+    await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+    const [body, bounds] = after.mock.calls[0] ?? [];
+    expect({ body, key: (bounds as unknown as WriteBounds).key }).toEqual({
+      body: write.now.body,
+      key,
+    });
+    expect(keptWriteOf(key)).toMatchObject({ request: write.now, subject: write.subject });
+    await act(async () => made.resolve({}));
+
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(before).not.toHaveBeenCalled();
+  }
+);
+
+test.each(EARLIER.filter(({ request }) => request.method === "POST"))(
+  "$name that arrived without its answer is not made again, and the page says that it may have been saved",
+  async (write) => {
+    const { after, before } = await reloaded(write, () =>
+      Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }))
+    );
+
+    const row = await screen.findByRole("listitem");
+    await waitFor(() =>
+      expect(row.textContent).toContain(`Not confirmed: ${write.name} — it may have been saved.`)
+    );
+    expect(row.textContent).toContain("With a Retry, it can be saved twice.");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(before).not.toHaveBeenCalled();
+  }
+);
