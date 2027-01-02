@@ -225,9 +225,9 @@ const personsMessage = "a direct post: the post that starts the session's conver
 
 func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
 	t.Helper()
-	e := changed(t, dispatchFrame(t, personsMessage), func(event, message, _ map[string]any) {
-		event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
-		message["id"], message["body"] = id, text
+	e := changed(t, dispatchFrame(t, personsMessage), func(event, post, delivery map[string]any) {
+		event["actor"].(map[string]any)["id"], post["author"].(map[string]any)["id"] = person, person
+		post["id"], post["body"], delivery["comment_id"] = id, text, id
 	})
 	e.EventID, e.SourceEventID, e.DedupeKey, e.PayloadSummary = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer", text
 	return e
