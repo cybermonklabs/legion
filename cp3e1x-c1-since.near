@@ -1,0 +1,18 @@
+file jitoff.py 3fae7be48b6f6add8b0594ef0fb687fbdf37e8bb72a8b2e74b9878deb1652b02
+file prepare-a.py e1223f13a20f2cc76c617f28c27b260efdf8526fd659dd25cd23a6221b17c979
+file prepare-a.sql 0b002c194478f51b3d31ff44c1d7808876271c746b38bee55e74316799c268a8
+file made-level.py 4b3710213f12a575523e0793b71ea0dc94623def134143304d7622b8f7c80b49
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file filtered-common8.py 6e8165fed5467db2c610a2acaf737859088047875b53c7ee56ebe9d4ea04f53d
+file 0534-new-documents-filtered.sql 7c7e8ea0c5955a9c448af2990b9dca6f07ccf9fa57a4ff0c37bb6bf3c2c6f71d
+file 0534-base-documents-filtered.sql a4be2a7aba11a9375f54ff24185ff5b4ed866f16d7c110e0c4992fdbf5381295
+file 0534-base-documents-list.sql cc71798ed3b63cbee50fa3e6b9a9af4d6d0746c6bfaed91ebb530835e82c88be
+file 0534-base-words-documents.sql ad5d4722b70fd65841ac3a6dd7c5bdc80903205435a41657b7ab1058678b45ba
+file 0534-new-documents-list.sql 8171c1c9aef14c6a6b3d255e34ccbe6d6d5f9faba90e52adc9eb1ba1b1dce5f3
+file 0534-new-words-documents.sql 1c8ea39ea45ba24dd8a69a279e4287d303396215d8f7148bd8662f832a3e190b
+step script jitoff.py jit turn=off
+step script prepare-a.py prepare db=z_own_ends
+step script made-level.py level db=z_own_ends
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script filtered-common8.py since db=z_own_ends head=0534- base=0534- limit=100 turns=2 since=1,7,30 words=rare,together,five,common stop=scan
