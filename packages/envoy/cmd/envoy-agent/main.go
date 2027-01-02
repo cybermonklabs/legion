@@ -24,8 +24,10 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
 	title := flag.String("title", os.Getenv("ENVOY_SESSION_TITLE"), "what Envoy and Dispatch call the agent")
+	every := flag.Bool("every-event", false, "show the agent also the events of Dispatch that are quiet or its own, as Legion's controller needs them")
 	flag.Parse()
 	s, err := settings(log, *role, *title)
+	s.EveryEvent = *every
 	if err != nil {
 		log.Error("envoy-agent does not start", "error", err)
 		os.Exit(1)
