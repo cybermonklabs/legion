@@ -11,17 +11,14 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,14 +86,6 @@ func TestAStopEndsTheSameAnswerOnTheRequestPool(t *testing.T) {
 		handler.ServeHTTP(answer, request)
 		return answer
 	}
-	leave := func() {
-		t.Helper()
-		apitest.AccessWrite(t, w.rig.Database, "take the asker off the project", func(tx pgx.Tx) error {
-			_, _, err := access.RemovePrincipal(t.Context(), tx, w.rig.Deps.Events, private, access.PrincipalPerson, limitedLogin,
-				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
-			return err
-		})
-	}
 	limit := func() {
 		kind = "restricted"
 		testserver.SeedMember(t, w.rig.Database, w.rig.Deps, limitedLogin, kind, apitest.BrokerTestProject)
@@ -122,7 +111,7 @@ func TestAStopEndsTheSameAnswerOnTheRequestPool(t *testing.T) {
 				}
 				id, key := ask(turn.asker, turn.issue), uuid.NewString()
 				if turn.leaves {
-					leave()
+					w.takeOff(t, limitedLogin)
 				}
 				apitest.WantAccess(t, turn.stranger.name+" stops the answer of "+turn.asker.name, stop(handler, turn.stranger, id, uuid.NewString()),
 					http.StatusNotFound, apicode.GoingRequestNotFound)

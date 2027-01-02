@@ -157,8 +157,13 @@ func (w goingWorld) ofTheMember() []goingCaller {
 
 func (w goingWorld) takeTheMemberOff(t *testing.T) {
 	t.Helper()
-	apitest.AccessWrite(t, w.rig.Database, "take the member off the project", func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(t.Context(), tx, w.rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, apitest.ListedPerson,
+	w.takeOff(t, apitest.ListedPerson)
+}
+
+func (w goingWorld) takeOff(t *testing.T, login string) {
+	t.Helper()
+	apitest.AccessWrite(t, w.rig.Database, "take "+login+" off the project", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, w.rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, login,
 			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
 		return err
 	})
