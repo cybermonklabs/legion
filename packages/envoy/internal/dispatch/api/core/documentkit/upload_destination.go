@@ -81,7 +81,9 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind string) model.Artifact {
 	artifact := destination.Artifact
 	if destination.Created {
-		artifact = model.Artifact{IssueKey: target.IssueKey, ArtifactLookup: documentwire.ArtifactLookup{Slug: destination.Slug}, Project: core.LegionProjectOf(target.RefPrefix())}
+		artifact = model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{
+			IssueKey: target.IssueKey, Project: core.LegionProjectOf(target.RefPrefix()), Slug: destination.Slug,
+		}}
 	}
 	artifact.Kind = kind
 	if destination.Role != nil {

@@ -503,8 +503,10 @@ func privateActorFrames(t *testing.T) map[string]string {
 	writer := model.Actor{Kind: "session", ID: "session-private-document-writer", Project: new("PRIV"), Proven: true}
 	sourceAuthor := model.Actor{Kind: "session", ID: "session-source-document-writer", Project: new("PUB"), Proven: true}
 	artifact := model.Artifact{
-		ArtifactLookup: documentwire.ArtifactLookup{ID: frameDocument, Slug: "plan-md", Name: "plan.md"}, IssueKey: new("PUB-1"), Project: "PUB", RefKey: "PUB-1/plan-md",
-		Kind: "doc", Role: model.ArtifactRolePlan,
+		ArtifactLookup: documentwire.ArtifactLookup{
+			ID: frameDocument, IssueKey: new("PUB-1"), Project: "PUB", RefKey: "PUB-1/plan-md",
+			Slug: "plan-md", Name: "plan.md", Kind: "doc", Role: model.ArtifactRolePlan,
+		},
 		CreatedBy: writer, CreatedAt: frameCreated,
 		Versions: []model.Version{{Number: 1, Authors: []model.Actor{writer}, CreatedAt: frameCreated}},
 	}

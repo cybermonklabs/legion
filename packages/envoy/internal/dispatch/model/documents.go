@@ -13,14 +13,9 @@ import (
 // `agent/<session id>/<slug>`).
 type Artifact struct {
 	documents.ArtifactLookup
-	IssueKey  *string           `json:"issue_key"`
-	Project   string            `json:"project"`
-	SessionID *string           `json:"session_id"`
-	RefKey    string            `json:"ref_key"`
-	Kind      string            `json:"kind"`
-	Role      string            `json:"role,omitempty"`
-	CreatedBy Actor             `json:"created_by"`
-	CreatedAt time.Time         `json:"created_at"`
+	CreatedBy Actor     `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+	documents.ArtifactDeletion
 	DeletedBy *Actor            `json:"deleted_by,omitempty"`
 	Retired   bool              `json:"-"`
 	Versions  []Version         `json:"versions"`

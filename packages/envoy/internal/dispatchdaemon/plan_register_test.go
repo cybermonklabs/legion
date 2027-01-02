@@ -63,6 +63,40 @@ func TestPlanRegisterChecksArtifactListQuery(t *testing.T) {
 	wantCall(t, daemon, planWritePath, basePlanBody+`}`)
 }
 
+func TestPlanRegisterRefusesDeletedArtifact(t *testing.T) {
+	const deleted = `[{"id":"` + testArtifact + `","slug":"plan-md","name":"plan.md","deleted_at":"2026-01-01T00:00:00Z"}]`
+	const issueURL = "GET https://dispatch.example.test/api/v2/issues/DSP-1"
+	const listURL = "GET https://dispatch.example.test/api/v1/issues/DSP-1/artifacts?include_deleted=true"
+	for _, tc := range []struct {
+		name, artifacts string
+		reads           []string
+	}{
+		{"v2 issue", deleted, []string{issueURL}},
+		{"v1 list", "[]", []string{issueURL, listURL}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, _, daemon, dispatch := setupClient(t, nil)
+			dispatch.answer = func(r *http.Request) (int, string) {
+				switch r.URL.Path {
+				case "/api/v2/issues/DSP-1":
+					return http.StatusOK, `{"artifacts":` + tc.artifacts + `}`
+				case "/api/v1/issues/DSP-1/artifacts":
+					return http.StatusOK, deleted
+				default:
+					t.Fatalf("unexpected lookup path %q", r.URL.Path)
+					return 0, ""
+				}
+			}
+			_, err := cli.PlanRegister(t.Context(), PlanRegisterOptions{Ref: testPlan})
+			wantError(t, err, 1, "PLAN_NOT_FOUND", `the plan artifact "plan-md" is deleted`)
+			if !reflect.DeepEqual(dispatch.read, tc.reads) {
+				t.Errorf("Dispatch reads = %v, want %v", dispatch.read, tc.reads)
+			}
+			daemon.check(t, 0, 0)
+		})
+	}
+}
+
 func TestPlanRegisterMissingOperation(t *testing.T) {
 	cli, _, daemon, dispatch := setupClient(t, nil)
 	dispatch.checkErr = errors.New("server lacks the issue lookup operation")

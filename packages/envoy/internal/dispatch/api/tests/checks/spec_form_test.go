@@ -61,7 +61,7 @@ func TestParseSpecRoots(t *testing.T) {
 func specFormResultOf(findings []core.SpecFormFindingForTest) core.SpecFormResultForTest {
 	issue, root := "ACME-2", "ACME-1"
 	return *core.NewSpecFormResultForTest(core.SpecFormResultFieldsForTest{Documents: []core.SpecFormDocumentForTest{*core.NewSpecFormDocumentForTest(core.SpecFormDocumentFieldsForTest{
-		Artifact:  model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "a1", Name: "spec.md"}, IssueKey: &issue},
+		Artifact:  model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "a1", IssueKey: &issue, Name: "spec.md"}},
 		Version:   3,
 		SpecScope: *core.NewSpecScopeForTest(core.SpecScopeFieldsForTest{Scope: core.SpecScopeCoveredForTest, Root: &root}),
 		Findings:  findings,

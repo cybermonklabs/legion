@@ -537,7 +537,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: document.ID}, Project: "FANO"}, blocks,
+		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: document.ID, Project: "FANO"}}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, api.ServerClockForTest(srv).Now(), func(ctx context.Context) (model.Viewer, error) {
 				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
 			})

@@ -143,7 +143,7 @@ func (c Client) resolvePlan(ctx context.Context, issue, name string) (string, er
 	}
 	if name != "spec" {
 		const listRoute = "/api/v1/issues/{key}/artifacts"
-		var listed []documents.ArtifactLookup
+		var listed []documents.ArtifactLookupWithDeletion
 		query := url.Values{"include_deleted": {"true"}}
 		if err := c.lookup(ctx, listRoute, "/api/v1/issues/"+issue+"/artifacts", query, &listed); err != nil {
 			return "", err
@@ -156,7 +156,7 @@ func (c Client) resolvePlan(ctx context.Context, issue, name string) (string, er
 	return "", failure("PLAN_NOT_FOUND", "cannot find a plan named %q on %s", name, issue)
 }
 
-func findPlanArtifact(artifacts []documents.ArtifactLookup, primary, name string) (string, error) {
+func findPlanArtifact(artifacts []documents.ArtifactLookupWithDeletion, primary, name string) (string, error) {
 	if name == "spec" {
 		for _, artifact := range artifacts {
 			if artifact.Primary || artifact.ID == primary {
@@ -174,7 +174,7 @@ func findPlanArtifact(artifacts []documents.ArtifactLookup, primary, name string
 	if name == "plan" {
 		filename = "plan.md"
 	}
-	var found *documents.ArtifactLookup
+	var found *documents.ArtifactLookupWithDeletion
 	for _, artifact := range artifacts {
 		if artifact.Name != filename && !(name == "plan" && artifact.Slug == "plan-md") {
 			continue
@@ -190,7 +190,7 @@ func findPlanArtifact(artifacts []documents.ArtifactLookup, primary, name string
 	return matchArtifact(*found)
 }
 
-func matchArtifact(artifact documents.ArtifactLookup) (string, error) {
+func matchArtifact(artifact documents.ArtifactLookupWithDeletion) (string, error) {
 	if artifact.DeletedAt != nil {
 		return "", failure("PLAN_NOT_FOUND", "the plan artifact %q is deleted", artifact.Slug)
 	}

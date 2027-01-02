@@ -15,5 +15,5 @@ type IssueArtifacts[Artifact any] struct {
 // PlanLookup holds the fields the named plan lookup reads from a v2 issue response.
 type PlanLookup struct {
 	PrimaryArtifact
-	IssueArtifacts[documents.ArtifactLookup]
+	IssueArtifacts[documents.ArtifactLookupWithDeletion]
 }

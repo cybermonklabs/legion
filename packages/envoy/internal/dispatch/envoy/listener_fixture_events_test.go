@@ -165,8 +165,8 @@ func projectFrames(t *testing.T) map[string]string {
 	private, local := attributedWriters()
 	version := model.Version{Number: 7, Named: true, Authors: []model.Actor{private, local, framePerson}, CreatedAt: frameCreated}
 	artifact := model.Artifact{
-		ArtifactLookup: documentwire.ArtifactLookup{ID: frameDocument, Name: "Readable document", Slug: "readable-document"}, Project: "PUB",
-		CreatedBy: private, CreatedAt: frameCreated, Versions: []model.Version{version},
+		ArtifactLookup: documentwire.ArtifactLookup{ID: frameDocument, Project: "PUB", Slug: "readable-document", Name: "Readable document"},
+		CreatedBy:      private, CreatedAt: frameCreated, Versions: []model.Version{version},
 	}
 	document := map[string]any{"artifact": artifact, "previous_name": "Old title", "detail": "Readable detail"}
 	review := map[string]any{"artifact_id": frameDocument, "version": 7, "actor": private, "reason": "Readable review"}
