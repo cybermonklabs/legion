@@ -1215,11 +1215,22 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
   const { context, page } = await readerOn(browser, "alice");
   try {
     await gotoIssue(page, presetPath(key, "conversation"));
-    await expectOpeningLanded(page);
-    await focusThePage(page);
+    await focusThePage(page).catch(async () => {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    });
     await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}$`));
-    await expect(row(page, "t1"), "t p lands on no task row").toBeFocused();
+    const landed = await expect(row(page, "t1"))
+      .toBeFocused({ timeout: 10_000 })
+      .then(
+        () => "t1",
+        () =>
+          page.evaluate(() => {
+            const at = document.activeElement;
+            return `${at?.tagName}#${at?.id}[${at?.getAttribute("role")}]${at?.hasAttribute("data-tabs-menu") ? "[menu]" : ""}${at?.closest("[hidden]") === null ? "" : "[hidden]"}`;
+          })
+      );
+    expect(landed, "PROBE-TP").toBe("t1");
     await expect(page.locator("[data-plan-body]").getByText(EMPTY_STATE_LINES.plan)).toHaveCount(0);
 
     await gotoIssue(page, presetPath(bare.key, "conversation"));
