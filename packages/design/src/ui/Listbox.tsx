@@ -14,6 +14,7 @@ export function Listbox({
   className = "",
   grouped = false,
   multiple = false,
+  tabIndex = -1,
   ...props
 }: ListboxProps) {
   return (
@@ -22,6 +23,7 @@ export function Listbox({
       aria-multiselectable={multiple ? "true" : undefined}
       className={grouped ? className : `${TOUCH_ROOM} ${className}`}
       role="listbox"
+      tabIndex={tabIndex}
     />
   );
 }
