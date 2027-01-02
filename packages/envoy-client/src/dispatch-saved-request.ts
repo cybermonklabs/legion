@@ -277,18 +277,38 @@ function compareSavedOrder(a: SavedRequest, b: SavedRequest): number {
   return 0;
 }
 
-function reportDoesNotCount(savedDir: string, request: SavedRequest): boolean {
+function acceptedAnswer(savedDir: string, request: SavedRequest): SavedAnswer | undefined {
   const answer = readSavedAnswer(savedDir, request.key);
   if (answer === undefined) {
-    return true;
+    return undefined;
   }
   if (answer.status < 200 || answer.status >= 300) {
-    return true;
+    return undefined;
   }
   if (isHistoricalStatus(answer.body)) {
-    return true;
+    return undefined;
   }
-  return false;
+  return answer;
+}
+
+export function acceptedReports(
+  savedDir: string,
+  launch: Pick<SavedRequest, "issue" | "attempt" | "launch">
+): { path: string; request: SavedRequest; answer: SavedAnswer }[] {
+  const accepted: { path: string; request: SavedRequest; answer: SavedAnswer }[] = [];
+  for (const item of savedRequests(savedDir)) {
+    const { request } = item;
+    if (
+      request.kind !== "report" ||
+      request.issue !== launch.issue ||
+      request.attempt !== launch.attempt ||
+      request.launch !== launch.launch
+    )
+      continue;
+    const answer = acceptedAnswer(savedDir, request);
+    if (answer !== undefined) accepted.push({ ...item, answer });
+  }
+  return accepted.sort((a, b) => compareSavedOrder(a.request, b.request));
 }
 
 function newestEarlier(
@@ -302,7 +322,7 @@ function newestEarlier(
     const { request } = item;
     if (request.kind !== kind || request.attempt !== attempt || request.launch >= currentLaunch)
       continue;
-    if (kind === "report" && !reportDoesNotCount(savedDir, request)) continue;
+    if (kind === "report" && acceptedAnswer(savedDir, request) !== undefined) continue;
     if (!newest || compareSavedOrder(request, newest.request) > 0) newest = item;
   }
   return newest?.path;

@@ -17,6 +17,7 @@ import {
   sendToDispatch,
 } from "./dispatch-launcher-send";
 import {
+  acceptedReports,
   isAllowedReportPath,
   isAllowedWaitPath,
   newIdempotencyKey,
@@ -131,18 +132,83 @@ function pendingPull(
     .join(" ");
 }
 
+function textField(body: string, field: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const value =
+      parsed && typeof parsed === "object" && field in parsed
+        ? (parsed as Record<string, unknown>)[field]
+        : undefined;
+    const text = typeof value === "string" ? line(value) : "";
+    return text === "" ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
+type HeldReport = { path: string; verdict: string | undefined; receipt: string | undefined };
+
+function heldReport(
+  savedDir: string,
+  launch: { issue: string; attempt: string; launch: number }
+): HeldReport | undefined {
+  try {
+    const accepted = acceptedReports(savedDir, launch);
+    const corrected = new Set(
+      accepted.map(({ request }) => textField(request.body, "after_receipt")?.toLowerCase())
+    );
+    return accepted
+      .map(({ path, request, answer }) => ({
+        path,
+        verdict: textField(request.body, "verdict"),
+        receipt: textField(answer.body, "id"),
+      }))
+      .filter(({ receipt }) => receipt === undefined || !corrected.has(receipt))
+      .at(-1);
+  } catch {
+    return undefined;
+  }
+}
+
+function conflict(verdict: string | undefined, held: HeldReport | undefined): string {
+  const refused = "refused (409). Dispatch holds another report of this launch";
+  const end = "and end your turn.";
+  if (held === undefined)
+    return verdict === undefined
+      ? `${refused}, and this report was not taken. This command cannot see what that report says. Unless you know that it says what this one says, tell your architect now what is right, ${end}`
+      : `${refused}, and this report, with the verdict ${verdict}, was not taken. This command cannot see which verdict that report has. Unless you know that it is ${verdict} too, tell your architect now which verdict is right, ${end}`;
+  if (verdict !== undefined && held.verdict === verdict)
+    return `${refused}, with the same verdict, ${verdict}, and that report counts. This report was not taken. No further report is needed.`;
+  const kept = `and that report counts; it is in the file \`${held.path}\`.`;
+  const again = "was not taken, and sending it again does not change that.";
+  if (verdict === undefined && held.verdict === undefined)
+    return `${refused}, ${kept} This report ${again} If that report does not say what you meant, tell your architect now what is right, ${end}`;
+  const verdictText = (word: string | undefined) =>
+    word === undefined ? "no verdict" : `the verdict ${word}`;
+  return `${refused}, with ${verdictText(held.verdict)}, ${kept} This report, with ${verdictText(verdict)}, ${again} Tell your architect now which verdict is right, ${end}`;
+}
+
 function refusal(
-  kind: Submission["kind"],
-  outcome: Extract<SendOutcome, { kind: "final" }>
+  body: Submission,
+  outcome: Extract<SendOutcome, { kind: "final" }>,
+  held: () => HeldReport | undefined
 ): string {
   const reason = parseV2Error(outcome.body).error;
   if (
-    kind === "report" &&
+    body.kind === "report" &&
     outcome.status === 409 &&
     outcome.code === "RUN_REPORT_CONFLICT" &&
     reason === "this submission already holds different report facts"
   ) {
-    return "refused (409). Dispatch holds a different report for this launch. This report was not taken. No further report is needed.";
+    const verdict = body.body["verdict"];
+    const counts = held();
+    const text = conflict(
+      typeof verdict === "string" && verdict !== "" ? verdict : undefined,
+      counts
+    );
+    return counts?.receipt === undefined
+      ? text
+      : `${text} If Dispatch returned that report to you, report again with "after_receipt": "${counts.receipt}" in the body.`;
   }
   return [`refused (${outcome.status})`, outcome.code, reason].filter(Boolean).join(": ");
 }
@@ -220,8 +286,8 @@ export async function submit(
       };
     }
     saveRequest(savedDir, fields);
-    function answer(sent: boolean, status?: number) {
-      io.stdout(`${JSON.stringify({ key, saved: true, sent, status })}\n`);
+    function answer(sent: boolean, status?: number, notice?: string) {
+      io.stdout(`${JSON.stringify({ key, saved: true, sent, status, notice })}\n`);
     }
     try {
       if (body.kind === "wait" && !(await maySendWait(socket, key, io)))
@@ -239,10 +305,9 @@ export async function submit(
       if (outcome.kind === "final") {
         if (outcome.saveError !== undefined)
           explain(outcome.status < 300 ? `${outcome.saveError}; ${advice}` : outcome.saveError);
-        answer(true, outcome.status);
-        return outcome.status >= 200 && outcome.status < 300
-          ? OK
-          : refuse(refusal(body.kind, outcome));
+        const accepted = outcome.status >= 200 && outcome.status < 300;
+        answer(true, outcome.status, accepted ? textField(outcome.body, "notice") : undefined);
+        return accepted ? OK : refuse(refusal(body, outcome, () => heldReport(savedDir, task)));
       }
       if (
         body.kind === "report" &&

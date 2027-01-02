@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `dispatch report` no longer says "No further report is needed" to each report that Dispatch refuses because it holds another report of the same launch.
+  It says so only when the saved report of that launch that Dispatch accepted has the same verdict.
+  When that report has another verdict, the command names it and its file, and tells the agent to tell its architect now which verdict is right.
+  After Dispatch returned a report and accepted its correction, the correction is the report that counts.
+  The command also says how to correct a report that Dispatch returned.
+  When no accepted report of the launch is on the disk, the command says that it cannot see the verdict that Dispatch holds, and tells the agent to tell its architect unless it knows the verdict is the same.
+  The printed answer to an accepted report now carries Dispatch's `notice`, such as "Dispatch did not use your verdict; the recorded checks decide."
+time: 2027-01-02T12:31:39Z
+custom:
+  Issue: INFRA-8609

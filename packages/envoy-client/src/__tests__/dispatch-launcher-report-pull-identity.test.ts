@@ -438,8 +438,10 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
 
     expect(code).not.toBe(0);
     const errText = stderr.join("");
-    expect(errText).toContain("Dispatch holds a different report for this launch");
-    expect(errText).toContain("No further report is needed");
+    expect(errText).toContain(
+      "Dispatch holds another report of this launch, and this report was not taken."
+    );
+    expect(errText).not.toContain("No further report is needed");
     expect(errText).not.toContain("launcher will retry");
   });
 
