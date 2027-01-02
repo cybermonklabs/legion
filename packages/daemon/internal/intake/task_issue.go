@@ -1590,7 +1590,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
-				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
+				"issue", hint.Issue, "project", "", "seq", hint.Revision, "dispatch_answer", "[]")
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
 		}

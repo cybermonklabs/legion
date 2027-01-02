@@ -66,7 +66,9 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		r.board.storeNext(event)
 		r.handled(r.publishProjectUpdate(id, r.projectUpdate(id, 50)))
 		requireRankCueAbsent(t, r, id, read)
-		r.assertOneNotStoredWarning(projectCueSubject(r), id)
+		if line := r.assertOneNotStoredWarning(projectCueSubject(r), id); line["project"] != r.cfg.Project {
+			t.Fatalf("the gap warning says project %v, want %s: %v", line["project"], r.cfg.Project, line)
+		}
 		pages := r.board.logReadsAfter(id - 1)
 		if len(pages) == 0 {
 			t.Fatal("the gap was acknowledged without a global-log lookup")
