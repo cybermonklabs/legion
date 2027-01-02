@@ -1,12 +1,11 @@
-import type { LegionSetting } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { LegionSetting, Project } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { errorWorthRetry } from "../../api/client";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
-  readonly projects: readonly ProjectV2[] | undefined;
+  readonly projects: readonly Project[] | undefined;
   readonly error: unknown;
   readonly isPending: boolean;
   readonly isError: boolean;

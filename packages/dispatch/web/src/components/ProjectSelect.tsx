@@ -1,4 +1,4 @@
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Project } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
 import { dangerText } from "../theme/shell-classes";
 import { listFieldLabel } from "./list-field-look";
@@ -20,7 +20,7 @@ export function ProjectSelect({
   label: string;
   loading?: boolean;
   onChange: (project: string) => void;
-  projects: readonly ProjectV2[];
+  projects: readonly Project[];
   value: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
