@@ -1024,6 +1024,27 @@ func (w *newWorkBoard) withdrawal(t *testing.T) {
 func (w *newWorkBoard) controllersChangeEnded(t *testing.T, d *newWorkDaemon, s newWorkStarted) {
 	t.Helper()
 	key := s.issue.Key
+	rows, err := d.pool.Query(t.Context(), `select id, kind, issue, payload, created_at from outbox where issue = $1 and kind = $2 order by id`,
+		key, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var o record.OutboxRow
+		return o, row.Scan(&o.ID, &o.Kind, &o.Issue, &o.Payload, &o.CreatedAt)
+	})
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("after the withdrawal %s queues the status rows %+v (%v); want its one verified close request", key, queued, err)
+	}
+	runner := &outbox{dispatchProject: "LEGION", pool: d.pool, records: d.records, dispatch: w.daemon, handlers: []intake.Handler{d.engine},
+		requestClose: w.daemon.RequestClose, closeState: w.daemon.ReadCloseState,
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := runner.execute(t.Context(), queued[0]); err != nil {
+		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v", key, err)
+	}
+	closed := w.eventAfter(t, key, "issue.closed", s.todo.Revision, "")
+	closed.Lifecycle = true
+	d.reconcile(closed)
 	if err := d.queue.reconcile(t.Context(), intake.IssueHint{Issue: key, Revision: readTypedPlan(t, w.daemon, key).Revision, Reload: true}); err != nil {
 		t.Fatalf("the issue worker could not read %s after the withdrawal: %v", key, err)
 	}
