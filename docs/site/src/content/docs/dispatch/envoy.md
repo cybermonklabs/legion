@@ -1689,6 +1689,12 @@ not a Legion role or of a session whose entry is missing or could not be read, g
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
 not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
+While a project is private, or the listener has no list of the private projects, a wake whose entry
+could not be read waits, since its session can be a private project's. The listener stores nothing of
+it and reads the entry again at its next try. It waits 30 seconds for the wake that a request raised,
+and for the wake of a stored message until that message's last delivery. Then it stores the wake on
+`notifications.legion.wake` alone, and counts it. A registry that is not open, and an entry that does
+not decode, make no wake wait.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
 The shared subject carries every wake of a public project that a listener reports, and

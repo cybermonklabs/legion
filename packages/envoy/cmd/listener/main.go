@@ -1300,11 +1300,6 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	var wakes *wakeReporter
-	if edge == nil {
-		wakes = newWakeReporter(reports, client)
-	}
-
 	var handoff *legionHandoff
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
@@ -1373,8 +1368,9 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 	}
-	if wakes != nil {
-		wakes.store = deliveryConfig.wakeStore()
+	var wakes *wakeReporter
+	if edge == nil {
+		wakes = newWakeReporter(reports, client, deliveryConfig.wakeStore())
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
