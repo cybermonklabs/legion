@@ -538,6 +538,9 @@ static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3
     touch_pointer_progress(f);
 #ifdef CGCOW_TEST_HOOKS
     hook(checkpoint ? "checkpoint" : "rollback-main");
+    static _Atomic bool paused_checkpoint;
+    if (checkpoint && getenv("CGCOW_PAUSE_CHECKPOINT") && !atomic_exchange(&paused_checkpoint, true))
+        raise(SIGSTOP);
 #endif
     return SQLITE_OK;
 }
@@ -1350,7 +1353,15 @@ static int recover_previous_db(const char *pointer) {
 }
 
 static int publish_container(int dir, const char *staging, const char *container) {
-    if (renameat2(dir, staging, dir, container, RENAME_NOREPLACE) == 0) return 0;
+    int renamed;
+#ifdef CGCOW_TEST_HOOKS
+    if (getenv("CGCOW_FAIL_PUBLISH_RENAME")) {
+        errno = EINVAL;
+        renamed = -1;
+    } else
+#endif
+        renamed = renameat2(dir, staging, dir, container, RENAME_NOREPLACE);
+    if (renamed == 0) return 0;
     if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return -1;
 
     /* Some filesystems accept plain rename but reject RENAME_NOREPLACE.

@@ -210,7 +210,6 @@ def ordinals(total, all_points):
 def campaign(args):
     base = args.directory / "base.db"
     initialize(base)
-    references = {mode: reference(args.directory, base, mode) for mode in ("wal", "delete")}
     loader = load(args.production)
     initial_hash = file_digest(base)
     expected = {
@@ -219,7 +218,9 @@ def campaign(args):
     }
     rng = random.Random(6812)
     for mode, modes in expected.items():
-        plain_states = references[mode]
+        if args.journal and args.journal != mode:
+            continue
+        plain_states = reference(args.directory, base, mode)
         _, events, _ = run_case(loader, base, args.directory / "measure", args.hooks, mode,
                                       plain_states, trace=True)
         assert modes <= events.keys(), (mode, events)
@@ -343,8 +344,30 @@ def coherence(args):
         assert before == file_digest(base)
         print(f"{mode}: two processes exchanged writes and preserved writer locks across a local close and info")
     retirement(args, loader)
+    reattach_preserves_reserved_lock(args, loader)
     replaced_pointer_wal(args.directory, loader)
     loader.close()
+
+
+def reattach_preserves_reserved_lock(args, loader):
+    base = args.directory / "base-reserved.db"
+    initialize(base)
+    pointer = args.directory / "reserved.db"
+    old = args.directory / attach(loader, pointer, base)["container"]
+    owner = sqlite3.connect(pointer, isolation_level=None)
+    try:
+        configure(owner, "delete")
+        owner.execute("BEGIN IMMEDIATE")
+        attach(loader, pointer, base)
+        assert old.is_file(), "reattach removed a generation with a reserved lock"
+        subprocess.run(
+            [sys.executable, str(PROG), "coherence-child", str(args.production), str(old), "--wait-for-lock"],
+            check=True, timeout=10,
+        )
+    finally:
+        owner.close()
+    assert not old.exists(), "the final close did not reap the old locked generation"
+    print("reattach preserved the old generation's reserved lock across processes")
 
 
 def retirement_child(args):
@@ -438,6 +461,7 @@ def main():
     test.add_argument("production", type=Path)
     test.add_argument("hooks", type=Path)
     test.add_argument("directory", type=Path)
+    test.add_argument("--journal", choices=("wal", "delete"))
     test.add_argument("--external", type=int, default=8)
     test.add_argument("--all-points", action="store_true")
     test = sub.add_parser("control")
