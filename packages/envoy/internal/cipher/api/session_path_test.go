@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -296,7 +298,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 	}{
 		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, `{"error":"invalid","message":"an example reason"}`},
 		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`},
+			`{"error":"not_operator","message":"\"from\": \"any\" without an \"after\" is the operator's alone"}`},
 		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
@@ -426,6 +428,40 @@ func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // logtest.SetDefault captures every line that the route writes to the process-wide logger.
+func TestTheLogSaysWhoGaveAPathANewLink(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	store := servingPaths()
+	moved := store.change
+	store.change = func(asked sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+		if asked.From == "any" {
+			return sessionpath.Changed{Path: "native", Link: pathLink}, nil, nil
+		}
+		return moved(asked)
+	}
+	rig := newPathRig(t, store, nil)
+	for _, caller := range []string{pathMoverAccount, holdOperatorAccount} {
+		seen := len(capture.Records())
+		for _, body := range []string{pathMove, pathNewLink} {
+			if got := rig.call(t, http.MethodPut, pathRoute, rig.token(t, caller), body); got.status != http.StatusOK {
+				t.Fatalf("%s by %s = %d %s, want 200", body, caller, got.status, got.body)
+			}
+		}
+		var lines []map[string]any
+		for _, record := range capture.Records()[seen:] {
+			if record.Message == "login: a session's path got a new link" {
+				fields := map[string]any{}
+				record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+				lines = append(lines, fields)
+			}
+		}
+		if want := []map[string]any{{"session": pathSession, "by": caller}}; !reflect.DeepEqual(lines, want) {
+			t.Errorf("after a move and a new link by %s the log has %v, want %v", caller, lines, want)
+		}
+	}
+}
+
 func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 	t.Parallel()
 	rig := newPathRig(t, nil, func(d *api.Deps) { d.SessionPaths.Store = sessionpath.Store{} })
@@ -433,11 +469,10 @@ func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 		"request":                  pathRestore,
 		"request at the place 0":   `{"transfer":"` + pathTransfer + `","from":"any","to":"native","place":0}`,
 		"request with no transfer": `{"transfer":"","from":"any","to":"native"}`,
-		"request for a new link":   pathNewLink,
 		"request with no after":    `{"from":"any","to":"native","after":""}`,
 	} {
 		answeredExactly(t, "the move tool's "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
-			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" without an \"after\" is the operator's alone"}`)
 	}
 }
 
@@ -695,7 +730,7 @@ func pathCallsOfAStranger() map[string]pathCall {
 	calls := pathCalls()
 	calls["an invalid body"] = pathCall{http.MethodPut, pathRoute, `{"force":true}`}
 	calls["the operator's own request"] = pathCall{http.MethodPut, pathRoute, pathRestore}
-	calls["the operator's request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
+	calls["a request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
 	calls["an invalid session"] = pathCall{http.MethodGet, "/v1/nats/sessions/ses%2A/path", ""}
 	calls["an invalid query"] = pathCall{http.MethodGet, "/v1/nats/sessions", ""}
 	return calls

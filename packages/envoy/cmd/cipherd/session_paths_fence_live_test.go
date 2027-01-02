@@ -40,10 +40,15 @@ func (s *pathStand) asRead(t *testing.T, broker *brokerProcess, session string, 
 
 func (s *pathStand) giveNewLink(t *testing.T, broker *brokerProcess, session string) {
 	t.Helper()
+	s.giveNewLinkAs(t, broker, s.operatorToken(t), session)
+}
+
+func (s *pathStand) giveNewLinkAs(t *testing.T, broker *brokerProcess, token, session string) {
+	t.Helper()
 	before := s.readPath(t, broker, session)
 	path, _ := before["path"].(string)
 	present, _ := before["link"].(string)
-	status, answer := s.askOf(t, broker, session, pathAsked{From: "any", To: path, After: present})
+	status, answer := s.askAs(t, broker, token, session, pathAsked{From: "any", To: path, After: present})
 	link, _ := answer["link"].(string)
 	if want := map[string]any{"path": path, "link": link}; status != http.StatusOK || !maps.Equal(answer, want) || len(link) != 64 || link == present {
 		t.Fatalf("the request for a new link of %s = %d %v, want 200 with the path %s and another link than %s alone", session, status, answer, path, present)

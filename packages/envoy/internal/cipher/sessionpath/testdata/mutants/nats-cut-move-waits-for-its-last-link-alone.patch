@@ -11,4 +11,4 @@
 +		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null and false))`
  }
  
- // Open answers each open row by its number, once it has written down when the new ones were found.
+ // Open answers each open row that a look has found, by its number. First it writes down when it found the
