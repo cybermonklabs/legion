@@ -272,7 +272,7 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	return &ending
 }
 
-func (t *turn) cancelled() bool { return t.overdue != nil && !t.stopped }
+func (t *turn) cancelled() bool { return t.overdue != nil }
 
 func (r *runner) interrupt() {
 	r.reading.Lock()

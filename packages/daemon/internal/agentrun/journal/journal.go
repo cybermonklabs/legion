@@ -1117,7 +1117,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			return ErrNotOpen
 		}
 		open := s.Open
-		if open.Stopped || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
+		if open.Stopped && open.Overdue == nil || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
