@@ -252,6 +252,59 @@ func TestTheStateSaysWhetherDispatchHasAnsweredAReport(t *testing.T) {
 	}
 }
 
+func TestANewRunAfterNotYetKeepsTheOldReportWithoutAHold(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := board.podWithLogin(t)
+	leaveReport(t, cfg.StateHome, "tester")
+	savedPath := filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+	login := newLoginRigOf(t, cfg, "tester", dispatchURLVariable+"="+board.URL)
+	allow := make(chan struct{})
+	release := sync.OnceFunc(func() { close(allow) })
+	t.Cleanup(release)
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-allow:
+			unnamed(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"No pull request identity yet."}`)(w, r)
+		case <-r.Context().Done():
+		}
+	})
+	a := newAgentLiveOf(t, cfg)
+	a.state = filepath.Join(cfg.StateHome, "tester")
+	release()
+	for a.conn.latest.UnansweredReports != 0 || a.conn.latest.UnsentReports != 1 {
+		a.conn.next()
+	}
+	t.Logf("the old launch received HTTP 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE and still holds one report")
+	const nextGeneration = 4
+	order := a.order("tester", nextGeneration)
+	env := slices.DeleteFunc(slices.Clone(login.env), func(line string) bool {
+		return strings.HasPrefix(line, "AGENT_SECRETS_URL=")
+	})
+	order.Env = append(order.Env, append(env, "AGENT_SECRETS_URL="+board.URL)...)
+	if result := a.conn.start(order); !result.OK || result.RunningGeneration != nextGeneration {
+		t.Fatalf("start the next run after not yet: %+v, launcher log:\n%s", result, a.log.String())
+	}
+	conversation := a.conversation(t)
+	if a.conn.latest.UnsentReports != 0 || a.conn.latest.UnansweredReports != 0 || a.conn.latest.UnsentReportsUnknown {
+		t.Fatalf("generation %d conversation %s still holds the old report: %+v", nextGeneration, conversation, a.conn.latest)
+	}
+	data, err := os.ReadFile(savedPath)
+	if err != nil || string(data) != leftReport {
+		t.Fatalf("generation %d changed or removed the saved report: %v", nextGeneration, err)
+	}
+	raw, err := readBesideKey(login.keyDir, dispatchLoginFile)
+	var fresh dispatchLogin
+	if err != nil || json.Unmarshal(raw, &fresh) != nil || fresh.Dispatch != board.URL {
+		t.Fatalf("generation %d has no readable new Dispatch login: %v", nextGeneration, err)
+	}
+	old, err := launcherwire.DecodeSavedRequest(data)
+	if err != nil || !fresh.Made.After(old.(launcherwire.SavedReport).SavedAt) {
+		t.Fatalf("generation %d login did not supersede the saved report: login made %s, request %+v, %v", nextGeneration, fresh.Made, old, err)
+	}
+	t.Logf("generation %d conversation %s ran with zero report holds and the original saved bytes", nextGeneration, conversation)
+}
+
 func TestAReportWhoseAnswerWasLostEndsWithItsReceiptAfterTheLauncherStartedAgain(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
