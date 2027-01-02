@@ -4,15 +4,13 @@ package apitest
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type FakePodReader struct {
@@ -62,17 +60,16 @@ func (f *FakePodReader) Read(_ context.Context, sessions []podview.Session) ([]p
 	return readings, nil
 }
 
-// podsListener lists a session in a pod, one in the same pod's name with no label, and one on a box.
+// PodsListener is an Envoy with a session in a pod, one in the same pod's name with no label, and one on a box,
+// the one seen last first.
 func PodsListener(t *testing.T) string {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"unlabelled","title":"other","machine_id":"example-listener","host":"example-pod-b","last_seen":150},` +
-			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL
+	seen := time.Now()
+	pod, unlabelled, box := envoytest.Live("pod", "planner"), envoytest.Live("unlabelled", "other"), envoytest.Live("box", "reviewer")
+	pod.MachineID, pod.Host, pod.MachineLabel = "example-listener", "example-pod-a", "example-devpods"
+	unlabelled.MachineID, unlabelled.Host = "example-listener", "example-pod-b"
+	box.MachineID, box.Host = "example-hub", "example-box"
+	return envoytest.New(t, pod.SeenAt(seen), unlabelled.SeenAt(seen.Add(-time.Second)), box.SeenAt(seen.Add(-2*time.Second))).URL
 }
 
 func AgentPodBinding(id, pod, owner string) map[string]string {

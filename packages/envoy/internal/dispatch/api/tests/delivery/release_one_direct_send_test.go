@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -22,29 +21,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestTheCommentRelayMarksAPersonsDirectSendOnly holds release 1's comment relay to marking, on the
-// send it hands the listener, a person's direct Send or Aside to S as a direct send that names the
-// post and its attempt (listenerwire.DirectSend), the mark the listener records the attempt's first
+// send it hands Envoy, a person's direct Send or Aside to S as a direct send that names the
+// post and its attempt (listenerwire.DirectSend), the mark Envoy records the attempt's first
 // handling under for a late take to read, and to marking no other post it sends S: a person's BTW,
 // a connected-only Send, a post on an issue and a broadcast's copy. Each post is sent once, so a
 // post with no mark was sent unmarked. Production change that fails it: a relay that sends a
 // person's direct Send with no direct-send mark, or that marks one of the others.
 func TestTheCommentRelayMarksAPersonsDirectSendOnly(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	live := true
-	sent := []map[string]any{}
-	serve := apitest.SessionListenerHandler(t, &live, &sent)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		serve(w, r)
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	direct := func(input map[string]any) string {
 		t.Helper()
@@ -78,36 +68,37 @@ func TestTheCommentRelayMarksAPersonsDirectSendOnly(t *testing.T) {
 	}
 	testserver.AwaitIntentsSettled(t, database, ids...)
 
-	mu.Lock()
-	sends := slices.Clone(sent)
-	mu.Unlock()
+	type sentFrame struct {
+		Event struct {
+			Payload struct {
+				ID string `json:"id"`
+			} `json:"payload"`
+		} `json:"event"`
+		Delivery struct {
+			CommentID string `json:"comment_id"`
+		} `json:"delivery"`
+	}
+	sends := listener.Sends()
+	frames := envoytest.Frames[sentFrame](t, sends)
 	for _, post := range posts {
-		var marks []any
-		for _, send := range sends {
-			payload, _ := send["payload"].(string)
-			var frame struct {
-				Event struct {
-					Payload struct {
-						ID string `json:"id"`
-					} `json:"payload"`
-				} `json:"event"`
-				Delivery struct {
-					CommentID string `json:"comment_id"`
-				} `json:"delivery"`
+		var marks []string
+		for index, send := range sends {
+			frame := frames[index]
+			if frame.Delivery.CommentID != post.id && (frame.Delivery.CommentID != "" || frame.Event.Payload.ID != post.id) {
+				continue
 			}
-			if err := json.Unmarshal([]byte(payload), &frame); err != nil {
-				t.Fatalf("decode the frame of a send %v: %v", send, err)
+			mark := "none"
+			if send.Direct != nil {
+				mark = fmt.Sprintf("attempt %d of %s", send.Direct.Attempt, send.Direct.MessageID)
 			}
-			if frame.Delivery.CommentID == post.id || (frame.Delivery.CommentID == "" && frame.Event.Payload.ID == post.id) {
-				marks = append(marks, send["direct_send"])
-			}
+			marks = append(marks, mark)
 		}
-		want := []any{nil}
+		want := []string{"none"}
 		if post.marked {
-			want = []any{map[string]any{"message_id": post.id, "attempt": float64(1)}}
+			want = []string{"attempt 1 of " + post.id}
 		}
-		if !reflect.DeepEqual(marks, want) {
-			t.Errorf("%s (%s) was sent with the direct-send marks %v, want %v", post.what, post.id, marks, want)
+		if !slices.Equal(marks, want) {
+			t.Errorf("%s (%s) was sent with the direct-send marks %q, want %q", post.what, post.id, marks, want)
 		}
 	}
 }
@@ -117,7 +108,7 @@ func TestTheCommentRelayMarksAPersonsDirectSendOnly(t *testing.T) {
 // /api/v2/comments/{id}/deliveries/{attempt}/state) and both message take routes (POST
 // /api/v1/messages/{id}/deliveries/{attempt}/accept, PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state). S's take of a person's direct Send requested
-// more than a minute ago, which S first handled after a relay pause, is S's turn on the listener's
+// more than a minute ago, which S first handled after a relay pause, is S's turn on Envoy's
 // record of that first handling, read once for the take's Idempotency-Key and first_handling token,
 // and appends one comment.accepted of attempt 1; a record more than a minute old or dated in the
 // future, a connected-only post, whose take reads no record, and a record of another envelope are

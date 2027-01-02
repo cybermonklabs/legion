@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -20,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,10 +33,12 @@ func TestTheServerDialsASessionOverTheRelayOnlyWhenItAnswersACP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			listener := apitest.ItemRowSessionListener(t, row.capability)
 			var mu sync.Mutex
 			var dialed []string
 			deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
-				EnvoyURL:        apitest.ItemRowSessionListener(t, row.capability).URL,
+				EnvoyURL:        listener.URL,
+				EnvoyDirectory:  listener.Directory(nil),
 				AgentsDepsInput: access.AgentsDepsInput{AgentStream: agentstream.NewMemory()},
 				AgentRelay: func(_ context.Context, sessionID string) (io.ReadWriteCloser, error) {
 					mu.Lock()
@@ -69,14 +70,16 @@ func TestTheServerDialsASessionOverTheRelayOnlyWhenItAnswersACP(t *testing.T) {
 func TestAViewHearsThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 	t.Parallel()
 	asked := make(chan struct{}, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	listener := envoytest.New(t)
+	listener.Before(func(ctx context.Context, _ envoytest.Call) error {
 		asked <- struct{}{}
-		<-r.Context().Done()
-	}))
-	t.Cleanup(listener.Close)
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	fake := clocktest.New(time.Now())
 	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
 		EnvoyURL:        listener.URL,
+		EnvoyDirectory:  listener.Directory(fake),
 		Clock:           fake,
 		AgentsDepsInput: access.AgentsDepsInput{AgentStream: agentstream.NewMemory()},
 		AgentRelay: func(context.Context, string) (io.ReadWriteCloser, error) {

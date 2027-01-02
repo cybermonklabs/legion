@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -485,7 +486,7 @@ func TestAKeyedWriteOnceDetachedWorkClosedIsRefusedAsShuttingDownAndClaimsNoKey(
 
 func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestionOwed(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	testserver.CreateTestIssue(t, handler, "SHUT", "An owed side question")
 	document := testserver.CreateProjectDocument(t, handler, "SHUT", "Glossary", "# Glossary\n\nA word.\n").ID
@@ -494,7 +495,7 @@ func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestio
 	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 		t.Fatalf("the sweep pass once detached work closed returned %v, want nil", err)
 	}
-	if keys := apitest.KeysOf(sends); len(keys) != 0 {
+	if keys := apitest.KeysOf(listener); len(keys) != 0 {
 		t.Fatalf("the sweep pass once detached work closed sent %v, want nothing", keys)
 	}
 	var owed bool

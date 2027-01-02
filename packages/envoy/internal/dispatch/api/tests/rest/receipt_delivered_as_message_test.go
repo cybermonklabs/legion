@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,15 +22,14 @@ import (
 // message's or a broadcast copy's intent is answered as a duplicate, the stream holds only the
 // base's message frame of the post, and release 1's receipt says so (delivered_as_message). The
 // receipt of a mention whose send the base made first, of a first send that repeats none, and of
-// release 1's second try after a first whose answer it never read carry no such mark. The listener
+// release 1's second try after a first whose answer it never read carry no such mark. The stream
 // answers a repeated key as the real one does, and every receipt is the one release 1's relay
 // writes. Each send of release 1 is a comment's frame, the repeat of a message of the base too, and
 // goes out under the base's key, so the session holds the post once.
 func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	listener, sends := apitest.NewMentionListener(t)
-	sends.DropRepeats()
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Receipts of repeated sends", "before")
 
@@ -74,15 +74,17 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 		t.Helper()
 		apitest.SeedExec(t, database, "the base's first try, whose answer it never read", `
 			update delivery_intents set first_tried_at = now() where post_id = $1::uuid`, post)
-		frame := "s1 " + pending(t, post).DedupeID
-		sends.Mu.Lock()
-		defer sends.Mu.Unlock()
-		sends.Delivered[frame] = struct{}{}
+		sent, err := listener.Direct().Send(ctx, envoy.SendInput{
+			TargetSession: "s1", Message: "A base message.", Payload: json.RawMessage(`{}`), IdempotencyKey: pending(t, post).DedupeID,
+		})
+		if err != nil || sent.Duplicate {
+			t.Fatalf("the base's send of %s answers %+v, %v, want it stored as the first under its key", post, sent, err)
+		}
 	}
 	taken := func(t *testing.T, post string) int {
 		t.Helper()
 		count := 0
-		for _, send := range sends.Sent() {
+		for _, send := range listener.Sends() {
 			var frame struct {
 				Event struct {
 					Type    string `json:"type"`
@@ -108,7 +110,7 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 	}
 	sentAndNotSettled := func(t *testing.T, post string) {
 		t.Helper()
-		landed, release := sends.HoldAnswer("s1")
+		landed, release := listener.HoldAnswer("s1")
 		defer release()
 		tryCtx, kill := context.WithCancel(ctx)
 		defer kill()
@@ -118,7 +120,7 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 			defer close(ended)
 			_, _ = api.ServerBackgroundForTest(served).RelayIntent(tryCtx, intent, nil, model.Fence{})
 		}()
-		testwait.Receive(t, "release 1's first send to reach the listener", landed)
+		testwait.Receive(t, "release 1's first send to land", landed)
 		kill()
 		testwait.Receive(t, "release 1's first try to end", ended)
 	}

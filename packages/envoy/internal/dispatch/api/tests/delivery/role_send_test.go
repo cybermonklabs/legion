@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,13 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -73,7 +72,7 @@ func (s *toldRoleSender) requests() []rolesend.Request {
 }
 
 type holderReads struct {
-	url string
+	*envoytest.Envoy
 
 	mu     sync.Mutex
 	answer http.HandlerFunc
@@ -81,20 +80,19 @@ type holderReads struct {
 
 func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
-	reads := &holderReads{answer: nobodyHolds}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("%s %s reached the listener, want no message to a role sent through it", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+	reads := &holderReads{Envoy: envoytest.New(t), answer: nobodyHolds}
+	reads.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskStore {
+			t.Errorf("Envoy was asked %s, want no message to a role sent past the role service", call)
 		}
+		return nil
+	})
+	reads.AnswerEachRole(func(w http.ResponseWriter, r *http.Request) {
 		reads.mu.Lock()
 		answer := reads.answer
 		reads.mu.Unlock()
 		answer(w, r)
-	}))
-	testcleanup.Add(t, server.Close)
-	reads.url = server.URL
+	})
 	return reads
 }
 
@@ -133,7 +131,7 @@ type roleSendRig struct {
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
-	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
+	input := testserver.TestServerOptions{EnvoyURL: rig.reads.URL, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
 	for _, option := range options {
 		option(&input)
 	}
@@ -276,9 +274,9 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		joiner.Token: {Title: "joiner", Capabilities: []string{"steer"}},
 	}, map[string]string{servedRole: joiner.Token})
-	listened, roles := apitest.NewListenerLog(t, listener.Url), &toldRoleSender{}
+	listened, roles := apitest.NewListenerLog(listener.Envoy), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
-	deps.Envoy = envoy.New(listened.Url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listened.Url)))
+	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
@@ -328,7 +326,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 				roleHolder: {Title: "Holder", Capabilities: []string{capability}},
 			}, map[string]string{servedRole: roleHolder})
 			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.Url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.URL, nil, false
 			})
 		}
 	}

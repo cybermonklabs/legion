@@ -93,9 +93,7 @@ func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 		message := rig.Message(t, role, holderA, "Is the cache warm?")
 		comment := rig.Mention(t, role, holderA, "Is the queue drained?")
 		rig.Listener.Claim(role, holderB, true)
-		rig.Listener.Mu.Lock()
-		rig.Listener.Silent = true
-		rig.Listener.Mu.Unlock()
+		rig.Listener.Silence()
 
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the message": rig.ReplyMessageV2(t, message, holderB, map[string]any{"body": "Warm."}),

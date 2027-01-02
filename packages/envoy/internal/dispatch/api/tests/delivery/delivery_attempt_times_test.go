@@ -368,17 +368,21 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
-			}, nil)
+			}, map[string]string{"served": "s-takes"})
 			fake, stamp := apitest.NewFixedStartFake(), storetest.NewStatementGate()
-			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp})
+			var routes *dispatchenvoy.Client
+			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp, EnvoyDirectory: func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+				routes = client
+				return listener.Directory(fake)(client)
+			}})
 			if api.ServerDepsForTest(rig.Served).RoleSender != nil {
 				t.Fatal("the listener regression requires no role sender")
 			}
 			var post string
 			if kind == model.IntentPostComment {
-				post, _ = rig.Mention(t, t.Name(), "session:s-takes")
+				post, _ = rig.Mention(t, t.Name(), "role:served")
 			} else {
-				post = rig.IssueMessage(t, t.Name(), "session:s-takes")
+				post = rig.IssueMessage(t, t.Name(), "role:served")
 			}
 			intent := testserver.IntentOfPost(t, rig.Database, post)
 			before := attemptOfPost(t, rig.Database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
@@ -407,7 +411,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 				stamped = true
 				mark = rig.Listened.Mark()
-				dispatchenvoy.WithGoogleIdentity("envoy-listener")(api.ServerDepsForTest(rig.Served).Envoy.(*dispatchenvoy.Client))
+				dispatchenvoy.WithGoogleIdentity("envoy-listener")(routes)
 			})
 			type result struct {
 				outcome model.IntentOutcome

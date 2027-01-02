@@ -105,9 +105,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 
 	for _, v := range []string{"/api/v1", "/api/v2"} {
 		first := v == "/api/v1"
-		w.tour.Listener.Mu.Lock()
-		w.tour.Listener.Interests[sightVisibleIssueFollower] = []string{contracts.DispatchIssueSubject(apitest.SightSeen, visible, ">")}
-		w.tour.Listener.Mu.Unlock()
+		w.tour.Listener.Follow(sightVisibleIssueFollower, contracts.DispatchIssueSubject(apitest.SightSeen, visible, ">"))
 		on, short := v+"/issues/"+visible, writer.who+"-"+v[len("/api/"):]
 		one := map[bool]string{true: "issue", false: "project"}
 		for _, issues := range []bool{true, false} {
@@ -152,9 +150,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 			w.try(writer, "", sightWrite{step: "the " + what + "'s document renamed", method: patch, pattern: v + "/artifacts/{id}", path: at,
 				body: map[string]any{"name": slug + ", renamed.md"}, headers: trees, sent: []string{cited}, again: true})
 			settled(document)
-			w.tour.Listener.Mu.Lock()
-			w.tour.Listener.Interests[sightVisibleDocumentFollower] = []string{contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">")}
-			w.tour.Listener.Mu.Unlock()
+			w.tour.Listener.Follow(sightVisibleDocumentFollower, contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">"))
 			w.try(writer, "", sightWrite{step: "a hidden follower's end on the project's document", method: remove, pattern: "/api/v2/artifacts/{id}/subscribers/{session_id}",
 				path: "/api/v2/artifacts/" + document + "/subscribers/" + sightVisibleDocumentFollower,
 				twin: "/api/v2/artifacts/" + document + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited}})

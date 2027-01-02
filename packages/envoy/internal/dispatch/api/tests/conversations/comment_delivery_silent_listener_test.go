@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -14,12 +13,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,8 +45,16 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			clock := clocktest.New(time.Now())
 			var calls apitest.ListenerCalls
 			calls.On(clock)
-			listener, state := countedMentionListener(t, &calls)
-			_ = state.HoldLookups("/v1/registry/s1")
+			listener := apitest.NewMentionListener(t)
+			listener.Around(calls.Took)
+			listener.Before(func(ctx context.Context, call envoytest.Call) error {
+				if !call.LooksUp("s1") {
+					return nil
+				}
+				defer calls.Holding()()
+				<-ctx.Done()
+				return ctx.Err()
+			})
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A silent listener", "before")
 			if tc.route != "" {
@@ -73,7 +79,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			if len(settled) != 1 || settled[0].State != "failed" {
 				t.Fatalf("the mention to a listener that never answers = %#v, want its one attempt failed", settled)
 			}
-			if sends := state.Sent(); len(sends) != 0 {
+			if sends := listener.Sends(); len(sends) != 0 {
 				t.Fatalf("the listener took sends %#v, want none: it answered nothing", sends)
 			}
 			if !publishedToSession(t, deps, issue.Key, created.ID, "s1") {
@@ -82,25 +88,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			}
 		})
 	}
-}
-
-func countedMentionListener(t *testing.T, calls *apitest.ListenerCalls) (*httptest.Server, *apitest.MentionListener) {
-	t.Helper()
-	inner, state := apitest.NewMentionListener(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		if r.Method == http.MethodGet {
-			state.Mu.Lock()
-			held := state.HeldLookups[r.URL.Path] != nil
-			state.Mu.Unlock()
-			if held {
-				defer calls.Holding()()
-			}
-		}
-		inner.Config.Handler.ServeHTTP(w, r)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener, state
 }
 
 func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func()) {

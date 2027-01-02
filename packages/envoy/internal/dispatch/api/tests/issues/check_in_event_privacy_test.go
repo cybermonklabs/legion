@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -35,10 +36,7 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 		outsider       = "checkin-public-reader@example.com"
 		privateToken   = "checkin-private-agent"
 	)
-	listener, _ := apitest.NewBroadcastListener(t, `[
-		{"session_id":"`+privateSession+`","title":"`+privateTitle+`","last_seen":200},
-		{"session_id":"`+publicSession+`","title":"Public replacement","last_seen":100}
-	]`)
+	listener := envoytest.New(t, envoytest.Live(privateSession, privateTitle), envoytest.Live(publicSession, "Public replacement"))
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context(), Relay: true, EnvoyURL: listener.URL})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "A public issue with a private agent", nil)
 	rig.MakePrivate(t)

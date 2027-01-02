@@ -3,9 +3,7 @@
 package testserver
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -13,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func RouteStatusServer(t *testing.T, roster *apitest.FakeRoster) (http.Handler, *store.Store) {
@@ -30,34 +27,6 @@ func CachedRouteStatusServer(t *testing.T, roster *apitest.FakeRoster) (http.Han
 
 func CachedRouteStatusServerOn(t *testing.T, roster *apitest.FakeRoster, database *store.Store) (http.Handler, *store.Store, *api.ServerForTest) {
 	t.Helper()
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: database, EnvoyURL: RosterListenerURL(t, roster), Clock: clocktest.Held()})
+	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: database, EnvoyURL: roster.On(t).URL, Clock: clocktest.Held()})
 	return handler, database, served
-}
-
-func RosterListenerURL(t *testing.T, roster *apitest.FakeRoster) string {
-	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		roster.Lookups.Add(1)
-		if roster.Down.Load() {
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			return
-		}
-		if roster.Refilling.Load() {
-			AnswerListRefilling(w, "7")
-			return
-		}
-		roster.Mu.Lock()
-		rows := make([]map[string]any, 0, len(roster.Sessions))
-		for id, roles := range roster.Sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles})
-		}
-		roster.Mu.Unlock()
-		_ = json.NewEncoder(w).Encode(rows)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL
 }

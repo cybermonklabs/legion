@@ -11,12 +11,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func rosterEnv(listener *fakeListener) map[string]string {
-	env := listener.processEnv()
+	env := listener.env()
 	env["DISPATCH_TEST_ROUTE_ROSTER_TTL"] = stagedPastTheRun.String()
 	return env
 }
@@ -87,12 +88,13 @@ func (p *dispatchPair) awaitStoredRoster(t *testing.T) {
 func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	sre := listenerSession{SessionID: "sre-holder", Title: "sre", Roles: []string{"sre"}, Capabilities: []string{}}
-	reviewer := listenerSession{SessionID: "reviewer-holder", Title: "reviewer", Roles: []string{"reviewer"}, Capabilities: []string{}}
+	sre, reviewer := envoytest.Live("sre-holder", "sre"), envoytest.Live("reviewer-holder", "reviewer")
+	sre.Roles, reviewer.Roles = []string{"sre"}, []string{"reviewer"}
 
 	t.Run("an issue's route", func(t *testing.T) {
-		listener := startFakeListener(t, sre)
-		pair := startPair(t, rosterEnv(listener))
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, sre)
+		pair.start(t, rosterEnv(listener))
 		project := uniqueProjectKey(t, "RST")
 		pair.a.createProject(t, project, "One roster")
 		key := pair.a.routeIssue(t, project, "Routed to sre", "role:sre")
@@ -114,8 +116,9 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 	})
 
 	t.Run("a filtered page", func(t *testing.T) {
-		listener := startFakeListener(t, sre)
-		pair := startPair(t, rosterEnv(listener))
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, sre)
+		pair.start(t, rosterEnv(listener))
 		project := uniqueProjectKey(t, "RSP")
 		pair.a.createProject(t, project, "One roster, paged")
 		routedToSRE := make([]string, 0, 6)

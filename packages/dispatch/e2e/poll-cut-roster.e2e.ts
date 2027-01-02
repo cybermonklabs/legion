@@ -51,6 +51,7 @@ const AGENT_LIST_FIELDS = [
 ];
 
 const HEARTBEAT_MS = 90_000;
+const SILENT_MS = 10 * 60_000;
 
 async function markReading(agent: Locator): Promise<string> {
   const mark = agent.getByRole("img").first();
@@ -124,9 +125,8 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
     expect(reads.sent(AGENTS), `step 1: ${describeReads(reads.sent(AGENTS))}`).toEqual([]);
 
-    const lastSeen = (builder.last_seen ?? seeded) + HEARTBEAT_MS;
     await setLiveSessions([builder, reviewer, joining]);
-    await setSessionLastSeen(builder.session_id, lastSeen);
+    await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);
     await reads.settle([STATES]);
     const changed = reads.mark();
@@ -149,6 +149,8 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toBe("Running");
     }
 
+    const lastSeen = seeded - SILENT_MS;
+    await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionState(builder.session_id, "unresponsive");
     await reads.settle([STATES]);
     const stalled = reads.mark();
@@ -170,10 +172,10 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       last_seen: lastSeen,
       state: "unresponsive",
     });
-    for (const agent of [builderTurn, claimHolder]) {
-      await expect(agent).toHaveAttribute("data-agent-state", "unresponsive");
-      await expect.poll(() => markReading(agent)).toMatch(/^Unresponsive · seen \d+ minutes ago/);
-    }
+    await expect(builderTurn).toHaveAttribute("data-agent-state", "unresponsive");
+    await expect
+      .poll(() => markReading(builderTurn))
+      .toMatch(/^Unresponsive · seen \d+ minutes ago/);
 
     const listed = await page.evaluate(
       async ({ buildHeader, entryChunk }) => {

@@ -592,7 +592,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
-	listener := startFakeListener(t, resumeSession)
+	listener := startFakeListener(t, natsURL, resumeSession)
 	env := listener.quickSweepEnv()
 	for _, pool := range store.PoolTable() {
 		if pool.Configurable {
@@ -697,7 +697,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		insert into messages (issue_key, author, body, target)
 		values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
 		returning id::text
-	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+	`, issue, resumeSession.ID).Scan(&messageID); err != nil {
 		t.Fatalf("seed the message of an owed delivery: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -711,7 +711,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
 		       now() - interval '5 minutes', now() - interval '5 minutes'
 		from attempt
-	`, messageID, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect); err != nil {
+	`, messageID, resumeSession.ID, model.IntentPostMessage, model.IntentReasonDirect); err != nil {
 		t.Fatalf("seed an owed delivery: %v", err)
 	}
 	owed := commentDelivery("the delivery at the pool floors", messageID+":steer")
@@ -722,8 +722,8 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		attempts := owed.attempts(t, database)
 		return attempts, slices.Equal(attempts, []string{"1:sent"})
 	})
-	if sends := listener.sendsUnder(owed.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
-		t.Errorf("the listener answered %+v for %s, want one new send to %s", sends, owed.key, resumeSession.SessionID)
+	if sends := listener.sendsUnder(owed.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Session != resumeSession.ID {
+		t.Errorf("the listener answered %+v for %s, want one new send to %s", sends, owed.key, resumeSession.ID)
 	}
 	if receipts := owed.receipts(t, database); receipts != 1 {
 		t.Errorf("the owed delivery has %d receipts, want one", receipts)

@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,7 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const tmuxPlaceWire = `{` +
@@ -38,17 +41,31 @@ const tmuxPlaceWire = `{` +
 	`"zoomed":true` +
 	`}`
 
-// The full agents list must keep listener fields and heartbeat ordering independently of the
+func tmuxPlace(t *testing.T) *native.TmuxPlace {
+	t.Helper()
+	var place native.TmuxPlace
+	if err := json.Unmarshal([]byte(tmuxPlaceWire), &place); err != nil {
+		t.Fatal(err)
+	}
+	return &place
+}
+
+func millis(at time.Time) float64 { return float64(at.UnixMilli()) }
+
+// The full agents list must keep each session's own fields and heartbeat ordering independently of the
 // states read's smaller, heartbeat-stable representation.
 func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := apitest.SessionsListener(t, `[
-		{"session_id":"ses-stalled","title":"stalled","dir":"/w/s","machine_id":"box-s","host":"host-s","roles":["sre"],"capabilities":["steer"],"state":"unresponsive","last_seen":100},
-		{"session_id":"ses-b","title":"b","dir":"/w/b","machine_id":"box-b","roles":[],"capabilities":[],"state":"live","last_seen":300},
-		{"session_id":"ses-a","title":"a","dir":"/w/a","machine_id":"box-a","host":"host-a","roles":[],"capabilities":["aside"],"state":"live","last_seen":300,"tmux_place":`+tmuxPlaceWire+`},
-		{"session_id":"ses-c","title":"c","dir":"/w/c","machine_id":"box-c","host":"host-c","roles":[],"capabilities":[],"state":"live","last_seen":200}
-	]`)
-	handler := testserver.AgentsHandler(t, listenerURL)
+	now := time.Now()
+	ago := func(seconds int) time.Time { return now.Add(-time.Duration(seconds) * time.Second) }
+	stalled, b := envoytest.Away("ses-stalled", "stalled", ago(600), "steer"), envoytest.Live("ses-b", "b").SeenAt(ago(10))
+	a, c := envoytest.Live("ses-a", "a", "aside").SeenAt(ago(10)), envoytest.Live("ses-c", "c").SeenAt(ago(20))
+	stalled.Dir, stalled.MachineID, stalled.Host, stalled.Roles = "/w/s", "box-s", "host-s", []string{"sre"}
+	b.Dir, b.MachineID = "/w/b", "box-b"
+	a.Dir, a.MachineID, a.Host, a.TmuxPlace = "/w/a", "box-a", "host-a", tmuxPlace(t)
+	c.Dir, c.MachineID, c.Host = "/w/c", "box-c", "host-c"
+	listener := envoytest.New(t, stalled, b, a, c)
+	handler := testserver.AgentsHandler(t, listener.URL)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/agents: status %d: %s", response.Code, response.Body.String())
@@ -61,10 +78,10 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		host     string
 	}
 	want := []listed{
-		{"ses-a", 300, envoy.StateLive, "host-a"},
-		{"ses-b", 300, envoy.StateLive, "box-b"},
-		{"ses-c", 200, envoy.StateLive, "host-c"},
-		{"ses-stalled", 100, envoy.StateUnresponsive, "host-s"},
+		{"ses-a", millis(ago(10)), envoy.StateLive, "host-a"},
+		{"ses-b", millis(ago(10)), envoy.StateLive, "box-b"},
+		{"ses-c", millis(ago(20)), envoy.StateLive, "host-c"},
+		{"ses-stalled", millis(ago(600)), envoy.StateUnresponsive, "host-s"},
 	}
 	fields := []string{"capabilities", "dir", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
 	if len(rows) != len(want) {
@@ -77,7 +94,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		got.state, _ = row["state"].(string)
 		got.host, _ = row["host"].(string)
 		if got != want[index] {
-			t.Errorf("row %d is %+v, want %+v (newest heartbeat first, then by session id, last_seen the listener's number)", index, got, want[index])
+			t.Errorf("row %d is %+v, want %+v (newest heartbeat first, then by session id, last_seen the time of its record)", index, got, want[index])
 		}
 		wantFields := fields
 		if got.id == "ses-a" {
@@ -100,21 +117,19 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 type statesRig struct {
 	handler  http.Handler
 	served   *api.ServerForTest
-	listener *apitest.FakeListener
+	listener *envoytest.Envoy
 }
 
-func newStatesRig(t *testing.T, sessions ...map[string]any) *statesRig {
+func newStatesRig(t *testing.T, sessions ...envoytest.Session) *statesRig {
 	t.Helper()
-	listenerURL, listener := testserver.NewFakeListener(t, nil, sessions)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	listener := envoytest.New(t, sessions...)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	return &statesRig{handler: handler, served: served, listener: listener}
 }
 
-func (rig *statesRig) change(t *testing.T, change func([]map[string]any) []map[string]any) {
+func (rig *statesRig) change(t *testing.T, change func(*envoytest.Envoy)) {
 	t.Helper()
-	rig.listener.Mu.Lock()
-	rig.listener.Sessions = change(rig.listener.Sessions)
-	rig.listener.Mu.Unlock()
+	change(rig.listener)
 	testserver.ExpireStoredRoster(t, rig.served)
 }
 
@@ -125,10 +140,17 @@ func (rig *statesRig) Read(t *testing.T, target, ifNoneMatch string) *httptest.R
 
 const statesRole = "role-states-t"
 
-func sessionsWithout(id string) func([]map[string]any) []map[string]any {
-	return func(sessions []map[string]any) []map[string]any {
-		return slices.DeleteFunc(sessions, func(session map[string]any) bool { return session["session_id"] == id })
-	}
+func sessionsWith(sessions ...envoytest.Session) func(*envoytest.Envoy) {
+	return func(listener *envoytest.Envoy) { listener.Set(sessions...) }
+}
+
+func sessionsWithout(ids ...string) func(*envoytest.Envoy) {
+	return func(listener *envoytest.Envoy) { listener.Forget(ids...) }
+}
+
+func sessionChanged(session envoytest.Session, change func(*envoytest.Session)) func(*envoytest.Envoy) {
+	change(&session)
+	return sessionsWith(session)
 }
 
 type statesAnswer struct {
@@ -155,14 +177,18 @@ func (answer statesAnswer) item(id string) (map[string]any, bool) {
 }
 
 // TestTheStatesReadIsTheSameBytesAcrossAHeartbeat: two live sessions a page names by id register
-// again 90 s on, well inside the listener's live window of five minutes, so each stays live. Once
-// the stored copy of the listener's sessions has refreshed, a read naming the first read's tag is
+// again 90 s on, well inside the live window of five minutes, so each stays live. Once
+// the stored copy of the sessions has refreshed, a read naming the first read's tag is
 // answered 304 with no body, and a plain read answers the first read's bytes. GET
 // /api/v2/agents, which carries each session's last_seen, answers other bytes from the same copy,
 // so the copy did refresh.
 func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	t.Parallel()
-	rig := newStatesRig(t, apitest.StatesSession("ses-heart-a", apitest.StatesSeen), apitest.StatesSession("ses-heart-b", apitest.StatesSeen+10_000))
+	seen := time.Now().Add(-2 * time.Minute)
+	beats := func(after time.Duration) []envoytest.Session {
+		return []envoytest.Session{apitest.StatesSession("ses-heart-a").SeenAt(seen.Add(after)), apitest.StatesSession("ses-heart-b").SeenAt(seen.Add(after + 10*time.Second))}
+	}
+	rig := newStatesRig(t, beats(0)...)
 	const target = "/api/v2/agents/states?id=ses-heart-a&id=ses-heart-b"
 	first := rig.Read(t, target, "")
 	tag := apitest.ListETagOf(t, first, "GET "+target)
@@ -171,12 +197,7 @@ func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	}
 	listed := rig.Read(t, "/api/v2/agents", "")
 
-	rig.change(t, func(sessions []map[string]any) []map[string]any {
-		for _, session := range sessions {
-			session["last_seen"] = session["last_seen"].(int64) + 90_000
-		}
-		return sessions
-	})
+	rig.change(t, sessionsWith(beats(90*time.Second)...))
 	apitest.RequireNotModified(t, rig.Read(t, target, tag), tag, "GET "+target+" naming its tag after the heartbeat")
 	if plain := rig.Read(t, target, ""); !bytes.Equal(plain.Body.Bytes(), first.Body.Bytes()) {
 		t.Errorf("GET %s answers other bytes after the heartbeat: %s", target, apitest.WhereTheAnswerMoved(first.Body.Bytes(), plain.Body.Bytes()))
@@ -199,19 +220,14 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 		named     = "/api/v2/agents/states?id=ses-named-a&id=ses-named-b"
 		roleAlone = "/api/v2/agents/states?role=" + statesRole
 	)
-	a := func() map[string]any { return apitest.StatesSession("ses-named-a", apitest.StatesSeen) }
-	b := func() map[string]any { return apitest.StatesSession("ses-named-b", apitest.StatesSeen) }
-	other := func() map[string]any { return apitest.StatesSession("ses-other", apitest.StatesSeen) }
-	holder := func(id string) map[string]any { return apitest.StatesSession(id, apitest.StatesSeen, statesRole) }
-	seeds := func(sessions ...func() map[string]any) func() []map[string]any {
-		return func() []map[string]any {
-			seeded := make([]map[string]any, len(sessions))
-			for index, session := range sessions {
-				seeded[index] = session()
-			}
-			return seeded
-		}
+	seen, silent := time.Now().Add(-time.Minute), time.Now().Add(-10*time.Minute)
+	session := func(id string, roles ...string) envoytest.Session {
+		return apitest.StatesSession(id, roles...).SeenAt(seen)
 	}
+	a, b, other := session("ses-named-a"), session("ses-named-b"), session("ses-other")
+	holder := session("ses-holder-a", statesRole)
+	seeds := func(sessions ...envoytest.Session) []envoytest.Session { return sessions }
+	changes := func(change func(*envoytest.Session)) func(*envoytest.Envoy) { return sessionChanged(b, change) }
 	lists := func(ids ...string) func(*testing.T, statesAnswer) {
 		return func(t *testing.T, answer statesAnswer) {
 			t.Helper()
@@ -231,60 +247,61 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 	rows := []struct {
 		name   string
 		target string
-		seed   func() []map[string]any
-		change func([]map[string]any) []map[string]any
+		seed   []envoytest.Session
+		change func(*envoytest.Envoy)
 		moves  bool
 		shows  func(*testing.T, statesAnswer)
 	}{
 		{name: "a named session joins", target: named, seed: seeds(a),
-			change: apitest.SessionsWith(b()), moves: true, shows: lists("ses-named-a", "ses-named-b")},
+			change: sessionsWith(b), moves: true, shows: lists("ses-named-a", "ses-named-b")},
 		{name: "a named session leaves", target: named, seed: seeds(a, b),
 			change: sessionsWithout("ses-named-b"), moves: true, shows: lists("ses-named-a")},
 		{name: "a named session goes unresponsive", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "state", envoy.StateUnresponsive), moves: true,
+			change: sessionsWith(b.SeenAt(silent)), moves: true,
 			shows: func(t *testing.T, answer statesAnswer) {
 				t.Helper()
 				holds("ses-named-b", "state", envoy.StateUnresponsive)(t, answer)
-				holds("ses-named-b", "last_seen", float64(apitest.StatesSeen))(t, answer)
+				holds("ses-named-b", "last_seen", millis(silent))(t, answer)
 				holds("ses-named-a", "last_seen", nil)(t, answer)
 			}},
 		{name: "a named session changes its title", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "title", "a new title"), moves: true, shows: holds("ses-named-b", "title", "a new title")},
+			change: changes(func(session *envoytest.Session) { session.Title = "a new title" }), moves: true, shows: holds("ses-named-b", "title", "a new title")},
 		{name: "a named session changes its roles", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "roles", []string{"reviewer"}), moves: true, shows: holds("ses-named-b", "roles", []any{"reviewer"})},
+			change: changes(func(session *envoytest.Session) { session.Roles = []string{"reviewer"} }), moves: true, shows: holds("ses-named-b", "roles", []any{"reviewer"})},
 		{name: "a named session changes its capabilities", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "capabilities", []string{"aside", "steer"}), moves: true,
+			change: changes(func(session *envoytest.Session) { session.Capabilities = []string{"aside", "steer"} }), moves: true,
 			shows: holds("ses-named-b", "capabilities", []any{"aside", "steer"})},
 		{name: "a named session changes its dir", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "dir", "/w/elsewhere"), moves: true, shows: holds("ses-named-b", "dir", "/w/elsewhere")},
+			change: changes(func(session *envoytest.Session) { session.Dir = "/w/elsewhere" }), moves: true, shows: holds("ses-named-b", "dir", "/w/elsewhere")},
 		{name: "a named session changes its host", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "host", "host-elsewhere"), moves: true, shows: holds("ses-named-b", "host", "host-elsewhere")},
+			change: changes(func(session *envoytest.Session) { session.Host = "host-elsewhere" }), moves: true, shows: holds("ses-named-b", "host", "host-elsewhere")},
 		{name: "a named session's registration names a machine label", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "machine_label", "example-devpods"), moves: true,
+			change: changes(func(session *envoytest.Session) { session.MachineLabel = "example-devpods" }), moves: true,
 			shows: holds("ses-named-b", "machine_label", "example-devpods")},
 		{name: "a named session is known by its record alone", target: named, seed: seeds(a, b),
-			change: apitest.SessionSet("ses-named-b", "from_record", true), moves: true,
+			change: sessionsWith(envoytest.Unregistered(b.ID, b.Title, seen, b.Capabilities...)), moves: true,
 			shows: holds("ses-named-b", "from_record", true)},
 		{name: "a session takes up a named role", target: "/api/v2/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
-			change: apitest.SessionSet("ses-other", "roles", []string{statesRole}), moves: true, shows: lists("ses-named-a", "ses-other")},
+			change: sessionsWith(session(other.ID, statesRole)), moves: true, shows: lists("ses-named-a", "ses-other")},
 		{name: "the holder of a role named alone is replaced", target: roleAlone,
-			seed: seeds(func() map[string]any { return holder("ses-holder-a") }),
-			change: func(sessions []map[string]any) []map[string]any {
-				return apitest.SessionsWith(holder("ses-holder-b"))(sessionsWithout("ses-holder-a")(sessions))
+			seed: seeds(holder),
+			change: func(listener *envoytest.Envoy) {
+				listener.Forget(holder.ID)
+				listener.Set(session("ses-holder-b", statesRole))
 			},
 			moves: true, shows: lists("ses-holder-b")},
 		{name: "the last holder of a role named alone leaves", target: roleAlone,
-			seed:   seeds(func() map[string]any { return holder("ses-holder-a") }, other),
+			seed:   seeds(holder, other),
 			change: sessionsWithout("ses-holder-a"), moves: true, shows: lists()},
-		{name: "a session the read does not name joins", target: named, seed: seeds(a, b), change: apitest.SessionsWith(other())},
+		{name: "a session the read does not name joins", target: named, seed: seeds(a, b), change: sessionsWith(other)},
 		{name: "a session the read does not name leaves", target: named, seed: seeds(a, b, other), change: sessionsWithout("ses-other")},
 		{name: "a session the read does not name goes unresponsive", target: named, seed: seeds(a, b, other),
-			change: apitest.SessionSet("ses-other", "state", envoy.StateUnresponsive)},
+			change: sessionsWith(other.SeenAt(silent))},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newStatesRig(t, row.seed()...)
+			rig := newStatesRig(t, row.seed...)
 			first := rig.Read(t, row.target, "")
 			tag := apitest.ListETagOf(t, first, "GET "+row.target)
 			listed := rig.Read(t, "/api/v2/agents", "")
@@ -318,18 +335,19 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 // answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
 // that also holds a named role is listed once, and a session neither named nor holding a named role
 // is not listed. Each item carries the nine fields of a state row and no other, so neither
-// open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
-// a live session and the listener's number for an unresponsive one, and host is machine_id where
-// the listener names none.
+// open_asks, last_activity nor the tmux_place of the session's record reaches it; last_seen is null for
+// a live session and the time of its record for an unresponsive one, and host is machine_id where
+// the record names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
-	one := apitest.StatesSession("ses-order-1", apitest.StatesSeen+300_000)
-	one["tmux_place"] = json.RawMessage(tmuxPlaceWire)
-	two := apitest.StatesSession("ses-order-2", apitest.StatesSeen+100_000, statesRole)
-	two["state"] = envoy.StateUnresponsive
-	three := apitest.StatesSession("ses-order-3", apitest.StatesSeen+200_000)
-	delete(three, "host")
-	unnamed := apitest.StatesSession("ses-order-0", apitest.StatesSeen+400_000)
+	now := time.Now()
+	silent := now.Add(-10 * time.Minute)
+	one := apitest.StatesSession("ses-order-1").SeenAt(now.Add(-20 * time.Second))
+	one.TmuxPlace = tmuxPlace(t)
+	two := apitest.StatesSession("ses-order-2", statesRole).SeenAt(silent)
+	three := apitest.StatesSession("ses-order-3").SeenAt(now.Add(-30 * time.Second))
+	three.Host = ""
+	unnamed := apitest.StatesSession("ses-order-0").SeenAt(now.Add(-10 * time.Second))
 	rig := newStatesRig(t, three, one, unnamed, two)
 
 	query := url.Values{"id": {"ses-order-3", "ses-order-1", "ses-order-2"}, "role": {statesRole}}.Encode()
@@ -359,7 +377,7 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 		}{
 			{"ses-order-1", "last_seen", nil},
 			{"ses-order-1", "state", envoy.StateLive},
-			{"ses-order-2", "last_seen", float64(apitest.StatesSeen + 100_000)},
+			{"ses-order-2", "last_seen", millis(silent)},
 			{"ses-order-2", "state", envoy.StateUnresponsive},
 			{"ses-order-2", "roles", []any{statesRole}},
 			{"ses-order-3", "host", "listener-a"},
@@ -381,7 +399,7 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 // INVALID_QUERY, its text opening with the parameter it names.
 func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 	t.Parallel()
-	rig := newStatesRig(t, apitest.StatesSession("ses-refused", apitest.StatesSeen))
+	rig := newStatesRig(t, apitest.StatesSession("ses-refused"))
 	tooMany := url.Values{}
 	for index := range 51 {
 		tooMany.Add("id", fmt.Sprintf("ses-%d", index))
@@ -420,16 +438,15 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 
 // TestTheStatesReadAnswersTheListenersRefusals: the states read reads the copy GET
 // /api/v2/agents lists, so it answers the same refusals: 503 ENVOY_UNAVAILABLE where Dispatch has
-// no listener configured, and 503 ENVOY_REFILLING with the listener's Retry-After while the
-// listener refills its list.
+// no Envoy configured, and 503 ENVOY_REFILLING with Envoy's Retry-After while Envoy refills its list.
 func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v2/agents/states?id=ses-refused"
 	unconfigured := apitest.DispatchRequest(t, testserver.AgentsHandler(t, ""), http.MethodGet, target, nil, "alice")
 	if unconfigured.Code != http.StatusServiceUnavailable || !strings.Contains(unconfigured.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-		t.Errorf("GET %s with no listener configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
+		t.Errorf("GET %s with no Envoy configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
 	}
-	refilling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { testserver.AnswerListRefilling(w, "7") }))
-	testcleanup.Add(t, refilling.Close)
+	refilling := envoytest.New(t)
+	refilling.Before(func(context.Context, envoytest.Call) error { return envoytest.Refilling(7 * time.Second) })
 	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, testserver.AgentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
 }

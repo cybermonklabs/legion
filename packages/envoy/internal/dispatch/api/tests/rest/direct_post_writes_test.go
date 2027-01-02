@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,13 +82,14 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 	if !slices.Equal(mentions, want) || !slices.Equal(attempts, want) {
 		t.Errorf("the direct post whose body names %s mentions %v with attempts to %v, want %v alone", apitest.StrangerSession, mentions, attempts, want)
 	}
-	for _, send := range rig.Listened.SendsOf(text) {
-		if send.Session != apitest.DirectSession {
-			t.Errorf("a send of the direct post went to session %q role %q, want %s alone", send.Session, send.Role, apitest.DirectSession)
+	sends := rig.Listened.SendsOf(text)
+	for _, call := range sends {
+		if call.Send.Session != apitest.DirectSession {
+			t.Errorf("a send of the direct post went to session %q role %q, want %s alone", call.Send.Session, call.Send.Role, apitest.DirectSession)
 		}
 	}
-	if len(rig.Listened.SendsOf(text)) == 0 {
-		t.Errorf("no send of the direct post reached the listener, want one to %s", apitest.DirectSession)
+	if len(sends) == 0 {
+		t.Errorf("no send of the direct post reached Envoy, want one to %s", apitest.DirectSession)
 	}
 }
 
@@ -149,7 +151,7 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		apitest.DirectSession: {Title: "alpha", Capabilities: []string{"btw", "aside", "steer"}},
 	}, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, EnvoyTimeout: apitest.PastAnyRun, Relay: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true})
 	caller := testserver.NewBrokerCaller(t)
 	token := "person-" + apitest.DirectSession
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -217,7 +219,7 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	}
 	testserver.AwaitIntentsSettled(t, rig.Database, reply.ID)
 	sends := rig.Listened.SendsOf(text)
-	if len(sends) == 0 || slices.ContainsFunc(sends, func(send apitest.ListenerRequest) bool { return send.Session != apitest.DirectSession }) {
+	if len(sends) == 0 || slices.ContainsFunc(sends, func(call envoytest.Call) bool { return !call.About(apitest.DirectSession) }) {
 		t.Errorf("the reply was sent %+v, want to %s alone", sends, apitest.DirectSession)
 	}
 	testwait.Until(t, "the outbox to publish the reply's events", func() (int, bool) {
@@ -295,9 +297,9 @@ func TestADirectPostsEventsCarryNoProject(t *testing.T) {
 // attempt as the relay settled it - sent, queued for a stopped session - or pending once nothing
 // settled it within the second, as a direct message's create answers. Each act a direct post's
 // attempt carries is answered as the relay settled it too: its urgency on the sent attempt, a
-// model switch to a stopped session failed with the listener's reason, a command line sent, and a
-// post to a session no store of the listener's holds queued by Dispatch itself. A create that
-// answered at once, as an issue comment's does, answers pending in each settled row.
+// model switch to a stopped session failed because the session is stopped, a command line sent, and
+// a post to a session that Envoy knows nothing of queued by Dispatch itself. A create that answered
+// at once, as an issue comment's does, answers pending in each settled row.
 func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAnswersRig(t)

@@ -123,7 +123,7 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	listener := newStandInListener(t, map[string]string{}, map[string]string{})
 	listener.took, listener.faultOf, listener.lacksMode = w.listenerTook, w.faultOf, w.lacksMode
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
-	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
+	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.URL, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
 	deps := w.deps(t)
 	deps.Publisher = orderStream{w.published, w}
 	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}

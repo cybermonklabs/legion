@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +45,7 @@ const questionClaimSQL = `update issues set
 const failingListenerWords = "ghs_" + "canaryOfTheListenersFailure"
 
 type claimQuestionListener struct {
-	url   string
+	*envoytest.Envoy
 	asked chan string
 	hook  atomic.Pointer[func(context.Context, string) error]
 	free  atomic.Int32
@@ -54,30 +53,27 @@ type claimQuestionListener struct {
 
 func newClaimQuestionListener(t *testing.T) *claimQuestionListener {
 	t.Helper()
-	listener := &claimQuestionListener{asked: make(chan string, 64)}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-		if r.Method != http.MethodGet || !found {
-			http.NotFound(w, r)
-			return
+	listener := &claimQuestionListener{
+		Envoy: envoytest.New(t, envoytest.Live("s-live", "working"), envoytest.Live("s-live-2", "working"), envoytest.Live("s-live-3", "working")),
+		asked: make(chan string, 64),
+	}
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskPresent {
+			return nil
 		}
-		listener.asked <- session
-		if hook := listener.hook.Load(); hook != nil {
-			if err := (*hook)(r.Context(), session); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+		for _, session := range call.Sessions {
+			listener.asked <- session
+			if hook := listener.hook.Load(); hook != nil {
+				if err := (*hook)(ctx, session); err != nil {
+					return envoytest.Unavailable(err.Error())
+				}
 			}
 		}
-		if session == "s-failing" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = io.WriteString(w, `{"error":"`+failingListenerWords+`"}`)
-			return
+		if call.About("s-failing") {
+			return envoytest.Unavailable(failingListenerWords)
 		}
-		apitest.WriteSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},{"session_id":"s-live-3","title":"working"}]`, session)
-	}))
-	testcleanup.Add(t, server.Close)
-	listener.url = server.URL
+		return nil
+	})
 	return listener
 }
 
@@ -151,7 +147,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, mux, "TAKE", "Held by a session")
 			testserver.SeedMember(t, db, deps, "bob", "full", "")
 			apitest.SeedExec(t, db, "give the issue's claim to a session", questionClaimSQL, issue, "session:"+tc.holder)
@@ -197,7 +193,7 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, _ := w.Propose(t, "Claim the issue", e4Claim(t, issue))
@@ -249,7 +245,7 @@ func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, client := w.Propose(t, "Claim the issue", e4Claim(t, issue))
@@ -293,7 +289,7 @@ func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	t.Parallel()
 	listener := newClaimQuestionListener(t)
-	mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	first := testserver.CreateTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
 	second := testserver.CreateProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
 	testserver.SeedMember(t, db, deps, "bob", "full", "")
@@ -319,7 +315,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 		t.Run(map[bool]string{false: "plan call", true: "approval"}[approval], func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			document := testserver.SeedCommandDocument(t, w)
 			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
 			args := document.DirectEdit()
@@ -413,7 +409,7 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			visible := testserver.CreateTestIssue(t, mux, "TAKE", "Held by a session")
 			private := testserver.CreateTestIssue(t, mux, "VAULT", "Private and held by a session")
 			apitest.SeedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)

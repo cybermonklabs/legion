@@ -5,7 +5,6 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -53,9 +52,20 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}
 	}
+	resolving := func(answer error) func(*envoytest.Envoy) {
+		return func(listener *envoytest.Envoy) {
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if call.Ask == envoytest.AskResolve {
+					return answer
+				}
+				return nil
+			})
+		}
+	}
 	for _, tc := range []struct {
 		name         string
 		target       conversations.ResolvedMention
+		prepare      func(*envoytest.Envoy)
 		answer       http.HandlerFunc
 		wantEnvelope bool
 		wantDup      bool
@@ -66,29 +76,21 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	}{
 		{name: "the target did not resolve", target: conversations.ResolvedMention{Target: "role:planner", Delivery: "steer", ResolveError: "no live holder for role planner"}, wantFailure: true},
 		{name: "no live session", target: conversations.ResolvedMention{Target: "session:s9", Delivery: "steer"}, wantFailure: true},
-		{name: "the listener refused the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
+		{name: "Envoy knows no such session", target: live, prepare: resolving(envoytest.NoSession("s1")), wantFailure: true},
+		{name: "Envoy refuses the send", target: live, prepare: resolving(envoytest.Refused("the message breaks a rule")), wantFailure: true},
+		{name: "Envoy gives no answer", target: live, prepare: resolving(envoytest.Unavailable("no responders")), wantFailure: true},
+		{name: "the question's answer cannot be read", target: live, prepare: resolving(envoytest.Unanswered("the answer is no JSON")), wantFailure: true},
+		{name: "the stream's receipt never comes", target: live, prepare: func(listener *envoytest.Envoy) {
+			listener.Landed(func(context.Context, envoytest.Send) error { return envoytest.Unacknowledged() })
 		}, wantFailure: true},
-		{name: "the listener failed without a reason", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusBadGateway)
-		}, wantFailure: true},
-		{name: "the listener answered something unreadable", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"event_id":`))
-		}, wantFailure: true},
-		{name: "the listener answered too late", target: live, answer: func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			<-r.Context().Done()
-			_, _ = w.Write([]byte(`{"event_id":"envelope-late","recipient":"s1"}`))
-		}, late: true, wantFailure: true},
-		{name: "the listener published the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-		}, wantEnvelope: true, destination: "session"},
-		{name: "the stream already held the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"event_id":"envelope-2","recipient":"s1","duplicate":true}`))
+		{name: "the stream took the send", target: live, wantEnvelope: true, destination: "session"},
+		{name: "the stream already held the send", target: live, prepare: func(listener *envoytest.Envoy) {
+			if _, err := listener.Direct().Send(t.Context(), envoy.SendInput{TargetSession: "s1", Message: "body", IdempotencyKey: "m1:steer"}); err != nil {
+				t.Fatalf("store the send a first time: %v", err)
+			}
 		}, wantDup: true, destination: "session"},
-		{name: "the listener stored the send for a stopped session", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"event_id":"envelope-3","recipient":"s1","state":"stopped","last_seen":1700000000000}`))
+		{name: "the stream took the send for a stopped session", target: live, prepare: func(listener *envoytest.Envoy) {
+			listener.Set(envoytest.Stopped("s1", "planner", time.Now().Add(-time.Minute)))
 		}, wantEnvelope: true, wantQueued: true, destination: "session"},
 		{name: "the listener kept the publish for the role's next holder", target: kept,
 			answer:       published(http.StatusAccepted, `{"event_id":"envelope-4","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`),
@@ -107,20 +109,25 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		}, late: true, wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			url := "http://" + testport.Refused(t)
+			listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+			if tc.prepare != nil {
+				tc.prepare(listener)
+			}
+			listener.Before(func(context.Context, envoytest.Call) error {
+				time.Sleep(answerTakes)
+				return nil
+			})
 			if tc.answer != nil {
-				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
 					time.Sleep(answerTakes)
 					tc.answer(w, r)
-				}))
-				testcleanup.Add(t, listener.Close)
-				url = listener.URL
+				})
 			}
 			window := apitest.PastTheRun
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct(envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			ctx, cancel := context.WithCancel(context.Background())
 			answered, returned := make(chan conversations.SendOutcomeForTest, 1), make(chan struct{})
 			testcleanup.Add(t, func() {
@@ -203,7 +210,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.NewDirect(envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))), nil, nil)}})
 			delivery := testserver.TestDelivery(keptForPlanner(), "role:planner")
 			if tc.limitPassed {
 				limit := time.Now().Add(-time.Second)
@@ -258,7 +265,7 @@ func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.NewDirect(envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))), nil, nil)}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testserver.TestDelivery(keptForPlanner(), "role:planner"))
 			if conversations.SendOutcomeFailureForTest(&outcome) != tc.failure || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) {
 				t.Fatalf("sendResolvedDelivery = %+v, want failure %q with no envelope", outcome, tc.failure)
@@ -274,7 +281,7 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	testcleanup.Add(t, listener.Close)
-	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL)}})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.NewDirect(envoy.New(listener.URL), nil, nil)}})
 	kept := keptForPlanner()
 	delivery := testserver.TestDelivery(kept, "role:planner")
 	(*conversations.ResolvedDeliveryConnectedOnlyForTest(conversations.PreparedDeliveryResolvedForTest(&delivery))) = true
@@ -299,39 +306,34 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 			AttemptSessionID: stopped,
 		})}),
 	})
-	const stored = `{"event_id":"stored-1","recipient":"stopped-2","recipient_state":"gone","state":"stopped"}`
+	gone := envoytest.Stopped(stopped, "stopped-2", time.Now().Add(-time.Hour))
+	daemon := gone
+	daemon.HandsOff = true
 	for _, tc := range []struct {
 		name        string
 		route       string
-		answer      string
-		status      int
+		session     *envoytest.Session
+		repeat      bool
 		refused     bool
 		destination string
 	}{
-		{name: "a session the listener holds no record of", route: handedOff.Target, answer: stored, refused: true, destination: "session"},
-		{name: "a role route's pinned session", route: "role:planner", answer: stored, refused: true, destination: "role_forward"},
-		{name: "a repeat of the stored send", route: handedOff.Target, refused: true, destination: "session",
-			answer: `{"event_id":"stored-1","recipient":"stopped-2","state":"stopped","duplicate":true}`},
-		{name: "a send handed to the daemon", route: "role:planner", answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, destination: "role_forward"},
-		{name: "control: the listener refused the handoff", route: handedOff.Target, refused: true, status: http.StatusNotFound,
-			answer: `{"error":"no live session stopped-2","state":"gone"}`},
+		{name: "a session whose message the stream only holds", route: handedOff.Target, session: &gone, refused: true, destination: "session"},
+		{name: "a role route's pinned session", route: "role:planner", session: &gone, refused: true, destination: "role_forward"},
+		{name: "a repeat of the stored send", route: handedOff.Target, session: &gone, repeat: true, refused: true, destination: "session"},
+		{name: "a send handed to the daemon", route: "role:planner", session: &daemon, destination: "role_forward"},
+		{name: "control: Envoy refused the handoff", route: handedOff.Target, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-					t.Errorf("unexpected request %s %s, want the send", r.Method, r.URL.Path)
+			listener := envoytest.New(t)
+			if tc.session != nil {
+				listener.Set(*tc.session)
+			}
+			if tc.repeat {
+				if _, err := listener.Direct().Send(t.Context(), envoy.SendInput{TargetSession: stopped, Message: "body", IdempotencyKey: "m1:steer"}); err != nil {
+					t.Fatalf("store the send a first time: %v", err)
 				}
-				var sent listenerwire.SendRequest
-				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.Role != "" {
-					t.Errorf("the send carried role %q (decode: %v), want no role mark on a send to a session handed off", sent.Role, err)
-				}
-				if tc.status != 0 {
-					w.WriteHeader(tc.status)
-				}
-				_, _ = w.Write([]byte(tc.answer))
-			}))
-			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			}
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testserver.TestDelivery(handedOff, tc.route))
 			observations := 0
 			conversations.SendOutcomeObserveDeliveredForTest(outcome, model.Fence{OnDelivered: func(destination string) {
@@ -349,8 +351,8 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 			}
 			if !tc.refused {
 				if conversations.SendOutcomeFailureForTest(&outcome) != "" || conversations.SendOutcomeRefusedForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeEnvelopeIDForTest(&outcome) == nil ||
-					*conversations.SendOutcomeEnvelopeIDForTest(&outcome) != "handed-off-1" {
-					t.Fatalf("sendResolvedDelivery = %+v, want it sent with the hand-off's envelope", outcome)
+					len(listener.Sends()) != 0 {
+					t.Fatalf("sendResolvedDelivery = %+v with the stream holding %v, want it handed off with an envelope and nothing stored", outcome, listener.Sends())
 				}
 				return
 			}
@@ -369,27 +371,28 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 	t.Parallel()
 	session := "s1"
 	live := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
-	send := func(body string) conversations.SendOutcomeForTest {
+	send := func(failing string, failure error) conversations.SendOutcomeForTest {
 		t.Helper()
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(body))
-		}))
-		testcleanup.Add(t, listener.Close)
-		s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if call.Ask == failing {
+				return failure
+			}
+			return nil
+		})
+		s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
 		return api.ServerSendResolvedDeliveryForTest(s, context.Background(), testserver.TestDelivery(live, "session:s1"))
 	}
-	maybe := send(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`)
+	maybe := send(envoytest.AskStore, envoytest.Unacknowledged())
 	if conversations.SendOutcomeFailureForTest(&maybe) != conversations.StoreUnconfirmedTextForTest || conversations.SendOutcomeFailureForTest(&maybe) == conversations.ReceiptTimeoutTextForTest || conversations.SendOutcomeEnvelopeIDForTest(&maybe) != nil {
-		t.Fatalf("a 503 coded maybe_stored = %+v, want the failure %q and no envelope", maybe, conversations.StoreUnconfirmedTextForTest)
+		t.Fatalf("a send that the stream did not acknowledge = %+v, want the failure %q and no envelope", maybe, conversations.StoreUnconfirmedTextForTest)
 	}
 	if !conversations.RetryableDeliveryFailureForTest(conversations.SendOutcomeFailureForTest(&maybe)) {
 		t.Fatalf("%q is not retryable, want it retried under its key as a receipt timeout is", conversations.SendOutcomeFailureForTest(&maybe))
 	}
-	plain := send(`{"error":"envoy: the message bus did not answer: no responders"}`)
+	plain := send(envoytest.AskResolve, envoytest.Unavailable("no responders"))
 	if conversations.SendOutcomeFailureForTest(&plain) == conversations.StoreUnconfirmedTextForTest || !strings.HasPrefix(conversations.SendOutcomeFailureForTest(&plain), conversations.ListenerUnreachablePrefixForTest) {
-		t.Fatalf("control: a 503 with no code = %+v, want an ordinary %q failure", plain, conversations.ListenerUnreachablePrefixForTest)
+		t.Fatalf("control: a send whose question nobody answers = %+v, want an ordinary %q failure", plain, conversations.ListenerUnreachablePrefixForTest)
 	}
 }
 
@@ -398,31 +401,34 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 	session := "s1"
 	live := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
 	for _, tc := range []struct {
-		status  int
-		body    string
+		name    string
+		failing string
+		failure error
 		retried bool
 	}{
-		{http.StatusRequestTimeout, `<html>408 Request Timeout</html>`, true},
-		{http.StatusTooManyRequests, `<html>429 Too Many Requests</html>`, true},
-		{http.StatusBadGateway, `{"error":"upstream connect error"}`, true},
-		{http.StatusNotImplemented, ``, true},
-		{http.StatusHTTPVersionNotSupported, `{"error":"HTTP version not supported"}`, true},
-		{http.StatusInternalServerError, `{"error":"envoy: the claim record of role legion-planner is unreadable: …"}`, false},
-		{http.StatusBadRequest, `{"error":"message is required"}`, false},
+		{"nobody answers the question", envoytest.AskResolve, envoytest.Unavailable("no responders"), true},
+		{"Envoy is refilling", envoytest.AskResolve, envoytest.Refilling(time.Second), true},
+		{"the question's answer is lost", envoytest.AskResolve, envoytest.Unanswered("no answer came"), true},
+		{"the stream is away", envoytest.AskStore, envoytest.Unavailable("no responders"), true},
+		{"the stream's receipt is lost", envoytest.AskStore, envoytest.Unacknowledged(), true},
+		{"Envoy refuses the message", envoytest.AskResolve, envoytest.Refused("the claim record of role legion-planner is unreadable"), false},
+		{"Envoy refuses the request", envoytest.AskResolve, envoytest.BadRequest("message is required"), false},
 	} {
-		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer listener.Close()
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+		t.Run(tc.name, func(t *testing.T) {
+			listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if call.Ask == tc.failing {
+					return tc.failure
+				}
+				return nil
+			})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testserver.TestDelivery(live, "session:s1"))
 			if conversations.SendOutcomeFailureForTest(&outcome) == "" || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil {
-				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)
+				t.Fatalf("a send where %s = %+v, want a failure and no envelope", tc.name, outcome)
 			}
 			if got := conversations.RetryableDeliveryFailureForTest(conversations.SendOutcomeFailureForTest(&outcome)); got != tc.retried {
-				t.Fatalf("a send the listener answered %d recorded %q, retried %t; want retried %t", tc.status, conversations.SendOutcomeFailureForTest(&outcome), got, tc.retried)
+				t.Fatalf("a send where %s recorded %q, retried %t; want retried %t", tc.name, conversations.SendOutcomeFailureForTest(&outcome), got, tc.retried)
 			}
 		})
 	}
@@ -433,17 +439,17 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
 		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 	for _, tc := range []struct {
-		name, path string
-		send       func(*api.ServerForTest) (failure string)
-		wantKey    string
+		name    string
+		send    func(*api.ServerForTest) (failure string)
+		wantKey string
 	}{
-		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
+		{name: "a post for a role that no session holds", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
 			d := testserver.TestDelivery(keptForPlanner(), "role:planner")
 			(*conversations.ResolvedDeliveryFrameForTest(conversations.PreparedDeliveryResolvedForTest(&d))) = frame
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
 			return conversations.SendOutcomeFailureForTest(&outcome)
 		}},
-		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
+		{name: "a question to the writer of an ask", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
 			err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes), "PRIV"))
 			if err != nil {
 				return err.Error()
@@ -453,37 +459,45 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			posts := make(chan listenerwire.MessageBody, 3)
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body listenerwire.MessageBody
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.URL.Path != tc.path {
-					t.Errorf("the listener was posted %s (%v), want a message on %s", r.URL.Path, err, tc.path)
+			type copied struct{ key, payload string }
+			copies := make(chan copied, 3)
+			listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw"))
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if call.Ask != envoytest.AskResolve {
+					return nil
 				}
-				posts <- body
-				if len(posts) == 1 {
-					w.WriteHeader(http.StatusRequestEntityTooLarge)
-					_, _ = w.Write([]byte(`{"error":"the message is too large"}`))
+				copies <- copied{call.Send.Key, call.Send.Payload}
+				if len(copies) == 1 {
+					return envoytest.BadRequest("the message is too large")
+				}
+				return nil
+			})
+			listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.MessageBody
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Payload == nil {
+					t.Errorf("the role's route took %+v (%v), want a message with a frame", body, err)
 					return
 				}
-				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-			}))
-			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+				copies <- copied{body.IdempotencyKey, *body.Payload}
+				if len(copies) == 1 {
+					envoytest.WriteJSON(w, http.StatusRequestEntityTooLarge, listenerwire.APIError{Error: "the message is too large"})
+					return
+				}
+				envoytest.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "envelope-1", "recipient": "s1"})
+			})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct(envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			if failure := tc.send(s); failure != "" {
 				t.Fatalf("the send failed: %s", failure)
 			}
-			if len(posts) != 2 {
-				t.Fatalf("the listener took %d posts, want the whole copy and the small one", len(posts))
+			if len(copies) != 2 {
+				t.Fatalf("Envoy took %d copies, want the whole one and the small one", len(copies))
 			}
-			whole, small := <-posts, <-posts
-			if whole.Payload == nil || small.Payload == nil {
-				t.Fatalf("the listener took the payloads %v and %v, want two frames", whole.Payload, small.Payload)
+			whole, small := <-copies, <-copies
+			if whole.key != tc.wantKey || small.key != tc.wantKey {
+				t.Errorf("the copies went out under the keys %q and %q, want %q for both", whole.key, small.key, tc.wantKey)
 			}
-			if whole.IdempotencyKey != tc.wantKey || small.IdempotencyKey != tc.wantKey {
-				t.Errorf("the copies went out under the keys %q and %q, want %q for both", whole.IdempotencyKey, small.IdempotencyKey, tc.wantKey)
-			}
-			if *small.Payload != model.StandInFrame(*whole.Payload) || *small.Payload == *whole.Payload {
-				t.Errorf("the second copy carries %s, want the first with its payload left out", *small.Payload)
+			if small.payload != model.StandInFrame(whole.payload) || small.payload == whole.payload {
+				t.Errorf("the second copy carries %s, want the first with its payload left out", small.payload)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -103,9 +104,8 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	plans := &apitest.ReportedPlans{}
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: envoyURL, Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
+		EnvoyURL: envoytest.New(t).URL, Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
 	})
 	short, long := newVersionRowsDocuments(t, handler, database, "SHORT", 1), newVersionRowsDocuments(t, handler, database, "LONG", longDocumentVersions)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum analyze artifact_versions`); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,14 +123,18 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
-			envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-				"planner": {"notifications.dispatch.issue." + key + ".>"},
-			}, nil)
-			listener.FailUnsubscribe = failing
+			listener := envoytest.New(t)
+			listener.Follow("planner", "notifications.dispatch.issue."+key+".>")
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if failing && call.Ask == envoytest.AskUnfollow {
+					return envoytest.Unavailable("the listener is away")
+				}
+				return nil
+			})
 			broker := events.NewBroker()
 			registry := metrics.New()
 			t.Cleanup(broker.Count(registry, database.Pool))
-			handler := testserver.SubscribersHandlerOn(t, database, envoyURL, broker)
+			handler := testserver.SubscribersHandlerOn(t, database, listener.URL, broker)
 
 			requireWrite(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
 			counts := apitest.CommittedCounts(t, registry)

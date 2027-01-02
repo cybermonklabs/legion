@@ -3,19 +3,8 @@
 package apitest
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"strings"
-	"sync"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const ReleaseOneFramesFixture = "../../../../../cmd/listener/testdata/release_one_direct_post_frames.json"
@@ -46,46 +35,6 @@ const (
 )
 
 const BaseWriteMarker = "/* a base process's write */"
-
-type SendLog struct {
-	Url string
-
-	Mu    sync.Mutex
-	Sends []listenerwire.SendRequest
-}
-
-func NewSendLog(t *testing.T, upstream string) *SendLog {
-	t.Helper()
-	target, err := url.Parse(upstream)
-	if err != nil {
-		t.Fatalf("parse the stand-in listener's address %q: %v", upstream, err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	forward.Transport = &http.Transport{}
-	l := &SendLog{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read a send at the send log: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			var send listenerwire.SendRequest
-			if err := json.Unmarshal(body, &send); err != nil {
-				t.Errorf("decode a send at the send log: %v", err)
-			}
-			l.Mu.Lock()
-			l.Sends = append(l.Sends, send)
-			l.Mu.Unlock()
-			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		}
-		forward.ServeHTTP(w, r)
-	}))
-	testcleanup.Add(t, server.Close)
-	l.Url = server.URL
-	return l
-}
 
 type CapturedFrame struct {
 	To    string          `json:"-"`

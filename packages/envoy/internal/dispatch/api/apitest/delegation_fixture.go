@@ -3,19 +3,17 @@
 package apitest
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 const DelegationOnlyCode = "DELEGATION_ONLY_TOKEN"
@@ -42,38 +40,19 @@ func DelegationWireAnswer(t *testing.T, jkt, session string) string {
 	return string(body)
 }
 
+// DelegationListener is the URL of roles, or of an Envoy on which every session is live, and the count of what
+// was sent to sessions there.
 func DelegationListener(t *testing.T, roles *RoleRouteListener) (string, *atomic.Int64) {
 	t.Helper()
+	if roles == nil {
+		roles = NewRoleRouteListener(t)
+	}
 	sends := new(atomic.Int64)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case roles != nil && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			roles.Serve(w, r)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"session_id": session, "title": "agent", "machine_id": "test-machine", "dir": "/workspace",
-				"roles": []string{}, "capabilities": []string{"aside", "btw", "steer"}, "last_seen": time.Now().UnixMilli(),
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode listener delivery: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sequence := sends.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": fmt.Sprintf("delegation-delivery-%d", sequence), "recipient": input["target_session"]})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL, sends
+	roles.Landed(func(context.Context, envoytest.Send) error {
+		sends.Add(1)
+		return nil
+	})
+	return roles.URL, sends
 }
 
 func RequireDelegationStatus(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {

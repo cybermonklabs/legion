@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,7 +45,7 @@ func podsHandler(t *testing.T, envoyURL string, reader core.PodReader) http.Hand
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       envoy.New(envoyURL),
+		Envoy:       testserver.DirectoryAt(t, envoyURL),
 		PodView:     reader,
 	}
 	mux := http.NewServeMux()
@@ -155,7 +155,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			listener := agentPodTestServer(t, `[{"session_id":"`+visible+`","host":"`+hiddenPod+`","machine_label":"control-devpods"}]`)
+			listener := envoytest.New(t, podSession(visible, hiddenPod))
 			reader := agentPodTestReader(t, fixture.bindings, nil)
 			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
 				apitest.SeedExec(t, f.Rig.Database, "place the visible session in SEEN",
@@ -191,12 +191,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		usedHidden    = "hidden-pod-session"
 		public        = "a-public-projects-session"
 	)
-	listener := agentPodTestServer(t, `[
-		{"session_id":"fresh-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"hidden-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"a-public-projects-session","host":"wrong-pod","machine_label":"control-devpods"}
-	]`)
+	listener := envoytest.New(t, podSession(byOwnerLabel, "wrong-pod"), podSession(usedHidden, "wrong-pod"), podSession(byStoredOwner, "wrong-pod"), podSession(public, "wrong-pod"))
 	reader := agentPodTestReader(t, []map[string]string{
 		apitest.AgentPodBinding(byOwnerLabel, "fresh-pod", "control"),
 		apitest.AgentPodBinding(byStoredOwner, "stored-pod", "outsider"),
@@ -288,12 +283,10 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	const ofLimited = "limited-pod-session"
-	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{{"session_id": ofLimited, "title": ofLimited, "last_seen": 200}})
+	listener := envoytest.New(t, envoytest.Live(ofLimited, ofLimited))
 	reader := agentPodTestReader(t, []map[string]string{apitest.AgentPodBinding(ofLimited, "limited-pod", "restricted")}, nil)
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader}), nil)
-	listener.Mu.Lock()
-	listener.Interests[ofLimited] = []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}
-	listener.Mu.Unlock()
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	listener.Follow(ofLimited, "notifications.dispatch.issue."+f.Seen.Issue+".>")
 	token := testserver.PersonalTokenOwnedBy(t, f.Rig.Database, apitest.SightRestricted, model.ScopePerson)
 	apitest.SeedExec(t, f.Rig.Database, "hold the token to SEEN", `update agent_tokens set projects = array[$1::text] where owner = $2`, apitest.SightSeen, apitest.SightRestricted)
 
@@ -347,7 +340,8 @@ func (s *slowPodReader) wait() {
 func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 	t.Parallel()
 	const own = "fresh-pod-session"
-	listener := agentPodTestServer(t, `[{"session_id":"`+own+`","host":"wrong-pod","machine_label":"control-devpods","topics":["notifications.dispatch.issue.>"]}]`)
+	listener := envoytest.New(t, podSession(own, "wrong-pod"))
+	listener.Follow(own, "notifications.dispatch.issue.>")
 	reader := &slowPodReader{clock: clocktest.New(time.Now())}
 	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
@@ -439,7 +433,7 @@ func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {
 		t.Fatal("the binding reader's error does not carry the canary")
 	}
 	logs := new(logtest.Recorder)
-	listener := agentPodTestServer(t, `[{"session_id":"fresh-pod-session","host":"fresh-pod","machine_label":"control-devpods"}]`)
+	listener := envoytest.New(t, podSession("fresh-pod-session", "fresh-pod"))
 	fixture := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, PodView: reader, Logger: slog.New(logs),
 	}), nil)
@@ -532,6 +526,12 @@ func agentPodTestServer(t *testing.T, body string) *httptest.Server {
 	return server
 }
 
+func podSession(id, pod string) envoytest.Session {
+	session := envoytest.Live(id, "")
+	session.Host, session.MachineLabel = pod, "control-devpods"
+	return session
+}
+
 func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc) *podview.Reader {
 	t.Helper()
 	return heldPodTestReader(t, bindings, series, func(string) {})
@@ -614,13 +614,14 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		impostorSession = "session-of-SEEN-0002"
 		hiddenPod       = "example-pod-hidden"
 	)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300},` +
-			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100}]`))
-	}))
-	testcleanup.Add(t, listener.Close)
+	now, listener := time.Now(), envoytest.New(t)
+	for index, listed := range []struct{ id, title, pod string }{
+		{apitest.SightHiddenSession, "hidden", hiddenPod}, {seenSession, "seen", "example-pod-seen"}, {impostorSession, "impostor", hiddenPod},
+	} {
+		session := listedSession(listed.id, listed.title).SeenAt(now.Add(-time.Duration(index) * time.Second))
+		session.Host, session.MachineLabel = listed.pod, "example-devpods"
+		listener.Set(session)
+	}
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
 		apitest.SightHiddenSession: {Pod: hiddenPod, Owner: apitest.SightOutsider},
 		seenSession:                {Pod: "example-pod-seen"},
@@ -713,13 +714,14 @@ func TestARequestListsAgentsByTheirPlaces(t *testing.T) {
 		seenSession = "session-of-SEEN-0001"
 		ownSession  = "session-of-nowhere-0001"
 	)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"example-pod-hidden","machine_label":"example-devpods","last_seen":300},` +
-			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"` + ownSession + `","title":"own","machine_id":"example-listener","host":"example-pod-own","machine_label":"example-devpods","last_seen":100}]`))
-	}))
-	testcleanup.Add(t, listener.Close)
+	now, listener := time.Now(), envoytest.New(t)
+	for index, listed := range []struct{ id, title, pod string }{
+		{apitest.SightHiddenSession, "hidden", "example-pod-hidden"}, {seenSession, "seen", "example-pod-seen"}, {ownSession, "own", "example-pod-own"},
+	} {
+		session := listedSession(listed.id, listed.title).SeenAt(now.Add(-time.Duration(index) * time.Second))
+		session.Host, session.MachineLabel = listed.pod, "example-devpods"
+		listener.Set(session)
+	}
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
 		apitest.SightHiddenSession: {Pod: "example-pod-hidden"},
 		seenSession:                {Pod: "example-pod-seen"},

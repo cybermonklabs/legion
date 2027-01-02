@@ -57,7 +57,7 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 				"asker": {Title: "asker", Capabilities: modes}, "s2": {Title: "tester", Capabilities: modes},
 			})
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			apitest.SeedExec(t, rig.Database, "the projects", `insert into projects (key, name, default_assignee) values ('OPEN', 'Open', 'alice'), ('OTHER', 'Other', 'alice')`)
 			caller := testserver.NewBrokerCaller(t)
 			asking := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -67,7 +67,7 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 				map[string]any{"body": "Where is it?", "delivery": "steer"}))).ID
 			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
 			testserver.AwaitIntentsSettled(t, rig.Database, asked)
-			if sent := listener.SentTo("s2"); len(sent) != 1 {
+			if sent := listener.SendsTo("s2"); len(sent) != 1 {
 				t.Fatalf("the question reached its agent in %d copies, want one", len(sent))
 			}
 			answer := answerOnACredential(t, rig, asked, project)
@@ -76,7 +76,7 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 			if intents := testserver.IntentsOf(t, rig.Database, answer); len(intents) != 0 {
 				t.Errorf("the answer has the deliveries %+v, want none", intents)
 			}
-			if sent := listener.SentTo("asker"); len(sent) != 0 {
+			if sent := listener.SendsTo("asker"); len(sent) != 0 {
 				t.Errorf("the agent that asked was sent %v, want nothing", sent)
 			}
 			var named []string
@@ -109,7 +109,7 @@ func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			apitest.SeedExec(t, rig.Database, "the project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
 			asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", map[string]any{"body": "Where is it?", "delivery": "steer"}, "alice")).ID
 			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
@@ -319,7 +319,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			handler, database, deps := rig.Handler, rig.Database, rig.Deps
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)
@@ -339,9 +339,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			testserver.AwaitIntentsSettled(t, database, id)
 
 			var copies []string
-			for _, sent := range listener.SentTo("s2") {
-				payload, _ := sent["payload"].(string)
-				copies = append(copies, payload)
+			for _, sent := range listener.SendsTo("s2") {
+				copies = append(copies, sent.Payload)
 			}
 			for _, queued := range publishedBy(t, deps) {
 				copies = append(copies, queued.Payload)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 // TestABroadcastIsStoredBeforeItsCopies: a copy passes the projects of its agent on to the broadcast when it is stored, so
@@ -15,7 +16,7 @@ import (
 // trigger here refuses a copy that comes first in either table.
 func TestABroadcastIsStoredBeforeItsCopies(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	apitest.SeedExec(t, database, "a refusal of a copy that comes first", `
 		create function copy_after_its_broadcast() returns trigger language plpgsql as $$

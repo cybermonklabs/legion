@@ -75,7 +75,7 @@ func (rig *ReadAsBeforeRig) Mention(t *testing.T, body, target string) (string, 
 
 func (rig *ReadAsBeforeRig) UnansweredMention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
-	release := rig.Listener.HoldLookups(t, apitest.ListenerLookupPath(target))
+	release := rig.Listener.HoldLookups(t, target)
 	defer release()
 	return rig.Mention(t, body, target)
 }

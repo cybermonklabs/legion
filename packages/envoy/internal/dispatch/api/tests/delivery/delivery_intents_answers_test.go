@@ -196,7 +196,8 @@ func answersRows() []answersRow {
 			testwait.Receive(t, "the request to end once its client went away", request.Answered)
 			release()
 			testserver.AwaitAttemptSettled(t, rig.Database, request.Post, request.Target, request.Attempt)
-			if read, want := rig.AttemptRead(t, request), apitest.AnswersGoldenAttempt(t, golden[write.Golden["s-connected"]], request.Attempt, "s-connected"); !bytes.Equal(read, want) {
+			want := apitest.AnswersGoldenAttempt(t, golden[write.Golden["s-connected"]], request.Attempt, "s-connected")
+			if read := rig.AttemptRead(t, request); !bytes.Equal(read, want) {
 				t.Errorf("the attempt the relay settled after the client went away reads\n%s\nwant the base's\n%s", read, want)
 			}
 		}},

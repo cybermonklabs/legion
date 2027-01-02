@@ -3,13 +3,14 @@
 package apitest
 
 import (
+	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,24 +22,29 @@ func DetailReach(t *testing.T, handler http.Handler, key string) string {
 	return ReachText(reach.RouteStatus, reach.RouteHolder)
 }
 
-func HeldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release func()) {
+func HeldRosterListener(t *testing.T) (listener *envoytest.Envoy, calls *atomic.Int32, release func()) {
 	t.Helper()
 	calls = &atomic.Int32{}
 	gate := make(chan struct{})
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
+	session := envoytest.Live("ses-sre", "worker")
+	session.Roles = []string{"sre"}
+	listener = envoytest.New(t, session)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskEverySession {
+			return nil
 		}
 		calls.Add(1)
-		<-gate
-		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
-	}))
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
-	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, release)
-	return listener.URL, calls, release
+	return listener, calls, release
 }
 
 func AwaitCalls(t *testing.T, calls *atomic.Int32, want int32) {

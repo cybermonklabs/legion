@@ -14,19 +14,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,28 +138,7 @@ type AsOfReader struct {
 
 func NewAsOfListener(t *testing.T) string {
 	t.Helper()
-	const sessions = `[{"session_id":"` + AsOfListenerSession + `","title":"reader","capabilities":["aside","btw","steer"]}]`
-	var mu sync.Mutex
-	sent := 0
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+AsOfListenerSession:
-			WriteSessionRecord(t, w, sessions, AsOfListenerSession)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			mu.Lock()
-			sent++
-			envelope := sent
-			mu.Unlock()
-			_, _ = fmt.Fprintf(w, `{"event_id":"asof-envelope-%d","recipient":%q}`, envelope, AsOfListenerSession)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL
+	return envoytest.New(t, envoytest.Live(AsOfListenerSession, "reader", "aside", "btw", "steer")).URL
 }
 
 func DatabaseCut(t *testing.T, database *store.Store) asof.Cut {

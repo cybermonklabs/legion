@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,7 +37,7 @@ import (
 func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
-	listenerURL := testserver.RosterListenerURL(t, roster)
+	listenerURL := roster.On(t).URL
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.AccessTree)
 	if err != nil {
@@ -161,7 +160,7 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database, issuelistseed.AccessTree)
-	handler := newContinuationRig(t, database, testserver.RosterListenerURL(t, &apitest.FakeRoster{})).handler
+	handler := newContinuationRig(t, database, (&apitest.FakeRoster{}).On(t).URL).handler
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a reader without the person scope", "scopes": []string{},
 		"projects": []string{corpus.PublicProject, corpus.PrivateProject},

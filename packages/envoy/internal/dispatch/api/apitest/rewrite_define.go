@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -97,34 +98,30 @@ func ServedAs(t *testing.T, standIn, named, served string) string {
 	return server.URL
 }
 
+// RewriteListener is an Envoy that knows the session AskWriter alone.
 type RewriteListener struct {
-	Mu           sync.Mutex
-	Capabilities []string
-	State        string
-	Sends        []map[string]any
-	LookupHold   <-chan struct{}
-	LookupsHeld  int
-	SendHold     <-chan struct{}
-	SendArrived  chan<- struct{}
+	*envoytest.Envoy
 }
 
-func (l *RewriteListener) SetState(state string) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.State = state
-}
-
+// HoldLookups holds each question of what a session is until release. held is how many wait.
 func (l *RewriteListener) HoldLookups(t *testing.T) (held func() int, release func()) {
 	t.Helper()
 	hold, release := HeldReply(t)
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.LookupHold = hold
-	return func() int {
-		l.Mu.Lock()
-		defer l.Mu.Unlock()
-		return l.LookupsHeld
-	}, release
+	var waiting atomic.Int32
+	l.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.LooksUp("") {
+			return nil
+		}
+		waiting.Add(1)
+		defer waiting.Add(-1)
+		select {
+		case <-hold:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return func() int { return int(waiting.Load()) }, release
 }
 
 func HeldReply(t *testing.T) (<-chan struct{}, func()) {
@@ -142,11 +139,8 @@ type ListenerFrame struct {
 }
 
 func (l *RewriteListener) Frames() []ListenerFrame {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
 	var frames []ListenerFrame
-	for _, send := range l.Sends {
-		payload, _ := send["payload"].(string)
+	for _, send := range l.Sends() {
 		var frame struct {
 			Event struct {
 				Actor   model.Actor    `json:"actor"`
@@ -156,12 +150,12 @@ func (l *RewriteListener) Frames() []ListenerFrame {
 				Mode string `json:"mode"`
 			} `json:"delivery"`
 		}
-		if json.Unmarshal([]byte(payload), &frame) != nil {
+		if json.Unmarshal([]byte(send.Payload), &frame) != nil {
 			continue
 		}
 		id, _ := frame.Event.Payload["id"].(string)
 		body, _ := frame.Event.Payload["body"].(string)
-		frames = append(frames, ListenerFrame{Id: id, Mode: frame.Delivery.Mode, Body: body, Payload: payload, Actor: frame.Event.Actor})
+		frames = append(frames, ListenerFrame{Id: id, Mode: frame.Delivery.Mode, Body: body, Payload: send.Payload, Actor: frame.Event.Actor})
 	}
 	return frames
 }
@@ -201,7 +195,6 @@ type RewriteRigOptions struct {
 	DocsTestOptions DocsTestOptions
 	Metrics         *metrics.Registry
 	Tracer          pgx.QueryTracer
-	EnvoyDirectory  func(*envoy.Client) envoy.Directory
 }
 
 func WaitAskRewrite(t *testing.T, database *store.Store, id, state string) string {

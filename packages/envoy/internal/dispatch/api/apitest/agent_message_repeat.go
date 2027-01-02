@@ -6,20 +6,21 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const AgentSessions = `[
-	{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"],"last_seen":200},
-	{"session_id":"s2","title":"reviewer","capabilities":["aside","btw","steer"],"last_seen":100}
-]`
+var AgentSessions = []envoytest.Session{
+	envoytest.Live("s1", "planner", "aside", "btw", "steer"),
+	envoytest.Live("s2", "reviewer", "aside", "btw", "steer"),
+}
 
 func PostAgentMessage(t *testing.T, handler http.Handler, sessionID string, input map[string]any, login string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -52,13 +53,11 @@ func CommitKeyedDelivery(t *testing.T, database *store.Store, messageID, deliver
 	}
 }
 
-func KeysOf(l *BroadcastListener) []string {
-	l.Lock()
-	defer l.Unlock()
-	keys := make([]string, 0, len(l.Sends))
-	for _, send := range l.Sends {
-		keys = append(keys, send.key)
+func KeysOf(listener *envoytest.Envoy) []string {
+	keys := []string{}
+	for _, send := range listener.Sends() {
+		keys = append(keys, send.Key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

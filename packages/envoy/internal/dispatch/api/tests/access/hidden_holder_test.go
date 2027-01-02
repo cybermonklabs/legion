@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 const (
@@ -187,7 +186,7 @@ func TestARouteThatAHiddenAgentHoldsReachesNobodyForWhoMayNotSeeIt(t *testing.T)
 				apitest.SightHiddenSession: {"hidden-live"}, reasonOtherAgent: {"hidden-silent"}, w.agent.session: {strings.TrimPrefix(routeToOwnRole, "role:")},
 				reasonOpenAgent: {"open", strings.TrimPrefix(routeToHidden, "role:"), strings.TrimPrefix(routeToNoProject, "role:")},
 			}
-			l.states = map[string]reasonState{reasonOtherAgent: {state: envoy.StateUnresponsive, seen: time.Now()}}
+			l.seen = map[string]time.Time{reasonOtherAgent: time.Now().Add(-10 * time.Minute)}
 		})
 		apitest.SeedSession(t, w.Rig.Database, w.agent.session, apitest.SightSeen)
 		for _, held := range routes {
@@ -240,18 +239,18 @@ func TestAClaimThatAHiddenAgentHoldsSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 	t.Parallel()
 	const grace = contracts.IssueClaimUnresponsiveGrace
 	start := time.Now().UTC().Truncate(time.Millisecond)
-	recent, stale := start.Add(-grace/2), start.Add(-2*grace)
+	now, recent, stale := start.Add(-time.Second), start.Add(-grace/2), start.Add(-2*grace)
 	at := func(when time.Time) string { return when.Format(time.RFC3339Nano) }
 	states := []struct {
 		name         string
-		listed       *reasonState
+		seenAt       *time.Time
 		seen, unseen string
 		takeable     bool
 	}{
-		{"live", &reasonState{state: envoy.StateLive, seen: recent}, "live " + at(recent) + " null", "unknown null null", false},
-		{"silent for less than the grace", &reasonState{state: envoy.StateUnresponsive, seen: recent},
+		{"live", &now, "live " + at(now) + " null", "unknown null null", false},
+		{"silent for less than the grace", &recent,
 			"unresponsive " + at(recent) + " " + at(recent.Add(grace)), "unknown null null", false},
-		{"silent for longer than the grace", &reasonState{state: envoy.StateUnresponsive, seen: stale},
+		{"silent for longer than the grace", &stale,
 			"unresponsive " + at(stale) + " " + at(stale.Add(grace)), "gone null now", true},
 		{"gone", nil, "gone null now", "gone null now", true},
 	}
@@ -260,9 +259,9 @@ func TestAClaimThatAHiddenAgentHoldsSaysOnlyWhetherItCanBeTaken(t *testing.T) {
 		for _, holder := range states {
 			w.listener.set(func(l *reasonListener) {
 				delete(l.titles, apitest.SightHiddenSession)
-				if holder.listed != nil {
+				if holder.seenAt != nil {
 					l.titles[apitest.SightHiddenSession] = reasonTitle
-					l.states = map[string]reasonState{apitest.SightHiddenSession: *holder.listed}
+					l.seen = map[string]time.Time{apitest.SightHiddenSession: *holder.seenAt}
 				}
 			})
 			for _, reader := range []reasonReader{w.member, w.outsider, w.restricted, w.inside, w.agent} {

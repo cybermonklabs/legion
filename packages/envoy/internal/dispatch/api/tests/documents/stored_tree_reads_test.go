@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -196,7 +197,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	storedBody := apitest.UnshownText("The **deploy** is held: send status, please.")
 	unstoredBody := apitest.UnshownText("The *rollback* is rehearsed: carry on, all of you.")
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	send := func(body string) string {
 		t.Helper()

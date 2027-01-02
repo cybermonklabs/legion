@@ -27,8 +27,7 @@ import (
 // maxCommentMentions of them as its mentions, which the edit's own answer names too.
 func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit names eleven targets", "before")
 

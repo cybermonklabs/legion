@@ -32,7 +32,6 @@ import (
 type ReleaseOneRig struct {
 	*InventoryRig
 	daemon      *BrokerCaller
-	sends       *apitest.SendLog
 	stream      *agentstream.Memory
 	queued      *conversations.AgentPublishRecorder
 	published   *apitest.RecordingOutboxPublisher
@@ -55,8 +54,6 @@ func NewReleaseOneRig(t *testing.T) *ReleaseOneRig {
 		apitest.ReleaseOneStopped: {Title: "stop target", Capabilities: steer},
 		apitest.ReleaseOneGone:    {Title: "gone", Capabilities: steer, Registry: apitest.ReadAsBeforeGone},
 	}, map[string]string{apitest.ReleaseOneRole: "s-alpha"})
-	sends := apitest.NewSendLog(t, listener.Url)
-	listener.Url = sends.Url
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}},
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`}},
@@ -75,7 +72,7 @@ func NewReleaseOneRig(t *testing.T) *ReleaseOneRig {
 	}
 	rig := &ReleaseOneRig{
 		InventoryRig: &InventoryRig{IntentRig: intent}, daemon: daemon,
-		sends: sends, stream: stream, queued: queued, published: &apitest.RecordingOutboxPublisher{}, keptLanes: &apitest.KeptLaneStandIn{},
+		stream: stream, queued: queued, published: &apitest.RecordingOutboxPublisher{}, keptLanes: &apitest.KeptLaneStandIn{},
 		kept: map[string]string{},
 	}
 	rig.Document = CreateProjectDocument(t, rig.Handler, apitest.ReleaseOneProject, "Release one notes", "# Release one notes\n").ID
@@ -165,9 +162,6 @@ func (rig *ReleaseOneRig) keep(kind, post string) {
 
 func (rig *ReleaseOneRig) CapturedFrames(t *testing.T) []apitest.CapturedFrame {
 	t.Helper()
-	rig.sends.Mu.Lock()
-	sends := slices.Clone(rig.sends.Sends)
-	rig.sends.Mu.Unlock()
 	var frames []apitest.CapturedFrame
 	add := func(to, payload string) {
 		frame := apitest.CapturedFrame{To: to, Raw: json.RawMessage(payload)}
@@ -176,9 +170,9 @@ func (rig *ReleaseOneRig) CapturedFrames(t *testing.T) []apitest.CapturedFrame {
 		}
 		frames = append(frames, frame)
 	}
-	for _, send := range sends {
-		if send.Payload != nil {
-			add("session "+send.TargetSession, *send.Payload)
+	for _, send := range rig.Listener.Sends() {
+		if send.Payload != "" {
+			add("session "+send.Session, send.Payload)
 		}
 	}
 	for _, envelope := range rig.queued.Published() {

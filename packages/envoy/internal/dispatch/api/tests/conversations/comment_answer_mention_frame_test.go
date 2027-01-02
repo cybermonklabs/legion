@@ -3,20 +3,16 @@
 package conversations_test
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"path"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,50 +22,22 @@ import (
 // the thread, its ask's question, state, turn and sessions, and the document's name, slug and project.
 func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
-	var mu sync.Mutex
-	var frames []mentionFrame
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/registry/s2"):
-			apitest.WriteSessionRecord(t, w, sessions, path.Base(r.URL.Path))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-				Session string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			if !contracts.DispatchPayloadIsEvent([]byte(request.Payload)) {
-				t.Errorf("the listener and its clients take no event from the frame %s", request.Payload)
-			}
-			var frame mentionFrame
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode mention delivery frame %s: %v", request.Payload, err)
-			}
-			mu.Lock()
-			frames = append(frames, frame)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "envelope", "recipient": request.Session})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "tester", "steer"))
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	apitest.CreateTestProject(t, handler, "OWN")
 	frameOf := func(t *testing.T, comment string, attempt int) mentionFrame {
 		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
+		for _, send := range listener.Sends() {
+			if !contracts.DispatchPayloadIsEvent([]byte(send.Payload)) {
+				t.Errorf("Envoy and its clients take no event from the frame %s", send.Payload)
+			}
+		}
+		frames := envoytest.Frames[mentionFrame](t, listener.Sends())
 		index := slices.IndexFunc(frames, func(frame mentionFrame) bool {
 			return frame.Delivery.CommentID == comment && frame.Delivery.Attempt == attempt
 		})
 		if index < 0 {
-			t.Fatalf("the listener took no frame of attempt %d of comment %s", attempt, comment)
+			t.Fatalf("Envoy took no frame of attempt %d of comment %s", attempt, comment)
 		}
 		return frames[index]
 	}

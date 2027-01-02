@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -661,10 +661,13 @@ func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	rows.Record(t, "v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, rig.Post(t, apitest.SpecResultsProject, unrecorded, apitest.PassOf(apitest.BuildCheck)))
 }
 
-func refusalListenerOutage(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = io.WriteString(w, `{"error":"the listener is draining"}`)
+func unavailableWhile(listener *envoytest.Envoy, unread func(envoytest.Call) bool) {
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if unread(call) {
+			return envoytest.Unavailable("the listener is draining")
+		}
+		return nil
+	})
 }
 
 func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.ResponseRecorder {
@@ -684,13 +687,8 @@ func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.Respon
 
 func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	recipients, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/tester" {
-			return false
-		}
-		refusalListenerOutage(w)
-		return true
-	})
+	recipients := envoytest.New(t, apitest.BroadcastSessions...)
+	unavailableWhile(recipients, func(call envoytest.Call) bool { return call.LooksUp("tester") })
 	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: recipients.URL, Relay: true, Store: database})
 	rows.RecordChanged(t, upstreamTextReplaced, "v2/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
@@ -699,19 +697,13 @@ func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 
 func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	var topic atomic.Pointer[string]
-	interests := http.NewServeMux()
-	interests.HandleFunc("GET /v1/interests/planner", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"session_id":"planner","topics":[%q],"updated_at":1700000000000}`, *topic.Load())
+	listener := envoytest.New(t)
+	unavailableWhile(listener, func(call envoytest.Call) bool {
+		return call.Ask == envoytest.AskUnfollow || call.Ask == envoytest.AskEverySession
 	})
-	interests.HandleFunc("POST /v1/interests/unsubscribe", func(w http.ResponseWriter, _ *http.Request) { refusalListenerOutage(w) })
-	interests.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) { refusalListenerOutage(w) })
-	listener := httptest.NewServer(interests)
-	testcleanup.Add(t, listener.Close)
 	subscribers, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
-	subscription := "notifications.dispatch.issue." + key + ".>"
-	topic.Store(&subscription)
+	listener.Follow("planner", "notifications.dispatch.issue."+key+".>")
 	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
 	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
@@ -722,13 +714,8 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	var holderUnread atomic.Bool
-	holders, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if !holderUnread.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/planner" {
-			return false
-		}
-		refusalListenerOutage(w)
-		return true
-	})
+	holders := envoytest.New(t, apitest.BroadcastSessions...)
+	unavailableWhile(holders, func(call envoytest.Call) bool { return holderUnread.Load() && call.LooksUp("planner") })
 	claims, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: holders.URL, Relay: true, Store: database})
 	claim := "/api/v1/issues/" + testserver.ClaimIssueKey(t, claims, "todo") + "/claim"
 	requireRefusalSetup(t, apitest.BearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": apitest.ClaimActorBody("planner", "planner")}), http.StatusOK)
@@ -861,13 +848,8 @@ func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	var keptRoleUnread atomic.Bool
 	var roleReads atomic.Int32
 	stopped := apitest.NewStoppedAgentListener(t)
-	served := stopped.Config.Handler
-	stopped.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if keptRoleUnread.Load() && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") && roleReads.Add(1) > 1 {
-			refusalListenerOutage(w)
-			return
-		}
-		served.ServeHTTP(w, r)
+	unavailableWhile(stopped.Envoy, func(call envoytest.Call) bool {
+		return keptRoleUnread.Load() && call.Ask == envoytest.AskRole && roleReads.Add(1) > 1
 	})
 	mentions, mentionsDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: stopped.URL, Relay: true, Store: database})
 	mentioned := apitest.CreateInteractionIssue(t, mentions, "TEST", "A kept mention's reply", "before")
@@ -889,18 +871,13 @@ func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 func apiMessageReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	const role, previous, replier = "golden-reviewer", "ses_previous", "ses_replier"
-	routes := &apitest.RoleRouteListener{Holders: map[string]string{}, Lapsed: map[string]bool{}}
+	routes := apitest.NewRoleRouteListener(t)
 	routes.Claim(role, previous, true)
 	var repliesUnread atomic.Bool
-	replyListener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if repliesUnread.Load() && r.Method == http.MethodGet && (r.URL.Path == "/v1/roles/"+role || r.URL.Path == "/v1/sessions/"+previous+"/successors") {
-			refusalListenerOutage(w)
-			return
-		}
-		routes.Serve(w, r)
-	}))
-	testcleanup.Add(t, replyListener.Close)
-	replies, replyDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: replyListener.URL, Store: database})
+	unavailableWhile(routes.Envoy, func(call envoytest.Call) bool {
+		return repliesUnread.Load() && (call.Ask == envoytest.AskRole || call.Ask == envoytest.AskSuccessors)
+	})
+	replies, replyDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: routes.URL, Store: database})
 	replied := apitest.CreateInteractionIssue(t, replies, "TEST", "Replies to a role and a session", "before")
 	rig := &testserver.RoleRouteReplies{Listener: routes, Handler: replies, Database: replyDatabase, Issue: replied.Key}
 	toRole, toSession := rig.Message(t, role, previous, "Who reviewed this?"), rig.Direct(t, previous, "Did this reach you?")

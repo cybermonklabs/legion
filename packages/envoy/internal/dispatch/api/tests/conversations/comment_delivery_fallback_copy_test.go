@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -28,7 +27,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 		{name: "the comment replies in the mentioned session's thread", replyToS1: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, state := apitest.NewMentionListener(t)
+			listener := apitest.NewMentionListener(t)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second, Relay: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A live listener", "before")
 			if tc.route != "" {
@@ -51,7 +50,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 			if len(settled) != 1 || settled[0].State != "sent" || settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
 				t.Fatalf("the mention to a listener that answers = %#v, want its one attempt sent to s1", settled)
 			}
-			if sends := state.Sent(); len(sends) != 1 || sends[0].Session != "s1" {
+			if sends := listener.Sends(); len(sends) != 1 || sends[0].Session != "s1" {
 				t.Fatalf("the listener took sends %#v, want the mention's one, to s1", sends)
 			}
 			if publishedToSession(t, deps, issue.Key, created.ID, "s1") {

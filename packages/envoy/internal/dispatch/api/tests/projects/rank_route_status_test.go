@@ -3,9 +3,8 @@
 package projects_test
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -16,22 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 func TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"session_id": "ses-live", "state": "live", "last_seen": 1700000000000, "roles": []string{"legion-merger"}},
-			{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"legion-planner"}},
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	stalled := envoytest.Away("ses-stalled", "", time.Now().Add(-10*time.Minute))
+	stalled.Roles = []string{"legion-planner"}
+	listener := envoytest.New(t, apitest.StatesSession("ses-live", "legion-merger"), stalled)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour})
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}
 	routes := []struct{ route, status string }{
@@ -75,18 +66,13 @@ func TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState(t *testin
 func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
+	listener := envoytest.New(t)
+	listener.EachList(func(context.Context, int) ([]envoytest.Session, error) {
+		if calls.Add(1) > 1 {
+			return nil, nil
 		}
-		rows := []map[string]any{}
-		if calls.Add(1) == 1 {
-			rows = append(rows, map[string]any{"session_id": "ses-live", "state": "live", "last_seen": 1700000000000, "roles": []string{"legion-merger"}})
-		}
-		_ = json.NewEncoder(w).Encode(rows)
-	}))
-	testcleanup.Add(t, listener.Close)
+		return []envoytest.Session{apitest.StatesSession("ses-live", "legion-merger")}, nil
+	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}

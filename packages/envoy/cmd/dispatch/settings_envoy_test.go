@@ -1,14 +1,14 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -49,23 +49,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			authorization := make(chan string, 1)
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				authorization <- r.Header.Get("Authorization")
-				_, _ = w.Write([]byte("[]"))
+				nobodyHoldsTheRole(w)
 			}))
 			defer listener.Close()
 			overrides["ENVOY_URL"] = listener.URL
-			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
-			response := httptest.NewRecorder()
-			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
+			if err := askForARole(t, overrides); !errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+				t.Fatalf("the read of a role at the listener: %v, want its answer that nobody holds the role", err)
 			}
-			select {
-			case got := <-authorization:
-				return got
-			default:
-				t.Fatal("GET /api/v1/agents answered without calling the listener")
-				return ""
-			}
+			return <-authorization
 		}
 		if got := sent(map[string]string{"ENVOY_TOKEN": "listener-token"}); got != "Bearer listener-token" {
 			t.Errorf("ENVOY_TOKEN"+"=listener-token: the listener received Authorization %q", got)

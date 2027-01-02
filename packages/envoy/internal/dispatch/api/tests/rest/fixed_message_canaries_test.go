@@ -3,9 +3,7 @@
 package rest_test
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -21,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
@@ -40,50 +38,37 @@ func requireFixedRefusal(t *testing.T, name string, response *httptest.ResponseR
 	}
 }
 
-func refusingListener(t *testing.T, canary string) *httptest.Server {
-	t.Helper()
-	body, err := json.Marshal(map[string]string{"error": canary})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(body)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener
-}
-
-// A listener that refuses a read with words of its own, or that Dispatch's own window ends, is
+// An Envoy that refuses a read with words of its own, or that Dispatch's own window ends, is
 // refused 503 ENVOY_UNAVAILABLE in Dispatch's words on /api/v1 and /api/v2, for the read every route
-// shares and for the read of a claim's holder. Neither the listener's words nor the window reach the
+// shares and for the read of a claim's holder. Neither Envoy's words nor the window reach the
 // answer. The API's log line of the conversion names the code, the operation and the error's
-// structured fields, the window among them, and holds no word of the listener's.
+// structured fields, and holds no word of Envoy's.
 func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 	t.Parallel()
 	const window = 20 * time.Millisecond
 	canary := apitest.PlantedCanary()
-	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	testcleanup.Add(t, stalled.Close)
+	stalled := envoytest.New(t)
+	stalled.Before(func(ctx context.Context, _ envoytest.Call) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	bootstrap, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	key := testserver.ClaimIssueKey(t, bootstrap, "todo")
 	apitest.SeedExec(t, database, "give the claim to a session", `
 		update issues set claimed_by = '{"kind":"session","id":"planner"}', claimed_at = now() where key = $1`, key)
-	refusing := refusingListener(t, canary)
-	_, err := envoy.New(refusing.URL).ListInterests(t.Context(), "notifications.dispatch.issue."+key)
-	apitest.RequireCarries(t, "the listener client's read of the interests", err, canary)
-	_, err = envoy.New(refusing.URL).Session(t.Context(), "planner")
-	apitest.RequireCarries(t, "the listener client's read of the holder", err, canary)
+	refusing := envoytest.New(t)
+	refusing.Before(func(context.Context, envoytest.Call) error { return envoytest.Unavailable(canary) })
+	_, err := refusing.Direct().ListInterests(t.Context(), "notifications.dispatch.issue."+key)
+	apitest.RequireCarries(t, "the directory's read of the interests", err, canary)
+	_, err = refusing.Direct().Session(t.Context(), "planner")
+	apitest.RequireCarries(t, "the directory's read of the holder", err, canary)
 
 	for _, row := range []struct {
 		name, url, withheld string
 		window              time.Duration
-		fields              []string
 	}{
 		{name: "a listener that refuses the read", url: refusing.URL, withheld: canary},
-		{name: "a listener whose call its window ends", url: stalled.URL, withheld: window.String(), window: window,
-			fields: []string{"call_window=" + window.String() + " "}},
+		{name: "a listener whose call its window ends", url: stalled.URL, withheld: window.String(), window: window},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -101,35 +86,14 @@ func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 				reads = append(reads, "GET /api/"+version.name+"/issues/{key}/subscribers")
 				claims = append(claims, version.claim+" /api/"+version.name+"/issues/{key}/claim")
 			}
-			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", reads, row.fields...)
-			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", claims, row.fields...)
+			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", reads)
+			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", claims)
 		})
 	}
 }
 
-type failingUnsubscribeBody struct {
-	canary     string
-	next       http.RoundTripper
-	everyRoute *atomic.Bool
-}
-
-func (transport failingUnsubscribeBody) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/v1/interests/unsubscribe" && !transport.everyRoute.Load() {
-		return transport.next.RoundTrip(request)
-	}
-	if request.Body != nil {
-		_ = request.Body.Close()
-	}
-	return &http.Response{
-		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header:  http.Header{"Content-Type": {"application/json"}},
-		Body:    io.NopCloser(iotest.ErrReader(errors.New(transport.canary))),
-		Request: request,
-	}, nil
-}
-
 // An unreadable unsubscribe answer must not undo a committed removal request or disclose the
-// listener's words. The listener client's decode error carries the canary; the route
+// answer's words. The error of the directory carries the canary; the route
 // retains the request and answers 202, and the warning records structured error fields without it.
 // Nor may an unreadable record of the session, once a removal request of it is open.
 func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t *testing.T) {
@@ -140,13 +104,19 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	key := testserver.CreateTestIssue(t, unfollowed, "TEST", "A followed issue")
 	document := testserver.CreateProjectDocument(t, unfollowed, "TEST", "quillwort-plan.md", "# Plan\n")
 	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
-		"planner": {topic}, "scribe": {"notifications.dispatch.document.TEST." + document.Slug + ".>"},
-	}, nil)
-	var everyRoute atomic.Bool
-	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport, everyRoute: &everyRoute}}))
-	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
-	apitest.RequireCarries(t, "the listener client's unsubscribe", err, canary)
+	listener := envoytest.New(t)
+	listener.Follow("planner", topic)
+	listener.Follow("scribe", "notifications.dispatch.document.TEST."+document.Slug+".>")
+	var everyRead atomic.Bool
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskUnfollow || everyRead.Load() {
+			return envoytest.Unanswered(canary)
+		}
+		return nil
+	})
+	directory := listener.Direct()
+	_, err := directory.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
+	apitest.RequireCarries(t, "the directory's unsubscribe", err, canary)
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: database, Events: broker, Origins: apitest.TestOrigins, Settle: 20 * time.Millisecond})
@@ -157,7 +127,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	var logs logtest.Buffer
-	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
+	deps.Envoy, deps.Logger = directory, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 
@@ -168,7 +138,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		{false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
 		{true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
 	} {
-		everyRoute.Store(removal.unreadable)
+		everyRead.Store(removal.unreadable)
 		route := "/api/v2/issues/" + key + "/subscribers/planner"
 		response := apitest.DispatchRequest(t, handler, http.MethodDelete, route, nil, "alice")
 		if strings.Contains(response.Body.String(), canary) {
@@ -203,7 +173,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 			t.Errorf("the API's log holds no structured warning %q for %s:\n%s", removal.message, operation, logs.String())
 		}
 	}
-	everyRoute.Store(false)
+	everyRead.Store(false)
 	ofDocument := "/api/v2/artifacts/" + document.ID + "/subscribers/scribe"
 	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, ofDocument, nil, "alice"); response.Code != http.StatusAccepted {
 		t.Errorf("DELETE %s answered %d %s, want 202", ofDocument, response.Code, response.Body.String())

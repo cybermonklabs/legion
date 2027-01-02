@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1577,10 +1578,7 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 		t.Fatalf("connect the stream publisher: %v", err)
 	}
 	defer publisher.Close()
-	live := false
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := envoytest.New(t)
 	handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, AgentPublisher: publisher, Clock: clock.Real(), Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queued message reaches its registration", "before")
 	post := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -1643,7 +1641,7 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	}
 }
 
-// A base issue message to a session the listener holds no record of, with its attempt still owed,
+// A base issue message to a session that Envoy holds no record of, with its attempt still owed,
 // is queued for that session under the message's key once release 1 relays it, whether the copy
 // made its comment (written on a store migrated through the base) or a trigger did (written after
 // every migration), as the base queued every message. Production change that fails it: a bridge
@@ -1697,10 +1695,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				}
 				storetest.CopyMovedPosts(t, database)
 			}
-			live := false
-			sent := []map[string]any{}
-			listener := apitest.SessionListener(t, &live, &sent)
-			defer listener.Close()
+			listener := envoytest.New(t)
 			_, _, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 			attempt := testserver.QueuedAttempt(t, database, id)
 			if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "s1" || attempt.Error != nil {
@@ -1732,7 +1727,7 @@ func assertQueuedEnvelope(
 		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
 			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
 	}
-	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	frame := decodeDeliveryFrame(t, envelope.Payload)
 	if frame.Event.Type != "comment.created" || frame.Event.Payload.ID != message.ID ||
 		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
 		t.Fatalf("queued frame = %s, want post %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)

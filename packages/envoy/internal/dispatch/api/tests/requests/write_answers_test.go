@@ -12,9 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type writeAnswersFixture struct {
@@ -24,16 +24,7 @@ type writeAnswersFixture struct {
 
 func newWriteAnswersFixture(t *testing.T) writeAnswersFixture {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer" {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder for role reviewer"}`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	testcleanup.Add(t, listener.Close)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, envoytest.New(t).URL)
 	return writeAnswersFixture{handler: handler, database: database}
 }
 

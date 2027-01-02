@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,7 +27,7 @@ import (
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
-	listener, state := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second,
 	})
@@ -41,9 +42,10 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	}
 	route("session:s2")
 	view := &sessionView{}
-	state.Mu.Lock()
-	state.Landed = view.mentionLanded
-	state.Mu.Unlock()
+	listener.Landed(func(_ context.Context, send envoytest.Send) error {
+		view.mentionLanded(send)
+		return nil
+	})
 	testserver.RunOutboxBeside(t, deps, view)
 	apitest.WaitUntil(t, "the issue's first events published", func() bool {
 		return apitest.UnpublishedEvents(t, database, issue.Key) == 0

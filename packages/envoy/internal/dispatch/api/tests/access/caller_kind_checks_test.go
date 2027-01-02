@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func personalTokenActorBody(fields map[string]any) map[string]any {
@@ -89,10 +88,7 @@ func TestAPersonsTokenRewordsAnAskItDidNotAsk(t *testing.T) {
 
 func TestAPersonsTokenReadsTheirOwnDirectConversation(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 

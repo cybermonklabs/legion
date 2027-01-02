@@ -3,16 +3,13 @@
 package apitest
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,60 +28,54 @@ type ClaimedIssue struct {
 	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
 }
 
+// LiveRegistry is the set of the sessions that are live on the Envoy of ClaimListener.
 type LiveRegistry struct {
-	mu  sync.Mutex
-	ids []string
+	mu    sync.Mutex
+	ids   []string
+	envoy *envoytest.Envoy
 }
 
 func (r *LiveRegistry) Set(ids ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	gone := r.ids
 	r.ids = ids
+	if r.envoy != nil {
+		r.envoy.Forget(gone...)
+		r.envoy.Set(r.sessions()...)
+	}
 }
 
-func (r *LiveRegistry) Snapshot() []map[string]any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	sessions := make([]map[string]any, 0, len(r.ids))
+func (r *LiveRegistry) sessions() []envoytest.Session {
+	sessions := make([]envoytest.Session, 0, len(r.ids))
 	for _, id := range r.ids {
-		sessions = append(sessions, map[string]any{"session_id": id, "title": "worker " + id})
+		sessions = append(sessions, envoytest.Live(id, "worker "+id))
 	}
 	return sessions
 }
 
-func ClaimListener(t *testing.T, live *LiveRegistry, gate func(lookup int)) *httptest.Server {
+// ClaimListener is an Envoy with the sessions of live. Each look at one session's presence goes through gate first.
+func ClaimListener(t *testing.T, live *LiveRegistry, gate func(lookup int)) *envoytest.Envoy {
 	t.Helper()
-	var lookups atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sessions := live.Snapshot()
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			if gate != nil {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.envoy = envoytest.New(t, live.sessions()...)
+	if gate != nil {
+		var lookups atomic.Int32
+		live.envoy.Before(func(_ context.Context, call envoytest.Call) error {
+			if call.Ask == envoytest.AskPresent {
 				gate(int(lookups.Add(1)))
 			}
-			for _, session := range sessions {
-				if session["session_id"] == sessionID {
-					_ = json.NewEncoder(w).Encode(session)
-					return
-				}
-			}
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + sessionID})
-		case r.URL.Path == "/v1/sessions":
-			_ = json.NewEncoder(w).Encode(sessions)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener
+			return nil
+		})
+	}
+	return live.envoy
 }
 
 func AwaitLookup(t *testing.T, lookups <-chan int, want int) {
 	t.Helper()
-	if got := testwait.Receive(t, fmt.Sprintf("the request's listener lookup %d", want), lookups); got != want {
-		t.Fatalf("listener lookup %d, want lookup %d", got, want)
+	if got := testwait.Receive(t, fmt.Sprintf("the request's lookup %d", want), lookups); got != want {
+		t.Fatalf("Envoy took lookup %d, want lookup %d", got, want)
 	}
 }
 

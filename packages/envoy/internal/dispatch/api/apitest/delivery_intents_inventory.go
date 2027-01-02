@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -79,16 +79,16 @@ type BroadcastAnswer struct {
 	} `json:"recipients"`
 }
 
-func RequireListenerUntouched(t *testing.T, ending string, broadcast bool, heard []ListenerRequest) {
+func RequireListenerUntouched(t *testing.T, ending string, broadcast bool, heard []envoytest.Call) {
 	t.Helper()
 	var refused []string
 	for _, call := range heard {
-		if !broadcast || call.method != http.MethodGet || strings.HasPrefix(call.Path, "/v1/roles/") {
+		if !broadcast || call.Sends() || call.Ask == envoytest.AskRole {
 			refused = append(refused, call.String())
 		}
 	}
 	if len(refused) > 0 {
-		t.Fatalf("%s: the request called the listener while it ran: %q; a write that makes a delivery sends nothing and resolves no role holder (dispatch://INFRA-7343, R1; its W3)",
+		t.Fatalf("%s: the request called Envoy while it ran: %q; a write that makes a delivery sends nothing and resolves no role holder (dispatch://INFRA-7343, R1; its W3)",
 			ending, refused)
 	}
 }

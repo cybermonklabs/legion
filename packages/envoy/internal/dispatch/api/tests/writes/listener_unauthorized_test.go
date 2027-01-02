@@ -4,26 +4,30 @@ package writes_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestAListenerRefusingTheTokenSettlesTheSendAtOnce(t *testing.T) {
 	t.Parallel()
-	listener := apitest.StartTakeOverListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Server.URL)
-
-	unauthorized := apitest.TakeOverAnswer{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusUnauthorized, `{"error":"unauthorized"}`)}
-	script := make([]apitest.TakeOverAnswer, 64)
-	for i := range script {
-		script[i] = unauthorized
-	}
-	listener.Play(script...)
+	var asked atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			asked.Add(1)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionsAtListener: true})
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
 		map[string]any{"body": "Token refused", "delivery": "steer"}, "alice")
@@ -38,8 +42,7 @@ func TestAListenerRefusingTheTokenSettlesTheSendAtOnce(t *testing.T) {
 	if attempt.State != "failed" || attempt.Error == nil || !strings.Contains(*attempt.Error, "unauthorized") {
 		t.Fatalf("attempt = %#v, want failed with the listener's unauthorized answer", attempt)
 	}
-	tries := listener.RequestsTo(apitest.TakeOverRegistry)
-	if tries != 2 {
+	if tries := asked.Load(); tries != 2 {
 		t.Fatalf("a listener answering 401 unauthorized was asked for the registry %d times, want twice "+
 			"(the identity token, then the same file read again) and settled at once: a refused token is the "+
 			"listener's answer, not a take-over to wait out (envoy Client.Session maps the 401 to ErrUnavailable, "+

@@ -1409,7 +1409,7 @@ async function seedKeptAgents(): Promise<string> {
     keptAgent(KEPT_AGENT.reviewer, "Reviewer", "box-1", "reviewer"),
     keptAgent(KEPT_AGENT.auditor, "Auditor", "box-2", "tester"),
     keptAgent(KEPT_AGENT.tester, "Tester", "box-2", "tester"),
-    keptAgent(KEPT_AGENT.sleeper, "Sleeper", "box-2", "tester", 60 * 60_000),
+    keptAgent(KEPT_AGENT.sleeper, "Sleeper", "box-2", "tester", 50 * 60_000),
   ]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Agents kept" });
@@ -1667,7 +1667,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await setLiveSessions([
     live(ONE, "Alpha", "box-1", "planner"),
     live(TWO, "Bravo", "box-2", "tester"),
-    live(THREE, "Charlie", "box-2", "tester", 60 * 60_000),
+    live(THREE, "Charlie", "box-2", "tester", 50 * 60_000),
   ]);
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 func readShapeOf(t *testing.T, line string) (string, bool) {
@@ -216,8 +217,8 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheAgentsListNotesWhatItWasAskedForAndNoID(t *testing.T) {
-	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("ses-shape-a", apitest.StatesSeen, "role-shape")})
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	envoyURL := envoytest.New(t, apitest.StatesSession("ses-shape-a", "role-shape")).URL
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
 	logged := apitest.CaptureLog(t)
 	for query, want := range map[string]string{
 		"ids=ses-shape-a":                  "ids=set",

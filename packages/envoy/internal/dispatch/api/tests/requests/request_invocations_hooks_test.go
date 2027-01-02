@@ -14,13 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 	t.Parallel()
 	t.Run("send correlation", func(t *testing.T) {
-		listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+		listener := envoytest.New(t, apitest.AgentSessions...)
 		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 		const path = "/api/v2/agents/s1/messages"
 		const logical = "invocation-send"

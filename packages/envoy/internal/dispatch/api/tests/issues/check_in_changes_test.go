@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -69,16 +71,16 @@ func newCheckInFixture(t *testing.T) checkInFixture {
 	return newCheckInFixtureOn(t, checkInStart, nil)
 }
 
-func newCheckInFixtureOn(t *testing.T, start time.Time, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) checkInFixture {
+func newCheckInFixtureOn(t *testing.T, start time.Time, publisher outbox.Publisher, prepare ...func(*envoytest.Envoy)) checkInFixture {
 	t.Helper()
-	return newCheckInFixtureServing(t, start, testserver.TestServerOptions{OutboxPublisher: publisher}, intercepts...)
+	return newCheckInFixtureServing(t, start, testserver.TestServerOptions{OutboxPublisher: publisher}, prepare...)
 }
 
-func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) checkInFixture {
+func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.TestServerOptions, prepare ...func(*envoytest.Envoy)) checkInFixture {
 	t.Helper()
 	at := clocktest.New(start)
 	serving.Clock = at
-	f := checkInFixture{testserver.NewAnswersFixtureServing(t, serving, intercepts...), at}
+	f := checkInFixture{testserver.NewAnswersFixtureServing(t, serving, prepare...), at}
 	for _, session := range []string{apitest.AnswersSession, apitest.AnswersOther} {
 		f.Credit(t, apitest.AnswersActor(session))
 	}
@@ -424,13 +426,8 @@ func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
 func TestACheckInRefusesAHiddenSessionAsAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	const live, stranger = "session-only-envoy-knows", "session-no-one-has-seen"
-	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
-			return false
-		}
-		_, _ = w.Write([]byte(`[{"session_id":"` + live + `","title":"Connected","state":"live"}]`))
-		return true
-	})
+	f := newCheckInFixture(t)
+	f.Listener.Set(envoytest.Live(live, "Connected"))
 	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
 	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
@@ -467,17 +464,18 @@ func TestACheckInFindsSessionsInTheLiveRosterOnAMiss(t *testing.T) {
 	const live = "session-newly-connected"
 	var rosterReads atomic.Int32
 	var unavailable atomic.Bool
-	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
-			return false
-		}
-		rosterReads.Add(1)
-		if unavailable.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return true
-		}
-		_, _ = w.Write([]byte(`[{"session_id":"` + live + `","title":"Connected","state":"live"}]`))
-		return true
+	f := newCheckInFixtureOn(t, checkInStart, nil, func(listener *envoytest.Envoy) {
+		listener.Set(envoytest.Live(live, "Connected"))
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if call.Ask != envoytest.AskEverySession {
+				return nil
+			}
+			rosterReads.Add(1)
+			if unavailable.Load() {
+				return envoytest.Unavailable("the listener is away")
+			}
+			return nil
+		})
 	})
 	thread := f.thread(t, "Report here on the hour.")
 	before := rosterReads.Load()

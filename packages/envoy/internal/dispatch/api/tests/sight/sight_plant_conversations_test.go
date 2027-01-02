@@ -22,13 +22,7 @@ import (
 func (p sightPlanter) plantSession() {
 	p.t.Helper()
 	session := p.f.HiddenSession
-	p.tour.Listener.Mu.Lock()
-	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": session, "title": testserver.SightHiddenSessionTitle,
-		"dir": testserver.SightHiddenSessionFolder, "machine_id": testserver.SightHiddenSessionMachine, "roles": []string{},
-		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
-	})
-	p.tour.Listener.Mu.Unlock()
+	p.tour.Listener.Set(sightSessionOf(session, testserver.SightHiddenSessionTitle, testserver.SightHiddenSessionFolder, testserver.SightHiddenSessionMachine))
 	p.exec("the tie of the hidden agent to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
 	p.f.Plant("planted05sessiontitle", "the title of the hidden agent's session", "the listener's session list (route_roster)")
 	p.f.Plant("planted05sessionfolder", "the folder that the hidden agent works in", "the listener's session list (route_roster)")
@@ -162,11 +156,7 @@ func (p sightPlanter) plantPast(login, who string, base int) {
 	if asked.ID != "" {
 		p.wrote(login+"'s follow of a question", p.as(login, http.MethodPut, "/api/v1/asks/"+asked.ID+"/followers/"+follower, nil), http.StatusNoContent)
 	}
-	p.tour.Listener.Mu.Lock()
-	p.tour.Listener.Interests[follower] = []string{
-		contracts.LegacyDispatchIssueSubject(issue.Key, ">"), contracts.LegacyDispatchIssueSubject(p.f.Hidden.Issue, ">"),
-	}
-	p.tour.Listener.Mu.Unlock()
+	p.tour.Listener.Follow(follower, contracts.LegacyDispatchIssueSubject(issue.Key, ">"), contracts.LegacyDispatchIssueSubject(p.f.Hidden.Issue, ">"))
 }
 
 func (p sightPlanter) plantVerdicts(login, on string, issue sightSeeded, word func(place int, short, what, where string) (string, string)) {

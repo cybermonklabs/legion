@@ -178,7 +178,7 @@ func (rig *AnswersRig) RequireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	var release func()
 	(*api.ServerBeforeDeliveryCommitForTest(rig.Served)) = func(context.Context, pgx.Tx, core.DeliveryWriteForTest) error {
 		if release == nil {
-			release = rig.Listener.HoldLookups(t, apitest.ListenerLookupPath("session:s-connected"))
+			release = rig.Listener.HoldLookups(t, "session:s-connected")
 		}
 		return nil
 	}
@@ -223,7 +223,7 @@ func (write AnswersWrite) Answer(t *testing.T, golden map[string][]byte, session
 	if write.Retried == nil {
 		return apitest.AnswersGoldenAttempt(t, golden[write.Golden[session]], attempt, session)
 	}
-	return apitest.AnswersGoldenAnswer(t, golden[write.Retried[session]])
+	return apitest.AnswersGoldenAnswer(t, golden[write.Retried[session]], session, attempt)
 }
 
 func (write AnswersWrite) PendingAnswer(t *testing.T, pending []byte) []byte {

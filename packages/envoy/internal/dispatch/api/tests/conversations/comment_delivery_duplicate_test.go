@@ -4,49 +4,42 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// LEGION-271, acceptance 7's other half. A timeout resolving the target sent nothing, so its
+// A timeout resolving the target sent nothing, so its
 // text must not tell a human the message may already have been delivered; only the send half
 // carries that promise. deliveryErrorText is shared between the two, which is why this is its
 // own test rather than a line in the one above. The lookup's window runs on the server's clock,
 // which the test moves to the window's end once the stand-in holds the lookup. The relay is what
 // makes that lookup, after the write, and tries it again until the day it gives a transport
 // failure runs out, so the attempt is read once the test has run those tries out
-// (relayOutOfItsRetriesOn, dispatch://INFRA-7343).
+// (relayOutOfItsRetriesOn).
 func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	t.Parallel()
-	held := make(chan struct{})
 	var calls apitest.ListenerCalls
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		if r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/sessions") {
-			defer calls.Holding()()
-			select {
-			case <-held:
-			case <-r.Context().Done():
-			}
-			return
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Around(calls.Took)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.LooksUp("s1") {
+			return nil
 		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer func() {
-		close(held)
-		listener.Close()
-	}()
+		defer calls.Holding()()
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	clock := clocktest.New(time.Now())
 	calls.On(clock)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
@@ -55,7 +48,7 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	sent := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		sent <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "The listener never answered the lookup.", "target": "session:s1", "delivery": "steer",
+			"body": "Envoy never answered the lookup.", "target": "session:s1", "delivery": "steer",
 		}, "alice")
 	}()
 	created := apitest.AnswerWhileCallsAreHeld(t, clock, &calls, sent)
@@ -80,9 +73,9 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	}
 }
 
-// A mention whose send landed and then missed the listener client's window is recorded failed. Every
+// A mention whose send landed and then missed the window of its receipt is recorded failed. Every
 // try of that attempt goes under its one key, so the stream recognises each repeat, and the Retry's
-// attempt has a key of its own and is a fresh delivery. The listener client's window, and the
+// attempt has a key of its own and is a fresh delivery. The window of a send, and the
 // take-over's tries, run on the server's clock, a fake the test moves through each held call's window
 // (settledCommentDeliveriesOn), so no answer the stand-in gives in time is cut by a window a loaded
 // machine ran out. The mention's first send's window ends CallWindow past its start on that clock,
@@ -92,53 +85,18 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	var calls apitest.ListenerCalls
-	var listenerState struct {
-		sync.Mutex
-		keys      []string
-		delivered map[string]struct{}
-		answering bool
-	}
-	listenerState.delivered = map[string]struct{}{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+	var answering atomic.Bool
 	clock := clocktest.New(time.Now())
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			listenerState.Lock()
-			listenerState.keys = append(listenerState.keys, request.IdempotencyKey)
-			missing := !listenerState.answering
-			key := request.IdempotencyKey + "@" + request.TargetSession
-			_, held := listenerState.delivered[key]
-			listenerState.delivered[key] = struct{}{}
-			listenerState.Unlock()
-			if missing {
-				done := calls.Holding()
-				<-r.Context().Done()
-				done()
-				return
-			}
-			if held {
-				_, _ = w.Write([]byte(`{"event_id":"mention-envelope-2","recipient":"s1","duplicate":true}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Around(calls.Took)
+	listener.Landed(func(ctx context.Context, _ envoytest.Send) error {
+		if answering.Load() {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		defer calls.Holding()()
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	calls.On(clock)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention that landed then timed out", "before")
@@ -150,9 +108,7 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	if len(deliveries) != 1 || deliveries[0].State != "failed" {
 		t.Fatalf("first attempt = %#v, want it recorded failed once every try missed its receipt", deliveries)
 	}
-	listenerState.Lock()
-	listenerState.answering = true
-	listenerState.Unlock()
+	answering.Store(true)
 
 	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -161,17 +117,21 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 		t.Fatalf("retry the failed mention: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 
-	listenerState.Lock()
-	keys := append([]string(nil), listenerState.keys...)
-	delivered := len(listenerState.delivered)
-	listenerState.Unlock()
+	var keys []string
+	delivered := 0
+	for _, send := range listener.Sends() {
+		keys = append(keys, send.Key)
+		if !send.Duplicate {
+			delivered++
+		}
+	}
 	original := comment.ID + ":session:s1:steer"
 	if len(keys) < 2 || keys[len(keys)-1] != original+":2" ||
 		slices.ContainsFunc(keys[:len(keys)-1], func(key string) bool { return key != original }) {
 		t.Fatalf("mention send keys = %#v, want every send of attempt 1 under %q and the Retry's under that and its number", keys, original)
 	}
 	if delivered != 2 {
-		t.Fatalf("the listener delivered %d distinct keys %#v, want the first attempt and the Retry", delivered, keys)
+		t.Fatalf("Envoy delivered %d distinct keys %#v, want the first attempt and the Retry", delivered, keys)
 	}
 
 	var state string

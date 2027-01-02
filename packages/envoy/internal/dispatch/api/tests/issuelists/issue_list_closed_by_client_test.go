@@ -82,8 +82,8 @@ func TestAListWhoseClientLeftWhileItWaitedOnTheRosterIsLoggedClosed(t *testing.T
 	for _, listing := range rosterReads {
 		t.Run(listing.name, func(t *testing.T) {
 			fake := clocktest.New(issuestest.RosterTestStart)
-			listenerURL, calls, _ := apitest.HeldRosterListener(t)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, Clock: fake})
+			listener, calls, _ := apitest.HeldRosterListener(t)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: fake})
 			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 			key := apitest.RoutedIssueKey(t, handler, "")
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre' where key = $1`, key); err != nil {

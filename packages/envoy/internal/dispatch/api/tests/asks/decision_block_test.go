@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +26,7 @@ import (
 
 const decisionSession = "s1"
 
-const decisionSessions = `[{"session_id":"s1","title":"Planner","capabilities":["btw","aside","steer"],"last_seen":1}]`
+var decisionSessions = []envoytest.Session{envoytest.Live(decisionSession, "Planner", "btw", "aside", "steer")}
 
 func decisionRefusal(position int, blockType string) string {
 	return fmt.Sprintf("body block %d (%s) holds an ask block, which nobody can answer where it stands: "+
@@ -86,7 +86,7 @@ type decisionFixture struct {
 
 func newDecisionFixture(t *testing.T) *decisionFixture {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, decisionSessions)
+	listener := envoytest.New(t, decisionSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "DECIDE", "Ask blocks", "before")
 	fixture := &decisionFixture{handler: handler, database: database, issue: issue.Key, spec: issue.PrimaryArtifactID}

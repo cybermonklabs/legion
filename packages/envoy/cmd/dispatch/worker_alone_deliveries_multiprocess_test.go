@@ -206,9 +206,9 @@ func (r *workerAloneRig) seedResume() {
 	var message string
 	r.scan(`insert into messages (issue_key, author, body, target)
 		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
-		returning id::text`, []any{resumeSession.SessionID}, &message)
+		returning id::text`, []any{resumeSession.ID}, &message)
 	r.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.SessionID)
+		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.ID)
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (
@@ -218,7 +218,7 @@ func (r *workerAloneRig) seedResume() {
 	)
 	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
 	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
-	from comment returning comment_id::text`, []any{resumeSession.SessionID}, &r.unsendable)
+	from comment returning comment_id::text`, []any{resumeSession.ID}, &r.unsendable)
 }
 
 func (r *workerAloneRig) checkResume() {

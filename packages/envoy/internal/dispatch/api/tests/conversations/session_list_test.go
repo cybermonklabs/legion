@@ -34,10 +34,8 @@ func (lists sessionLists) beat(session string, at int64) {
 }
 
 func (lists sessionLists) leave(session string) {
-	lists.listener.Mu.Lock()
-	defer lists.listener.Mu.Unlock()
-	delete(lists.listener.Interests, session)
-	lists.listener.Sessions = slices.DeleteFunc(lists.listener.Sessions, func(held map[string]any) bool { return held["session_id"] == session })
+	lists.listener.DropFollows(session)
+	lists.listener.Forget(session)
 }
 
 func (lists sessionLists) page(t *testing.T, target string) (page core.PageForTest[map[string]any], ids []string) {

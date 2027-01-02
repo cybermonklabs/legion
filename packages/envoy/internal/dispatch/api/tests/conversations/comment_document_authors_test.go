@@ -3,17 +3,16 @@
 package conversations_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 // TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt writes documents through the API as
@@ -25,34 +24,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	editor := map[string]any{"kind": "session", "id": "session-editor"}
 	reviewer := map[string]any{"kind": "session", "id": "session-reviewer"}
 
-	var sendsMu sync.Mutex
-	sends := map[string]int{}
-	const sessions = `[{"session_id":"session-writer","title":"writer","capabilities":["btw","steer"]},` +
-		`{"session_id":"session-editor","title":"editor","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/session-writer":
-			apitest.WriteSessionRecord(t, w, sessions, "session-writer")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/session-editor":
-			apitest.WriteSessionRecord(t, w, sessions, "session-editor")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			sendsMu.Lock()
-			sends[input.TargetSession]++
-			sendsMu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "mention-envelope", "recipient": input.TargetSession})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("session-writer", "writer", "btw", "steer"), envoytest.Live("session-editor", "editor", "btw", "steer"))
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCS", "Document comments", "The issue's own spec.")
 
@@ -174,10 +146,8 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}, "alice")
 		testserver.SettledCommentDeliveries(t, database, id)
 		expect(t, id, true, contracts.LegacyAgentSubject("session-editor"))
-		sendsMu.Lock()
-		defer sendsMu.Unlock()
-		if sends["session-writer"] != 1 || sends["session-editor"] != 0 {
-			t.Fatalf("mention sends = %v, want one to session-writer", sends)
+		if sent := listener.Targets(); !slices.Equal(sent, []string{"session-writer"}) {
+			t.Fatalf("mention sends went to %v, want one to session-writer", sent)
 		}
 	})
 	t.Run("a session a reply mentions hears it once, from the mention", func(t *testing.T) {
@@ -190,10 +160,8 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}, "alice")
 		testserver.SettledCommentDeliveries(t, database, reply)
 		expect(t, reply, true, contracts.LegacyAgentSubject("session-reviewer"), contracts.LegacyAgentSubject("session-writer"))
-		sendsMu.Lock()
-		defer sendsMu.Unlock()
-		if sends["session-editor"] != 1 {
-			t.Fatalf("mention sends = %v, want one to session-editor", sends)
+		if sent := listener.SendsTo("session-editor"); len(sent) != 1 {
+			t.Fatalf("mention sends = %#v, want one to session-editor", sent)
 		}
 	})
 }

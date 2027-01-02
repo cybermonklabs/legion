@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -130,30 +131,7 @@ func (w *failingStreamWriter) FlushError() error {
 
 func streamFakeListener(t *testing.T, roster *apitest.FakeRoster) string {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		roster.Lookups.Add(1)
-		if roster.Down.Load() {
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			return
-		}
-		if roster.Refilling.Load() {
-			testserver.AnswerListRefilling(w, "7")
-			return
-		}
-		roster.Mu.Lock()
-		rows := make([]map[string]any, 0, len(roster.Sessions))
-		for id, roles := range roster.Sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles, "last_seen": issuelistseed.Epoch.UnixMilli()})
-		}
-		roster.Mu.Unlock()
-		_ = json.NewEncoder(w).Encode(rows)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL
+	return roster.On(t).URL
 }
 
 func seedSmallStreamIssues(t *testing.T, database *store.Store, project string, count int) []string {
@@ -561,14 +539,14 @@ func (*deadlineOfStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testing.T) {
 	t.Parallel()
 	asked := make(chan time.Time, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	listener := envoytest.New(t)
+	listener.Before(func(context.Context, envoytest.Call) error {
 		select {
 		case asked <- time.Now():
 		default:
 		}
-		http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-	}))
-	testcleanup.Add(t, listener.Close)
+		return envoytest.Unavailable("listener restarting")
+	})
 	existence := &deadlineOfStatement{sql: lists.ListingTextNeedsRosterOfForTest(lists.ListingTextPairPickForTest(*lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest), false))}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: existence})
 	const bound = 30 * time.Second

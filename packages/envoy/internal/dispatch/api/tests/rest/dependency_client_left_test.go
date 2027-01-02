@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -83,7 +84,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	}
 	pods := func(bindings map[string]podview.Binding) serving {
 		return func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
-			deps.Envoy, deps.PodView = envoy.New(apitest.PodsListener(t)), podsReadFrom{held, bindings}
+			deps.Envoy, deps.PodView = testserver.DirectoryAt(t, apitest.PodsListener(t)), podsReadFrom{held, bindings}
 			return route(http.MethodGet, "/api/v2/agents/pods?id=pod", nil)(t, deps, held)
 		}
 	}
@@ -94,7 +95,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	}
 	move := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
 		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-			EnvoyURL: held, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
+			EnvoyURL: held, EnvoyDirectory: func(*envoy.Client) envoy.Directory { return deps.Envoy }, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
 		})
 		box := testserver.NewBrokerCaller(t)
 		answer := apitest.PersonScopedTokenAnswer(box.Jkt)
@@ -186,9 +187,19 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 				}))
 				testcleanup.Add(t, dependency.Close)
 				testcleanup.Add(t, release)
+				listener := envoytest.New(t)
+				listener.Before(func(ctx context.Context, _ envoytest.Call) error {
+					calls.Add(1)
+					select {
+					case <-held:
+						return envoytest.Unavailable("restarting")
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
 				var logs logtest.Buffer
 				handler, request := site.serve(t, core.Deps{
-					Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(dependency.URL, envoy.WithLogger(slog.New(slog.DiscardHandler))),
+					Store: database, Identity: apitest.HeaderIdentity(database), Envoy: listener.Direct(envoy.WithLogger(slog.New(slog.DiscardHandler))),
 					AgentSecrets: cipher.New(dependency.URL, apitest.TestEnvoyAccountTokenFile(t, dependency.URL)), OIDC: apitest.ServiceVerifierAt(t, dependency.URL),
 					Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 				}, dependency.URL)
