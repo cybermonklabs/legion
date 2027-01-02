@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -549,14 +551,20 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 	const correctedAttempt = "00000000-0000-4000-8000-000000000003"
 	probe := "Probe the build."
 	definedProber := dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: listed, RolePrompt: &probe}
+	lookupFailed := errors.New("the role source could not be read")
 	for _, tc := range []struct {
 		name      string
 		task      dispatch.WorkflowTask
 		roleModel string
 		reason    string
 		corrected dispatch.WorkflowTask
+		acp       bool
+		retained  supervise.ClaimState
+		wantRole  claim.Role
+		wantType  string
+		transient bool
 	}{
-		{name: "a repository role whose model the deployment lists", roleModel: listed,
+		{name: "a repository role whose model the deployment lists", roleModel: listed, wantRole: "checker", wantType: "testing",
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
 		{name: "a repository role whose model the deployment does not list", roleModel: unlisted,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "checker"},
@@ -566,6 +574,32 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			task:      dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
 			reason:    `task role "prober" uses unavailable model "` + unlisted + `"`,
 			corrected: definedProber},
+		{name: "an unavailable plan model with an ACP tester", roleModel: listed, acp: true,
+			task:      dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason:    `task role "prober" uses unavailable model "` + unlisted + `"`,
+			corrected: definedProber},
+		{name: "an unavailable plan model with a stopped retained ACP tester", roleModel: listed, acp: true, retained: supervise.StateQueued,
+			task:   dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason: `task role "prober" uses unavailable model "` + unlisted + `"`, corrected: definedProber},
+		{name: "an unavailable plan model cannot attach to a live ACP tester", roleModel: listed, acp: true, retained: supervise.StateIdle,
+			task:   dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason: `task role "prober" uses unavailable model "` + unlisted + `"`},
+		{name: "an undefined plan role with a stopped retained ACP tester", roleModel: listed, acp: true, retained: supervise.StateQueued,
+			task:   dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing"},
+			reason: `task role "prober" is undefined for ` + custodyTestIssue},
+		{name: "an undefined plan role cannot attach to a live ACP tester", roleModel: listed, acp: true, retained: supervise.StateIdle,
+			task:   dispatch.WorkflowTask{ID: "check", Role: "prober"},
+			reason: `task role "prober" is undefined for ` + custodyTestIssue},
+		{name: "a role read failure is not a launch refusal", roleModel: listed, retained: supervise.StateIdle, transient: true,
+			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
+		{name: "an authored joiner serves its plan role", roleModel: listed, wantRole: "joiner",
+			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed, RolePrompt: &probe}},
+		{name: "a legacy joiner still serves as implementer", roleModel: listed, wantRole: claim.RoleImplementer,
+			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "joining", Model: listed}},
+		{name: "an authored joiner without its prompt is undefined", roleModel: listed,
+			task:      dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed},
+			reason:    `task role "joiner" is undefined for ` + custodyTestIssue,
+			corrected: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed, RolePrompt: &probe}},
 		{name: "a role neither the plan nor the repository defines", roleModel: listed,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "prober"},
 			reason:    `task role "prober" is undefined for ` + custodyTestIssue,
@@ -590,11 +624,17 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 					return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 				},
 				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+					if tc.transient {
+						return nil, lookupFailed
+					}
 					return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: tc.roleModel, Prompt: "Check the build."}}, nil
 				}}
 			client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
 			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
 				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+			if tc.acp {
+				w.agentProgramOf = agentPrograms(func(role claim.Role) bool { return role == claim.RoleTester }, onClaudeCode)
+			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
 			slots := map[string]dispatch.WorkflowTaskSlot{}
 			for key, attempt := range map[string]struct {
@@ -611,16 +651,53 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt.id, TaskKey: key, TeamRun: take.TeamRun,
 					Definition: attempt.task, Current: true})
 				slots[key] = dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attempt.id, LaunchReady: true, ReadinessRevision: 6}
+				snapshot.Tasks = append(snapshot.Tasks, slots[key])
+			}
+
+			client.snapshots = map[string]dispatch.WorkflowSnapshot{custodyTestIssue: snapshot}
+			const session = "ses_retained_checker"
+			if tc.retained != "" {
+				role := claim.Role(tc.task.Role)
+				token := mustClaimToken(t, custodyTestIssue, role)
+				identity := claim.TaskLaunch{Issue: custodyTestIssue, Task: "check", Attempt: checkAttempt, Launch: 1}
+				if _, err := st.ReserveTaskLaunch(ctx, identity, slots["check"].TeamRun, token); err != nil {
+					t.Fatal(err)
+				}
+				held := supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
+					Role: role, State: tc.retained, Session: session, Generation: 1,
+					SessionRun: supervise.SessionRun{Role: role, RoleType: "testing", WorkerModel: listed}}
+				held.Locator = workingPane(token)
+				if tc.retained == supervise.StateQueued {
+					held.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: held.Generation, Incarnation: held.Locator.Incarnation}
+				}
+				if _, err := st.PutClaim(ctx, held); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.sup.restore(ctx, []supervise.Claim{held}); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			launchErr := w.launchSelectedTask(ctx, snapshot, slots["check"])
 			spawned := r.rt.CallsOf("Spawn")
-			if tc.reason == "" {
-				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != "testing" {
-					t.Fatalf("the checker started %d processes (%+v), error %v; want one on %s with role type testing", len(spawned), spawned, launchErr, listed)
+			if tc.transient {
+				if !errors.Is(launchErr, lookupFailed) || len(spawned) != 0 || len(client.sent(checkAttempt)) != 0 {
+					t.Fatalf("the failed role read returned %v, started %d processes or confirmed the task; want a retryable read failure", launchErr, len(spawned))
 				}
-				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != "testing" {
-					t.Fatalf("the launch confirmations sent role types %q, want the last to be testing", sent)
+				var notices int
+				if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'`, custodyTestIssue).Scan(&notices); err != nil || notices != 0 {
+					t.Fatalf("the failed role read left %d notices, %v; want no refusal notice", notices, err)
+				}
+				return
+			}
+			if tc.reason == "" {
+				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != tc.wantRole ||
+					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != tc.wantType {
+					t.Fatalf("the worker started %d processes (%+v), error %v; want one %s on %s with role type %q",
+						len(spawned), spawned, launchErr, tc.wantRole, listed, tc.wantType)
+				}
+				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != tc.wantType {
+					t.Fatalf("the launch confirmations sent role types %q, want the last to be %q", sent, tc.wantType)
 				}
 				return
 			}
@@ -632,10 +709,23 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				t.Fatalf("read the refused launch: found %t, %v", found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
-				!strings.Contains(failed.Failure, tc.reason) {
+			if tc.retained == supervise.StateIdle {
+				if err != nil || !found || launchErr != nil || failed.State != supervise.StateIdle || failed.Session != session ||
+					failed.Generation != 1 || failed.Budgets.LaunchFailures != 0 || len(r.rt.CallsOf("Stop")) != 0 ||
+					len(client.sent(checkAttempt)) != 0 {
+					t.Fatalf("the refusal changed or attached to the live worker %+v (found %t, %v), launch error %v", failed, found, err, launchErr)
+				}
+			} else if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
+				!strings.Contains(failed.Failure, tc.reason) || tc.retained == supervise.StateQueued && failed.Budgets.LaunchFailures != 1 {
 				t.Fatalf("the refused launch left claim %+v (found %t, %v), launch error %v; want it exhausted as launch_refused naming %q",
 					failed, found, err, launchErr, tc.reason)
+			}
+			if tc.retained != "" {
+				var notices int
+				if err := st.Pool().QueryRow(ctx, `select count(*) from outbox
+					where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue).Scan(&notices); err != nil || notices != 1 {
+					t.Fatalf("the retained role left %d refusal notices before other work started, error %v; want one", notices, err)
+				}
 			}
 
 			if err := w.launchSelectedTask(ctx, snapshot, slots["build"]); err != nil {
@@ -666,6 +756,9 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			}
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 1 {
 				t.Fatalf("the observation started %d processes, want the implementer's alone", len(spawned))
+			}
+			if tc.retained != "" {
+				return
 			}
 
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "check", 7)
