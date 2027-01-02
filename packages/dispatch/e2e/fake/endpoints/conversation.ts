@@ -5,6 +5,7 @@ import type { IssueTreeNode, NodeOperation } from "@legion/contracts/dispatch-ap
 import type { Result } from "../../../web/src/api/paths";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
+import { markdownTree } from "../documents";
 import {
   type Answer,
   type Ask,
@@ -114,10 +115,7 @@ const plain: Refusal = (code, detail, status, extra = {}) => {
 };
 
 function tree(text: string) {
-  return {
-    content: text === "" ? [] : [{ content: [{ text, type: "text" }], type: "paragraph" }],
-    type: "doc",
-  };
+  return text === "" ? { content: [], type: "doc" } : markdownTree(text);
 }
 
 function actorOut(who: Actor): Actor {
@@ -148,7 +146,9 @@ function bodyOf(ask: Ask, allowed: readonly string[]): Record<string, unknown> {
 }
 
 function words(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+  const text = typeof value === "string" ? value.trim() : "";
+  tree(text);
+  return text;
 }
 
 function heldOf(

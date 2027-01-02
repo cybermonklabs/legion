@@ -162,18 +162,21 @@ function documentNode(doc: Y.Doc): DocumentNode {
   return documentFromJSON(headless.schema, { content, type: "doc" });
 }
 
+function parsedMarkdown(text: string, source: string): DocumentNode {
+  try {
+    return headless.parseMarkdown(text);
+  } catch (error) {
+    throw new UnmodelledRequest(`the editor reads no document from ${source}: ${String(error)}`);
+  }
+}
+
 function heldOf(world: World, spec: IssueDocument): HeldDocument {
   const documents = held.get(world) ?? new Map<string, HeldDocument>();
   held.set(world, documents);
   const found = documents.get(spec.id);
   if (found !== undefined) return found;
   let minted = 0;
-  let parsed: DocumentNode;
-  try {
-    parsed = headless.parseMarkdown(spec.text);
-  } catch (error) {
-    throw new UnmodelledRequest(`the editor reads no document from ${spec.id}: ${String(error)}`);
-  }
+  const parsed = parsedMarkdown(spec.text, spec.id);
   const json = stamped(parsed.toJSON() as DocumentJSON, () => {
     minted += 1;
     return uuidOf(`${spec.id}#${minted}`);
@@ -212,6 +215,10 @@ function withoutBlockIds(json: DocumentJSON): DocumentJSON {
     ...(json.attrs === undefined ? {} : { attrs }),
     ...(json.content === undefined ? {} : { content: json.content.map(withoutBlockIds) }),
   };
+}
+
+export function markdownTree(text: string): DocumentJSON {
+  return withoutBlockIds(parsedMarkdown(text, "a text").toJSON() as DocumentJSON);
 }
 
 function placed(node: DocumentNode, markdown: string, mark: Markdown, into: DocumentBlock[]): void {

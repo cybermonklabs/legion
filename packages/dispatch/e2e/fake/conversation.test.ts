@@ -281,6 +281,116 @@ test("a reply written in CORE-12's Conversation is the thread's reply in every r
   heldTheContract(running, 5);
 });
 
+interface TreeJSON {
+  readonly type: string;
+  readonly text?: string;
+  readonly marks?: readonly { readonly type: string }[];
+  readonly content?: readonly TreeJSON[];
+}
+
+function runs(tree: TreeJSON | undefined): [string, string[]][] {
+  if (tree === undefined) return [];
+  if (tree.type === "text") return [[tree.text ?? "", (tree.marks ?? []).map((mark) => mark.type)]];
+  return (tree.content ?? []).flatMap(runs);
+}
+
+async function replyTrees(running: Running, login: string, reply: string) {
+  const json = async (path: string) => {
+    const response = await as(running, login, path);
+    expect({ path, status: response.status }).toEqual({ path, status: 200 });
+    return response.json();
+  };
+  const detail = (await json(`/api/v1/asks/${LEASE_QUESTION}`)) as {
+    replies: (Reply & { body_tree?: TreeJSON })[];
+  };
+  const tree = (await json(`/api/v2/issues/${LEASE}/tree?view=conversation`)) as {
+    nodes: (Node & { text_tree?: TreeJSON })[];
+  };
+  const inDetail = detail.replies.find((each) => each.id === reply)?.body_tree;
+  const inTree = tree.nodes.find((each) => each.id === reply)?.text_tree;
+  return {
+    blocks: [inDetail, inTree].map((each) => each?.content?.map((block) => block.type)),
+    runs: [runs(inDetail), runs(inTree)],
+  };
+}
+
+test("a reply saved under CORE-12's question keeps its Markdown in the trees every person reads back", async () => {
+  const running = launch();
+  const inbox = await as(running, "alice", `/api/v1/issues/${LEASE}/comments`, {
+    body: { ask_id: LEASE_QUESTION, body: "Hold it, **wait** for the canary." },
+  });
+  const page = await as(running, "alice", `/api/v2/issues/${LEASE}/comments`, {
+    body: {
+      body: "Then ship it to the `merge` queue.",
+      under: `dispatch://${LEASE}/ask/${LEASE_QUESTION}`,
+    },
+  });
+  expect([inbox.status, page.status]).toEqual([201, 201]);
+  const held = (await inbox.json()) as Reply;
+  const written = (await page.json()) as Reply & { body_tree: TreeJSON };
+  const bold = [
+    ["Hold it, ", []],
+    ["wait", ["strong"]],
+    [" for the canary.", []],
+  ];
+  const code = [
+    ["Then ship it to the ", []],
+    ["merge", ["inlineCode"]],
+    [" queue.", []],
+  ];
+  const paragraphs = [["paragraph"], ["paragraph"]];
+
+  const seen: Record<string, unknown> = { written: runs(written.body_tree) };
+  for (const login of ["alice", "bob"]) {
+    seen[login] = {
+      held: await replyTrees(running, login, held.id),
+      written: await replyTrees(running, login, written.id),
+    };
+  }
+  const read = {
+    held: { blocks: paragraphs, runs: [bold, bold] },
+    written: { blocks: paragraphs, runs: [code, code] },
+  };
+  expect(seen).toEqual({ alice: read, bob: read, written: code });
+  heldTheContract(running, 10);
+});
+
+test("a plain reply under CORE-12's question reads back as one paragraph of its own words", async () => {
+  const running = launch();
+  const words = "Ship it once the canary is green.";
+  const post = await as(running, "alice", `/api/v1/issues/${LEASE}/comments`, {
+    body: { ask_id: LEASE_QUESTION, body: words },
+  });
+  expect(post.status).toBe(201);
+  const { id } = (await post.json()) as Reply;
+
+  expect(await replyTrees(running, "bob", id)).toEqual({
+    blocks: [["paragraph"], ["paragraph"]],
+    runs: [[[words, []]], [[words, []]]],
+  });
+  expect(await replyTrees(running, "bob", LEASE_REPLY)).toEqual({
+    blocks: [["paragraph"], ["paragraph"]],
+    runs: [[["CI is green on the final head.", []]], [["CI is green on the final head.", []]]],
+  });
+  heldTheContract(running, 4);
+});
+
+test("a post whose Markdown the editor cannot read is left unanswered, and the tree reads on without it", async () => {
+  const running = launch();
+  const before = await nodes(running);
+  const post = await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
+    body: ":::note\nKeep the log short.\n:::",
+    under: `dispatch://${KEY}`,
+  });
+
+  expect(post.status).toBe(501);
+  expect(await nodes(running)).toEqual(before);
+  expect(running.fake.unanswered).toHaveLength(1);
+  expect(running.fake.unanswered[0]).toStartWith(
+    `POST /api/v2/issues/${KEY}/comments: the editor reads no document from a text`
+  );
+});
+
 test("a write in CORE-40's Conversation shows in the next read of another person", async () => {
   const running = launch();
   const post = await as(running, "alice", `/api/v2/issues/${KEY}/comments`, {
@@ -745,7 +855,9 @@ test("a node read of a post, a reply and a question answers the row as Dispatch'
   });
   const treed = await nodeRead(running, comment(IDS.personPost), true);
   expect(treed.body.node.text_tree).toEqual({
-    content: [{ content: [{ text: texts[IDS.personPost], type: "text" }], type: "paragraph" }],
+    content: [
+      { attrs: {}, content: [{ text: texts[IDS.personPost], type: "text" }], type: "paragraph" },
+    ],
     type: "doc",
   });
   heldTheContract(running, 4);
