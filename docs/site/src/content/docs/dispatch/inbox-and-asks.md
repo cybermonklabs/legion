@@ -59,14 +59,22 @@ What the right column shows follows the row:
   to answer in, then the document the block sits in. The column opens at the card's head.
   In the card head's **More** (⋯), **Skip to the answer** brings the first option into view and
   puts the keyboard focus on it, and **Show in the document** brings the block itself into view.
-- A request to approve a document opens as a card: the request, its conversation, then that
-  document's latest version, with **Approve** and **Request changes** in the card's foot, which
-  stays at the bottom of the column.
+- A request to approve a document opens as a card: the request, then that document's latest
+  version. Its replies stand in the card's foot, which stays at the bottom of the column, above
+  the note box, **Approve** and **Request changes**.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
-- A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
-  at the bottom of the column. A thread anchored in a document opens inside that document, under
-  the text it is anchored to, and its reply box stands in that same foot.
+- A thread opens with its first message in the card and its replies in the card's foot, which
+  stays at the bottom of the column, above the box to reply. A thread anchored in a document opens
+  inside that document, under the text it is anchored to, and its replies and reply box stand in
+  that same foot.
+
+In the reading column, in an item opened on a phone and in an issue's Threads tab, one line stands
+between an item's replies and its box. It shows the number of replies, and while they are folded,
+who wrote the newest one, when, and its first words; press it to open or fold them. An item opens
+with its replies open when the item and the rest of the foot leave at least 35 % of the column's
+height free, and folded otherwise. Open replies take at most half of the column's height and
+scroll inside it. After you send a reply, they open at it.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
@@ -645,8 +653,10 @@ An ask's replies read in the order you chose in **View → Thread order**: **Old
 default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
 the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
 newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
-In the Inbox's reading column the reply box stays in the card's foot in either order. On an Inbox
-card with two or more replies, the button beside **N replies** switches the order too.
+In the Inbox's reading column, in an item opened on a phone and in an issue's Threads tab, the
+replies stand above the reply box in either order, and the foot has no order button. On a card
+elsewhere, such as in the Inbox drawer, with two or more replies, the button beside **N replies**
+switches the order too.
 
 The root and the two newest replies always show. Older ones fold behind **Show N earlier
 replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.

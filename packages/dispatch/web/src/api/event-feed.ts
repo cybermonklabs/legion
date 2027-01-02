@@ -26,7 +26,7 @@ import {
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent, signedInLogin } from "./query-client";
 import {
   forgetUndrawnReads,
   type RefreshTarget,
@@ -251,7 +251,7 @@ export function useEventFeed({
           accessChanged = true;
           forgetUndrawnReads(queryClient, readsKeptWhileDrawn);
         }
-        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        const viewer = signedInLogin(queryClient);
         let targets: RefreshTarget[];
         try {
           targets = eventRefreshTargets(event, viewer);

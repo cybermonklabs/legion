@@ -500,6 +500,39 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
+func TestCredentialWriteFailureProvesTheGenerationStartedNoProcess(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	const generation = 8
+	bad := g.childStart(generation, marker, map[string]string{strings.Repeat("x", 256): "value"})
+	refused := g.start(bad)
+	if refused.OK || refused.Disposition != shimwire.StartNotStarted || !strings.Contains(refused.Error, "write credential") {
+		t.Fatalf("Start = %+v, want a credential write refusal that proves no process started", refused)
+	}
+	if g.latest.Child != nil || g.latest.LastExit != nil {
+		t.Fatalf("launcher state = %+v, want no child or exit", g.latest)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's marker exists or could not be checked: %v", err)
+	}
+
+	older := g.start(g.childStart(generation-1, marker, nil))
+	if older.OK || !strings.Contains(older.Error, "older than generation") {
+		t.Fatalf("the earlier generation's Start = %+v, want the scope to stay at generation %d", older, generation)
+	}
+	good := g.childStart(generation, marker, nil)
+	good.ID += "-retry"
+	if got := g.start(good); !got.OK || got.RunningGeneration != generation {
+		t.Fatalf("retry Start = %+v, want generation %d running", got, generation)
+	}
+	published(t, marker)
+	if got := g.start(bad); got.OK || got.Disposition != shimwire.StartMayHaveRun {
+		t.Fatalf("replayed refusal = %+v after generation %d ran, want it to carry no absence proof", got, generation)
+	}
+	g.stop(generation)
+}
+
 func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -1674,6 +1707,95 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	if conn, err := net.Dial("unix", filepath.Join(dir, ompsessions.SocketName)); err == nil {
 		_ = conn.Close()
 		t.Fatal("something is still listening at the refused generation's session socket")
+	}
+}
+
+func TestStopCannotProveAnAmbiguousStartEndedUntilCleanupSucceeds(t *testing.T) {
+	t.Parallel()
+	m := &manager{role: "tester", namespaced: true, private: shortTempDir(t), guard: &pidGuard{},
+		requests: map[string]request{}, cfg: Config{SessionDatabase: testDatabase, StopGrace: time.Second, StateHome: t.TempDir()}}
+	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error {
+		m.commandsLeft.Store(1)
+		return errors.New("the instance refused the login")
+	}}
+	m.cfg.SessionDialer = dialer.build
+	start := shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"}}
+	refused := m.start(t.Context(), start, startMark{})
+	if refused.OK || refused.Disposition != shimwire.StartMayHaveRun || !strings.Contains(refused.Error, errCommandLeft.Error()) {
+		t.Fatalf("Start = %+v, want refused with a command left in its scope", refused)
+	}
+
+	stop := shimwire.LauncherStop{ID: "first-proof", Generation: start.Generation, ProveScope: true, GraceMs: 1}
+	if result := m.stop(stop); result.OK || result.ScopeEnded || !strings.Contains(result.Error, errCommandLeft.Error()) {
+		t.Fatalf("Stop with a command left = %+v, want no scope proof", result)
+	}
+
+	m.commandsLeft.Store(0)
+	stop.ID = "second-proof"
+	if result := m.stop(stop); !result.OK || !result.ScopeEnded {
+		t.Fatalf("Stop after the command left = %+v, want scope proof", result)
+	}
+}
+
+func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+filepath.Join(t.TempDir(), "missing-dsn"))
+
+	got := g.start(command)
+	if got.OK || got.Session != shimwire.SessionStoreUnreachable || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a session store refusal proving no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's directory survived: %v", err)
+	}
+}
+
+func TestADirectoryThatCannotBeRemovedLeavesNoStartUndecided(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dsn := filepath.Join(t.TempDir(), "dsn")
+	if err := syscall.Mkfifo(dsn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+dsn)
+
+	away := g.private + ".away"
+	blocked := make(chan error, 1)
+	go func() {
+		asked, err := os.OpenFile(dsn, os.O_WRONLY, 0)
+		if err != nil {
+			blocked <- err
+			return
+		}
+		blocked <- errors.Join(os.Rename(g.private, away), os.WriteFile(g.private, nil, 0o600), asked.Close())
+	}()
+	got := g.start(command)
+	if err := testwait.Receive(t, "the private directory to be out of reach", blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(g.private), os.Rename(away, g.private)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); err != nil {
+		t.Fatalf("the generation's directory was removed (%v), so this proves nothing", err)
+	}
+	if got.OK || !strings.Contains(got.Error, g.private) || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a refusal that names the directory and proves no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
 	}
 }
 
