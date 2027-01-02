@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+    `gcp:EventStore` no longer takes `natsSeedSecretName` or `natsSeedSecretKey`, and refuses them. Its reader runs as its own ServiceAccount and signs in to NATS through the auth service's callout as the user `clickhouse` with that ServiceAccount's projected token for the new required input `natsAudience`. List the new output `readerServiceAccount` in the broker's `BROKER_NATS_SERVICES` as `clickhouse/-/*=<readerServiceAccount>`, with a broker release that has the `clickhouse` service kind. The reader's liveness probe fails once the kubelet renews the token, so the kubelet restarts the reader with the new token.
+    `gcp:ClusteredNatsHub`'s `bucketProvisioning` no longer takes `seedSecretName` or `seedSecretKey`, and refuses them. Its Job runs as its own ServiceAccount, `<name>-buckets`, and signs in as the buckets service with that ServiceAccount's projected token for the listener's `natsAudience`, which `bucketProvisioning` now requires. List it as `buckets/-/*=system:serviceaccount:<namespace>:<name>-buckets`, with a broker release that has the `buckets` service kind.
+time: 2027-01-02T11:52:24Z
+custom:
+    Issue: INFRA-10530
