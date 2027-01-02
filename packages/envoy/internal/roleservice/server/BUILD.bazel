@@ -28,6 +28,8 @@ SHIFT_CASES = [
 # keep
 SIDES_CASES = {
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
+    "server_move_record_of_the_rest_lost_test": "TestAListenerWithoutTheRecordOfTheRestServesTheSmallGroupAlone",
+    "server_move_records_lost_test": "TestAListenerWithoutTheRecordsOfBothGroupsServesNoRoleUntilTheyAreBack",
     "server_sides_cases_test": "TestTheBuiltProgramsFollowWhoServesARole",
     "server_sides_listener_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer",
     "server_sides_service_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer",
@@ -81,6 +83,7 @@ go_test(
         "listener_calls_test.go",
         "lost_cases_test.go",
         "metrics_test.go",
+        "move_cases_test.go",
         "plain_cases_test.go",
         "rig_test.go",
         "send_test.go",
