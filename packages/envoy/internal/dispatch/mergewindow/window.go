@@ -837,7 +837,12 @@ func (w *window) botTake(i int) (BotTake, bool) {
 type botAnswer struct {
 	BotTake
 	answered bool
-	lower    []string
+	cause    string
+	lower    []lowerRead
+}
+
+type lowerRead struct {
+	fact, cause string
 }
 
 func (w *window) readBotTake(i int) botAnswer {
@@ -852,39 +857,39 @@ func (w *window) readBotTake(i int) botAnswer {
 	switch {
 	case len(lower) == 0:
 	case take.Take || take.Running && w.running[i].ok:
-		return botAnswer{BotTake: BotTake{Unread: lower[0]}, answered: true, lower: lower}
-	case take.Unread != "":
+		return botAnswer{BotTake: BotTake{Unread: lower[0].fact}, answered: true, cause: lower[0].cause, lower: lower}
+	case take.Unread != "" || !answered:
 		return botAnswer{BotTake: take, answered: answered, lower: lower}
 	}
 	return botAnswer{BotTake: take, answered: answered}
 }
 
-func (w *window) lowerReads(i int) ([]string, bool) {
+func (w *window) lowerReads(i int) ([]lowerRead, bool) {
 	if len(w.reach[i]) <= 1 {
 		return nil, false
 	}
-	var lower []string
+	var lower []lowerRead
 	for _, layer := range slices.Sorted(maps.Keys(w.reach[i])) {
 		if layer == i {
 			continue
 		}
-		unread, wait := w.lowerTake(layer)
+		unread, cause, wait := w.lowerTake(layer)
 		if wait == lowerRefused {
 			return nil, true
 		}
-		if unread != "" && !slices.Contains(lower, unread) {
-			lower = append(lower, unread)
+		if unread != "" && !slices.ContainsFunc(lower, func(r lowerRead) bool { return r.fact == unread }) {
+			lower = append(lower, lowerRead{unread, cause})
 		}
 	}
 	return lower, false
 }
 
-func (w *window) alsoUnread(q int, fact string) []string {
+func (w *window) alsoUnread(q int, fact string) []lowerRead {
 	if w.takes == nil || fact == "" || w.flying[q] || fact == queueFactName(w.prs[q].Number) ||
 		fact != w.botUnread(q) && fact != w.readiness[q].Unread && fact != w.unreadLayer[q].Unread {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(w.takes[q].lower), func(lower string) bool { return lower == fact })
+	return slices.DeleteFunc(slices.Clone(w.takes[q].lower), func(lower lowerRead) bool { return lower.fact == fact })
 }
 
 type lowerWait int
@@ -897,17 +902,17 @@ const (
 	lowerFacts
 )
 
-func (w *window) lowerTake(k int) (string, lowerWait) {
+func (w *window) lowerTake(k int) (string, string, lowerWait) {
 	p := &w.prs[k]
 	if w.queued(k) || w.flying[k] {
-		return "", lowerNoWait
+		return "", "", lowerNoWait
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
 	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && take.Declines() {
 		if w.queueUnread(k) {
-			return queueFactName(p.Number), lowerQueue
+			return queueFactName(p.Number), p.UnreadCauses[UnreadQueue], lowerQueue
 		}
-		return "", lowerRefused
+		return "", "", lowerRefused
 	}
 	layer := w.unreadLayer[k]
 	if at, read := w.placed[k]; read {
@@ -915,11 +920,11 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 	}
 	switch {
 	case answered && take.Unread != "":
-		return take.Unread, lowerAnswer
+		return take.Unread, "", lowerAnswer
 	case answered || w.running[k].ok || layer.Unread == "":
-		return "", lowerNoWait
+		return "", "", lowerNoWait
 	}
-	return layer.Unread, lowerFacts
+	return layer.Unread, layer.Cause, lowerFacts
 }
 
 func (w *window) botExcludes(i int) bool {
@@ -1315,7 +1320,7 @@ func (w *window) unreadFact(q int) (string, string) {
 	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
-		return w.botUnread(q), ""
+		return w.botUnread(q), w.takes[q].cause
 	case unread || !QueuePlaceUnread(p):
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	}
@@ -1356,7 +1361,7 @@ func (w *window) addPeerUnread(f *facts, q question) (string, []string) {
 	f.addRead(fact, cause, p.Number, peer)
 	beside := w.alsoUnread(q.q, fact)
 	for _, also := range beside {
-		f.add(also, "", p.Number)
+		f.add(also.fact, also.cause, p.Number)
 	}
 	return w.splitLower(q.q, fact, beside)
 }
@@ -1366,16 +1371,20 @@ func (w *window) addUnreadFact(f *facts, q, pull int) (string, []string) {
 	f.add(fact, cause, pull)
 	beside := w.alsoUnread(q, fact)
 	for _, also := range beside {
-		f.add(also, "", pull)
+		f.add(also.fact, also.cause, pull)
 	}
 	return w.splitLower(q, fact, beside)
 }
 
-func (w *window) splitLower(q int, fact string, beside []string) (string, []string) {
-	if w.takes != nil && slices.Contains(w.takes[q].lower, fact) {
-		return "", append([]string{fact}, beside...)
+func (w *window) splitLower(q int, fact string, beside []lowerRead) (string, []string) {
+	var names []string
+	for _, also := range beside {
+		names = append(names, also.fact)
 	}
-	return fact, beside
+	if w.takes != nil && slices.ContainsFunc(w.takes[q].lower, func(lower lowerRead) bool { return lower.fact == fact }) {
+		return "", append([]string{fact}, names...)
+	}
+	return fact, names
 }
 
 func recordAsked(asked map[string]int, number int, facts ...string) map[string]int {
@@ -1403,6 +1412,28 @@ func mergeAsked(into, from map[string]int) map[string]int {
 		}
 	}
 	return into
+}
+
+func (w *window) mergeOwnAsked(into, from map[string]int) map[string]int {
+	for fact, number := range from {
+		if into == nil {
+			into = map[string]int{}
+		}
+		if held, ok := into[fact]; !ok || held != number && w.ownsFact(number, fact) && !w.ownsFact(held, fact) {
+			into[fact] = number
+		}
+	}
+	return into
+}
+
+func (w *window) ownsFact(number int, fact string) bool {
+	q := w.byNumber(number)
+	if q < 0 {
+		return false
+	}
+	at, placed := w.placed[q]
+	return fact == queueFactName(number) || fact == w.unreadLayer[q].Unread || fact == w.readiness[q].Unread ||
+		placed && fact == at.Unread || w.s.Bot != nil && fact == w.s.Bot.Takes[number].Unread
 }
 
 func (w *window) canDeferPeerRead(i int) bool {

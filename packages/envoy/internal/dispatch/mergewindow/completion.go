@@ -442,7 +442,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		if k == i {
 			continue
 		}
-		switch fact, wait := w.lowerTake(k); wait {
+		switch fact, _, wait := w.lowerTake(k); wait {
 		case lowerAnswer:
 			c.add(replayKey{kind: replayOffer, name: fact}, "", k)
 		case lowerQueue:
@@ -1498,6 +1498,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			var classes [maxCompletionWorlds]VerdictKind
 			var held, named [maxCompletionWorlds][]int
+			var asks [maxCompletionWorlds]map[string]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -1505,6 +1506,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				if verdict, ok := verdictIn(world); ok {
 					held[k] = holderNumbers(verdict)
 					named[k] = namedHolders(verdict)
+					asks[k] = verdict.asked
 					classes[k] = completionClass(verdict.kind)
 					if k == 0 {
 						first = verdict
@@ -1546,7 +1548,11 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			original := h.judged[m]
-			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
+			first.asked = mergeAsked(nil, first.asked)
+			for _, asked := range asks[1:len(worlds)] {
+				first.asked = w.mergeOwnAsked(first.asked, asked)
+			}
+			first.asked = w.mergeOwnAsked(first.asked, original.asked)
 			if first.kind == NotJudged {
 				unread := first.unread.clone()
 				first.asked = w.keepUntried(original, inputs, &unread, first.asked)
