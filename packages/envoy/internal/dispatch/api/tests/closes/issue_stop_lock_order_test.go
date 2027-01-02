@@ -123,6 +123,58 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	}
 }
 
+func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	blocker := rig.IssueIn(t, apitest.BrokerTestProject, "", "in_progress", "legion")
+	waiting := rig.IssueIn(t, apitest.BrokerTestProject, "", "todo", "legion")
+	ctx := t.Context()
+	type standing struct {
+		status                         string
+		lastSeq, events, waitingEvents int64
+	}
+	read := func() (got standing) {
+		t.Helper()
+		if err := rig.Database.Pool.QueryRow(ctx, `select i.status, i.last_seq,
+			(select count(*) from events where issue_key = i.key), (select count(*) from events where issue_key = $2)
+			from issues i where i.key = $1`, blocker, waiting).Scan(&got.status, &got.lastSeq, &got.events, &got.waitingEvents); err != nil {
+			t.Fatalf("read %s and its events: %v", blocker, err)
+		}
+		return got
+	}
+	closeBlocker := func() *http.Request {
+		return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+blocker,
+			map[string]string{"status": "done"}, "", ""), apitest.BrokerTestPerson).WithContext(ctx)
+	}
+	before := read()
+	holder := holdOwnerForStopLockTest(t, rig, blocker)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() { responses <- rig.Serve(closeBlocker()) }()
+	waitForStopPatch(t, holder, responses)
+	if _, err := rig.Database.Pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, blocker); err != nil {
+		t.Fatalf("make %s wait for %s outside the dependency locks while the close waits: %v", waiting, blocker, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the owner of %s: %v", blocker, err)
+	}
+	refused := apitest.AwaitResponse(t, responses)
+	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() {
+		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED", blocker, waiting, refused.Code, refused.Body)
+	}
+	if after := read(); after != before {
+		t.Fatalf("the refused close left %+v, want %+v", after, before)
+	}
+	if accepted := rig.Serve(closeBlocker()); accepted.Code != http.StatusOK {
+		t.Fatalf("close %s again: HTTP %d %s", blocker, accepted.Code, accepted.Body)
+	}
+	if after := read(); after.status != "done" {
+		t.Fatalf("the second close left %s %q, want done", blocker, after.status)
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2`, waiting, model.IssueEligibilityChangedEventType); got != 1 {
+		t.Fatalf("the close of %s wrote %d eligibility notices on %s, want 1", blocker, got, waiting)
+	}
+}
+
 // TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop is the review of 2bf6bf08: a label
 // removal took no dependency lock, so a reparent of a running issue X under a closed child I of the
 // stopped issue R, whose owner the stop does not lock, could land between the stop's recheck of its
