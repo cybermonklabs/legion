@@ -1,5 +1,5 @@
 Fault: Removing a task by cancellation also retires the launches of the tasks the plan keeps
-Expect: retained tester = 
+Expect: plan_cancellations_test.go:506: retained tester = 
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26a..384c2bd5a827 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

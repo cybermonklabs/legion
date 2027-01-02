@@ -1,5 +1,5 @@
 # v-experiment (and its twin v-experiment-combined): notes
-Check words read at v165 in the approved check words. Nothing is struck: every fault in the task
+Check words read at v165 in /work/faults/mychecks.md. Nothing is struck: every fault in the task
 belongs to a sentence of the approved NEGATIVE_CONTROL.
 The approved negative control names five observations over seven faults. Four faults are an input
 that a mapped test already plants, and the test refuses or detects it there; three ask for a
