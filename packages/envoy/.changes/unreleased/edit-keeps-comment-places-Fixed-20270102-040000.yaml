@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A comment, a suggestion or a question in a Dispatch document keeps its place when an agent rewrites the
+  text around it. An agent's `doc-edit` that replaced a whole paragraph took the place from each comment
+  in it, also where the commented words stood unchanged in the new text. The place now stays where those
+  words stand exactly once in the block before and after the edit, and an accepted suggestion does the same.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7430

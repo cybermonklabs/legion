@@ -720,6 +720,13 @@ The six share one module, which pins their dependency versions, and one image; t
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
 
+- An agent's edit and an accepted suggestion write new text without the marks of the old text, also where the two hold the same words, so `pmdoc.KeepPlaces` puts a lost mark back after each operation.
+  The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
+  It goes back on all the words of the comment or on none, and never on a part of a longer word.
+  In every other case the mark stays as the operation left it, so a comment never moves to other words that read the same.
+  It reads only the top-level blocks that the operation changed, so its cost follows the edit.
+  An upload has a rule of its own, above, because it has to find the block first.
+
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
   The default logger's queue carries the ERROR lines of 500s, those of recovered panics among them.
