@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -148,14 +147,8 @@ type agentHost struct {
 	active     *child
 }
 
-// start makes the agent program's process. Role-init writes the start's session store login into the program's own
-// memory filesystem, at the file its environment names, as it does for a shim's start.
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
-	start := shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}
-	if h.active.sessionLogin != "" {
-		start.SessionDSN, start.Env = h.active.sessionLogin, []string{ompsessions.DSNFileVariable + "=" + h.active.sessionFile}
-	}
-	process, err := h.m.command(start, cmd.Environment, h.active.agent != "")
+	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
