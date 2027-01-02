@@ -71,6 +71,10 @@ type taskContainer struct {
 		Command     []string `json:"command"`
 		StartPeriod int      `json:"startPeriod"`
 	} `json:"healthCheck"`
+	DependsOn []struct {
+		ContainerName string `json:"containerName"`
+		Condition     string `json:"condition"`
+	} `json:"dependsOn"`
 }
 
 type setupTask struct {
@@ -235,10 +239,26 @@ func (r *setupRig) file(t *testing.T, name, content string) string {
 
 func (r *setupRig) name(task, container string) string { return r.run + "-" + task + "-" + container }
 
+func (s *setupTask) startOrder() []int {
+	order := make([]int, len(s.containers))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(len(s.containers[a].DependsOn), len(s.containers[b].DependsOn))
+	})
+	return order
+}
+
 func (r *setupRig) start(t *testing.T, task *setupTask) {
 	t.Helper()
 	roots, rds := r.file(t, "roots.pem", r.web.pem), r.file(t, "rds.pem", r.rds.pem)
-	for i, c := range task.containers {
+	for _, i := range task.startOrder() {
+		c := task.containers[i]
+		for _, need := range c.DependsOn {
+			require.Equal(t, "HEALTHY", need.Condition)
+			require.Empty(t, r.containerFault(r.name(task.name, need.ContainerName)))
+		}
 		args := []string{"run", "--detach", "--name", r.name(task.name, c.Name), "--label", "aws-setup=" + r.run, "--network", r.network,
 			"--volume", roots + ":" + setupRoots + ":ro", "--volume", rds + ":" + setupRDS + ":ro"}
 		if i == 0 {
@@ -280,7 +300,7 @@ func (r *setupRig) start(t *testing.T, task *setupTask) {
 		}
 		if c.HealthCheck != nil {
 			require.Equal(t, "CMD-SHELL", c.HealthCheck.Command[0])
-			args = append(args, "--health-cmd", c.HealthCheck.Command[1], "--health-interval", "5s", "--health-timeout", "5s",
+			args = append(args, "--health-cmd", c.HealthCheck.Command[1], "--health-interval", "5s", "--health-start-interval", "1s", "--health-timeout", "5s",
 				"--health-start-period", strconv.Itoa(c.HealthCheck.StartPeriod)+"s", "--health-retries", "24")
 		}
 		image, command := c.Image, append(slices.Clone(c.EntryPoint), c.Command...)
@@ -384,7 +404,10 @@ func (r *setupRig) healthy(t *testing.T, tasks ...*setupTask) {
 }
 
 func (r *setupRig) fault(task *setupTask) string {
-	name := r.name(task.name, task.containers[0].Name)
+	return r.containerFault(r.name(task.name, task.containers[0].Name))
+}
+
+func (r *setupRig) containerFault(name string) string {
 	for deadline := time.Now().Add(setupStart); ; time.Sleep(2 * time.Second) {
 		state, err := tryDocker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Health.Status}} {{range .State.Health.Log}}{{.Output}}{{end}}", name)
 		switch {

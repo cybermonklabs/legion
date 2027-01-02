@@ -198,7 +198,7 @@ func (s *awsSetup) constructHub(t *testing.T) {
 	}
 	args.Topology = &envoyaws.NatsTopologyArgs{
 		Image: topologyJobImage, NatsAudience: setupAudience, TaskRoleArn: pulumi.String(exampleRole("example-topology")),
-		Stores: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_private_projects"},
+		Stores: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_private_projects", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"},
 	}
 	children := constructed(t, natsServiceType, "example-nats", args)
 	s.hub = taskOf(t, children, "example-nats-task", "example-bus."+setupZone)
