@@ -58,12 +58,14 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import {
   childIssue,
+  outsideWrite,
   pullRequest,
   timelineDocument,
   timelineRead,
   timelineRun,
   timelineTask,
 } from "../timeline/timeline-fixture";
+import { OUTSIDE_WORDS } from "../timeline/timeline-outside";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { axisFor, axisTicksFor } from "./GanttChart";
@@ -2166,6 +2168,51 @@ test("an issue with no plan task draws the empty line, and under it the timeline
     );
   } finally {
     view.unmount();
+    names.mockRestore();
+  }
+});
+
+test("an issue that only agents outside Legion wrote on draws the empty line, and under it their rows", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { outside_writes: [outsideWrite("s-out", -5, -3, 4)] }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["+outside s-out"]));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an issue whose outside writes could not be read says so under the empty line", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { omitted_outside_writes: null, outside_writes: null }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(OUTSIDE_WORDS.unread));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
     names.mockRestore();
   }
 });

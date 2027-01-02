@@ -816,10 +816,11 @@ The issue's pull requests and documents are all in **Not tied to a task**.
 
 Each agent outside Legion that wrote on the issue or its documents has a row after the tasks and the issues under it.
 Its name opens its session. Each bar is a span of its writes: writes less than 2 hours apart make one span.
-Press the row, or press `Enter` or `Space` on it, to see its spans, the newest three first, each with its number of writes
-and the issue's documents and pull requests dated within it.
+Press the row, or press `Enter` or `Space` on it, to see its newest three spans, with a button for the earlier ones.
+Each span gives its number of writes and the issue's documents and pull requests dated within it.
 Dispatch does not record who wrote those, so they are what came out in that span, not what that agent made.
 These rows count in neither the line of counts nor the finish.
+The agents outside Legion that wrote on the issues under it count in the **Agents** strip, but their rows do not draw those writes.
 If Dispatch left older spans out, the line of counts says how many; if it could not read the writes, it says so.
 
 ### What references the issue
