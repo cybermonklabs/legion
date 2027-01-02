@@ -95,6 +95,7 @@ type composedWorkerReportInput struct {
 	AwaitNextTask                           bool
 	ExpectClosedStream                      bool
 	WaitForStop                             bool
+	ExpectRefusal                           bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *composedWorkerReviewInput
 }
@@ -107,6 +108,7 @@ type composedWorkerReviewInput struct {
 type composedWorkerRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`
+	Error   string `json:"error,omitempty"`
 	Session string `json:"session"`
 }
 
@@ -919,6 +921,28 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if status != http.StatusNotFound || json.Unmarshal(answer, &missing) != nil || missing.Code != "RUN_REPORT_NOT_FOUND" {
 				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)
 			}
+		}
+		if submission.ExpectRefusal {
+			status, _, answer, err := sendReport()
+			if err != nil {
+				return err
+			}
+			refused := &composedWorkerRefusal{Status: status, Session: setup.Session}
+			message := composedWorkerMessage{Refusal: refused}
+			if status == http.StatusOK {
+				var receipt report.Receipt
+				if err := json.Unmarshal(answer, &receipt); err != nil {
+					return err
+				}
+				message.Receipt = &receipt
+			} else if err := json.Unmarshal(answer, refused); err != nil {
+				return fmt.Errorf("worker %s could not read the refusal of its report: HTTP %d %s", setup.Session, status, answer)
+			}
+			if err := output.Encode(message); err != nil {
+				return err
+			}
+			_, err = io.Copy(io.Discard, os.Stdin)
+			return err
 		}
 		status, headers, answer, err := sendReport()
 		if err != nil {
