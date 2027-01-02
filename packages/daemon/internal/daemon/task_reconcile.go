@@ -2699,7 +2699,9 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})
 	}
 	source := "dispatch"
-	if hint.Event == 0 || options.fromRead {
+	if life := snapshot.Lifecycle; life != nil && life.Last != nil && life.Last.Seq == hint.Revision {
+		event = intake.DispatchEventID(life.Last.ID)
+	} else if hint.Event == 0 || options.fromRead {
 		// A stop taken from a read of current facts has no Dispatch event: it is applied once per
 		// issue revision it read.
 		source, event = taskStopReadSource, taskStopReadReceipt(hint.Issue, hint.Revision)
