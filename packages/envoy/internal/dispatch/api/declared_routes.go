@@ -33,7 +33,7 @@ func DryRunRoutes() []MountedRoute {
 	var out []MountedRoute
 	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
 		if query, err := core.CompileV2Query(route.Query); err == nil {
-			if _, takes := query.Field("dry_run"); takes {
+			if _, takes := query.Field(routing.DryRunKey); takes {
 				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 			}
 		}

@@ -25,7 +25,8 @@ import (
 // zero value, and a false whose default is true. It sends a file as a multipart form with the members of
 // Body that are not null, and a Body alone as JSON. It decodes the answer as Decode does, but passes
 // over a member that the output type lacks, at any depth, since a server newer than the client can add
-// one. A test calls through apptest.Call, which refuses such a member.
+// one. Where op states several forms for the status and none has every member of the answer, it reads the
+// one that has the most of them. A test calls through apptest.Call, which refuses such a member.
 func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, input I) (Answer[O], error) {
 	refuse := func(err error) (Answer[O], error) {
 		return Answer[O]{}, fmt.Errorf("%s %s: %w", op.Huma.Method, op.Huma.Path, err)

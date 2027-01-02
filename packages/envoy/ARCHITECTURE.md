@@ -1815,6 +1815,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The check-in parts of `PATCH /api/v2/issues/{key}` declare none and keep the rule themselves: in the write, and again before a kept answer, they answer an issue that the caller may not read as an issue that does not exist.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
+- An operation that stores something, and can say beforehand what it would store, states `DryRuns` and takes the query parameter `dry_run` as a boolean.
+  The server then answers a request with `dry_run=true` as a computation: it admits a token that may only compute, and it keeps no answer under an `Idempotency-Key` and names no recipients.
+  The handler stores nothing for such a request, and it reads `Request.DryRun` alone to know one.
+  The member of its own input can say true where the server admitted the request as the write.
+  An address with `Cases` states no `DryRuns`, and neither does an entry of it: the dry run of a case is an entry in the row's `DryRun`.
+
 - One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
   A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.

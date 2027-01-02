@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const dryRunKey = "dry_run"
-
 type routeSwitch struct {
 	server *server
 	route  core.ApiRoute
@@ -126,8 +124,7 @@ func (served *routeSwitch) readsRulePath(held *switchCase) bool {
 }
 
 func (s *server) entryHandler(entry core.ApiRoute) http.HandlerFunc {
-	handler := apiusecases.Of(s.Server).AddInvocationStepsToRefusals(entry, s.routeLayers(entry))
-	handler = s.HoldServiceAccountToEntry(handler)
+	handler := s.HoldServiceAccountToEntry(s.layersWithInvocationSteps(entry))
 	if entry.StatusChangeForm {
 		handler = requestkit.AddChangedToRefusals(handler)
 	}
@@ -252,7 +249,7 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 }
 
 func (served *routeSwitch) reachable(r *http.Request) []*switchCase {
-	dry := r.URL.Query().Get(dryRunKey) == "true"
+	dry := r.URL.Query().Get(routing.DryRunKey) == "true"
 	var reached []*switchCase
 	for _, name := range served.names() {
 		if held := cmp.Or(served.caseOf(name, dry), served.cases[name]); held != nil {
@@ -274,7 +271,7 @@ func (served *routeSwitch) caseOf(name string, dry bool) *switchCase {
 		return held
 	}
 	if held != nil {
-		if _, takes := held.query.Field(dryRunKey); takes {
+		if _, takes := held.query.Field(routing.DryRunKey); takes {
 			return held
 		}
 	}
@@ -358,7 +355,7 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 		return nil, nil, err
 	}
 	if chosen == nil {
-		return nil, nil, core.InputErrorf(dryRunKey, apicode.InvalidQuery, "dry_run is not taken for %s, and nothing was written", served.caseText(name))
+		return nil, nil, core.InputErrorf(routing.DryRunKey, apicode.InvalidQuery, "dry_run is not taken for %s, and nothing was written", served.caseText(name))
 	}
 	values := make(map[string]string, len(chosen.path))
 	for wildcard, field := range chosen.path {
@@ -396,13 +393,13 @@ func (served *routeSwitch) refuseUnknownParameter(query url.Values) error {
 }
 
 func dryRunOf(query url.Values) (bool, error) {
-	switch given := query[dryRunKey]; {
+	switch given := query[routing.DryRunKey]; {
 	case len(given) == 0:
 		return false, nil
 	case len(given) == 1 && (given[0] == "true" || given[0] == "false"):
 		return given[0] == "true", nil
 	}
-	return false, core.InputErrorf(dryRunKey, apicode.InvalidQuery, "dry_run is true or false, once")
+	return false, core.InputErrorf(routing.DryRunKey, apicode.InvalidQuery, "dry_run is true or false, once")
 }
 
 func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []byte) ([]core.BodyMember, *core.CaseFields, error) {
@@ -566,7 +563,7 @@ func (served *routeSwitch) refuseFieldOfAnotherCase(chosen *switchCase, name str
 			_, declared := held.query.Field(key)
 			return declared || served.ownField(held, key) || key == core.AsOfParameter && held.answersAtACut()
 		}
-		if key == dryRunKey || key == "session" || takes(chosen) {
+		if key == routing.DryRunKey || key == "session" || takes(chosen) {
 			continue
 		}
 		return core.InputErrorf(key, apicode.InvalidQuery, "%s is taken with %s, and not with %s", key, served.takers(takes), served.caseText(name))
@@ -634,8 +631,8 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 			}
 		}
 	}
-	if _, declared := chosen.query.Field(dryRunKey); !declared {
-		parameters = append(parameters, dryRunKey)
+	if _, declared := chosen.query.Field(routing.DryRunKey); !declared {
+		parameters = append(parameters, routing.DryRunKey)
 	}
 	cut := url.Values{}
 	for name, given := range entry.URL.Query() {

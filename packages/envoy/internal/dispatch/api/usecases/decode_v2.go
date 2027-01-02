@@ -426,7 +426,8 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 // NamesDryRun reports whether name is dry_run in any spelling. At an address with cases, a request
 // that writes it where nothing reads it would write in place of the try that it asks for.
 func NamesDryRun(name string) bool {
-	return strings.EqualFold(strings.NewReplacer("_", "", "-", "").Replace(name), "dryrun")
+	letters := strings.NewReplacer("_", "", "-", "").Replace
+	return strings.EqualFold(letters(name), letters(routing.DryRunKey))
 }
 
 // DryRunOutsideTheQuery refuses such a request.

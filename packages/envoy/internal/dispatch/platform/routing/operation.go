@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -59,6 +58,8 @@ type BodyForm struct {
 }
 
 // AnswerForm is what the output's type does not state of the answers (AnswerSet).
+// Where Also states one more form for a status, neither form may have every member of the other: a client reads
+// an answer as the form that has all of it.
 type AnswerForm struct {
 	Headers            map[string]string
 	Nullable           bool
@@ -166,9 +167,18 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 	if typ != nil {
 		answers.Response = reflect.Zero(typ).Interface()
 	}
-	_, answersBody := reflect.TypeFor[O]().FieldByName("Body")
-	answers.Status = cmp.Or(op.Huma.DefaultStatus, map[bool]int{true: http.StatusOK, false: http.StatusNoContent}[answersBody])
+	answers.Status = op.successStatus()
 	return answers, nil
+}
+
+func (op Operation[I, O]) successStatus() int {
+	if op.Huma.DefaultStatus != 0 {
+		return op.Huma.DefaultStatus
+	}
+	if _, answersBody := reflect.TypeFor[O]().FieldByName("Body"); answersBody {
+		return http.StatusOK
+	}
+	return http.StatusNoContent
 }
 
 func (op Operation[I, O]) input() inputShape {

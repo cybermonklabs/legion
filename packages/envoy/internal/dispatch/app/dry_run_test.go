@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type triedRemarkInput struct {
@@ -73,14 +75,14 @@ func newTriedRemarks(t *testing.T) *triedRemarks {
 	set := routing.NewSet("scratch", routing.Policy{})
 	policy := routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2, DryRunKey: "dry_run",
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2, DryRuns: true, RequiresRequestKey: true,
 	}
 	write := routing.Declare(set, routing.Operation[triedRemarkInput, remarkOrTrial]{
 		Huma:    huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remarks", Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
 		Policy:  policy,
 		Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusOK, Body: remarkTrial{}}}},
 	})
-	policy.Kind, policy.DelegationRead, policy.DryRunKey = routing.KindComputation, true, ""
+	policy.Kind, policy.DelegationRead, policy.DryRuns, policy.RequiresRequestKey = routing.KindComputation, true, false, false
 	computation := routing.Declare(set, routing.Operation[remarkInput, remarkOutput]{
 		Huma:   huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remark-trials", Description: "Say what a remark would add."},
 		Policy: policy,
@@ -158,22 +160,25 @@ func TestADryRunOfAnOperationKeepsNothingUnderItsKey(t *testing.T) {
 	}
 }
 
+func TestADryRunNeedsNoKeyWhereItsWriteRequiresOne(t *testing.T) {
+	t.Parallel()
+	served := newTriedRemarks(t)
+	remarkAnswered(t, "the write without a key", served.post(t, "", addsRemark, "", shortRemark, ""), http.StatusBadRequest, codeOf(apicode.KeyInvalid.Name()), false)
+	remarkAnswered(t, "the dry run without a key", served.post(t, "", addsRemark, "?dry_run=true", shortRemark, ""), http.StatusOK, `{"would_add":"short"}`, false)
+	served.ran(t, "a write and a dry run without a key", 1, 0)
+}
+
 // TestAnotherWordForADryRunNeitherWritesNorReachesATokenThatMayOnlyCompute sends each query as the
 // holder of such a token, whose body is no JSON, so that a gate which let it pass would answer for the
-// body; then as a person, under a key that the corrected request takes.
+// body; then another word as a person, under a key that the corrected request takes.
 func TestAnotherWordForADryRunNeitherWritesNorReachesATokenThatMayOnlyCompute(t *testing.T) {
 	t.Parallel()
 	served := newTriedRemarks(t)
 	onlyCompute := codeOf(apicode.DelegationOnlyToken.Name())
-	for _, query := range []string{"", "?dry_run=false"} {
-		remarkAnswered(t, "the write with the query "+query, served.post(t, mayOnlyCompute, addsRemark, query, `{"text":`, ""), http.StatusForbidden, onlyCompute, false)
-	}
-	for _, query := range []string{
-		"?dry_run", "?dry_run=", "?dry_run=TRUE", "?dry_run=1", "?dry_run=true&dry_run=true", "?dry_run=true&dry_run=false", "?Dry_Run=true", "?dry_run=true&a=%zz",
-	} {
+	for _, query := range []string{"", "?dry_run=false", "?dry_run=TRUE"} {
 		remarkAnswered(t, "the token's query "+query, served.post(t, mayOnlyCompute, addsRemark, query, `{"text":`, ""), http.StatusForbidden, onlyCompute, false)
-		remarkAnswered(t, "the person's query "+query, served.post(t, "", addsRemark, query, shortRemark, "a-remark"), http.StatusBadRequest, `"code":"`, false)
 	}
+	remarkAnswered(t, "the person's other word", served.post(t, "", addsRemark, "?dry_run=TRUE", shortRemark, "a-remark"), http.StatusBadRequest, `"code":"`, false)
 	if held := served.keys(t); len(held) != 0 {
 		t.Errorf("the refused requests left the keys of %v, want none", held)
 	}
@@ -211,5 +216,39 @@ func TestADryRunIsHeldToAProjectAsAComputationIs(t *testing.T) {
 	}
 	if served.runs.Load() != 0 || len(served.stored(t)) != 0 {
 		t.Errorf("%d writes ran beside the dry runs, want none", served.runs.Load())
+	}
+}
+
+func TestADryRunIsTimedApartFromItsWrite(t *testing.T) {
+	t.Parallel()
+	served := newTriedRemarks(t)
+	const route = "/api/v2/projects/{key}/scratch-remarks"
+	for query, timedAs := range map[string]string{"": route, "?dry_run=true": route + accesslog.DryRunSuffix} {
+		registry := metrics.New()
+		request := apitest.JsonRequest(t, http.MethodPost, addsRemark+query, scratchRemark{Text: "short"}, nil)
+		request.Header.Set(identity.UserHeader, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "a-remark")
+		observer := accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})
+		served.server.Mux.ServeHTTP(httptest.NewRecorder(), request.WithContext(accesslog.WithObserver(request.Context(), observer)))
+		if timed := string(registry.Text(accesslog.RequestDurationMetric)); !strings.Contains(timed, `route="`+timedAs+`"`) {
+			t.Errorf("the request with the query %q is not timed as %s:\n%s", query, timedAs, timed)
+		}
+	}
+}
+
+func TestARefusedDryRunNamesNoStepsOfAnInvocation(t *testing.T) {
+	t.Parallel()
+	served := newTriedRemarks(t)
+	send := func(query string, text any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.InvocationRequest(t, served.server.Mux, http.MethodPost, addsRemark+query, map[string]any{"text": text},
+			"alice", "an-invocation", strings.Repeat("a", 64), key)
+	}
+	remarkAnswered(t, "the first step", send("", "short", "first"), http.StatusCreated, `"text":"short"`, false)
+	for query, named := range map[string]bool{"": true, "?dry_run=true": false} {
+		refused := send(query, 5, "second")
+		if refused.Code < http.StatusBadRequest || strings.Contains(refused.Body.String(), `"key":"first"`) != named {
+			t.Errorf("the refused request with the query %q is answered %d %s, want the first step in it: %t", query, refused.Code, refused.Body, named)
+		}
 	}
 }

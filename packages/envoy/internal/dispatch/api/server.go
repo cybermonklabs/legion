@@ -797,9 +797,6 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.answers(route)
-	if !route.HasCases() {
-		handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
-	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
@@ -860,18 +857,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
-	if route.DryRunKey != "" {
+	if route.DryRuns {
 		return s.writeOrDryRun(route)
 	}
-	return s.routeLayers(route)
+	return s.layersWithInvocationSteps(route)
+}
+
+func (s *server) layersWithInvocationSteps(route core.ApiRoute) http.HandlerFunc {
+	return apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, s.routeLayers(route))
 }
 
 func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
 	trial := route.ForDryRuns()
-	write := s.routeLayers(route)
-	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	write := s.layersWithInvocationSteps(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.layersWithInvocationSteps(trial))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if route.AsksDryRun(r) {
+			accesslog.NoteDryRun(r.Context())
 			dryRun(w, r)
 			return
 		}
