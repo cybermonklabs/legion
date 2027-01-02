@@ -156,7 +156,6 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	// arch: receives id=web-rum at="Dispatch server"
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	// arch: receives id=web-shell at="Dispatch server"
 	dashboardPath.HandleFunc(mux, r.staticHandler)

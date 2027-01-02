@@ -62,6 +62,9 @@ func callerObserved(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, 
 
 func callerWorldObservedAs(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller) map[core.AuthCredentialForTest]int64 {
 	credential := kind.Credential
+	if callerMountLeavesTheTokenUnread(mount, kind) {
+		return map[core.AuthCredentialForTest]int64{core.AuthNoneForTest: 1}
+	}
 	if !mount.Socket && mount.Route.Caller.Kind == routing.CallerNone && !slices.Contains([]core.AuthCredentialForTest{core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}, credential) {
 		return map[core.AuthCredentialForTest]int64{}
 	}
@@ -69,6 +72,11 @@ func callerWorldObservedAs(w *callerfixture.CallerWorld, mount callerfixture.Cal
 		credential = core.AuthNoneForTest
 	}
 	return map[core.AuthCredentialForTest]int64{credential: 1}
+}
+
+func callerMountLeavesTheTokenUnread(mount callerfixture.CallerMount, kind callerfixture.CapturedCaller) bool {
+	tokens := []core.AuthCredentialForTest{core.AuthSharedTokenForTest, core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}
+	return !mount.Socket && core.CallerKindFactsOf(mount.Route.Caller.Kind).SignInAlone && slices.Contains(tokens, kind.Credential)
 }
 
 type callerCredential struct {
@@ -82,7 +90,7 @@ type callerCredential struct {
 func callerWorldCredentialOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt) callerCredential {
 	t.Helper()
 	call, resolves := callerWorldCallOf(w, t, mount, kind, built.Send, built.Target)
-	if !resolves {
+	if !resolves || callerMountLeavesTheTokenUnread(mount, kind) {
 		return callerCredential{}
 	}
 	credential := callerCredential{resolves: true, person: call.Holds(model.ScopePerson), hidden: call.hidden, session: requestkit.ProvesControllerSessionForTest(call.actor)}

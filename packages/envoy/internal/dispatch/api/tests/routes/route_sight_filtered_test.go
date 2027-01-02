@@ -41,6 +41,9 @@ var filteredSights = map[string]string{
 	"POST /api/v2/going-requests":                     filteredBefore,
 	"POST /api/v2/issues":                             "the body names the project, the parent and the blockers, and the handler refuses each that they do not see as one that does not exist",
 	"POST /api/v2/search-records/{id}/opened-hits":    filteredBefore,
+	"GET /api/internal/search-coverage":               "it answers by the function of GET /api/v2/search-coverage, which refuses whoever may not read every project",
+	"GET /api/internal/search-records":                "it reads the records that GET /api/v2/search-records reads, by the same rule of who sees which",
+	"PATCH /api/internal/search-records/{id}":         "it notes a hit by the function of POST /api/v2/search-records/{id}/opened-hits, of the caller's own search alone",
 }
 
 func filteredSightFaults(routes []core.ApiRouteForTest, listed map[string]string) []string {

@@ -60,16 +60,43 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 
 func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 	for field, state := range map[string]func(*huma.Operation){
-		"MaxBodyBytes":         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
-		"Responses":            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
-		"OperationID":          func(op *huma.Operation) { op.OperationID = "read" },
-		"Hidden":               func(op *huma.Operation) { op.Hidden = true },
-		"RequestBody.Required": func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{Required: true} },
+		"MaxBodyBytes":                         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
+		"Responses":                            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
+		"OperationID":                          func(op *huma.Operation) { op.OperationID = "read" },
+		"Hidden":                               func(op *huma.Operation) { op.Hidden = true },
+		"RequestBody.Required":                 func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{Required: true} },
+		"a RequestBody, and nothing reads one": func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{} },
 	} {
 		op := scratchOperation(http.MethodGet, "/scratch", Policy{})
 		state(&op.Huma)
 		if said := refusalOf(func() { Declare(NewSet("scratch", Policy{}), op) }); !strings.Contains(said, "states "+field) {
 			t.Errorf("an operation that states %s is declared with %q, want a refusal that names the field", field, said)
+		}
+	}
+}
+
+func TestAnOperationThatPassesAnswersOnStatesNoneOfItsOwn(t *testing.T) {
+	huma := huma.Operation{Method: http.MethodPost, Path: "/scratch", Description: "Hand a scratch on."}
+	answers := AnswerForm{PassedOn: map[string]string{"2XX": "The other server took it."}}
+	for what, test := range map[string]struct {
+		declare func(*Set)
+		refused bool
+	}{
+		"a status alone": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct{ Status int }]{Huma: huma, Answers: answers})
+		}, false},
+		"a Body": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct{ Body []string }]{Huma: huma, Answers: answers})
+		}, true},
+		"a header": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct {
+				Location string `header:"Location" doc:"Where the scratch is."`
+			}]{Huma: huma, Answers: answers})
+		}, true},
+	} {
+		said := refusalOf(func() { test.declare(NewSet("scratch", Policy{})) })
+		if strings.Contains(said, "has a Body or a header") != test.refused || (said != "") != test.refused {
+			t.Errorf("an output with %s, whose statuses are another server's, is declared with %q, want a refusal: %t", what, said, test.refused)
 		}
 	}
 }

@@ -103,6 +103,8 @@ type nulls struct {
 	Note   *string           `json:"note"`
 	When   *time.Time        `json:"when"`
 	Tags   []string          `json:"tags"`
+	Pair   [2]string         `json:"pair"`
+	Pairs  [][2]string       `json:"pairs"`
 	Kept   []string          `json:"kept,omitempty" nullable:"false"`
 	Labels map[string]string `json:"labels"`
 	Ref    *lowerThing       `json:"ref"`
@@ -293,6 +295,8 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			"note": {"type": ["string", "null"]},
 			"when": {"type": ["string", "null"], "format": "date-time"},
 			"tags": {"type": ["array", "null"], "items": {"type": "string"}},
+			"pair": {"type": "array", "items": {"type": "string"}},
+			"pairs": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "string"}}},
 			"kept": {"type": "array", "items": {"type": "string"}},
 			"labels": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
 			"ref": {"anyOf": [{"$ref": "#/components/schemas/LowerThing"}, {"type": "null"}]},

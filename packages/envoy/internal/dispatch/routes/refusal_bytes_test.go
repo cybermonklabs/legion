@@ -593,8 +593,12 @@ func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 		http.Error(w, "the intake's own words", http.StatusForbidden)
 	}))
 	t.Cleanup(intake.Close)
+	origin, err := url.Parse(intake.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	forwarding, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.RUM = rumFixtureConfig(t, intake)
+		options.RUM = &RUMConfig{IntakeOrigin: *origin}
 	})
 	send := func(handler http.Handler, user string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, refusalOrigin+rumForwardPath+"?ddforward=%2Fapi%2Fv2%2Frum", strings.NewReader("{}"))

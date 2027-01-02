@@ -40,6 +40,14 @@ func miscTourSteps() []TourStep {
 	window := func() (string, string) {
 		return apitest.DriveClock(-time.Hour, time.RFC3339), apitest.DriveClock(time.Minute, time.RFC3339)
 	}
+	openedHit := func(t *testing.T, tour *RouteTour) TourRequest {
+		search, hit := tour.searchRecord(t)
+		return TourRequest{
+			Path: map[string]string{"id": search},
+			Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+			As:   alice,
+		}
+	}
 	referencedBy := func(surface string, page url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			query := url.Values{
@@ -195,18 +203,24 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				search, hit := tour.searchRecord(t)
-				return TourRequest{
-					Path: map[string]string{"id": search},
-					Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
-					As:   alice,
-				}
-			},
+			Setup:   openedHit,
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/search-records/{id}", Internal: true, Status: http.StatusCreated,
+			Setup:   openedHit,
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Internal: true, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.searchRecord(t)
 				from, to := window()
@@ -231,6 +245,10 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-coverage", Internal: true, Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
 		{

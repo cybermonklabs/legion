@@ -1,23 +1,16 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { act, renderHook } from "@testing-library/react";
 
 import { runningPage } from "../../__tests__/running-page";
+import { serverProcesses } from "../../__tests__/server-processes";
 import { useBuildBehind } from "./build-behind";
 
 test("a page learns only at the end of a roll that its build is behind, and then asks no more", async () => {
   const entry = runningPage("/assets/index-current.js");
   let live = ["/assets/index-current.js", "/assets/index-next.js"];
-  const answer = Object.assign(
-    async () =>
-      Response.json({
-        items: live.map((entry, index) => ({ entry, serving: index === 0 })),
-        limit: 50,
-        offset: 0,
-        total: live.length,
-      } satisfies PageOfDashboardBuildV2),
-    { preconnect: () => {} }
-  );
+  const answer = Object.assign(async () => Response.json(serverProcesses(...live)), {
+    preconnect: () => {},
+  });
   const fetch = spyOn(globalThis, "fetch").mockImplementation(answer);
   jest.useFakeTimers();
   try {

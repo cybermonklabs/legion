@@ -3,7 +3,7 @@ search.RelatedRequest exclude_issues[] issue
 search.RelatedRequest keywords_only none
 search.RelatedRequest text none
 search.RelatedRequest title none
-search.searchOpenedHitInput id issue
-search.searchOpenedHitInput kind none
-search.searchOpenedHitInput rank none
+searches.SearchOpenedHitInput id issue
+searches.SearchOpenedHitInput kind none
+searches.SearchOpenedHitInput rank none
 path search-records/{id} none

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -196,11 +197,11 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	})
 }
 
-func helpersStepOf(t *testing.T, w *armsWorld, client string) searchkit.SearchStep {
+func helpersStepOf(t *testing.T, w *armsWorld, client string) model.SearchStep {
 	t.Helper()
 	api.ServerDetachedForTest(w.served).Wait()
 	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "client = $1", client).ID)
-	at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == "statement_helpers" })
+	at := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == "statement_helpers" })
 	if at < 0 || record.Steps[at].Helpers == nil {
 		t.Fatalf("the search records the steps %v, want one that says what its helpers did", searchStepNames(record.Steps))
 	}
@@ -220,7 +221,7 @@ func TestASearchWhoseHelpersGetNoConnectionRecordsThatNoneOpened(t *testing.T) {
 		t.Fatalf("the search answered %d %s, want 200", response.Code, response.Body)
 	}
 	step := helpersStepOf(t, w, client)
-	if want := (searchkit.SearchHelpersForTest{Asked: 4}); *step.Helpers != want || step.US != 0 || step.Outcome != core.SearchOutcomeOK {
+	if want := (model.SearchHelpers{Asked: 4}); *step.Helpers != want || step.US != 0 || step.Outcome != core.SearchOutcomeOK {
 		t.Errorf("the search records its helpers as %+v, held %d us and %s, want %+v, held 0 us and ok", *step.Helpers, step.US, step.Outcome, want)
 	}
 }
@@ -262,7 +263,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			w.warmPool(t)
 			apitest.ServeSearch(w.handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client).WithContext(request))
 			step := helpersStepOf(t, w, client)
-			if want := (searchkit.SearchHelpersForTest{Asked: 1, Opened: 1}); *step.Helpers != want || step.Outcome != row.outcome {
+			if want := (model.SearchHelpers{Asked: 1, Opened: 1}); *step.Helpers != want || step.Outcome != row.outcome {
 				t.Errorf("the search records its helpers as %+v and %s, want %+v and %s", *step.Helpers, step.Outcome, want, row.outcome)
 			}
 			if got := time.Duration(step.US) * time.Microsecond; got < held || got >= held+time.Minute {

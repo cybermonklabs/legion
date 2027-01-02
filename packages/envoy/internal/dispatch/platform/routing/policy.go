@@ -250,6 +250,7 @@ const (
 	CallerBoxSession
 	CallerSessionMoveConsumer
 	CallerBrowserSignIn
+	CallerPageSignIn
 	CallerProvenSession
 	CallerPrivacyStore
 	CallerSignInPerson

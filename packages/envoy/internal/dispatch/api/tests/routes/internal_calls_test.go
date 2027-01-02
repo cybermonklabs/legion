@@ -204,7 +204,7 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	for _, call := range internal {
 		if named, entry := programs[call]; !entry || len(named) == 0 {
 			t.Errorf("%s is served, and its entry in GET %s (there: %t) names the programs %q, want an entry with one at least: "+
-				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
+				"its operation states them in Programs", call, document, entry, named)
 		}
 	}
 	for _, route := range api.ServerRoutesForTest(served) {

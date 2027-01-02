@@ -156,7 +156,7 @@ def main():
         f"{unread_documents} project documents' comments and asks unread")
 
     try:
-        write_json(out, "coverage.json", counts_only(dispatch.get("/api/v2/search-coverage")))
+        write_json(out, "coverage.json", counts_only(dispatch.get("/api/internal/search-coverage")))
     except Exception as error:  # noqa: BLE001 - a coverage read is a comparison, never the harvest
         if program_wrong(error):
             raise

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -109,7 +110,7 @@ select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable
 
 func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
 	found, asked := searchConditionRows{kinds: []string{}, items: []string{}}, p.Kinds.candidateKinds()
-	if path == searchBM25Author && authored != nil && *authored <= SearchKeywordListMatches {
+	if path == searchBM25Author && authored != nil && *authored <= model.SearchKeywordListMatches {
 		found.scanEach(asked)
 		return found, nil
 	}

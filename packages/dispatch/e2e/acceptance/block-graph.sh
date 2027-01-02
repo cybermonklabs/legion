@@ -1385,14 +1385,14 @@ wait_until() {
 }
 
 a9_coverage_filled() {
-  get "/api/v2/search-coverage"
+  get "/api/internal/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then
-  printf 'SKIP: A9 this server has no embedder (GET /api/v2/search-coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
+  printf 'SKIP: A9 this server has no embedder (GET /api/internal/search-coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
 else
   a9_filler="The quarry crew logs its shift here: winch cables inspected, ladder bolts torqued, \
 drainage sumps pumped, floodlight housings cleaned, radio batteries swapped, haul road graded, \

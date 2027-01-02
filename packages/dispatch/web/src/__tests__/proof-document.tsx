@@ -6,7 +6,6 @@ import type {
   IssueAskRow,
   IssueDecisions,
 } from "@legion/contracts";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
@@ -27,6 +26,7 @@ import { RefPreviewHost } from "../features/refs/RefPreview";
 import { documentReadHandler } from "./document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
+import { serverProcesses } from "./server-processes";
 
 export const artifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -100,9 +100,7 @@ export function documentSurfaceHandlers({
   return [
     artifactRecordHandler(recordOf),
     documentReadHandler(recordOf),
-    http.get("/api/v2/dashboard-builds", () =>
-      Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
-    ),
+    http.get("/api/internal/server-processes", () => Response.json(serverProcesses())),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];

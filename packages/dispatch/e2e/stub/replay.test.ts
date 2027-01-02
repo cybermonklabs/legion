@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Page, Route } from "@playwright/test";
 
+import { SERVER_PROCESSES_READ, serverProcesses } from "../../web/src/__tests__/server-processes";
 import { answers } from "../fake/endpoint";
 import { world } from "../fake/world";
 import { serveEndpoints } from "../stub/fixtures/fixtured";
@@ -8,6 +9,8 @@ import type { SentRequest } from "../stub/known-misses";
 import { recordedOrigin } from "../stub/origin";
 import type { Har, HarEntry } from "../stub/recording";
 import { replayByFetch, replayByRoute } from "../stub/replay";
+
+const RUNNING_BUILD = "/assets/index-abc.js";
 
 interface Asked {
   readonly body?: string;
@@ -102,6 +105,7 @@ function routedPage(origin: string) {
   const handlers: { readonly handler: Handler; readonly matches: RegExp }[] = [];
   const fetched = fetchSession(origin);
   const page = {
+    evaluate: async () => RUNNING_BUILD,
     context: () => ({ newCDPSession: async () => fetched.session }),
     route: async (matches: RegExp, handler: Handler) => {
       handlers.unshift({ handler, matches });
@@ -119,8 +123,8 @@ function routedPage(origin: string) {
       continue: async () => {
         outcome = "reached the static server";
       },
-      fulfill: async (answer: { body?: Buffer | string; json?: unknown; status: number }) => {
-        outcome = `${answer.status} ${answer.body ?? JSON.stringify(answer.json)}`;
+      fulfill: async (answer: { body?: Buffer | string; json?: unknown; status?: number }) => {
+        outcome = `${answer.status ?? 200} ${answer.body ?? JSON.stringify(answer.json)}`;
       },
       request: () => ({
         headers: () => ({}),
@@ -194,6 +198,14 @@ test("the replay answers a recorded write of each API, and counts each other one
       ]);
     }
   }
+});
+
+test("the replay answers the build poll with the page's own build, which no recording holds", async () => {
+  const { outcomes, unanswered } = await replayed({ log: { entries: [] } }, [
+    { method: "GET", path: SERVER_PROCESSES_READ },
+  ]);
+  expect(outcomes).toEqual([`200 ${JSON.stringify(serverProcesses(RUNNING_BUILD))}`]);
+  expect(unanswered).toEqual([]);
 });
 
 test("a typed fixture answers a write of each API, and counts one without an endpoint as unanswered", async () => {

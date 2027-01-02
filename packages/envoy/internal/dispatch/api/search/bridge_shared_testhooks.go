@@ -3,6 +3,7 @@
 package search
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/searches"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
@@ -13,7 +14,7 @@ func FirstTermForTest(query string) string { return searchkit.ReadSearchQuery(qu
 
 var FixedRelatedViewerForTest = fixedRelatedViewer
 
-const SearchRecordsWindowMaxForTest = searchRecordsWindowMax
+const SearchRecordsWindowMaxForTest = searches.RecordsWindowMax
 
 type SearchResultsV2ForTest = searchResultsV2
 

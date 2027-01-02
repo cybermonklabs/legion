@@ -194,7 +194,10 @@ func requireEarlierWaitsForARemoval(t *testing.T, run *upkeepRemovalBuilds) {
 	removal := holdInTransaction(t, run.database, `lock table public.search_upkeep_switched in exclusive mode`)
 	answered := make(chan error, 1)
 	earlier := run.earlier
-	go func() { answered <- readRemovalCoverage(earlier) }()
+	go func() {
+		_, err := earlier.tryUpkeepCoverage()
+		answered <- err
+	}()
 	testwait.UntilBeforeAnswer(t, "the coverage read of the rollback floor "+run.build.commit+" to wait for a removal's lock",
 		"the coverage read", answered, func() (bool, bool) {
 			waits := upkeepSQLBool(t, run.database, `select exists (select from pg_catalog.pg_locks
@@ -206,14 +209,6 @@ func requireEarlierWaitsForARemoval(t *testing.T, run *upkeepRemovalBuilds) {
 	if err := testwait.Receive(t, "the coverage read once the removal's lock is free", answered); err != nil {
 		t.Fatalf("the rollback floor %s: %v", run.build.commit, err)
 	}
-}
-
-func readRemovalCoverage(p *dispatchProcess) error {
-	answer, err := p.trySend(http.MethodGet, upkeepCoveragePath, "", upkeepAgent())
-	if err == nil && answer.status != http.StatusOK {
-		err = fmt.Errorf("GET %s = %s, want 200", upkeepCoveragePath, answer)
-	}
-	return err
 }
 
 func storeQueuedRemovalVectors(t *testing.T, run *upkeepRemovalBuilds) {
@@ -280,7 +275,7 @@ func writeThroughTheRemoval(p *dispatchProcess, issue string, done <-chan struct
 		if answer.status != http.StatusOK {
 			return fmt.Errorf("title write %d = %s, want 200", round, answer)
 		}
-		if err := readRemovalCoverage(p); err != nil {
+		if _, err := p.tryUpkeepCoverage(); err != nil {
 			return err
 		}
 		select {

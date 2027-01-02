@@ -1819,16 +1819,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A new type of block is seen once a migration adds its type of node.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
-  An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
-  `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
-  `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
-  The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
+  An internal address is a second address of a row (`RouteRow.Internal`), the only one of a row whose `Versions` is `OnlyInternal`, or an operation of a module's own, and never a copy of a row.
+  `POST /api/internal/rum/forward` is an operation that its module reads, since the batch is the browser library's own and goes on unread.
+  It reads a person's browser sign-in alone (`CallerPageSignIn`): `ReadSignInAlone` takes the `Authorization` header off the request before any other layer reads the caller, so an agent's token gets the `401 NO_IDENTITY` of no caller, and a cookie beside a token is the person.
+  The same handler stands at each address of a row, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
   A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers it with `RUN_HAS_NO_REPORT` where the run has no report.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
-  The row, or the facts of the mount, name each program that the call is for; the names are shown in the document and give no right.
+  The row or the operation names each program that the call is for; the names are shown in the document and give no right.
   The index `GET /api/v2`, the public OpenAPI documents and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
   They change together with the program that calls them, so they carry no promise to another client.
   A refusal code that only such a call answers is declared with `internalOnly` in `apicode`, and the public documents leave it out too.
@@ -1836,7 +1836,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A call that a person or an agent needs for their work has a public route, and a program that makes the same call uses that route.
   A call that only these programs make gets an address here, also where a public route still answers it.
   The server does not start with a row whose internal address names no program, or has other path values than the row.
-  That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
 
 - A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
   A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.

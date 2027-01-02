@@ -1,5 +1,5 @@
+import type { ListOfRunningProcess } from "@legion/contracts/dispatch-api-internal";
 import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -20,7 +20,7 @@ const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
 const CHECKS_WHILE_ROLLING = 10;
-const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
+const SERVER_PROCESSES_PATH = "/api/internal/server-processes?limit=200";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -50,10 +50,10 @@ export function readDeployment(): Promise<Deployment> {
 
 async function askDeployment(): Promise<Deployment> {
   const running = runningBuild();
-  const read = beginRead(DASHBOARD_BUILDS_PATH);
+  const read = beginRead(SERVER_PROCESSES_PATH);
   let body = "";
   try {
-    const response = await fetch(DASHBOARD_BUILDS_PATH, {
+    const response = await fetch(SERVER_PROCESSES_PATH, {
       cache: "no-store",
       headers: webRequestHeaders("background"),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
@@ -65,12 +65,17 @@ async function askDeployment(): Promise<Deployment> {
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
-  if (typeof total === "number" && total > 1) {
+  const { items, next } = JSON.parse(body) as ListOfRunningProcess;
+  if (next !== null) {
+    return "unknown";
+  }
+  const live = new Set(items.map((process) => process.dashboard_entry));
+  live.delete("");
+  if (live.size > 1) {
     return "rolling";
   }
-  const newest = total === 1 ? items?.[0]?.entry : undefined;
-  if (typeof newest !== "string") {
+  const [newest] = live;
+  if (newest === undefined) {
     return "unknown";
   }
   return DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running ? "changed" : "same";

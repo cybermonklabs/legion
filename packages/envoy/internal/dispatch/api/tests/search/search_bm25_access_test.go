@@ -116,7 +116,7 @@ func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists searchkit.SearchK
 	t.Helper()
 	crowd, states := contracts.SearchKindDepth+1, []string{"as they were saved"}
 	if lists == oneList {
-		crowd, states = searchkit.SearchKeywordListMatches+1, append(states, "written out")
+		crowd, states = model.SearchKeywordListMatches+1, append(states, "written out")
 	}
 	f := testserver.SeedProjectAccess(t, true)
 	ctx := context.Background()

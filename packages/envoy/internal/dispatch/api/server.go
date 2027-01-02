@@ -173,6 +173,7 @@ type DepsInput struct {
 	Shares *accesslog.Shares
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
+	RUMIntake      url.URL
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
@@ -310,6 +311,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		TreeLocks:                issuekit.RegisterTreeLockSeries(input.Metrics),
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
+		RUMIntake:                input.RUMIntake,
 		BuildCommit:              input.BuildCommit,
 		GraphDeps:                core.GraphDeps(input.GraphDepsInput),
 		DashboardAssets:          input.DashboardAssets,
@@ -863,6 +865,9 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// however many layers inside resolved its caller: as its line is written (TimeAuth), or, for an
 	// event stream, as its admission ends (observeAndClearAuthTime).
 	served = requestkit.Of(s.Server).TimeAuth(served)
+	if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+		served = requestkit.ReadSignInAlone(served)
+	}
 	if route.Version == core.ApiV1 {
 		// Outermost of the writers but the caller's, so the Link it sets when the status is
 		// written follows every layer's answer - a refusal before the handler, a keyed replay, the

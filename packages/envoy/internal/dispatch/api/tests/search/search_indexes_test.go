@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -312,7 +313,7 @@ func TestMissingIndexIsRecorded(t *testing.T) {
 	id := apitest.SearchIDOf(t, "search with missing index", response)
 	testserver.AwaitBackgroundWrites(t, w.served)
 	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
-	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+	if !slices.ContainsFunc(record.Steps, func(step model.SearchStep) bool {
 		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
 	}) {
 		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)

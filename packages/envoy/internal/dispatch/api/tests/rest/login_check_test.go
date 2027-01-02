@@ -148,6 +148,9 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			if caller == "agent-token" && route.Caller.Kind == core.CallerBrowserSignInForTest {
 				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
 			}
+			if caller == "agent-token" && route.Caller.Kind == core.CallerPageSignInForTest {
+				status, code = http.StatusUnauthorized, apicode.NoIdentity.Name()
+			}
 			if refused.Code != status || refusal.Code != code {
 				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)

@@ -3,6 +3,7 @@ package routing
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -61,7 +62,9 @@ type BodyForm struct {
 	WritesContent bool
 }
 
-// AnswerForm is what the output's type does not state of the answers (AnswerSet).
+// AnswerForm is what the output's type does not state of the answers (AnswerSet). PassedOn describes each
+// range of statuses, such as 2XX, that the answer passes on from another server: the document states the
+// ranges in place of the status of the operation's success, so the output has neither a Body nor a header.
 type AnswerForm struct {
 	Headers            map[string]string
 	Nullable           bool
@@ -71,6 +74,7 @@ type AnswerForm struct {
 	Opaque             string
 	OpaqueContentTypes []string
 	NoETag, TaggedAtV1 string
+	PassedOn           map[string]string
 }
 
 // Generated marks op as an operation whose handler code is generated; only it sets the mark.
@@ -156,6 +160,9 @@ func (op Operation[I, O]) Facts() OperationFacts {
 	if facts.Body, err = shape.requestBody(op.Body); err == nil {
 		facts.Answers, err = op.answers()
 	}
+	if err == nil && op.Huma.RequestBody != nil && facts.Body.Kind == BodyNone && !op.Policy.Undecoded {
+		err = errors.New("its Huma states a RequestBody, and nothing reads one: give the input a Body, or state Undecoded where the module reads the request")
+	}
 	if err != nil {
 		op.refuse(err)
 	}
@@ -192,6 +199,9 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 	}
 	if answers.Headers, err = outputHeaders(output, op.Answers.Headers); err != nil {
 		return answers, err
+	}
+	if len(op.Answers.PassedOn) > 0 && (typ != nil || len(answers.Headers) > 0) {
+		return answers, errors.New("its Answers pass on the statuses of another server, and its output has a Body or a header, of which the document would say nothing: give the output neither")
 	}
 	if typ != nil && typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()

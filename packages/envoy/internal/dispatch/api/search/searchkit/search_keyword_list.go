@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -254,7 +255,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	}
 	author := searchParam(p.author)
 	if path == searchBM25Author {
-		complete.gates = append(complete.gates, SearchKeywordListGate{Source: "author", Holds: author + " <> '' and held.matches <= " + strconv.Itoa(SearchKeywordListMatches)})
+		complete.gates = append(complete.gates, SearchKeywordListGate{Source: "author", Holds: author + " <> '' and held.matches <= " + strconv.Itoa(model.SearchKeywordListMatches)})
 	}
 	var ownKinds, titles []string
 	for at, kind := range SearchIndexedKinds {
@@ -277,7 +278,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 				ctes, tests = append(ctes, searchConditionRowsMatches(kind, depths.Looked)), searchConditionRowsTests(kind, tests)
 			}
 			if path == searchBM25Author {
-				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, searchParam(p.must), SearchKeywordListMatches+1))
+				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, searchParam(p.must), model.SearchKeywordListMatches+1))
 			}
 			complete.kinds = append(complete.kinds, kind)
 			scan := searchKeywordListIndexScan{index: index, text: text, tests: kindTest + " and " + tests, rows: depths.KindScan, unseen: unseen}

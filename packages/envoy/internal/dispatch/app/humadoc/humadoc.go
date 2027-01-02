@@ -245,6 +245,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	operation.Facts.Answers.PassOn(answers)
 	if stated["responses"], err = jsonMap(answers); err != nil {
 		return nil, err
 	}
@@ -256,7 +257,12 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 	content := map[string]any{}
 	switch body.Kind {
 	case routing.BodyNone:
-		return nil, nil
+		if facts.Huma.RequestBody == nil {
+			return nil, nil
+		}
+		for media := range facts.Huma.RequestBody.Content {
+			content[media] = map[string]any{}
+		}
 	case routing.BodyStateUnion, routing.BodyKindUnion:
 		arms, mapping, err := routing.GroupArms(slices.Sorted(maps.Keys(body.Arms)),
 			func(value string) reflect.Type { return body.Arms[value] },

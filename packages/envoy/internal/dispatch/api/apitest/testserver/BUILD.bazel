@@ -347,6 +347,7 @@ go_library(
         "routes_v2_tour_workflow_changes.go",
         "routes_v2_tour_workflow_tasks.go",
         "routes_versions.go",
+        "rum_intake.go",
         "schema.go",
         "schema_repair.go",
         "search_bm25.go",

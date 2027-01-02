@@ -1,4 +1,6 @@
-package routes
+//go:build testhooks
+
+package app_test
 
 import (
 	"bytes"
@@ -14,28 +16,30 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/deployment"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 const (
 	testRUMDispatchOrigin = "https://dispatch.example"
-	testRUMForwardURL     = testRUMDispatchOrigin + "/api/v2/rum/forward"
 	testRUMPerson         = "rum-fixture@d.example"
 )
 
-func rumFixtureConfig(t *testing.T, capture *httptest.Server) *RUMConfig {
+func rumFixtureConfig(t *testing.T, capture *httptest.Server) *routes.RUMConfig {
 	t.Helper()
 	origin, err := url.Parse(capture.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &RUMConfig{
+	return &routes.RUMConfig{
 		ApplicationID: "fixture-app",
 		ClientToken:   "fixture-token",
 		Site:          "us3.datadoghq.com",
@@ -48,8 +52,21 @@ func rumForwardTarget(target string) string {
 	return "?ddforward=" + url.QueryEscape(target)
 }
 
+var (
+	rumBatchBytes = int(deployment.RUMBatchLimit.Bytes)
+	rumSigningKey = auth.SingleSigningKey("rum-signing-key")
+)
+
+func rumRouter(t *testing.T, change func(*routes.AppContextOptions)) http.Handler {
+	t.Helper()
+	return apptest.NewHandler(t, apptest.WithRouter(func(options *routes.AppContextOptions) {
+		options.SigningKey = rumSigningKey
+		change(options)
+	}))
+}
+
 func atEachRUMForward(t *testing.T, test func(t *testing.T, forward string)) {
-	for _, path := range []string{rumForwardPath, "/api/internal/rum/forward"} {
+	for _, path := range []string{"/api/v2/rum/forward", "/api/internal/rum/forward"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			test(t, testRUMDispatchOrigin+path)
@@ -57,13 +74,33 @@ func atEachRUMForward(t *testing.T, test func(t *testing.T, forward string)) {
 	}
 }
 
-func requireRUMRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
+func requireRUMRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
-	ofTheRouter := code == apicode.OriginRefused.Name() || code == apicode.NoRoute.Name()
-	if stated := slices.ContainsFunc(api.RUMForward.Refusals, func(stated apicode.Code) bool { return stated.Name() == code }); stated == ofTheRouter {
-		t.Errorf("%s: the facts of the forward name %s: %t, want %t", what, code, stated, !ofTheRouter)
+	ofTheForward := !slices.Contains([]string{apicode.OriginRefused.Name(), apicode.NoRoute.Name(), apicode.NoIdentity.Name()}, code)
+	if stated := slices.ContainsFunc(deployment.ForwardRUM.Policy.Refusals, func(stated apicode.Refusal) bool { return stated.Code.Name() == code }); stated != ofTheForward {
+		t.Errorf("%s: the operation states %s: %t, want %t", what, code, stated, ofTheForward)
 	}
-	return requireCodedRefusal(t, what, response, status, code)
+	var problem dispatchwire.Problem
+	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil || response.Code != status ||
+		problem.Type != dispatchwire.ProblemType(code) || problem.Status != status || response.Header().Get("Content-Type") != refusalform.ProblemContentType {
+		t.Fatalf("%s: %d %s %s, want the problem of %s at %d", what, response.Code, response.Header().Get("Content-Type"), response.Body, code, status)
+	}
+	return response.Body.String()
+}
+
+type signIns struct{ generation atomic.Int64 }
+
+func (s *signIns) EnsureSession(context.Context, string) (int64, error) {
+	return s.generation.Load(), nil
+}
+
+func (s *signIns) CurrentSessionGeneration(context.Context, string) (int64, bool, error) {
+	return s.generation.Load(), true, nil
+}
+
+func (s *signIns) RevokeSessions(context.Context, string) error {
+	s.generation.Add(1)
+	return nil
 }
 
 type cancelRUMBodyAtEOF struct {
@@ -106,7 +143,7 @@ func keepsOnlyIntakeRequest(t *testing.T, forward string) {
 		_, _ = io.WriteString(w, "must not be relayed")
 	}))
 	t.Cleanup(capture.Close)
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+	handler := rumRouter(t, func(options *routes.AppContextOptions) {
 		options.RUM = rumFixtureConfig(t, capture)
 		options.ServerURL = testRUMDispatchOrigin
 	})
@@ -121,7 +158,7 @@ func keepsOnlyIntakeRequest(t *testing.T, forward string) {
 		cancelAtEOF bool
 	}{
 		{name: "raw body", body: pattern},
-		{name: "body at the limit", body: bytes.Repeat(pattern, maxRUMBodyBytes/len(pattern)+1)[:maxRUMBodyBytes]},
+		{name: "body at the limit", body: bytes.Repeat(pattern, rumBatchBytes/len(pattern)+1)[:rumBatchBytes]},
 		{name: "client disconnects after body", body: []byte("{\"type\":\"view\"}\n{\"type\":\"action\"}"), cancelAtEOF: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -185,20 +222,24 @@ func rejectsWithoutContactingIntake(t *testing.T, forward string) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(capture.Close)
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		sessions := &memorySessionStore{generations: map[string]int64{testRUMPerson: 0}}
+	handler := rumRouter(t, func(options *routes.AppContextOptions) {
+		sessions := &signIns{}
 		options.Sessions = sessions
-		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
-		options.AgentTokens = sharedAgentTokens(t, "agent-token")
+		options.Identity = identity.CookieIdentity{SigningKey: rumSigningKey, Sessions: sessions}
+		tokens, err := auth.ParseSharedAgentTokens("agent-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		options.AgentTokens = tokens
 		options.RUM = rumFixtureConfig(t, capture)
 		options.ServerURL = testRUMDispatchOrigin
 	})
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, testSigningKey, false))
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, rumSigningKey, false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	valid := rumForwardTarget("/api/v2/rum")
-	oversized := make([]byte, maxRUMBodyBytes+1)
+	oversized := make([]byte, rumBatchBytes+1)
 	for _, test := range []struct {
 		name, query, code                                  string
 		status                                             int
@@ -250,13 +291,41 @@ func rejectsWithoutContactingIntake(t *testing.T, forward string) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, req)
 			refusal := requireRUMRefusal(t, test.name, response, test.status, test.code)
-			if test.tooLarge && !strings.Contains(refusal.Error, strconv.Itoa(maxRUMBodyBytes)) {
+			if test.tooLarge && !strings.Contains(refusal, strconv.Itoa(rumBatchBytes)) {
 				t.Error("size refusal did not explain the body limit")
 			}
 			if n := calls.Load(); n != 0 {
 				t.Errorf("refused requests reached the intake %d times", n)
 			}
 		})
+	}
+}
+
+// An address that reads a sign-in alone runs as the cookie's person, whatever token stands beside it, so a token
+// takes none of these from the origin rule (enforceCookieOrigin).
+func TestAWriteOfASignInAloneFromAnotherOriginIsRefusedBesideAToken(t *testing.T) {
+	t.Parallel()
+	handler := rumRouter(t, func(options *routes.AppContextOptions) { options.ServerURL = testRUMDispatchOrigin })
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, rumSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, route := range apptest.Table(false) {
+		if route.Method == http.MethodGet || !core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+			continue
+		}
+		asked++
+		request := httptest.NewRequest(route.Method, testRUMDispatchOrigin+route.Pattern, nil)
+		request.AddCookie(cookie)
+		request.Header.Set("Authorization", "Bearer any-token")
+		request.Header.Set("Origin", "https://elsewhere.example")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		requireRUMRefusal(t, route.Method+" "+route.Pattern, response, http.StatusForbidden, apicode.OriginRefused.Name())
+	}
+	if asked == 0 {
+		t.Error("no write of the table reads a sign-in alone, so the test asked nothing")
 	}
 }
 
@@ -273,16 +342,20 @@ func (happens meanwhile) Read([]byte) (int, error) {
 // Control: the person judged before the body alone is forwarded in both rows.
 func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 	t.Parallel()
+	atEachRUMForward(t, judgesItsPersonAfterItsBody)
+}
+
+func judgesItsPersonAfterItsBody(t *testing.T, forward string) {
 	for _, row := range []struct {
 		name            string
-		ends            func(*memorySessionStore, *memoryPeopleStore) error
-		status, forward int
+		ends            func(auth.SessionStore, auth.PeopleStore) error
+		status, batches int
 	}{
 		{"signed in", nil, http.StatusAccepted, 1},
-		{"signed out", func(sessions *memorySessionStore, _ *memoryPeopleStore) error {
+		{"signed out", func(sessions auth.SessionStore, _ auth.PeopleStore) error {
 			return sessions.RevokeSessions(context.Background(), testRUMPerson)
 		}, http.StatusUnauthorized, 0},
-		{"membership ended", func(_ *memorySessionStore, people *memoryPeopleStore) error {
+		{"membership ended", func(_ auth.SessionStore, people auth.PeopleStore) error {
 			return people.End(context.Background(), testRUMPerson)
 		}, http.StatusUnauthorized, 0},
 	} {
@@ -294,22 +367,23 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 				w.WriteHeader(http.StatusAccepted)
 			}))
 			t.Cleanup(capture.Close)
-			sessions := &memorySessionStore{generations: map[string]int64{testRUMPerson: 0}}
-			people := newMemoryPeople()
-			if err := people.SignIn(t.Context(), testRUMPerson, "refresh-token", ""); err != nil {
-				t.Fatal(err)
-			}
-			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+			sessions := &signIns{}
+			var people auth.PeopleStore
+			handler := rumRouter(t, func(options *routes.AppContextOptions) {
+				people = options.People
+				if err := people.SignIn(t.Context(), testRUMPerson, "refresh-token", ""); err != nil {
+					t.Fatal(err)
+				}
 				options.Sessions = sessions
-				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: &identity.Membership{People: people}}
+				options.Identity = identity.CookieIdentity{SigningKey: rumSigningKey, Sessions: sessions, Membership: &identity.Membership{People: people}}
 				options.RUM = rumFixtureConfig(t, capture)
 				options.ServerURL = testRUMDispatchOrigin
 			})
-			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, testSigningKey, false))
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, rumSigningKey, false))
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), io.MultiReader(strings.NewReader(`{"type":"view"`), meanwhile(func() {
+			request := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), io.MultiReader(strings.NewReader(`{"type":"view"`), meanwhile(func() {
 				if row.ends != nil {
 					if err := row.ends(sessions, people); err != nil {
 						t.Error(err)
@@ -320,14 +394,39 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 			request.AddCookie(cookie)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if response.Code != row.status || int(calls.Load()) != row.forward {
-				t.Errorf("the forward: %d %s and %d requests at the intake, want %d and %d", response.Code, response.Body, calls.Load(), row.status, row.forward)
+			if response.Code != row.status || int(calls.Load()) != row.batches {
+				t.Errorf("the forward: %d %s and %d requests at the intake, want %d and %d", response.Code, response.Body, calls.Load(), row.status, row.batches)
 			}
 			if named := response.Header().Values(callerheadertest.Header); (len(named) == 0) != (row.ends != nil) {
 				t.Errorf("the forward's answer names the caller %v, want one only while the sign-in lives", named)
 			}
 		})
 	}
+}
+
+// Dispatch keeps no record of a batch, so one that a browser sends again goes to the intake again, under
+// one Idempotency-Key too.
+func TestRUMForwardSendsARepeatedBatchAgain(t *testing.T) {
+	t.Parallel()
+	atEachRUMForward(t, func(t *testing.T, forward string) {
+		var calls atomic.Int32
+		capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		t.Cleanup(capture.Close)
+		handler := rumRouter(t, func(options *routes.AppContextOptions) { options.RUM = rumFixtureConfig(t, capture) })
+		for sent := int32(1); sent <= 2; sent++ {
+			request := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
+			request.Header.Set(identity.UserHeader, testRUMPerson)
+			request.Header.Set("Idempotency-Key", "one-batch")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusAccepted || response.Body.Len() != 0 || calls.Load() != sent {
+				t.Errorf("send %d of one batch: %d %s and %d requests at the intake, want 202 and %d", sent, response.Code, response.Body, calls.Load(), sent)
+			}
+		}
+	})
 }
 
 func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
@@ -347,7 +446,7 @@ func returnsARedirectWithoutFollowingIt(t *testing.T, forward string) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(capture.Close)
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+	handler := rumRouter(t, func(options *routes.AppContextOptions) {
 		options.RUM = rumFixtureConfig(t, capture)
 	})
 	req := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
@@ -370,7 +469,7 @@ func answersTheIntakesRefusalAsItsOwnProblem(t *testing.T, forward string) {
 		http.Error(w, words, status)
 	}))
 	t.Cleanup(capture.Close)
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+	handler := rumRouter(t, func(options *routes.AppContextOptions) {
 		options.RUM = rumFixtureConfig(t, capture)
 	})
 	req := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
@@ -378,14 +477,6 @@ func answersTheIntakesRefusalAsItsOwnProblem(t *testing.T, forward string) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
 	requireRUMRefusal(t, "a batch the intake refuses", response, status, "RUM_INTAKE_REFUSED")
-	var problem dispatchwire.Problem
-	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
-		t.Fatal(err)
-	}
-	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType ||
-		problem.Type != dispatchwire.ProblemType("RUM_INTAKE_REFUSED") || problem.Status != status {
-		t.Errorf("the refusal is %s %s, want the problem of RUM_INTAKE_REFUSED at %d", got, response.Body, status)
-	}
 	if strings.Contains(response.Body.String(), words) {
 		t.Errorf("the refusal repeats the intake's text: %s", response.Body)
 	}
@@ -397,7 +488,7 @@ func TestRUMForwardIsDisabledWithoutSettings(t *testing.T) {
 }
 
 func isDisabledWithoutSettings(t *testing.T, forward string) {
-	handler, _ := newTestRouter(t)
+	handler := rumRouter(t, func(*routes.AppContextOptions) {})
 	req := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), nil)
 	req.Header.Set(identity.UserHeader, testRUMPerson)
 	response := httptest.NewRecorder()

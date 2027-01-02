@@ -140,6 +140,10 @@ func walkReadOnlyTokens(t *testing.T) {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
 						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
 				}
+			case readWalkNoSignIn:
+				if why := apitest.NotTheRefusalOfAnUnreadToken(response); why != "" {
+					t.Errorf("%s: %s %s, want 401 %s", token.Name, name, why, apicode.NoIdentity)
+				}
 			case readWalkNoSession:
 				if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
 					t.Errorf("%s: %s answered %d %s, want 400 %s", token.Name, name, response.Code, response.Body.String(), apicode.ActorKind)

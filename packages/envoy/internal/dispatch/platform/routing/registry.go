@@ -149,6 +149,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     leaves them out where it is nil.
 //   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
 //     counts a new format in a request as a break.
+//   - An array of a fixed length is never null, and the document states no length of it, as the
+//     route table's emitter does.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.
@@ -335,6 +337,9 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 			member.AdditionalProperties = statedInPlace(values, t.Elem())
 		case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && member.Items != nil:
 			member.Items = statedInPlace(member.Items, t.Elem())
+			if t.Kind() == reflect.Array {
+				member.Nullable, member.MinItems, member.MaxItems = false, nil, nil
+			}
 		}
 		return member
 	}

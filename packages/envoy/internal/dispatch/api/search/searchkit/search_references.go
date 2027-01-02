@@ -12,11 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
-
-const SearchShapeReferences = "references"
 
 func (p SearchParameters) onlyKey(keys []string) string {
 	if p.Versions != nil || p.KeywordsOnly || p.Kinds == searchIssuesAlone || len(keys) != 1 ||
@@ -102,7 +101,7 @@ func (s *Server) searchReferences(ctx context.Context, parameters SearchParamete
 	if err != nil || !readable {
 		return displaymodel.SearchResponse{}, false, err
 	}
-	parameters.noteShape(ctx, SearchShapeReferences)
+	parameters.noteShape(ctx, model.SearchShapeReferences)
 	trace := SearchTraceOf(ctx)
 	project, _, _ := strings.Cut(key, "-")
 	trace.noteKeyProjects([]string{project})

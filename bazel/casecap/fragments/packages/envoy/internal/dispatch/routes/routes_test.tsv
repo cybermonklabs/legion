@@ -67,10 +67,6 @@
 ["TestOAuthStateCookieMatchesCookieMode"]	300
 ["TestOneTableAnswersEachPickByHost"]	300
 ["TestOnlyAnIssuesConversationPageNamesFramingSites"]	300
-["TestRUMForwardIsDisabledWithoutSettings"]	300
-["TestRUMForwardKeepsOnlyIntakeRequest"]	300
-["TestRUMForwardRejectsWithoutContactingIntake"]	300
-["TestRUMForwardReturnsRedirectWithoutFollowingIt"]	300
 ["TestSanitizeNextRejectsBrowserNormalizedExternalPaths"]	300
 ["TestServedAddressTakesBrowserWritesAndSignIn"]	300
 ["TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne"]	300

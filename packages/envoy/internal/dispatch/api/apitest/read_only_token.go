@@ -34,6 +34,15 @@ func NotTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
+// NotTheRefusalOfAnUnreadToken is how response differs from the 401 NO_IDENTITY of no sign-in, which a
+// route that reads the browser's sign-in alone answers a caller with a token.
+func NotTheRefusalOfAnUnreadToken(response *httptest.ResponseRecorder) string {
+	if refusal := GateRefusalOf(response); response.Code != apicode.NoIdentity.Status() || refusal.Code != apicode.NoIdentity.Name() {
+		return fmt.Sprintf("answered %d %s", response.Code, strings.TrimSpace(response.Body.String()))
+	}
+	return ""
+}
+
 var ReadOnlyPersonalTokenSets = []struct {
 	Name           string
 	Scopes, Whoami []string

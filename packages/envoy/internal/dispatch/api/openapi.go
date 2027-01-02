@@ -852,6 +852,7 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
+	HumaReads         bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
 	Offset            bool
@@ -866,6 +867,13 @@ type RouteFacts struct {
 	AmbiguousID       bool
 	DeletedDocument   bool
 	Problem           bool
+}
+
+func (facts RouteFacts) unreadableCode(ofTheDecoder apicode.Code) apicode.Code {
+	if facts.HumaReads {
+		return apicode.InvalidInput
+	}
+	return ofTheDecoder
 }
 
 func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
@@ -936,12 +944,19 @@ type authorityExtension struct {
 }
 
 func CallerCodes() []apicode.Code {
+	return append(presentedTokenCodes(), apicode.TransactionTimeout, apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError)
+}
+
+func tokenCodes() []apicode.Code {
+	return append(presentedTokenCodes(), apicode.ApproveOnlyToken, apicode.ResultsOnlyToken, apicode.ReadOnlyToken,
+		apicode.DelegationOnlyToken, apicode.DeploysOnlyToken, apicode.SignInRequired)
+}
+
+func presentedTokenCodes() []apicode.Code {
 	return []apicode.Code{
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
-		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,
-		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable, apicode.ProofStoreUnavailable,
 	}
 }
 
@@ -960,7 +975,7 @@ func codeStatuses(codes []apicode.Code) map[string]any {
 func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}, routeOwnRefusalCodes(p, facts)...)
 	if facts.Decoded {
-		codes = append(codes, apicode.QueryKeyUnknown, apicode.InvalidQuery)
+		codes = append(codes, apicode.QueryKeyUnknown, facts.unreadableCode(apicode.InvalidQuery))
 	} else {
 		codes = append(codes, apicode.AsOfNotServed)
 	}
@@ -1054,7 +1069,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	}
 	switch facts.Body {
 	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
+		codes = append(codes, facts.unreadableCode(apicode.InvalidJSON), apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	case routing.BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
@@ -1084,6 +1099,10 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
 	}
+	if core.CallerKindFactsOf(p.Caller.Kind).SignInAlone {
+		ofAToken := tokenCodes()
+		codes = slices.DeleteFunc(codes, func(code apicode.Code) bool { return slices.Contains(ofAToken, code) })
+	}
 	return codes
 }
 
@@ -1095,7 +1114,7 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), HumaReads: route.HumaReads,
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
@@ -1455,21 +1474,6 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 		}
 	}
 	return responses, nil
-}
-
-func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
-	header := (&openapi31.Header{}).WithDescription(routing.CallerHeaderDescription).WithSchema(map[string]any{"type": "string"})
-	return map[string]openapi31.HeaderOrReference{routing.CallerHeader: {Header: header}}
-}
-
-const problemRefusalDescription = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
-	"not give a richer body writes (writeError)."
-
-func refusalResponse(mediaType string, refusal map[string]any, description string) openapi31.ResponseOrReference {
-	return openapi31.ResponseOrReference{Response: (&openapi31.Response{
-		Headers: openAPIAnswerHeaders(),
-		Content: map[string]openapi31.MediaType{mediaType: {Schema: refusal}},
-	}).WithDescription(description)}
 }
 
 func (e *openAPIEmitter) bodies(entry routing.ResponseEntry) ([]map[string]any, error) {

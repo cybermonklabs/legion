@@ -72,6 +72,7 @@ const (
 	CallerBoxSession              = routing.CallerBoxSession
 	CallerBrowser                 = routing.CallerBrowser
 	CallerBrowserSignIn           = routing.CallerBrowserSignIn
+	CallerPageSignIn              = routing.CallerPageSignIn
 	CallerExclusionRosterReader   = routing.CallerExclusionRosterReader
 	CallerFenceRaiser             = routing.CallerFenceRaiser
 	CallerFollower                = routing.CallerFollower

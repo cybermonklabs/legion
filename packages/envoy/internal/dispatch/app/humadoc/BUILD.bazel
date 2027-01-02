@@ -18,7 +18,9 @@ go_library(
     ],
     deps = [
         "//packages/envoy/dispatchops/credentialrequests",
+        "//packages/envoy/dispatchops/deployment",
         "//packages/envoy/dispatchops/priorities",
+        "//packages/envoy/dispatchops/searches",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",

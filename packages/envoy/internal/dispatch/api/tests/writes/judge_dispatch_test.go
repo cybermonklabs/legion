@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -396,6 +397,9 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	served, class := f.rig.Served, f.Class(service)
 	expectedRefusal := serviceTokenRefusal(t, served, service)
 	admitted, refused := testserver.LayerVerdict{Passed: true}, testserver.LayerVerdict{Refusal: expectedRefusal}
+	unread := testserver.LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{
+		Status: http.StatusUnauthorized, Code: apicode.NoIdentity.Name(), Message: "unauthorized",
+	})}
 	actor, _, err := api.ServerBrokerTokenActorForTest(served, class.Request(t, http.MethodGet, "/api/v2/me", nil))
 	if err != nil || actor.Service == nil || *actor.Service != service {
 		t.Fatalf("the broker's %s token resolved to %+v (%v), want that service", service, actor, err)
@@ -438,8 +442,12 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		}
 		asked := testserver.AtPublicAddress(t, table, route, path, testserver.RouteProbeBodyValue(route))
 		request := class.Request(t, asked.Method, asked.Target, asked.Body)
-		if got := answer(testserver.ChainOf(t, served, table, route, standIn), request); got != want {
-			t.Errorf("%s answered the %s token %+v, want %+v", name, service, got, want)
+		wantAnswer := want
+		if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+			wantAnswer = unread
+		}
+		if got := answer(testserver.ChainOf(t, served, table, route, standIn), request); got != wantAnswer {
+			t.Errorf("%s answered the %s token %+v, want %+v", name, service, got, wantAnswer)
 		}
 		judged, err := api.ServerJudgeLimitedTokenForTest(served, t.Context(), nil, caller, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)
 		if got := testserver.JudgeVerdict(t, served, testserver.VersionedRequest(route, request), judged, err); got != want {
