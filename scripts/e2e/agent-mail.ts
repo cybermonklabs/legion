@@ -726,201 +726,153 @@ const notStopped = (lines: Line[], first: string) => [
   ...holds(!isStopped(lines, first), "a turn without a stop counts as stopped"),
 ];
 
-async function stop(agent: Agent, system: System, dir: string): Promise<Found> {
-  const ran = await works(agent, 20);
-  const { lines: whole } = await agent.gets([ran.first], 240);
-  const view = await watch(system, (await agent.claim()).session, dir);
-  try {
-    const from = view.turns.length;
-    const { first, command } = await works(agent, 240);
-    const wrong = await interrupt(agent, view, from, first);
-    const left = await agent.processes(command);
-    const after = word("stop-after");
-    await agent.write("person", `${after}: answer OK.`);
-    const later = await agent.gets([after], 240);
-    return {
-      wrong: [
-        ...wrong,
-        ...holds(left.length === 0, "the command of the turn still runs"),
-        ...once(later.lines, [after]),
-      ],
-      counts: countsOf(later.lines, [after]),
-      control: notStopped(whole, ran.first),
-    };
-  } finally {
-    view.end();
-  }
-}
-
 type Entry = {
+  timestamp?: string;
   type: string;
-  payload?: { type?: string; role?: string; item?: { type?: string } };
+  message?: { role?: string };
+  payload?: { type?: string; role?: string };
 };
-/** What the rollout says of the command whose words hold `command`, from the end of the stopped turn on. */
-function fromRollout(rollout: string, command: string) {
-  const entries = rollout
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Entry);
-  const said = entries.map((entry) => JSON.stringify(entry));
-  const ran = said.findIndex((text) => text.includes(command));
-  const stopped = entries.findIndex(
-    ({ payload }, at) => at > ran && payload?.type === "turn_aborted"
-  );
-  const done = entries.findIndex(
-    ({ payload }, at) =>
-      payload?.type === "item_completed" &&
-      payload.item?.type === "CommandExecution" &&
-      said[at].includes(command)
-  );
-  const value = /(?<![0-9a-f])[0-9a-f]{16}(?![0-9a-f])/.exec(
-    done < 0 ? "" : said[done].replaceAll(command, "")
-  )?.[0];
-  const isInput = ({ type, payload }: Entry) =>
-    type === "response_item" &&
-    (/_output$/.test(payload?.type ?? "") ||
-      (payload?.type === "message" && payload.role !== "assistant"));
-  const next = entries.findIndex(
-    (entry, at) => at > stopped && isInput(entry) && said[at].includes("stop-after-")
-  );
+/** Whether the model reads the entry of a program's own transcript, and did not write it. */
+const isInput = ({ type, message, payload }: Entry) =>
+  payload
+    ? type === "response_item" &&
+      (/_output$/.test(payload.type ?? "") ||
+        (payload.type === "message" && payload.role !== "assistant"))
+    : type !== "assistant" && type !== "queue-operation" && message?.role !== "assistant";
+
+/**
+ * What the transcript says, from the stop on, of a command whose result is `value`: whether it names the call that the
+ * stop ended, and how often the result came to the model. Claude Code tells the end of a background command and where
+ * its output lies, so there each notice of that call counts.
+ */
+function fromTranscript(
+  program: Program,
+  transcript: string,
+  command: string,
+  value: string,
+  since: number
+) {
+  const said = transcript.split("\n").filter(Boolean);
+  const call = said
+    .find((each) => each.includes(command) && each.includes('"tool_use"'))
+    ?.match(/"id":"(toolu_\w+)"/)?.[1];
+  const inputs = said.filter((each) => {
+    const entry = JSON.parse(each) as Entry;
+    return Date.parse(entry.timestamp ?? "") >= since && isInput(entry);
+  });
+  const tells = (each: string) =>
+    program === "claude"
+      ? each.includes("<task-notification>") && each.includes(call ?? "no call")
+      : each.includes(value);
   return {
-    yielded: said
-      .slice(0, stopped)
-      .some((text) => /(Process running with session ID|Script running with cell ID)/.test(text)),
-    stopped: stopped >= 0,
-    doneAfterTheStop: done > stopped,
-    value,
-    ownTurns:
-      entries
-        .slice(stopped + 1, next < 0 ? undefined : next)
-        .filter(({ payload }) => payload?.type === "task_started").length - (next < 0 ? 0 : 1),
-    reached: value
-      ? entries.filter((entry, at) => at > stopped && isInput(entry) && said[at].includes(value))
-          .length
-      : 0,
-    nextAt: next,
+    isNamed: inputs.some((each) => /abort|interrupt|cancel/i.test(each)),
+    reached: inputs.filter(tells).length,
   };
 }
 
-/**
- * Codex keeps the process of a command from one turn to the next, so a person's stop ends the turn alone, and only a
- * stop of the issue ends the processes.
- */
-const rolloutOf = async (agent: Agent) =>
-  agent.inPod([
-    "sh",
-    "-c",
-    `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name 'rollout-*${(await agent.claim()).session}.jsonl' -print 2>/dev/null | head -1)"`,
-  ]);
-/** Gives Codex a command that runs in the background: the call that started it returned. */
-async function background(agent: Agent, seconds: number, then = "") {
-  const ran = await works(
-    agent,
-    seconds,
-    then,
-    "with yield_time_ms 1000, so that the call returns a session while the command runs, then wait for its end with further calls"
-  );
-  await until("the return of the call that started the command", 90, async () => {
-    const rollout = await rolloutOf(agent);
-    const from = rollout.indexOf(
-      ran.command,
-      rollout.indexOf('"exec_command"', rollout.indexOf(ran.first))
-    );
-    return from >= 0 && /Process running with session ID/.test(rollout.slice(from))
-      ? true
-      : undefined;
-  });
-  return ran;
-}
+/** How each program runs a command that outlives its call, in a turn that still runs. */
+const inBackground = {
+  omp: "in the background, with async true in that one call, and then run `/bin/sleep 500` in the foreground, with a time limit of 600 seconds, and wait for its end",
+  claude:
+    "in the background, with run_in_background true in that one call, and then run `/bin/sleep 500` in the foreground, with a time limit of 600 seconds, and wait for its end",
+  codex:
+    "with yield_time_ms 1000, so that the call returns a session while the command runs, then wait for its end with further calls",
+};
+const returned = {
+  omp: /"async"|[Bb]ackground/,
+  claude: /running in background with ID/,
+  codex: /Process running with session ID/,
+};
 
 /**
- * Codex may end a command whose call the person cancels, and then says so. A command whose call returned lives on, and
- * its result comes once. A stop of the issue ends each command.
+ * A person stops a turn with a command in the foreground, and one with a command in the background. A command whose call
+ * is stopped ends and the conversation says so, or it lives on and its result comes once. A command in the background
+ * lives on and its result comes once, in a turn of its own or in the next one. A stop of the issue ends each command.
  */
-async function stopOfCodex(agent: Agent, system: System, dir: string): Promise<Found> {
+async function stop(program: Program, agent: Agent, system: System, dir: string): Promise<Found> {
   const ran = await works(agent, 20);
   const { lines: whole } = await agent.gets([ran.first], 240);
   const view = await watch(system, (await agent.claim()).session, dir);
-  const save = async (name: string) => {
-    const rollout = await rolloutOf(agent);
-    writeFileSync(join(dir, name), rollout);
-    return rollout;
+  const transcript = async (name: string) => {
+    const { session } = await agent.claim();
+    const text = await agent.inPod([
+      "sh",
+      "-c",
+      `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name '*${session}.jsonl' -print 2>/dev/null | head -1)"`,
+    ]);
+    writeFileSync(join(dir, `${name}.jsonl`), text);
+    return text;
   };
-  try {
-    let from = view.turns.length;
-    const front = await works(agent, 400);
-    const wrongInFront = await interrupt(agent, view, from, front.first);
-    await Bun.sleep(10_000);
-    const frontLives = (await agent.processes(front.command)).length > 0;
-    const atFront = await save("rollout-foreground.jsonl");
-    const isNamed = /aborted by user/.test(atFront.slice(atFront.indexOf(front.command)));
-    agent.note(
-      "the command in the foreground lives on",
-      frontLives,
-      "its call is aborted",
-      isNamed
-    );
-
-    from = view.turns.length;
-    const { first, command } = await background(agent, 100, "; od -An -N8 -tx8 /dev/urandom");
+  const inTheBackground = async (seconds: number, then: string) => {
+    const started = await works(agent, seconds, then, inBackground[program]);
+    await until("the return of the call that started the command", 120, async () => {
+      const text = await transcript("background");
+      return returned[program].test(text.slice(text.lastIndexOf(started.command)))
+        ? true
+        : undefined;
+    });
+    return started;
+  };
+  const stopsA = async (form: "foreground" | "background") => {
+    const [one, two] = [0, 0].map(() => 10_007 + Math.floor(Math.random() * 80_000));
+    const then = `; echo $((${one} * ${two}))`;
+    const from = view.turns.length;
+    const { first, command } =
+      form === "background" ? await inTheBackground(100, then) : await works(agent, 100, then);
+    const since = Date.now();
     const wrong = await interrupt(agent, view, from, first);
-    const stoppedAt = Date.now();
     await Bun.sleep(10_000);
     const lives = (await agent.processes(command)).length > 0;
     await until("the end of the command", 200, async () =>
       (await agent.processes(command)).length === 0 ? true : undefined
     );
-    const ended = Math.round((Date.now() - stoppedAt) / 1000);
     await Bun.sleep(30_000);
     const after = word("stop-after");
-    await agent.write(
-      "person",
-      `${after}: your last shell command may still hold its output. Give me that output exactly, and start no new command. Answer NONE if you cannot get it.`
-    );
-    const later = await agent.gets([after], 240);
-    const record = fromRollout(await save("rollout.jsonl"), command);
-    agent.note("the rollout says", record);
-    const start = later.lines.findIndex((line) => gives(line, after));
-    const answer = later.lines
-      .slice(start)
-      .filter(({ kind }) => kind === "agent")
-      .map(({ text }) => text)
-      .join("");
-    const told = record.value !== undefined && answer.includes(record.value);
-
-    from = view.turns.length;
-    const last = await background(agent, 600);
-    const wrongAgain = await interrupt(agent, view, from, last.first);
-    const livedOn = (await agent.processes(last.command)).length > 0;
+    await agent.write("person", `${after}: answer OK.`);
+    const { lines } = await agent.gets([after], 240);
+    const text = await transcript(form);
+    const { isNamed, reached } = fromTranscript(program, text, command, `${one * two}`, since);
+    return {
+      wrong: [
+        ...wrong,
+        ...once(lines, [after]),
+        ...holds(lives || form === "foreground", "the command in the background is lost"),
+        ...holds(lives || isNamed, `the command in the ${form} is gone and nothing says so`),
+        ...holds(
+          !lives || reached === 1,
+          `the result of the command in the ${form} came ${reached} times`
+        ),
+      ],
+      counts: `in the ${form}: lives on ${lives}, its call is named as stopped ${isNamed}, its result came ${reached} times`,
+    };
+  };
+  try {
+    const front = await stopsA("foreground");
+    const back = await stopsA("background");
+    const last = await inTheBackground(600, "");
+    const ranAtTheMove = (await agent.processes(last.command)).length > 0;
     const moved = Date.now();
     await agent.setStatus("backlog");
-    await until("the end of the command after the move", 120, async () =>
-      (await agent.pods()).length === 0 || (await agent.processes(last.command)).length === 0
-        ? true
-        : undefined
+    const left = async () =>
+      (await agent.pods()).length === 0
+        ? 0
+        : (await agent.processes("/bin/sleep ")).filter(
+            ({ words }) => words.includes(last.command) || / 500$/.test(words.trim())
+          ).length;
+    await until("the end of the commands after the move", 120, async () =>
+      (await left().catch(() => 1)) === 0 ? true : undefined
     );
     const gone = Math.round((Date.now() - moved) / 100) / 10;
     return {
       wrong: [
-        ...wrongInFront,
-        ...wrong,
-        ...wrongAgain,
-        ...holds(
-          frontLives || isNamed,
-          "the command in the foreground is gone and nothing says so"
-        ),
-        ...holds(lives && record.doneAfterTheStop, "the command in the background is lost"),
-        ...holds(record.ownTurns === 0, "a turn started by itself"),
-        ...holds(record.reached === 1, `the result reached the model ${record.reached} times`),
-        ...holds(told, "the agent cannot tell the result"),
-        ...holds(gone <= 10, "the move to Backlog did not end the command within 10 s"),
-        ...once(later.lines, [after]),
+        ...front.wrong,
+        ...back.wrong,
+        ...holds(gone <= 10, "the move to Backlog did not end the commands within 10 s"),
       ],
-      counts: `${countsOf(later.lines, [after])}; in the foreground: lives on ${frontLives}, its call is aborted ${isNamed}; in the background: lives on ${lives}, ended ${ended} s after the cancel, its result reached the model ${record.reached} times and is in the answer ${told}; a move to Backlog ended a command in ${gone} s`,
+      counts: `${front.counts}; ${back.counts}; a move to Backlog ended the commands in ${gone} s`,
       control: [
         ...notStopped(whole, ran.first),
-        ...holds(record.stopped && record.yielded, "the call did not return before the cancel"),
-        ...holds(livedOn, "the command did not run when the issue moved"),
+        ...holds(ranAtTheMove, "the command did not run when the issue moved"),
       ],
     };
   } finally {
@@ -972,6 +924,10 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
       (error) => refused.push(`${text} (${String(error).slice(0, 160)})`)
     );
   };
+  await until("a message that Envoy takes for the agent", 180, async () => {
+    await agent.write("agent", `${word("begin")}: no answer is needed.`);
+    return true;
+  });
   for (const kind of kinds) await writes(kind, "before");
   const before = await agent.gets([...sent], 240);
   const mailBefore = await agent.inMailbox();
@@ -1058,7 +1014,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
   const staging = (...words: string[]) =>
     run([process.execPath, join(here, "agent-staging.ts"), ...words]);
   const names = casesFor(mail, only);
-  if (program === "codex") names.sort((a, b) => Number(a === "stop") - Number(b === "stop"));
+  names.sort((a, b) => Number(a === "stop") - Number(b === "stop"));
   const rows: Row[] = [];
   const keepRow = (name: string, result: Result, reason: string, control: string) => {
     const row = { case: name, program, mail, result, reason, control, log: out, at: now() };
@@ -1092,7 +1048,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
       const play = {
         idle: () => idle(own),
         busy: () => busy(own),
-        stop: () => (program === "codex" ? stopOfCodex : stop)(own, system, dir),
+        stop: () => stop(program, own, system, dir),
         send: () => send(own, new Agent(system, own.issue, "planner", dir)),
         killed: () => killed(own),
         pod: () => pod(own, staging),
