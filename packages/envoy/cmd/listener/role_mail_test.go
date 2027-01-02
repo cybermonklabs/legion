@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"reflect"
@@ -237,7 +238,7 @@ func TestACopyWaitsForEachEarlierCopyOfItsRoleAndForNothingElse(t *testing.T) {
 	for i, name := range []string{"a", "b", "c"} {
 		rig.keeps(t, uint64(i+1), name, "")
 	}
-	rig.relays.waiting.waits(roleLine{session: mailHolder, role: mailRole}, 1, time.Now().Add(time.Hour))
+	rig.relays.waiting.waits(roleLine{session: mailHolder, role: mailRole}, 1, time.Now().Add(time.Hour), 0)
 	for _, step := range []struct {
 		what   string
 		change func()
@@ -282,6 +283,61 @@ func TestNoCopyOfARoleThatCameBackToTheListenerWaitsForAnEarlierOne(t *testing.T
 	for seq, name := range []string{"a", "b"} {
 		result, _ := rig.judges(t, uint64(11+seq), name)
 		require.Equal(t, roleFrameResult{handled: true, ended: true}, result, name)
+	}
+}
+
+func TestAMoveMakesNoMessageOfItsRolesWaitLongerThanTheFirstDelay(t *testing.T) {
+	t.Parallel()
+	const role = "legion-acme-acme-1-reviewer"
+	for _, row := range []struct {
+		name string
+		asks func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult
+	}{
+		{"a message in the log", func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult {
+			msg.Subject = contracts.LegacyAgentSubject(mailHolder)
+			msg.Data = marshalListenerEnvelope(t, passEnvelope(role, "agent", "ses_writer", "a-message", "for the holder"))
+			return relays.takeOverCheckedFrame(t.Context(), mailHolder, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
+		}},
+		{"a copy out of the mailbox", func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult {
+			claim, err := contracts.RoleClaimOf(role)
+			require.NoError(t, err)
+			return relays.judgeRoleCopy(t.Context(), mailHolder, "stream-1", msg,
+				roleCopy{held: native.HeldRole{Role: claim.Role, Project: claim.Project, HolderEpoch: 1}, id: "copy-a"}, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sides := newRouterRig(t, onSide(roles.GroupListener, 1), movingRecord(roles.GroupListener, 2))
+			sides.lookAll(t)
+			relays := &sessionRelays{
+				logger: logging.NewWithWriter("test", io.Discard), clock: sides.clock, nakDelay: time.Second, term: endlessTerm(),
+				cfg: listenerDeliveryHandlerConfig{sides: sides.roleSides, takeoverFaults: &takeoverFaultHooks{}},
+			}
+			setTakeoverFaults(t, relays.cfg, takeoverFaultSet{relayClaimRead: func(role string) error {
+				if err := sides.serves(role); err != nil {
+					return err
+				}
+				return errors.New("the store of the claims gives no answer")
+			}})
+			acker, delivered := &countingAcker{}, uint64(0)
+			comesBackAfter := func(seq uint64) time.Duration {
+				delivered++
+				result := row.asks(t, relays, bus.SessionMessage{SessionAcker: acker, StreamSeq: seq, Delivered: delivered})
+				require.False(t, result.nakUntil.IsZero(), "%+v", result)
+				return result.nakUntil.Sub(sides.clock.Now())
+			}
+
+			for range 6 {
+				require.Equal(t, time.Second, comesBackAfter(1), "while the role moves")
+				require.Equal(t, time.Second, comesBackAfter(2), "behind a message of a role that moves")
+			}
+			sides.says(bus.RoleGroupRest, onSide(roles.GroupListener, 3))
+			sides.lookAll(t)
+			for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+				require.Equal(t, want, comesBackAfter(1), "once the move is over, and nobody can say who holds the role")
+				require.Equal(t, want, comesBackAfter(2), "behind a message that comes back later each time")
+			}
+		})
 	}
 }
 
