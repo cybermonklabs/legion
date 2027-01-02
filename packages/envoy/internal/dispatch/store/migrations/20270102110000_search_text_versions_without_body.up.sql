@@ -12,8 +12,7 @@
 -- a batch that comes later calls the new one. A save never asks for that row. It changes only the keys that say who may
 -- read a row, and waits for the table while this file holds it or asks for it.
 --
--- The drop writes no row, so it gives no disk back. A row loses its words when it is written anew. pg_repack writes all
--- of them anew beside the running server, and only after it does the table take less room.
+-- The drop writes no row, so it gives no disk back. A row loses its words when it is written anew.
 --
 -- No .down.sql: no release at or above the rollback floor reads or writes the column.
 set local lock_timeout = '500ms';
