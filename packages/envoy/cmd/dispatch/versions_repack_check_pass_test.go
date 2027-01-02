@@ -42,6 +42,7 @@ func TestTheRepackCheckLogsADocumentItsPassCannotRepackInTheCloudForm(t *testing
 			t.Fatalf("write version %d: %v", number, err)
 		}
 	}
+	storetest.MakeVersionWords(t, database)
 	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_version_rewrite() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses this rewrite'; end $$;

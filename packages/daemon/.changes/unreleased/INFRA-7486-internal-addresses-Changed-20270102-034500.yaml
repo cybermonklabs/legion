@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon now uses Dispatch's addresses for Legion's own programs, under `/api/internal`, for three
+  calls: it publishes a project's controller, it writes a project's outages, and it asks whether the
+  GitHub App is installed on a repository. The public addresses of these calls end with a later
+  release of Dispatch. Dispatch has served the new addresses since 1 January 2027: update Dispatch
+  before the daemon. With an older Dispatch, the daemon keeps the controller and the outages and sends
+  them after Dispatch is updated.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-7486

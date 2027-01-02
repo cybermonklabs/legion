@@ -234,7 +234,7 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound()}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue)}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
@@ -406,6 +406,11 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
 	if err != nil {
 		return err
+	}
+	if mismatch == "" {
+		if mismatch, err = s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent); err != nil {
+			return err
+		}
 	}
 	s.reuseRoleType = roleType
 	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: mismatch}
@@ -632,7 +637,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.c.Role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}
@@ -698,6 +703,11 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	}
 	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil || step.NoticeOnly {
 		return err
+	}
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		// The agent can begin the task in this turn, and the holds of its pod know a task only from a look after
+		// its bind. A free worker's next turn brings that look.
+		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The help of `dispatch doc-edit` says which edits need a token in `precondition` and how to read one, and that the result shows `Document token:` only for an edit that carried the document's token.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-10464

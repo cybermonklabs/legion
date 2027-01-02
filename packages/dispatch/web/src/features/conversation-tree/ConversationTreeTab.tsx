@@ -63,6 +63,7 @@ import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from 
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -1520,7 +1521,7 @@ function ReadersTree({
                     </KeptSelection>
                   </div>
                   {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
-                  <div aria-hidden data-tree-room="" ref={room} />
+                  <TreeFoot issueKey={issueKey} read={read} ref={room} zoomed={level !== null} />
                 </div>
               </div>
             </div>
@@ -1533,5 +1534,4 @@ function ReadersTree({
 
 const NO_SERVES: readonly never[] = [];
 const NO_SIBLINGS: readonly string[] = [];
-
 const NO_MENU: readonly never[] = [];

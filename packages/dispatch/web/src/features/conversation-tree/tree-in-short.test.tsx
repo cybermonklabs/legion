@@ -28,7 +28,15 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode, ConversationPage } from "./conversation-wire";
 import { FIRST_PAINT_WAIT_MS } from "./tree-first-paint";
-import { conversationPage, IDS, KEY, onShortWait, treeNode, withShortWait } from "./tree-fixtures";
+import {
+  conversationPage,
+  IDS,
+  KEY,
+  onShortWait,
+  READ_MARK_ANSWERS,
+  treeNode,
+  withShortWait,
+} from "./tree-fixtures";
 import { treeChecks } from "./tree-in-short";
 
 beforeAll(async () => {
@@ -108,7 +116,10 @@ async function withTab(reads: Reads, body: (tab: Tab) => Promise<void>): Promise
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueQuery(KEY).queryKey, issue);
-  answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+  answerRequests(
+    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    ...READ_MARK_ANSWERS
+  );
   let treeReads = 0;
   let targetReads = 0;
   const get = spyOn(api, "get").mockImplementation((async (
