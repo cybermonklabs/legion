@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 var notificationReplyReadsHeld sync.Map
@@ -190,6 +192,87 @@ func TestANotificationPullKeepsItsDeliveryBehindEachHeartbeatItsExpiryAllows(t *
 	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
 		t.Fatalf("a notification pull whose worker was held while %d heartbeats and then its delivery were queued answered metadata %+v (%v), want %s at stream sequence %d", heartbeats, meta, err, reader, ack.Sequence)
 	}
+}
+
+type heldForeignLine struct {
+	reached chan struct{}
+	release <-chan struct{}
+	once    *sync.Once
+}
+
+func (h heldForeignLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h heldForeignLine) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == natsconn.ForeignDeliveryLine {
+		h.once.Do(func() { close(h.reached) })
+		<-h.release
+	}
+	return nil
+}
+
+func (h heldForeignLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h heldForeignLine) WithGroup(string) slog.Handler { return h }
+
+func TestANotificationPullEndsWithItsCallerWhileItsLoggerHoldsTheLineOfAForeignDelivery(t *testing.T) {
+	t.Parallel()
+	logged, release := make(chan struct{}), make(chan struct{})
+	client := ciPullClient(t, false, WithLogger(slog.New(heldForeignLine{reached: logged, release: release, once: new(sync.Once)})))
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
+	const reader = "ci-wait-held-logger-reader"
+	const subject = "notifications.github.octo-org.octo-repo.pr.45.checks"
+	ctx := rowWait(t)
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	holdingNotificationReplyReads()
+	reached, goOn := make(chan heldNotificationRead, 1), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(proceed)
+	var once sync.Once
+	notificationReplyReadsHeld.Store(reader, func(inbox string, _ *notificationReplies) {
+		once.Do(func() {
+			reached <- heldNotificationRead{inbox: inbox}
+			<-goOn
+		})
+	})
+	t.Cleanup(func() { notificationReplyReadsHeld.Delete(reader) })
+	caller, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		msg, err := pull.Next(caller, testwait.UntilGiveUp(t))
+		answers <- answer{msg, err}
+	}()
+	held := testwait.Receive(t, "the pull to reach the read of its replies", reached)
+	probe := probeInbox(t, pull, held.inbox)
+	forger := testnats.Connect(t, testnats.URL(t))
+	foreign := "$JS.ACK." + Stream + ".another-reader.1.1.1.1700000000000000000.0"
+	if err := forger.PublishMsg(&nats.Msg{Subject: held.inbox, Reply: foreign, Data: []byte(`{}`)}); err != nil {
+		t.Fatalf("send another consumer's delivery to the pull's inbox: %v", err)
+	}
+	reachedThePullsConnection(t, pull, probe, "the other consumer's delivery", "")
+	proceed()
+	testwait.Receive(t, "the pull's logger to take the line for the other consumer's delivery", logged)
+	cancel()
+	select {
+	case got := <-answers:
+		if got.err == nil {
+			t.Fatalf("a notification pull whose caller ended while its logger held the line for another consumer's delivery answered %v with no error, want the end of its caller", got.msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("a notification pull whose caller ended while its logger held the line for another consumer's delivery did not answer within 2s, want it to end with its caller")
+	}
+	let()
 }
 
 var notificationRepliesEmptyHeld sync.Map

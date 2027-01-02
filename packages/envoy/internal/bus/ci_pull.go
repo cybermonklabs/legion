@@ -372,7 +372,7 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 	defer unwatch()
 	replies := &notificationReplies{arrived: make(chan *nats.Msg, room), kept: func(msg *nats.Msg) bool {
 		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
-			_, delivered := p.own.Of(msg)
+			_, delivered := p.own.OfAside(msg)
 			return delivered
 		}
 		return true

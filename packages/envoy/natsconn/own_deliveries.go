@@ -51,6 +51,19 @@ func (o *OwnDeliveries) Of(msg *nats.Msg) (*nats.MsgMetadata, bool) {
 	return metadata, true
 }
 
+// OfAside is Of for a reader that must not wait on its logger: the WARN line for a message that it
+// ignores goes out on a goroutine of its own.
+func (o *OwnDeliveries) OfAside(msg *nats.Msg) (*nats.MsgMetadata, bool) {
+	metadata, err := msg.Metadata()
+	if err != nil || metadata.Stream != o.stream || metadata.Consumer != o.consumer {
+		if warn := o.ignoredLine(msg.Reply); warn != nil {
+			go warn()
+		}
+		return nil, false
+	}
+	return metadata, true
+}
+
 // OfJetStream is Of for a message of the jetstream package.
 func (o *OwnDeliveries) OfJetStream(msg jetstream.Msg) (*jetstream.MsgMetadata, bool) {
 	metadata, err := msg.Metadata()
@@ -62,16 +75,24 @@ func (o *OwnDeliveries) OfJetStream(msg jetstream.Msg) (*jetstream.MsgMetadata, 
 }
 
 func (o *OwnDeliveries) ignored(reply string) {
+	if warn := o.ignoredLine(reply); warn != nil {
+		warn()
+	}
+}
+
+func (o *OwnDeliveries) ignoredLine(reply string) func() {
 	now := o.clock.Now()
 	o.mu.Lock()
 	if o.told && now.Sub(o.logged) < foreignDeliveryLogEvery {
 		o.held++
 		o.mu.Unlock()
-		return
+		return nil
 	}
 	held := o.held
 	o.told, o.logged, o.held = true, now, 0
 	o.mu.Unlock()
-	o.logger.Warn(ForeignDeliveryLine,
-		slog.String("stream", o.stream), slog.String("consumer", o.consumer), slog.String("reply", reply), slog.Int("held", held))
+	return func() {
+		o.logger.Warn(ForeignDeliveryLine,
+			slog.String("stream", o.stream), slog.String("consumer", o.consumer), slog.String("reply", reply), slog.Int("held", held))
+	}
 }
