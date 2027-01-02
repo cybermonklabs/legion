@@ -2530,7 +2530,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A sent or a queued attempt says so by its state, and `reached_at` says it of an attempt that failed after it had reached its session.
   A trigger of the database sets `reached_at` at each write of an attempt and never takes it back, so nothing that fails later takes a comment off a list.
   No program reads the graph's link `delivered_to`.
-  The server still writes it, because the release before this one reads it.
 
 - Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments`, `artifacts`, `event_recipients`, `event_delivery_state` and `comment_deliveries` note what it has to read again, for the commit of the writing transaction, and the release pass `person-nodes-from-records` calls it for what was stored before the triggers.
   Each of the two records of a copy, its row of `event_recipients` and its name in `published_destinations`, can come first, in a transaction of its own.
