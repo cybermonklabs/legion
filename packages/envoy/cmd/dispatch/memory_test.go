@@ -374,7 +374,18 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 			shapes = append(shapes, shape)
 		}
 	}
-	for _, shape := range append(shapes, escapedAdmittedShapes(t)...) {
+	requireConcurrentColdReadsWithinTheMemoryBound(t, shapes)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestConcurrentColdReadsOfEscapedShapesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireConcurrentColdReadsWithinTheMemoryBound(t, escapedAdmittedShapes(t))
+}
+
+func requireConcurrentColdReadsWithinTheMemoryBound(t *testing.T, shapes []admittedShape) {
+	t.Helper()
+	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			stored := storedCopyForConsumer(t, shape)
