@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -267,10 +268,7 @@ func seedUnstatedAct(t *testing.T, database *Store) {
 		answeredRowSQL(factsAsk, `{"act":`+factsFirstAct+`}`)+answerFactSQL(factsAsk, "answered_at", "one", 1, true))
 }
 
-const (
-	secondAnswerActs = `states ` + factsSecondAct + ` of event 3, minute 3, by answerer 3`
-	lockDiffering    = "  perform from public.asks"
-)
+const secondAnswerActs = `states ` + factsSecondAct + ` of event 3, minute 3, by answerer 3`
 
 func secondAnswerSQL() string {
 	return answeredRowSQL(factsAsk, `{"act":`+factsSecondAct+`}`) +
@@ -337,50 +335,84 @@ func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
 	}
 }
 
+// TestOneSourceFactsLetAnAnswerBeforeTheLockStand stops the correction at the first act that it writes, where a
+// cold disk keeps it for seconds. A save takes its locks beside it there.
 func TestOneSourceFactsLetAnAnswerBeforeTheLockStand(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
-	seedUnstatedAct(t, database)
-	text := migrationText(t, itemsAnswerActCorrected)
-	migrating := connectForTest(t, t.Context(), database)
-	if count := strings.Count(text, lockDiffering); count != 1 {
-		t.Fatalf("the correction locks the questions in %d places, want one", count)
-	}
-	holding, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holding.Rollback(context.WithoutCancel(t.Context())) }()
-	var backend int32
-	if err := holding.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock(1)`).Scan(&backend); err != nil {
-		t.Fatal(err)
-	}
-	corrected := make(chan error, 1)
-	go func() {
-		_, err := migrating.Exec(context.WithoutCancel(t.Context()), strings.Replace(text, lockDiffering, "  perform pg_advisory_xact_lock(1);\n"+lockDiffering, 1))
-		corrected <- err
-	}()
-	testwait.Until(t, "the correction to have looked at the questions", func() (struct{}, bool) {
-		select {
-		case err := <-corrected:
-			t.Fatalf("the correction ended before its lock: %v", err)
-		default:
-		}
-		var waiting bool
-		if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, backend).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return struct{}{}, waiting
-	})
-	execFixture(t, t.Context(), database, "answer the question again", secondAnswerSQL())
-	if err := holding.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-corrected; err != nil {
-		t.Fatal(err)
-	}
-	if acts := actsOf(t, database, factsAsk); acts != secondAnswerActs {
-		t.Errorf("the graph has\n%s\nwant\n%s", acts, secondAnswerActs)
+	for _, test := range []struct {
+		name, before, beside string
+		pauses               int
+		want                 string
+	}{
+		{"with an act, written beside the correction", ``, secondAnswerSQL(), 0, `states ` + factsFirstAct + ` of event 1, minute 1, by answerer 1; ` + secondAnswerActs},
+		{"with an act, whose facts are older than the correction's", secondAnswerSQL(), ``, 1, secondAnswerActs},
+		{"without an act, by a server that read none to end", ``, answeredRowSQL(factsAsk, `{}`) + answerFactSQL(factsAsk, "answered_at", "two", 3, true), 1, ``},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
+			seedUnstatedAct(t, database)
+			execScript(t, t.Context(), database, "stop the correction at its first act", `
+				create function wait_beside_the_act() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(1); return null; end $$;
+				create trigger wait_beside_the_act after insert on graph_tuples for each row
+					when (new.kind = 'answer_act' and new.source_event = 1) execute function wait_beside_the_act()`)
+			begin := func() pgx.Tx {
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+				return tx
+			}
+			holding, answering := begin(), begin()
+			var backend int32
+			if err := holding.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock(1)`).Scan(&backend); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := answering.Exec(t.Context(), test.before); err != nil {
+				t.Fatal(err)
+			}
+			pausing := &actsWhileTheRunnerPauses{Clock: clock.Real(), act: func() {}}
+			database.locking.Clock = pausing
+			corrected := make(chan error, 1)
+			go func() {
+				corrected <- database.migrate(context.WithoutCancel(t.Context()), migrationsThrough(t, itemsAnswerActCorrected))
+			}()
+			testwait.Until(t, "the correction to write its first act", func() (struct{}, bool) {
+				select {
+				case err := <-corrected:
+					t.Fatalf("the correction ended before its first act: %v", err)
+				default:
+				}
+				var waiting bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, backend).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return struct{}{}, waiting
+			})
+
+			if held, err := TryLockOwners(t.Context(), answering, IssueOwner("BAR-1")); err != nil || len(held) != 1 {
+				t.Errorf("beside the correction a save gets the locks %v and %v, want that of the question's issue", held, err)
+			}
+			if _, err := answering.Exec(t.Context(), `set local lock_timeout = '1ms'; `+test.beside+` select from asks where id = '`+factsAsk+`' for no key update`); err != nil {
+				t.Errorf("beside the correction a save of the question ends with %v", err)
+			}
+			if err := answering.Commit(t.Context()); err != nil {
+				t.Error(err)
+			}
+			if err := holding.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-corrected; err != nil {
+				t.Fatal(err)
+			}
+			if pausing.pauses != test.pauses {
+				t.Errorf("the runner paused %d times, want %d", pausing.pauses, test.pauses)
+			}
+			if acts := actsOf(t, database, factsAsk); acts != test.want {
+				t.Errorf("the graph has\n%s\nwant\n%s", acts, test.want)
+			}
+		})
 	}
 }
 
