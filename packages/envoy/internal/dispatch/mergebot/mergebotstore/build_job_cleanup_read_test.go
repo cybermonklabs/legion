@@ -37,7 +37,7 @@ func TestBuildJobsToDeleteReadsTheJournalOfOpenBuildStagingsAlone(t *testing.T) 
 		t.Fatalf("MarkPushSent = %v, %v", ok, err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload)
-		select $1, $2, 1, k, 'part-1', jsonb_build_object('Kind', k, 'Job', 'part-1', 'Name', 'part-1-x0001', 'UID', 'uid-1')
+		select $1, $2, 1, k, 'part-1', jsonb_build_object('Repo', $1::text, 'Staging', $2::uuid, 'Push', 1, 'Kind', k, 'Job', 'part-1', 'Name', 'part-1-x0001', 'UID', 'uid-1')
 		from unnest(array['job_intent','job_created']) k`, g.Repo, g.ID); err != nil {
 		t.Fatal(err)
 	}
