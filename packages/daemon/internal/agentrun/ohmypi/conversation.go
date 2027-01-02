@@ -117,8 +117,7 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 
 // Shows finds a message by the runner's ID of it, which Oh My Pi keeps as the tag of its row. Oh My Pi writes the row
 // before the request that gives the message to the model, so each later answer of the model read it, unless a
-// compaction took the row away before. When Oh My Pi sends the conversation again, it gives each message a new ID, so
-// nobody can say which of them this one is.
+// compaction took the row away before. When Oh My Pi sends the conversation again, it names that tag beside each message.
 func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 	var shown agentrun.Shown
 	at, place, seen := map[string]int{}, 0, false
@@ -127,7 +126,7 @@ func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 		tag := cmp.Or(line.Message.Tag, line.Tag)
 		switch {
 		case tag != "" && slices.Contains(sent, tag):
-			shown, place, seen = agentrun.Shown{ID: tag}, at[line.ID], true
+			shown, place, seen = agentrun.Shown{ID: tag, Message: tag}, at[line.ID], true
 		case line.Type == "compaction":
 			kept, known := at[line.FirstKept]
 			seen = seen && known && kept <= place
@@ -301,20 +300,15 @@ func (r row) pictures() int {
 }
 
 func written(blocks []acp.ContentBlock) (text string, pictures int) {
-	var texts []string
 	for _, block := range blocks {
 		switch {
-		case block.Text != nil:
-			texts = append(texts, block.Text.Text)
 		case block.Image != nil:
 			pictures++
-		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
-			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
-		default:
+		case block.Text == nil && (block.Resource == nil || block.Resource.Resource.TextResourceContents == nil):
 			return "", 0
 		}
 	}
-	return strings.TrimSpace(strings.Join(texts, between)), pictures
+	return agentrun.Joined(blocks), pictures
 }
 
 const between = "\n\n"

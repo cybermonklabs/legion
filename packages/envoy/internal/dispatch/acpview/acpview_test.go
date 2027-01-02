@@ -216,6 +216,42 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestANoteAndTheMessageThatItWentWithAreTwoRows(t *testing.T) {
+	t.Parallel()
+	sent := func(message int, words, writer, delivery string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"own-%d","content":{"type":"text","text":%q},"_meta":{"dev.theorem.legion/actingFor":%q,"dev.theorem.legion/deliveryId":%q}}`,
+			message, words, writer, delivery)
+	}
+	const ana = "person:ana@example.com"
+	for name, tc := range map[string]struct{ writer, delivery, want string }{
+		"a note of Legion":     {"legion", "n", "user (message n0) (system Legion)"},
+		"a note of no writer":  {"", "", "user (system Unknown writer)"},
+		"a note of the writer": {ana, "n", "user (message n0) (user ana@example.com)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			both := func(i int) {
+				delivery := tc.delivery
+				if delivery != "" {
+					delivery += fmt.Sprint(i)
+				}
+				l.load(sent(i, "Your job ended.", tc.writer, delivery), sent(i, "Go on.", ana, fmt.Sprint("d", i, "@2")), sent(i, "Do it all.", ana, fmt.Sprint("d", i, "@2")))
+			}
+			both(0)
+			newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+` + tc.want + `
+  text: Your job ended.
+user (message d0) (user ana@example.com)
+  text: Go on.
+  text: Do it all.`)
+			for i := range 9 {
+				both(i + 1)
+			}
+			partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900})
+		})
+	}
+}
+
 func TestATurnThatFailedSaysSo(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -638,6 +674,11 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 			}
 			l.loadAt(at, update)
 		}
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
+	})
+	t.Run("loaded, when each line has its time", func(t *testing.T) {
+		l := startLauncher(t)
+		l.loadTimed(saved(longConversation(6))...)
 		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
 }

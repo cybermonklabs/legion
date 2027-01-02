@@ -169,6 +169,31 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	return place, err
 }
 
+// Times reads the file as Shows does. Claude Code writes an answer block by block, each in a row of its own when the
+// block is whole, and the adapter names all blocks after the answer. So an answer has the time of its first block.
+func (c *Claude) Times(id string) (agentrun.Times, error) {
+	path, err := c.path(id)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	times := agentrun.Times{}
+	_, err = rows.Read(path, 0, answers, func(line row) bool {
+		message, _ := line.message()
+		for _, id := range []string{line.ID, line.Message.ID, message} {
+			times.Add(id, line.Timestamp)
+		}
+		for _, block := range line.content() {
+			fields, _ := block.(map[string]any)
+			for _, name := range []string{"id", "tool_use_id"} {
+				call, _ := fields[name].(string)
+				times.Add(call, line.Timestamp)
+			}
+		}
+		return true
+	})
+	return times, err
+}
+
 func (c *Claude) path(id string) (string, error) {
 	if !claudelaunch.IsSessionID(id) {
 		return "", fmt.Errorf("%q is no ID of a Claude Code conversation", id)

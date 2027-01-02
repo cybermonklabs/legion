@@ -37,6 +37,8 @@ type row struct {
 			Client  string            `json:"client_id"`
 			Content []json.RawMessage `json:"content"`
 		} `json:"item"`
+		Started   int64 `json:"started_at_ms"`
+		Completed int64 `json:"completed_at_ms"`
 	} `json:"payload"`
 }
 
@@ -122,6 +124,29 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 		return true
 	})
 	return place, err
+}
+
+// Times reads each file of the conversation, as Shows does. Codex writes a row at the end of each message, thought and
+// call, with when it began, and the adapter sends each of them again under the ID in that row.
+func (c *Codex) Times(id string) (agentrun.Times, error) {
+	files, err := c.files(id)
+	times := agentrun.Times{}
+	for i := 0; i < len(files) && err == nil; i++ {
+		_, err = rows.Read(files[i], 0, []string{`"type":"item_completed"`}, func(line row) bool {
+			ended := line.Timestamp
+			if line.Payload.Completed != 0 {
+				ended = time.UnixMilli(line.Payload.Completed)
+			}
+			began := ended
+			if line.Payload.Started != 0 {
+				began = time.UnixMilli(line.Payload.Started)
+			}
+			times.Add(line.Payload.Item.ID, began)
+			times.Add(line.Payload.Item.ID, ended)
+			return true
+		})
+	}
+	return times, err
 }
 
 func (c *Codex) files(id string) ([]string, error) { return Files(c.settings.Home, id) }

@@ -217,8 +217,20 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
-  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
+  For Claude Code and Codex that is the ID that the program gives the message.
+  Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
+  It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
+  So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
+  Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
   Where that file does not tell, the clients see no writer, and never a guessed one.
+
+- After a new start each line of the saved conversation has the time at which it was saved (`legionacp.KeyAt`), and a line whose time nobody knows has none.
+  Oh My Pi gives that time itself, in the version that names the launcher's ID of each message.
+  Claude Code and Codex leave it out, but write it into their own files of the conversation, each row with the ID under which the adapter sends the line again.
+  So at the first such line of a start the launcher reads those files once, and gives each message, thought and tool call the time of its row, and the end of a call that of its result.
+  The times of all lines then come from one place, so they have the order of the conversation: the time at which the launcher sent a message can be before that of an answer that the program wrote down first.
+  A line without an ID has no time, and neither has one of a subagent, whose rows are in other files.
 
 - A client that may write can also change the agent itself through that socket, and the runner does each of these three things for every program.
   A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.

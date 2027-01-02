@@ -803,11 +803,15 @@ func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { 
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
 	asked := asks{program, func() error { return nil }}
-	if forker, forks := program.(agentrun.Forker); forks {
+	type more interface {
+		agentrun.Forker
+		agentrun.Dater
+	}
+	if other, can := program.(more); can {
 		return struct {
 			asks
-			agentrun.Forker
-		}{asked, forker}
+			more
+		}{asked, other}
 	}
 	return asked
 }

@@ -37,7 +37,10 @@ type standing struct {
 
 type aboutLine struct {
 	Session string `json:"sessionId"`
-	Update  struct {
+	Meta    struct {
+		At int64 `json:"dev.theorem.legion/at"`
+	} `json:"_meta"`
+	Update struct {
 		Kind     string `json:"sessionUpdate"`
 		Subagent string `json:"sessionId"`
 		State    struct {

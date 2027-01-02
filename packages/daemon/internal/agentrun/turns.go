@@ -87,6 +87,7 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t, unheard)
+		r.sends(t.id, note, t.blocks)
 		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
@@ -470,6 +471,7 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
+	update = h.timed(update)
 	if !h.again(update) && !h.hub.Update(h.offered(update)) {
 		return
 	}

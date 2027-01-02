@@ -218,6 +218,11 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
+// Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not, and then nobody can say which
+// message it is.
+func (o *OhMyPi) Joins() bool { return true }
+
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 

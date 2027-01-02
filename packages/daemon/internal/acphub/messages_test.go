@@ -3,6 +3,7 @@ package acphub_test
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -181,6 +182,29 @@ func TestASavedMessageComesAgainWithWhatIsKnownOfIt(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestALineOfTheSavedConversationKeepsTheTimeThatTheProgramGivesIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const saved = 1798609014204
+		r := newRig(t)
+		sent := func(kind string) json.RawMessage {
+			return fmt.Appendf(nil, `{"sessionId":%q,"_meta":{%q:%d},"update":{"sessionUpdate":%q,"messageId":"its-7","content":{"type":"text","text":"Use main."}}}`,
+				session, legionacp.KeyAt, saved, kind)
+		}
+		r.hub.Update(sent("agent_message_chunk"))
+		r.hub.Again(sent("user_message_chunk"), acphub.Message{ID: "m-81", Actor: ana}, time.UnixMilli(saved).Add(-time.Minute))
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
+		r.hub.Update(sent("agent_message_chunk"))
+		c, _ := r.join("watch")
+		var got []int64
+		for _, each := range call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 3}).Updates {
+			got = append(got, each.Meta.At)
+		}
+		if want := []int64{saved, saved, time.Now().UnixMilli()}; !slices.Equal(got, want) {
+			t.Fatalf("the lines have the times %d, want %d: the program's own for each line from before the session was open", got, want)
+		}
+	})
 }
 
 func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {

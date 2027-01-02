@@ -1287,6 +1287,7 @@ func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 		{"a command of a skill, and an answer", []string{skill, answer("g5", "length")}, []string{"m-7"}, agentrun.Shown{ID: "m-7", Read: true}},
 	} {
 		keep(step.rows...)
+		step.want.Message = step.want.ID
 		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
 			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
 		}
