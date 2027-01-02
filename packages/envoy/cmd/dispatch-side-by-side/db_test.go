@@ -171,6 +171,31 @@ func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
 	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 0), wrote(57, 0)))
 }
 
+// A transaction's id stands in a column of a type of its own, or in a number that txid_current() fills.
+func TestARowThatHoldsItsTransactionsIDIsTheSameRowOnBothSides(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(t.Context(), testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(t.Context(), `
+		create table typed (writer xid8 not null default pg_current_xact_id(), project text not null, primary key (writer, project));
+		create table numbered (writer bigint not null default txid_current(), project text not null, primary key (writer, project))`); err != nil {
+		t.Fatal(err)
+	}
+	shapes, err := tableShapes(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"typed", "numbered"} {
+		wrote := func(writer int) []comparison.Change {
+			return []comparison.Change{{Table: table, Op: "INSERT", New: row("writer", writer, "project", "ACME")}}
+		}
+		namedOnly(t, onePlainRequest().Rows(shapes, wrote(41), wrote(57)))
+	}
+}
+
 // A trigger on a partitioned table runs as each partition's own. A row logged under the partition's name
 // has no key the run knows, and the report says that no request changed the table.
 func TestARowOfAPartitionIsLoggedUnderItsTable(t *testing.T) {

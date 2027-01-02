@@ -270,8 +270,9 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]comparison
 		from pg_attribute a
 		join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace
+		left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
-		  and a.atttypid in ('xid'::regtype, 'xid8'::regtype)
+		  and (a.atttypid in ('xid'::regtype, 'xid8'::regtype) or pg_get_expr(d.adbin, d.adrelid) = 'txid_current()')
 		union
 		select c.relname, a.attname::text, '`+comparison.EventsTable+`.id'
 		from pg_attribute a
