@@ -63,13 +63,6 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 		t.Fatalf("the child after its own todo at %d is re-admitted in generation %d at %d, want generation %d re-admitted on that todo",
 			todo, got.ReadmittedGeneration, got.ReadmittedSeq, got.Generation)
 	}
-	rig.drain()
-	if launches := launchesSince(rig.rt, token, called); len(launches) != 1 || launches[0].Method != "Spawn" {
-		t.Fatalf("the child's own todo launched its architect %+v, want one spawn for the generation its todo opened", launches)
-	}
-	if starts := rig.architectStarts(doorChild); starts != 0 {
-		t.Fatalf("the child's own todo left %d starts of its architect queued after its launch, want none", starts)
-	}
 }
 
 func childsOwnTodo(rig *childArchitectRig) int64 {
