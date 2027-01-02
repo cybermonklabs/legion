@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, borders, kinds, parts, uploads, new documents, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, real replay, real refusals, real spellings, twin, verdict")
+	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, borders, kinds, parts, uploads, small uploads, first changes, new documents, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, real replay, real refusals, real spellings, twin, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -151,6 +151,10 @@ func main() {
 		firstCall(engine, *start)
 		warmUp(engine, *instances, *warmth)
 		measureUploads(engine, smallDocuments(), *documents, *start, *count, *compare)
+	case "first changes":
+		firstCall(engine, *start)
+		warmUp(engine, *instances, *warmth)
+		measureUploads(engine, firstChanges(), *documents, *start, *count, *compare)
 	case "heap":
 		engine.Close()
 		measureHeap()

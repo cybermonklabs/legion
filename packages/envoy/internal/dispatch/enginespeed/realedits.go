@@ -120,7 +120,7 @@ func (r *realRun) value(kind string, doc, changes int, samples map[string][]samp
 func (r *realRun) tellCall(kind string, doc, number int, arm string, ch realChange, took sample) {
 	tell("TIME", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"change", number}, field{"arm", wordOf(arm)}, field{"bytes", len(ch.new)},
 		field{"ms", ms(took.wall)}, field{"cpu", ms(took.cpu)}, field{"engine", ms(took.parts["engine"])}, field{"read", ms(took.parts["(in engine) read"])},
-		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])},
+		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"read_stored", ms(took.parts["(in engine) read the stored text"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])},
 		field{"readings", int(ms(took.parts["(in engine) the number of the writer's readings"]))}, field{"readings_ms", ms(took.parts["(in engine) the writer's readings"])},
 		field{"windows", ms(took.parts["find the windows"] + took.parts["cut the cells"])}, field{"look_up", ms(took.parts["look the text up"])}, field{"request", ms(took.parts["request"] + took.parts["hand over"])}, field{"decode", ms(took.parts["decode"])}, field{"place", ms(took.parts["place"] + took.parts["splice"])}, field{"calls", took.notes["calls"]})
 }
@@ -158,7 +158,7 @@ func (r *realRun) tellBeside(number int, ch realChange, got uploaded) {
 	tell("BESIDE", fields...)
 }
 
-func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces, longest int, asGiven bool, notes map[string]int, all routes) {
+func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces int, asGiven bool, notes map[string]int, all routes) {
 	all.count[route]++
 	if stretch := stretchOf(notes); stretch != "" && route != "part" && route != "part_of_the_block" {
 		all.stretch[stretch]++
@@ -170,7 +170,7 @@ func (r *realRun) tellChange(kind string, number int, ch realChange, route, why 
 	paragraph := changedParagraph(ch)
 	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
 		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why},
-		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", longest}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)},
+		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", notes["longest piece"]}, field{"pieces_bytes", notes["bytes of pieces"]}, field{"whole", notes["whole paragraphs"]}, field{"whole_long", notes["whole long paragraphs"]}, field{"whole_long_letters", notes["letters of whole long paragraphs"]}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)},
 		field{"paragraph", len(paragraph)}, field{"signs", strings.ContainsAny(paragraph, `\_*[]<>~&`)}, field{"backslash", strings.Contains(paragraph, `\`)}, field{"as_given", asGiven})
 }
 
@@ -260,14 +260,14 @@ func (r *realRun) edits(h *history, found, changes []realChange, alone bool, ans
 			if before := found[index]; (goReader{}).read(before.stored.withText(before.block, before.new), newClock()).err == nil {
 				goTakes++
 			}
-			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0, 0, false, notes, all)
+			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0, false, notes, all)
 			continue
 		}
 		route := word("whole_block")
 		if got.cut {
 			route = "part"
 		}
-		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces, got.longest, got.text == ch.new, notes, all)
+		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces, got.text == ch.new, notes, all)
 		p.answer = got
 		answers[index].edit = &p
 		plans = append(plans, p)
@@ -363,7 +363,7 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 				case got.cut > 0:
 					route = "part_of_the_block"
 				}
-				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, got.longest, strings.TrimSpace(strings.Join(got.texts, "\n\n")) == strings.TrimSpace(text), took.notes, all)
+				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, strings.TrimSpace(strings.Join(got.texts, "\n\n")) == strings.TrimSpace(text), took.notes, all)
 				if route == "parts" {
 					r.tellBeside(index+1, ch, got)
 				}

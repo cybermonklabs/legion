@@ -148,8 +148,6 @@ type writtenBlock struct {
 	cut   bool
 
 	pieces int
-	// longest is how many bytes of the stored text the longest of the pieces holds.
-	longest int
 }
 
 type blockGiven struct {
@@ -394,6 +392,7 @@ func askWindows(engine *mdengine.Engine, op string, finders []*finder, left []in
 			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) && !getsShort(own.windows, answered) {
 				out[number] = one.withWindows(own.windows, answered)
 				for _, w := range own.windows {
+					c.piece(w)
 					for _, where := range w.endsIn() {
 						c.count(tookStretch + where)
 					}
@@ -427,7 +426,7 @@ func getsShort(windows []*window, answered []writtenPart) bool {
 		if _, is := sizes[w.p.node]; !is {
 			sizes[w.p.node] = w.size
 		}
-		sizes[w.p.node] += len(answered[index].Markdown) - (w.written.to - w.written.from)
+		sizes[w.p.node] += bytesAlone(answered[index].Markdown) - (w.written.to - w.written.from)
 	}
 	for _, size := range sizes {
 		if size < windowsFrom {
@@ -479,7 +478,6 @@ func (g blockGiven) withWindows(windows []*window, written []writtenPart) writte
 		text.WriteString(g.text[at:w.written.from])
 		text.WriteString(written[index].Markdown)
 		at = w.written.to
-		out.longest = max(out.longest, w.written.to-w.written.from)
 	}
 	text.WriteString(g.text[at:])
 	out.text = text.String()

@@ -104,6 +104,31 @@ func smallDocuments() []uploadDocument {
 	return out
 }
 
+// firstChanges are documents of 1 MiB with one large block that has signs in the Go copy's spelling, so that
+// every change of it is the first one.
+func firstChanges() []uploadDocument {
+	w := &writer{random: rand.New(rand.NewPCG(10564, 34))}
+	signed := func(size int) string {
+		words := strings.Fields(w.paragraph(size))
+		for at := 5; at < len(words); at += 10 {
+			words[at] = signs[w.random.IntN(len(signs))](w)
+		}
+		return strings.Join(words, " ")
+	}
+	var out []uploadDocument
+	for _, size := range []int{192, 260, 695} {
+		markdown, _ := documentAround(signed(size*960), 1<<20-2048, w)
+		out = append(out, uploadDocument{fmt.Sprintf("a paragraph of %d KB, its first change", size), markdown, longerThan(size * 900), false})
+		lists := make([]string, 0, size/20)
+		for length := 0; length < size*960; length += len(lists[len(lists)-1]) {
+			lists = append(lists, signed(40_000))
+		}
+		markdown, _ = documentAround("- "+strings.Join(lists, "\n- "), 1<<20-2048, w)
+		out = append(out, uploadDocument{fmt.Sprintf("a list of %d KB with paragraphs of 40 KB, its first change", size), markdown, longerThan(size * 900), false})
+	}
+	return out
+}
+
 var (
 	plainWord  = regexp.MustCompile(` [a-z]+( [a-z]+){2,}`)
 	markedWord = regexp.MustCompile("\\*\\*[a-z]+( [a-z]+)*\\*\\*|`[a-z_]+`|\\[[a-z]+( [a-z]+)*\\]\\(")

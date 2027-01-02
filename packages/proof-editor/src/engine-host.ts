@@ -352,7 +352,7 @@ const firstWord = (text: string) => /^\S*/.exec(text)?.[0];
 
 const beginsAnew = (text: string, inside: Inside) => {
   if (!inside.starts || inside.seat === "cell") return false;
-  if (isWhole(inside)) return !/^[^\s:<]/.test(text);
+  if (isWhole(inside)) return !/^(?!&#xFEFF;)[^\s:<]/.test(text);
   return firstWord(text) !== firstWord(inside.markdown) && !/^\p{L}/u.test(text);
 };
 

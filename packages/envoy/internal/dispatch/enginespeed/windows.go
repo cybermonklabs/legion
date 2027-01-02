@@ -21,7 +21,8 @@ type window struct {
 	starts  bool
 	ends    bool
 	nested  bool
-	// whole says that the window is a whole paragraph, and size is how many bytes its text has if not.
+	// whole says that the window is a whole paragraph, and size is how many bytes the paragraph's text has
+	// at least.
 	whole   bool
 	size    int
 	changes []oneChange
@@ -721,16 +722,40 @@ func (f *finder) windowOf(change oneChange) (*window, string) {
 		}
 		return w, why
 	}
-	if f.ends != atParagraphs && f.mayBeLong(change) {
-		if w, why := f.stretchOf(change); why == "" && w.p.size() >= windowsFrom {
-			w.size = w.p.size()
-			return w, ""
+	var stretch *window
+	long := f.ends != atParagraphs && f.mayBeLong(change)
+	if long {
+		if stretch, _ = f.stretchOf(change); stretch != nil && stretch.p.size() >= windowsFrom {
+			stretch.size = stretch.p.size()
+			return stretch, ""
 		}
 	}
 	if f.seats == nil {
 		f.seats = seatsOf(f.given.block, f.given.text)
 	}
-	return f.seatOf(change)
+	own, why := f.seatOf(change)
+	if why != "" || own.size < windowsFrom || !f.given.known || f.ends == atParagraphs {
+		return own, why
+	}
+	if !long {
+		stretch, _ = f.stretchOf(change)
+	}
+	if stretch == nil || stretch.p.node != own.p.node || stretch.written.from < own.written.from || stretch.written.to > own.written.to {
+		return own, ""
+	}
+	stretch.size = own.size
+	return stretch, ""
+}
+
+// inACell are what a table writes longer than the paragraph in its cell does.
+var inACell = strings.NewReplacer(`\|`, "", "<br>", "", "<br />", "")
+
+// bytesAlone is how many bytes the text of a paragraph has at least where it stands by itself.
+func bytesAlone(text string) int {
+	if !strings.Contains(text, `\|`) && !strings.Contains(text, "<br") {
+		return len(text)
+	}
+	return len(inACell.Replace(text))
 }
 
 // mayBeLong says whether the paragraph of a change inside a block may have as many bytes of letters as
@@ -795,6 +820,7 @@ func (f *finder) elsewhere(windows []*window, short bool) bool {
 func (f *finder) seatOf(change oneChange) (*window, string) {
 	var p *paragraphAt
 	var place span
+	size := 0
 	if f.op == "upload blocks" {
 		from, to := f.at.byteOf(change.From), f.at.byteOf(change.To)
 		if strings.Contains(f.given.text[from:to]+change.With, "\n") {
@@ -804,6 +830,7 @@ func (f *finder) seatOf(change oneChange) (*window, string) {
 		if p, place, ok = f.seats.holding(from, to); !ok {
 			return nil, noParagraph
 		}
+		size = bytesAlone(f.given.text[place.from:place.to])
 		if moveSeat != nil {
 			if place = moveSeat(place, f.given.text); from < place.from || from > place.to {
 				return nil, "no_wrong_border"
@@ -823,7 +850,7 @@ func (f *finder) seatOf(change oneChange) (*window, string) {
 		if place, ok = f.seats.place(index); !ok {
 			return nil, "no_place"
 		}
-		p = f.seats.each[index]
+		p, size = f.seats.each[index], bytesAlone(f.given.text[place.from:place.to])
 		if moveSeat != nil {
 			place = moveSeat(place, f.given.text)
 		}
@@ -831,7 +858,7 @@ func (f *finder) seatOf(change oneChange) (*window, string) {
 	if !betweenBlanks(f.given.text, place) {
 		return nil, "no_place"
 	}
-	return &window{p: p, inner: span{0, len(p.flat)}, written: place, starts: true, ends: true, nested: true, whole: true, changes: []oneChange{change}}, ""
+	return &window{p: p, inner: span{0, len(p.flat)}, written: place, starts: true, ends: true, nested: true, whole: true, size: size, changes: []oneChange{change}}, ""
 }
 
 // betweenBlanks says whether a place in a text begins and ends at a blank or at the end of a line. The

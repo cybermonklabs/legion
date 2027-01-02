@@ -174,7 +174,7 @@ func TestWithoutItsLimits(t *testing.T) {
 	case "memory":
 		roomBytes = 1 << 40
 		cage.free = roomBytes
-		engine := limited(t, Config{Instances: 5, HeapLimit: 934 << 20})
+		engine := limited(t, Config{Instances: 8, HeapLimit: 934 << 20})
 		together(engine, "a list that grows")
 		answers(t, engine)
 	case "time":

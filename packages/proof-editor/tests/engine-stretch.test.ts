@@ -682,6 +682,19 @@ describe("a whole paragraph", () => {
     }
   });
 
+  test.each(["> gate\n>\n> one road", "- gate\n\n  one road", "- one road"])(
+    "does not begin with the sign that opens a document: %j",
+    (text) => {
+      const on = stored(text);
+      const own = wholeOf(on, "one road") as Stretch;
+      const changes = [{ from: own.start, to: own.start + 3, with: "\uFEFFone" }];
+      const cut = changeInside("edit blocks", on, own, changes);
+      const whole = changeWhole("edit blocks", on, changes);
+      expect(whole?.markdown).toContain("one road");
+      if (cut !== undefined) expect(cut.markdown).toBe(whole?.markdown as string);
+    }
+  );
+
   test.each(["  ", "\t", " "])(
     "keeps blanks that an edit puts in front of it as its block does: %j",
     (blanks) => {

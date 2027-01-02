@@ -56,6 +56,21 @@ func (c *clock) stays(name string, work func()) {
 
 func (c *clock) count(name string) { c.notes[name]++ }
 
+// piece counts a piece that gave its change: how many bytes of the stored text it has, and whether it is a
+// whole paragraph, which as a long one could have given a stretch.
+func (c *clock) piece(w *window) {
+	size := w.written.to - w.written.from
+	c.notes["bytes of pieces"] += size
+	c.notes["longest piece"] = max(c.notes["longest piece"], size)
+	if w.whole {
+		c.count("whole paragraphs")
+	}
+	if w.whole && size >= windowsFrom {
+		c.count("whole long paragraphs")
+		c.notes["letters of whole long paragraphs"] += w.p.size()
+	}
+}
+
 func (c *clock) request(bytes int) {
 	c.notes["request bytes"] += bytes
 	c.sent = append(c.sent, bytes)

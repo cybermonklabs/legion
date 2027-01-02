@@ -140,7 +140,6 @@ func partOfAnswer(written writtenPart) readPart {
 
 type uploaded struct {
 	pieces   int
-	longest  int
 	blocks   []*pmdoc.Node
 	texts    []string
 	markdown string
@@ -225,7 +224,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 			block := s.tree.Children[place.first]
 			if h := holderOf(r, block, s.text(place.first), s.notes); h != nil {
 				if written, _, ok := h.upload(r, block, next, letterFrom, skip, c); ok && !s.afterAList(place.first, written.block) {
-					out.cut, out.pieces, out.longest = out.cut+1, out.pieces+written.pieces, max(out.longest, written.longest)
+					out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
 					read[index] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 				}
 			}
@@ -239,7 +238,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 	if len(inside) > 0 {
 		for at, written := range r.pieces(inside, c) {
 			if written.cut {
-				out.cut, out.pieces, out.longest = out.cut+1, out.pieces+written.pieces, max(out.longest, written.longest)
+				out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
 				read[insideOf[at]] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 			}
 		}
@@ -303,9 +302,31 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		for ; at < len(s.tops); at++ {
 			out.blocks, out.texts = append(out.blocks, s.tree.Children[at]), append(out.texts, s.text(at))
 		}
+		spellRules(out.blocks, out.texts, s.within)
 		out.markdown = strings.Join(out.texts, "\n\n") + "\n"
 	})
+	if _, copied := r.(goReader); copied && !s.within && len(out.blocks) > 0 && out.blocks[0].Type == "hr" && (len(s.tree.Children) == 0 || out.blocks[0] != s.tree.Children[0]) {
+		whole := s.uploadWhole(r, text, c)
+		whole.whole = "the text opens with a rule"
+		return whole
+	}
 	return out
+}
+
+// spellRules writes a rule as the engine does at its place: with stars as the first block of a document, where
+// dashes can open front matter, and with dashes after another block and in a typed block. A block that no
+// change reaches keeps its stored text, and a change can put it first or put another block before it. A typed
+// block's first block is read as the first of a document, and is not the first of one.
+func spellRules(blocks []*pmdoc.Node, texts []string, within bool) {
+	for index, block := range blocks {
+		switch {
+		case block.Type != "hr":
+		case index == 0 && !within:
+			texts[index] = "***"
+		default:
+			texts[index] = "---"
+		}
+	}
 }
 
 var mintedID = regexp.MustCompile(`\{#e-\d+ `)
