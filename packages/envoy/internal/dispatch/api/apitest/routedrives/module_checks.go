@@ -29,4 +29,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)},
 	"GET /api/v2/projects/{key}/spec-sources": {Target: "/api/v2/projects/$project/spec-sources",
 		Statement: apitest.StatementOf(`\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)},
+	"GET /api/v2/results":      {Target: "/api/v2/results?issue=$issue", Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+check_results\b`)},
+	"GET /api/v2/results/{id}": {Target: "/api/v2/results/$result", Statement: apitest.StatementOf(`\bwhere\s+check_results\.id\s*=\s*\$1`)},
 })

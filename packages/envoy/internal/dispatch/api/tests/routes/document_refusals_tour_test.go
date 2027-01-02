@@ -84,6 +84,7 @@ func walkBrokenBlockPointers(t *testing.T) {
 	}, documentFault{
 		name: "a block pointer that breaks a rule", stored: "\n:::plan_task{#tour-fault serves=\"bad\"}\nA task.\n:::\n",
 		live: docs.AppendTaskWithNoRoleForTest, answers: apicode.InvalidMarkdown,
+		unnamed: []string{"GET /api/v2/results: with the standing of each row", "GET /api/v2/results/{id}: with its standing"},
 	})
 }
 

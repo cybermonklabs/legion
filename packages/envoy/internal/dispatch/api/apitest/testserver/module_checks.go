@@ -21,3 +21,13 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 		}
 	},
 })
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/results", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/results?issue=" + w.Parent
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1"}}
+	}},
+	{Route: "GET /api/v2/results/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{{Target: "/api/v2/results/" + w.result}}
+	}},
+})

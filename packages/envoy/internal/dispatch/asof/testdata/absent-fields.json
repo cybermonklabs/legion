@@ -546,5 +546,7 @@
     "/items/*/route_holder",
     "/items/*/route_status",
     "/items/*/route_status_reason"
-  ]
+  ],
+  "GET /api/v2/results": [],
+  "GET /api/v2/results/{id}": []
 }

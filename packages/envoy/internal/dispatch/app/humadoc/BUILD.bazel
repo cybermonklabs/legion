@@ -18,6 +18,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/dispatchops/priorities",
+        "//packages/envoy/dispatchops/results",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",
