@@ -90,7 +90,12 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
 	gitHub := planGitHubReads{pulls: originalTaskPulls{}}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.putIssuePlanUnderSchema(w, r, input, unchanged, &gitHub)
+		record, err := s.putIssuePlanUnderSchema(r, r.PathValue("id"), input, unchanged, &gitHub)
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		routing.WriteJSON(w, http.StatusOK, record)
 	})
 }
 
@@ -102,8 +107,8 @@ type planGitHubReads struct {
 	pulls      originalTaskPulls
 }
 
-func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub *planGitHubReads) {
-	key, planID := r.PathValue("key"), r.PathValue("id")
+func (s *Server) putIssuePlanUnderSchema(r *http.Request, planID string, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub *planGitHubReads) (model.PlanRecord, error) {
+	key := r.PathValue("key")
 	var actor model.Actor
 	ctx := r.Context()
 	var project string
@@ -117,12 +122,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	textEdit, taskForm := input.PlanForm(tasks)
 	hasDisposition := input.HasDisposition()
 	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 || hasDisposition) {
-		core.WriteError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "an imported plan text edit can only change its document version")
 	}
 	if !taskForm && hasDisposition {
-		core.WriteError(w, r, apicode.PlanInput, "task dispositions go only with a plan of tasks")
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "task dispositions go only with a plan of tasks")
 	}
 	var dispositionWrite *planDispositionWrite
 	if id, err := uuid.Parse(planID); err == nil && taskForm {
@@ -130,81 +133,67 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		body.Actor = nil
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		dispositionWrite = &planDispositionWrite{issue: key, id: id.String(), version: document.Version, body: encoded}
 	}
-	answerUnchanged := func(q core.Queryer) bool {
+	standing := func(q core.Queryer) (*model.PlanRecord, error) {
 		id, err := uuid.Parse(planID)
 		if err != nil || taskForm && unchanged == nil {
-			return false
+			return nil, nil
 		}
 		held, found, err := workflowstore.PlanOfIssue(ctx, q, key, id.String())
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return true
+		if err != nil || !found || held.TaskForm() != taskForm ||
+			taskForm && !unchanged(held) || !taskForm && !input.MatchesLegacyPlan(held) {
+			return nil, err
 		}
-		if !found || held.TaskForm() != taskForm {
-			return false
-		}
-		if taskForm && !unchanged(held) || !taskForm && !input.MatchesLegacyPlan(held) {
-			return false
-		}
-		routing.WriteJSON(w, http.StatusOK, core.PlanRecord(held))
-		return true
+		return new(core.PlanRecord(held)), nil
 	}
+
 	graphWrite := false
 	if taskForm || textEdit {
 		var err error
 		if project, err = issues.ProjectOf(ctx, s.Deps.Store.Pool, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		writer, err = s.RequestWriter(r, input.Actor)
 		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		holder, err = core.ReadTaskPlanHolder(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		actor = writer.Actor
 	}
 	var defectChecks []displaymodel.CheckBlock
 	if taskForm {
 		var err error
-		if dispositionWrite != nil && len(input.Archives) != 0 &&
-			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
-			return
+		if dispositionWrite != nil && len(input.Archives) != 0 {
+			if stands, err := planDispositionReplay(ctx, s.Deps.Store.Pool, dispositionWrite, nil); stands != nil || err != nil {
+				return recordOr(stands, err)
+			}
 		}
 		current, err := workflowstore.NewestPlan(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if !gitHub.checked {
 			gitHub.checked, gitHub.initial = true, current
 			gitHub.archives, gitHub.archiveErr = s.verifyTaskArchives(ctx, key, current, input.Archives)
 		}
 		if gitHub.archiveErr != nil {
-			s.WriteHandlerError(w, r, gitHub.archiveErr)
-			return
+			return model.PlanRecord{}, gitHub.archiveErr
 		}
 		archives = gitHub.archives
 		if err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if defectChecks, err = s.readCheckDefectChecks(ctx, key, tasks); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, current, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
@@ -212,19 +201,21 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		})
 		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
 	} else if !textEdit {
-		var ok bool
-		actor, ok = s.RequireActor(w, r, input.Actor)
+		caller, human, ok := core.AdmittedCallerOf(r)
 		if !ok {
-			return
+			return model.PlanRecord{}, core.ErrNoAdmittedCaller
 		}
-		if answerUnchanged(s.Deps.Store.Pool) {
-			return
+		var err error
+		if actor, err = s.RecordedActor(r, caller, human, input.Actor); err != nil {
+			return model.PlanRecord{}, err
+		}
+		if stands, err := standing(s.Deps.Store.Pool); stands != nil || err != nil {
+			return recordOr(stands, err)
 		}
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	defer tx.Rollback(ctx)
 	var dependencies issuekit.PlanDependencies
@@ -240,13 +231,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				},
 			})
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
 		}
 		if err := pullReads.lock(ctx, tx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		owners := []store.Owner{store.IssueOwner(key)}
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
@@ -262,8 +251,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if taskForm {
 			waitingOn, err = pullReads.issuesToTell(ctx, tx, key)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
 			for _, issue := range waitingOn {
 				owners = append(owners, store.IssueOwner(issue))
@@ -285,34 +273,33 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn, actor)
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if textEdit {
-			s.putImportedPlanText(w, r.WithContext(legionkit.TaskDependencyContext(ctx, writer.CallerProject)), tx, key, project, planID, input, actor)
-			return
+			return s.putImportedPlanText(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key, project, planID, input, actor)
 		}
-		if dispositionWrite != nil && s.answerPlanDispositionReplay(w, r, tx, dispositionWrite, func() { _ = tx.Rollback(ctx) }) {
-			return
+		if dispositionWrite != nil {
+			if stands, err := planDispositionReplay(ctx, tx, dispositionWrite, func() { _ = tx.Rollback(ctx) }); stands != nil || err != nil {
+				return recordOr(stands, err)
+			}
 		}
-		if !hasDisposition && answerUnchanged(tx) {
-			return
+		if !hasDisposition {
+			if stands, err := standing(tx); stands != nil || err != nil {
+				return recordOr(stands, err)
+			}
 		}
 	} else {
 		project, err = lockRecordedIssue(ctx, tx, key)
 		if err != nil {
-			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-			return
+			return model.PlanRecord{}, core.IssueNotFoundOf(err, key)
 		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 	}
 	previous, err := workflowstore.NewestPlan(ctx, tx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	var reasons map[string]string
 	var passesOver bool
@@ -332,106 +319,84 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				if previous != nil && previous.Document != nil && previous.Document.ArtifactID != document.ArtifactID {
 					err = documentConflict()
 				}
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
 			if !previous.TaskForm() || len(previous.Tasks) == 0 || previous.Source != workflowstore.PlanSourceOwner ||
 				input.Source == nil || *input.Source != workflowstore.PlanSourceOwner || previous.Document == nil {
-				core.WriteError(w, r, apicode.PlanInput, "an empty cancellation requires a selected authored plan with tasks")
-				return
+				return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "an empty cancellation requires a selected authored plan with tasks")
 			}
 			if previous.ID != planID || input.Generation == nil || previous.Generation != *input.Generation {
-				s.WriteHandlerError(w, r, core.ErrReportStale)
-				return
+				return model.PlanRecord{}, core.ErrReportStale
 			}
 			if previous.Document.ArtifactID != document.ArtifactID {
-				s.WriteHandlerError(w, r, documentConflict())
-				return
+				return model.PlanRecord{}, documentConflict()
 			}
 			if document.Version <= previous.Document.Version {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+				return model.PlanRecord{}, core.Errorf(apicode.RunReportConflict,
 					"cancellation document %s version %d must be newer than the selected version %d",
-					document.ArtifactID, document.Version, previous.Document.Version))
-				return
+					document.ArtifactID, document.Version, previous.Document.Version)
 			}
 			if err := s.requireAuthoredCancellation(ctx, tx, key, previous, document); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
 		} else if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if passesOver, err = daemonPassesOverOwnerPlan(ctx, tx, writer, project, key, previous, input); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if !passesOver && previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
 			input.Source != nil && *input.Source == workflowstore.PlanSourceDefault &&
 			input.Generation != nil && previous.Generation >= *input.Generation {
 			if len(input.Transfers) != 0 {
-				core.WriteError(w, r, apicode.PlanInput, "task transfers require a newly selected plan version")
-				return
+				return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "task transfers require a newly selected plan version")
 			}
 			tasks := make([]*workflowstore.PlanTask, len(previous.Tasks))
 			for i := range previous.Tasks {
 				tasks[i] = &previous.Tasks[i]
 			}
 			if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
-			routing.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
-			return
+			return core.PlanRecord(*previous), nil
 		}
 		if err := workflowstore.ValidateTaskPlanModels(tasks); err != nil && !repeatsSelectedTaskPlan(input, planID, tasks, previous) {
-			core.WriteError(w, r, apicode.PlanInput, err.Error())
-			return
+			return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "%s", err.Error())
 		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if err := previous.TransferTaskSlotKeys(tasks, input.Transfers); err != nil {
-			core.WriteError(w, r, apicode.PlanInput, err.Error())
-			return
+			return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "%s", err.Error())
 		}
 		if pullReadErr != nil {
-			s.WriteHandlerError(w, r, pullReadErr)
-			return
+			return model.PlanRecord{}, pullReadErr
 		}
 		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, defectChecks, previous, tasks, input.Cancellations); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if !graphWrite && changesTaskPlanGraph(previous, planID, tasks) {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
-			return
+			return model.PlanRecord{}, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected")
 		}
 		if dependencies.Refusal != nil {
-			s.WriteHandlerError(w, r, dependencies.Refusal)
-			return
+			return model.PlanRecord{}, dependencies.Refusal
 		}
 		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
 		if err := issuekit.PreparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if previous.TaskForm() {
 			if previous.Group != input.PlanGroup && !passesOver {
-				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment group is fixed")
-				return
+				return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "the recorded plan experiment group is fixed")
 			}
 			if previous.FixedGroup() && (hasDisposition || input.Generation == nil || *input.Generation != previous.Generation ||
 				!previous.AllowsDefaultWorkText(heldAttestForms(previous.Tasks, tasks))) {
-				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
-				return
+				return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 			}
 		} else if input.PlanGroup == "owner-alone" && (!writer.ProvesProjectDaemon(project) ||
 			input.Source == nil || *input.Source != workflowstore.PlanSourceDefault) {
-			core.WriteError(w, r, apicode.RunReportForbidden, "only the issue's daemon may record its owner-alone experiment assignment")
-			return
+			return model.PlanRecord{}, core.Errorf(apicode.RunReportForbidden, "only the issue's daemon may record its owner-alone experiment assignment")
 		} else if input.PlanGroup == "owner-alone" && len(tasks) == 1 {
 			if err := refuseAnotherOpeningPull(ctx, tx, key, tasks[0]); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.PlanRecord{}, err
 			}
 		}
 	}
@@ -440,16 +405,14 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	readsPrior := previous.TaskForm() && (checkPullBindings || checkAttestations && !previous.FixedGroup())
 	carries, err := holdsCarriedHeads(ctx, tx, key, previous)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	var priorWorkflow, carried *workflowstore.TaskWorkflow
 	if readsPrior || carries {
 		var read *workflowstore.TaskWorkflow
 		read, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if readsPrior {
 			priorWorkflow = read
@@ -481,34 +444,35 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	}
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
-		core.WriteError(w, r, apicode.PlanInput, err.Error())
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "%s", err.Error())
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, err))
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanOtherIssue, "%s", otherIssueText(ctx, err))
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	record := core.PlanRecord(written)
 	if hasDisposition {
 		if dispositionWrite == nil || selected == nil || selected.ID != written.ID ||
 			selected.Document != nil && selected.Document.Version != dispositionWrite.version ||
 			previous != nil && previous.ID == selected.ID && reflect.DeepEqual(previous.Document, selected.Document) {
-			core.WriteError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
-			return
+			return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "task dispositions require a newly selected plan version")
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
-		return
+		return s.commitPlanDisposition(ctx, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
 	}
 	if len(dependencies.Waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, appended)
-		return
+		return s.commitPlanWithNotices(ctx, tx, actor, written, set, selected, dependencies.Waiting, appended)
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
-	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+	return record, s.commitRecord(ctx, tx, set, func(changed []string) model.Event {
 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
-	}, record, appended...)
+	}, appended...)
+}
+
+func recordOr(record *model.PlanRecord, err error) (model.PlanRecord, error) {
+	if record == nil {
+		return model.PlanRecord{}, err
+	}
+	return *record, err
 }
 
 type planDispositionWrite struct {
@@ -517,11 +481,11 @@ type planDispositionWrite struct {
 	body      []byte
 }
 
-func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planDispositionWrite, release func()) bool {
+func planDispositionReplay(ctx context.Context, q store.Queryer, sent *planDispositionWrite, release func()) (*model.PlanRecord, error) {
 	var same bool
 	var record model.PlanRecord
 	var eventIDs []int64
-	err := q.QueryRow(r.Context(), `
+	err := q.QueryRow(ctx, `
 		select saved.request_body - 'production_check_role' = $4::jsonb, saved.answer,
 		       coalesce(nullif(saved.event_ids, '{}'::bigint[]), array[saved.event_id])
 		from workflow_plan_cancellation_answers saved
@@ -529,51 +493,45 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 		where saved.plan_id = $2 and saved.plan_version = $3 and plan.attributes->>'issue' = $1`, sent.issue, sent.id, sent.version, sent.body).
 		Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false
+		return nil, nil
 	}
 	if release != nil {
 		release()
 	}
-	switch {
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	case !same:
-		core.WriteError(w, r, apicode.PlanInput, "this plan version already recorded a different disposition write")
-	default:
-		for _, eventID := range eventIDs {
-			events.ObserveCommittedID(r.Context(), eventID)
-		}
-		routing.WriteJSON(w, http.StatusOK, record)
+	if err != nil {
+		return nil, err
 	}
-	return true
+	if !same {
+		return nil, core.Errorf(apicode.PlanInput, "this plan version already recorded a different disposition write")
+	}
+	for _, eventID := range eventIDs {
+		events.ObserveCommittedID(ctx, eventID)
+	}
+	return &record, nil
 }
 
-func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
+func (s *Server) commitPlanDisposition(ctx context.Context, tx pgx.Tx, sent *planDispositionWrite,
 	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
 	appended []model.Event,
-) {
-	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
+) (model.PlanRecord, error) {
+	ctx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	event, err := s.AppendEvent(ctx, tx, model.PlanRecorded.New(model.Event{}, actor,
 		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, legionkit.TaskWorkflowActor.After(actor), event.ID, cancelledWorkers)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, legionkit.TaskWorkflowActor.After(actor), event.ID, obsoletePulls)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, actor, selected, waiting)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	var committed []model.Event
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -590,11 +548,10 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, ids)
 		return err
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	return record, nil
 }
 
 // refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
@@ -699,29 +656,26 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	return selected, appended, nil
 }
 
-func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
+func (s *Server) commitPlanWithNotices(ctx context.Context, tx pgx.Tx, actor model.Actor,
 	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
-) {
-	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
+) (model.PlanRecord, error) {
+	ctx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	record := core.PlanRecord(written)
 	planEvent, err := s.QueueEvent(ledger, model.PlanRecorded.New(model.Event{}, actor,
 		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, actor, selected, waiting)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	return record, nil
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {
