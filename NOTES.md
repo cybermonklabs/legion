@@ -122,3 +122,9 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - `role-holder-set` stays with the mark: its assertion is the fold of that address itself.
 - `/runs` also lists native runs from the moment they are made, so a test that counts records exactly must be run.
 - Inventory: final/bin/inventory.py (repo, the route table as Markdown, an output file) matches our `/api/v2` lines to INFRA-2946's table.
+
+## The red shards of CI on #22551 (written 06:32Z)
+
+- Control on main 05d81a8b1c, two runs (20270102T061454Z-05d81a8b1ce1-0b3d and -4504): shard 103 (TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost) and shard 112 (TestAProcessThatEndsIsAFailedStartUntilTheLauncherTellsItsConversation) fail in both, at the same lines as in CI. They are main's. INFRA-9239 has the first one; no issue names the second one.
+- Shards 20, 21, 65, 99 and daemon_kept_property_test pass in both. So 20, 21 and 65 are decided by the runs with the change: red-first-a/b and first-all3 on 5c1a12f0d4.
+- If shard 112 still fails in first-all3 (main 33a246ccc7), report it on INFRA-8609, which owns the launcher.
