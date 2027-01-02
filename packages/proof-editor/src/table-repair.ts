@@ -8,6 +8,7 @@ import * as Y from "yjs";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { promotedHeader } from "./table-commands";
 import { eachChangedTable, isADocumentLoad } from "./table-editing";
+import { normalizeTableIn } from "./table-frame-protection";
 
 export function relaxTableContentCheck(schema: Schema): void {
   const { table, table_header_row, table_row } = schema.nodes;
@@ -186,7 +187,9 @@ export const tableRepairPlugin = $prose(() => {
         repair ??= state.tr;
         repair.setMeta(repairKey, true);
       }
-      return repair?.setMeta("addToHistory", false);
+      return repair === undefined
+        ? undefined
+        : normalizeTableIn(repair.setMeta("addToHistory", false));
     },
   });
 });
