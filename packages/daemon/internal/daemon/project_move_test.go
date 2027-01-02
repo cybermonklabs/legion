@@ -922,8 +922,8 @@ func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
 			}
 			options := idleRigOptions{
 				Clock: supervise.RealClock{}, secondCluster: tc.move, configure: moveConfiguration,
-				podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
-				BeforeBoot: func(r *idleWakeRig) { r.tasks.holdLaunch = hold },
+				noWakeJitter: true,
+				BeforeBoot:   func(r *idleWakeRig) { r.tasks.holdLaunch = hold },
 			}
 			bind := &heldTaskBindingWrite{failed: make(chan error, 1), resume: make(chan struct{})}
 			resumeBind := sync.OnceFunc(func() { close(bind.resume) })
@@ -1028,7 +1028,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
-		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
+		configure: moveConfiguration, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{
 			poll: movePoll,
 			// The operator stops the daemon the moment the release finishes, so it starts nothing here again.

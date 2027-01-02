@@ -191,8 +191,6 @@ type Deployment struct {
 	Roles            map[string]RoleDef
 	Models           []string
 	ModelsShown      []string
-	PodVolumes       []string
-	PodSlots         bool
 	GHDirBesideFiles bool
 	DefaultSteps     bool
 	Unread           []string

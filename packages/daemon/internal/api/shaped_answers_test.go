@@ -66,7 +66,7 @@ func valueStripCases() map[string]valueStripCase {
 				}
 			},
 			undeclaredState: State{Capabilities: []CapabilityState{{
-				Name: string(capabilities.RepositoryCacheRoom), Status: capabilities.StatusOpen,
+				Name: string(repositoryCacheRoom), Status: capabilities.StatusOpen,
 				Detail: "a cache ran out of room", Source: undeclaredValue,
 			}}},
 		},

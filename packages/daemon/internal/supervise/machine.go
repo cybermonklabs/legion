@@ -390,8 +390,6 @@ type Deps struct {
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
 	RefreshGate             RefreshAdmitter
-	PodStarts               *PodStarts
-	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
 	ExitAwaits              func(ctx context.Context, c Claim) (bool, error)
 	Registered              func(ctx context.Context, c Claim)
@@ -634,8 +632,6 @@ type Machine struct {
 	storeFaultTold        time.Time
 	credentialWaits       int
 	credentialSince       time.Time
-	podLoad               *podHold
-	podPark               *podHold
 	wake                  *wake
 	parkedWake            parkedWake
 	pluginRelaunch        *pluginIntent
@@ -785,9 +781,6 @@ func (m *Machine) build(c Claim, event string) {
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
-		if m.podLoad == nil {
-			m.adoptPodLoad()
-		}
 	case StateRegistered:
 		m.armRegistration()
 	case StateReady, StateIdle:
@@ -2044,7 +2037,7 @@ func (m *Machine) publish() {
 }
 
 func (m *Machine) pacedWake() *wake {
-	if w := m.wake; w != nil && w.pause == 0 && w.park == nil {
+	if w := m.wake; w != nil && w.pause == 0 {
 		return w
 	}
 	return nil
@@ -2089,8 +2082,6 @@ func (m *Machine) unlock() {
 	m.armPauseOwedRetry()
 	m.armRestoredResult()
 	m.endRefreshLane()
-	m.endPodPark()
-	m.endPodLoad()
 	m.endLoggedWake()
 	if m.rereadOwed == "" {
 		m.publish()
@@ -2579,7 +2570,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+		return m.launchNow(ctx, charged, exempt, cause)
 	}, again)
 }
 
@@ -2669,10 +2660,10 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+func (m *Machine) launchNow(ctx context.Context, charged, exempt bool, cause string) error {
 	if pause, holds := m.pauseHolds(); holds && m.claim.Locator != nil {
 		run := func(ctx context.Context) error {
-			return m.launchNow(ctx, charged, exempt, requested, cause)
+			return m.launchNow(ctx, charged, exempt, cause)
 		}
 		return m.pauseGate(ctx, &wake{kind: m.pluginRelaunch.waitsUnder(), state: m.claim.State,
 			paid: true, ran: true, run: run, again: run, pluginMark: m.takePluginRelaunch()}, pause)
@@ -2683,16 +2674,16 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.credentialSince = credentialSince
 	m.refusedEarlierRelease = 0
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt,
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits})
 }
 
 type launchTry struct {
-	intent                                        *pluginIntent
-	charged, exempt, requested, stopFirst, review bool
-	credentialWaits                               int
-	sessionKept                                   bool
-	nativeTaskStartBinding                        string
+	intent                             *pluginIntent
+	charged, exempt, stopFirst, review bool
+	credentialWaits                    int
+	sessionKept                        bool
+	nativeTaskStartBinding             string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2734,12 +2725,7 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
-type podGrant struct {
-	token string
-	hold  *podHold
-}
-
-func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
+func (m *Machine) launchTries(ctx context.Context, l launchTry) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
 	defer func() {
@@ -2749,41 +2735,30 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	}()
 	stopAsked := false
 	for {
-		var token string
-		var hold *podHold
-		if granted != nil {
-			token, hold, granted = granted.token, granted.hold, nil
-		} else {
-			if !l.sessionKept && m.leaving == nil {
-				m.leaving = m.replacedSession(starting, l.exempt)
-				l.sessionKept = m.leaving == nil
-			}
-			var err error
-			token, err = m.writeTry(starting, l, false)
-			if m.owedWrite == nil {
-				m.leaving = nil
-			}
-			if err != nil {
+		if !l.sessionKept && m.leaving == nil {
+			m.leaving = m.replacedSession(starting, l.exempt)
+			l.sessionKept = m.leaving == nil
+		}
+		token, err := m.writeTry(starting, l, false)
+		if m.owedWrite == nil {
+			m.leaving = nil
+		}
+		if err != nil {
+			return err
+		}
+		if l.charged {
+			if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
 				return err
 			}
-			if l.charged {
-				if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
-					return err
-				}
-			}
-			if pause, holds := m.pauseHolds(); holds {
-				return m.pauseHeldTry(starting, l, pause)
-			}
-			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
-				return nil
-			}
-			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
-				if err := m.stopPrevious(starting); err != nil {
-					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
-						"generation", m.claim.Generation, "error", err)
-				}
+		}
+		if pause, holds := m.pauseHolds(); holds {
+			return m.pauseHeldTry(starting, l, pause)
+		}
+		if l.stopFirst {
+			l.stopFirst, stopAsked = false, true
+			if err := m.stopPrevious(starting); err != nil {
+				m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+					"generation", m.claim.Generation, "error", err)
 			}
 		}
 		m.markStartGeneration()
@@ -2808,7 +2783,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
-			m.podStarted(hold, loc)
 			recorded := false
 			if m.deps.LaunchStarted != nil {
 				recorded = m.deps.LaunchStarted(m.current())
@@ -2819,7 +2793,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			return err
 		}
-		m.podStartFailed(hold)
 		if starting.Err() != nil {
 			if !stopAsked {
 				m.stopUnconfirmed = true
@@ -2894,14 +2867,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	}
 }
 
-func (m *Machine) heldTryWake(l launchTry, token string) *wake {
+func (m *Machine) heldTryWake(l launchTry) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
-	held.run = func(ctx context.Context) error {
-		if held.park == nil {
-			return m.launchTries(ctx, l, nil)
-		}
-		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
-	}
+	held.run = func(ctx context.Context) error { return m.launchTries(ctx, l) }
 	return held
 }
 

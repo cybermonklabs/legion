@@ -301,7 +301,7 @@ func TestImageRowsAreUncheckedUntilAProbeReports(t *testing.T) {
 		deployment Deployment
 		detail     string
 	}{
-		"tmux":                 {Deployment{Runtime: "tmux"}, "the tmux runtime runs the host's tools, which no probe checks"},
+		"tmux":             {Deployment{Runtime: "tmux"}, "the tmux runtime runs the host's tools, which no probe checks"},
 		"actors, unprobed": {Deployment{Runtime: "actors"}, "no probe has reported yet"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -567,7 +567,7 @@ func (r *idleWakeRig) awaitReleaseFinishedFrom(want time.Time) api.ProjectReleas
 func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token, bound *countedReleaseClock) {
 	t.Helper()
 	bound, timing := countedReleaseStopTiming()
-	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing,
+	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, releaseTiming: timing,
 		configure: func(cfg *config.Config) { cfg.ProjectReleaseBound = 30 * time.Minute }},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")

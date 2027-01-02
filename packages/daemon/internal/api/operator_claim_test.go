@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -203,8 +202,6 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 			if got := h.stored(worker).State; got != supervise.StateIdle {
 				t.Fatalf("the worker is %s, want idle", got)
 			}
-			*h.podUpdateRounds = PodUpdateRounds{Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(3),
-				InRound: []string{"LEGION-208"}, WaitingOnMaxOpenRounds: []string{"LEGION-209"}}
 			for _, query := range []string{
 				"", "?limit=1", "?after=" + string(architectToken) + "&limit=1",
 				"?token=" + string(architectToken), "?issue=LEGION-209",
@@ -214,9 +211,8 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 					t.Fatalf("list%s = %d; body %s", query, listed.Code, listed.Body)
 				}
 				var page struct {
-					Claims          []json.RawMessage `json:"claims"`
-					PodUpdateRounds PodUpdateRounds   `json:"pod_update_rounds"`
-					Next            string            `json:"next"`
+					Claims []json.RawMessage `json:"claims"`
+					Next   string            `json:"next"`
 				}
 				decodeInto(t, listed, &page)
 				wantCount, wantNext := 2, ""
@@ -228,11 +224,6 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 				}
 				if len(page.Claims) != wantCount || page.Next != wantNext {
 					t.Fatalf("list%s has %d claims and next %q, want %d and %q", query, len(page.Claims), page.Next, wantCount, wantNext)
-				}
-				wantRounds := *h.podUpdateRounds
-				wantRounds.WaitingOnRoundsPerMinute = []string{}
-				if !reflect.DeepEqual(page.PodUpdateRounds, wantRounds) {
-					t.Errorf("list%s rounds = %+v, want %+v", query, page.PodUpdateRounds, wantRounds)
 				}
 				for _, body := range page.Claims {
 					var token struct {
@@ -366,7 +357,7 @@ func TestOperatorRetryProjectionKeepsThePhaseWait(t *testing.T) {
 	}
 }
 
-func TestOperatorProjectionKeepsEmptyCollectionsAndRoundDefaults(t *testing.T) {
+func TestOperatorProjectionKeepsEmptyCollections(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	for _, reader := range operatorReaders() {
@@ -377,13 +368,8 @@ func TestOperatorProjectionKeepsEmptyCollectionsAndRoundDefaults(t *testing.T) {
 			}
 			var got OperatorClaims
 			decodeInto(t, recorder, &got)
-			if got.Claims == nil || len(got.Claims) != 0 || got.Next != "" || got.PodUpdateRounds == nil {
-				t.Fatalf("empty list = %+v, want [] claims, no next and the round defaults", got)
-			}
-			rounds := got.PodUpdateRounds
-			if rounds.Swept || rounds.MaxOpenRounds != nil || rounds.RoundsPerMinute != nil ||
-				rounds.InRound == nil || rounds.WaitingOnMaxOpenRounds == nil || rounds.WaitingOnRoundsPerMinute == nil {
-				t.Fatalf("round defaults = %+v, want false, null bounds and [] collections", rounds)
+			if got.Claims == nil || len(got.Claims) != 0 || got.Next != "" {
+				t.Fatalf("empty list = %+v, want [] claims and no next", got)
 			}
 		})
 	}

@@ -233,9 +233,6 @@ func (m *Machine) keepRowsProcess(row Claim) {
 	records := func(incarnation string) bool {
 		return incarnation != "" && row.Locator != nil && row.Locator.Incarnation == incarnation
 	}
-	if hold := m.podLoad; hold != nil && (row.Locator == nil || row.Generation != hold.line.generation) {
-		m.endLoad(podEndFor(row.State, podProcessEnded))
-	}
 	if !records(m.helloKey.incarnation) {
 		m.helloKey = helloKey{}
 	}

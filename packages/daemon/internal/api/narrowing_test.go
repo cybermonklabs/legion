@@ -476,6 +476,12 @@ func capabilityRowServed(t *testing.T, body []byte, name capabilities.Name) (map
 
 const cachesSource = string(capabilities.SourceCaches)
 
+// The fixture's rows of the capabilities that only the pod runtime measured.
+const (
+	repositoryCacheRoom capabilities.Name = "repository-cache-room"
+	poolCapacity        capabilities.Name = "pool-capacity"
+)
+
 func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 	t.Parallel()
 	const dropped = "the source of every capability row of a source this caller does not admit"
@@ -484,9 +490,9 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, _ := capabilityRowServed(t, encoded, capabilities.RepositoryCacheRoom)
+	full, _ := capabilityRowServed(t, encoded, repositoryCacheRoom)
 	if full["source"] != cachesSource || full["status"] != capabilities.StatusOpen || full["configLine"] == nil {
-		t.Fatalf("the fixture's %s row is %v, want an open row from the caches; this test proves nothing", capabilities.RepositoryCacheRoom, full)
+		t.Fatalf("the fixture's %s row is %v, want an open row from the caches; this test proves nothing", repositoryCacheRoom, full)
 	}
 	withoutSource := maps.Clone(full)
 	delete(withoutSource, "source")
@@ -502,14 +508,14 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 	} {
 		t.Run(tc.name+" reads the row without its source", func(t *testing.T) {
 			body, narrowings := stateNarrowedStating(t, state, tc.remote, tc.claims, tc.stated)
-			row, carried := capabilityRowServed(t, body, capabilities.RepositoryCacheRoom)
+			row, carried := capabilityRowServed(t, body, repositoryCacheRoom)
 			if !carried || !reflect.DeepEqual(row, withoutSource) {
 				t.Errorf("%s is served the %s row %v (carried %v), want every field but source, %v",
-					tc.name, capabilities.RepositoryCacheRoom, row, carried, withoutSource)
+					tc.name, repositoryCacheRoom, row, carried, withoutSource)
 			}
 			for name, source := range map[capabilities.Name]capabilities.Source{
 				capabilities.ResourceLimits: capabilities.SourceConfiguration,
-				capabilities.PoolCapacity:   capabilities.SourceBoot,
+				poolCapacity:                capabilities.SourceBoot,
 			} {
 				if row, _ := capabilityRowServed(t, body, name); row["source"] != string(source) {
 					t.Errorf("%s is served the %s row %v, want its source %q kept: that word arrived with the field",
@@ -545,8 +551,8 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 	} {
 		t.Run(tc.name+" reads source caches", func(t *testing.T) {
 			body := stateStating(t, shapedServer(t, state, tc.claims, &bytes.Buffer{}), tc.remote, tc.stated)
-			if row, carried := capabilityRowServed(t, body, capabilities.RepositoryCacheRoom); !carried || !reflect.DeepEqual(row, full) {
-				t.Errorf("%s is served the %s row %v (carried %v), want it whole, %v", tc.name, capabilities.RepositoryCacheRoom, row, carried, full)
+			if row, carried := capabilityRowServed(t, body, repositoryCacheRoom); !carried || !reflect.DeepEqual(row, full) {
+				t.Errorf("%s is served the %s row %v (carried %v), want it whole, %v", tc.name, repositoryCacheRoom, row, carried, full)
 			}
 		})
 	}

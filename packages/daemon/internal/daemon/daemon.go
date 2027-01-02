@@ -377,7 +377,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
-		plan.phaseRole = workflow.phaseRole
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.exitAwaits = workflow.exitAwaits
 		plan.cacheRepositories = workflow.cacheRepositories

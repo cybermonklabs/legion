@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,14 @@ func sandboxLocator(t *testing.T, project, issue string, role claim.Role) runtim
 		t.Fatal(err)
 	}
 	return loc
+}
+
+func paneSessions(f *fakeServerRuntime) string {
+	return filepath.Join(f.stateDir, "home", ".omp", "agent", "sessions")
+}
+
+func opened(argvs [][]string) bool {
+	return slices.ContainsFunc(argvs, func(argv []string) bool { v := verb(argv); return v == "new-window" || v == "split-window" })
 }
 
 // The tmux runtime acts on no locator another runtime recorded: each call is refused, naming the

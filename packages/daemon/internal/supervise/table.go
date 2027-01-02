@@ -132,7 +132,6 @@ const (
 	TimerWake           TimerKind = "wake"
 	TimerPromptRetry    TimerKind = "prompt_retry"
 	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
@@ -434,7 +433,6 @@ const (
 	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
-	onPodStartTimer         eventKind = timerPrefix + eventKind(TimerPodStart)
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
@@ -765,12 +763,6 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
-
-	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
-	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateFailed)
 
 	t.ignore(onRereadTimer, "no read of the claim is owed: a read after a refused claim write that landed built the machine again over the row, which leaves this timer disarmed",
 		slices.Concat(live, processless)...)

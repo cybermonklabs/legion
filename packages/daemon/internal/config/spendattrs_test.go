@@ -19,13 +19,14 @@ var spendAttributesReaders = []struct {
 	refusal func(reason string) string
 }{
 	{
-		key: podKey + ".env",
+		key: "runtime.actors.env",
 		file: func(value string) string {
-			return kubernetesFile + "    pod:\n      env:\n        " + runtime.SpendAttributesVariable + ": " + strconv.Quote(value) + "\n"
+			const routeLine = "      LEGION_MODEL_ROUTE: gateway\n"
+			return strings.Replace(actorsBase, routeLine, routeLine+"      "+runtime.SpendAttributesVariable+": "+strconv.Quote(value)+"\n", 1)
 		},
-		env: func(cfg Config) map[string]string { return cfg.Runtime.Kubernetes.Pod.Env },
+		env: func(cfg Config) map[string]string { return cfg.Runtime.Actors.Env },
 		refusal: func(reason string) string {
-			return "runtime.kubernetes.pod.env sets OTEL_RESOURCE_ATTRIBUTES to a value the agent's OpenTelemetry detector would throw on," +
+			return "runtime.actors.env sets OTEL_RESOURCE_ATTRIBUTES to a value the agent's OpenTelemetry detector would throw on," +
 				" which costs the launch every attribute of the variable, the operator's own among them: " + reason
 		},
 	},

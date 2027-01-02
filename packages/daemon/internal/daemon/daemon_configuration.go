@@ -40,7 +40,6 @@ import (
 type overrides struct {
 	runtime                 runtimeFactory
 	clock                   supervise.Clock
-	podStartClock           supervise.Clock
 	noWakeJitter            bool
 	wakePaceClock           supervise.Clock
 	getenv                  func(string) string
@@ -48,7 +47,6 @@ type overrides struct {
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
 	outboxNow               func() time.Time
-	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
 	claimIndexRetry         func(attempt int) time.Duration
@@ -164,7 +162,6 @@ type plan struct {
 	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
-	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
@@ -212,12 +209,10 @@ type plan struct {
 	claimsCheck             func(ctx context.Context, st *store.Store) error
 	modelFallback           func(ctx context.Context) string
 	clock                   supervise.Clock
-	podStartClock           supervise.Clock
 	orphanSweep             time.Duration
 	bootCall                time.Duration
 	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
-	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
 	keeperTicks             <-chan time.Time
@@ -295,10 +290,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
-	podStartClock := o.podStartClock
-	if podStartClock == nil {
-		podStartClock = clock
-	}
 	totalsClock := o.totalsClock
 	if totalsClock == nil {
 		totalsClock = clock
@@ -329,7 +320,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		project:     reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
-		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
+		tools:          reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:        o.releaseTiming,
 		beforeServingLatched: o.beforeServingLatched,

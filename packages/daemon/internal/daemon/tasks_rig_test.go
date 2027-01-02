@@ -130,7 +130,6 @@ func (r *tasksRig) boot() {
 	o := fakeRuntime(r.pod, r.built)
 	o.clock = nil
 	o.outboxSweep = time.Second
-	o.podLoadSettle = tasksRigLoadSettle
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
@@ -141,8 +140,6 @@ func (r *tasksRig) boot() {
 	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
-
-const tasksRigLoadSettle = time.Millisecond
 
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder

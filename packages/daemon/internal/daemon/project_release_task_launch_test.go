@@ -13,7 +13,7 @@ import (
 func TestAProjectReleaseCutsShortAClaimLaunchingIntoItsTask(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
-		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
+		Clock: supervise.RealClock{}, noWakeJitter: true,
 		outboxSweep: 40 * time.Millisecond, seededLaunchersOnly: true, unpacedKubeRequests: true,
 		configure: func(cfg *config.Config) {
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon

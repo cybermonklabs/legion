@@ -54,8 +54,6 @@ const idleRigStopGrace = 60 * time.Second
 
 const idleRigFreePlaces = 1
 
-const idleRigFastPodLoadSettle = time.Millisecond
-
 const idleRigOutboxSweep = time.Second
 
 type idleWakeRig struct {
@@ -105,7 +103,6 @@ type idleRigIssue struct {
 type idleRigOptions struct {
 	orphanSweep              time.Duration
 	outboxSweep              time.Duration
-	podLoadSettle            time.Duration
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	refreshClock             *clocktest.Fake
@@ -566,8 +563,6 @@ func (r *idleWakeRig) boot() {
 		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
 		outboxSweep:    idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
-		podStartClock: supervise.RealClock{},
-		podLoadSettle: r.options.podLoadSettle,
 		noWakeJitter:  r.options.noWakeJitter,
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,

@@ -15,8 +15,9 @@ func TestNextStartNamesOneStep(t *testing.T) {
 	held := StartWorker{State: WorkerQueued, Session: "kept", HoldsSession: true}
 	keyed := func(set func(*StartFacts)) func(*StartFacts) {
 		return func(f *StartFacts) {
-			f.Worker, f.Place, f.Fit.Read, f.RunsByCommand, f.RunsWithKey = free, PlaceMatches, true, true, true
-			f.Worker.Generation, f.Worker.KeyRegistered = 3, true
+			f.Worker, f.Place, f.Fit.Read, f.RunsByCommand = free, PlaceMatches, true, true
+			f.Worker.Generation = 3
+			f.Dispatch = DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
 			set(f)
 		}
 	}
@@ -63,7 +64,6 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a worker that nobody knows is admitted", left(func(f *StartFacts) { f.Left.Exists = false }), StartStep{Do: AdmitWorker}},
 		{"a worker with nothing left is held", left(func(*StartFacts) {}), StartStep{Do: HoldWorker}},
 		{"a worker in a turn is left alone", func(f *StartFacts) { f.Worker.State = WorkerInTurn }, StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
-		{"a pod without the slot waits for its round", func(f *StartFacts) { f.AwaitsPod = true }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a pod place is refused where there are no pods", func(f *StartFacts) { f.PodPlaceOnly = true }, StartStep{Do: RefusePodPlace}},
 		{"the place of a live session is read first", func(f *StartFacts) { f.Worker = free }, StartStep{Do: ReadPlace}},
 		{"a task that is read by command needs no relaunch sentence", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageRelaunch }, StartStep{Do: DropMessage}},
@@ -90,35 +90,25 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live session takes the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.Confirmed = free, PlaceMatches, true, true
 		}, StartStep{Do: AttachProcess}},
-		{"a live process is confirmed by its key", keyed(func(*StartFacts) {}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
-		{"a live process waits until its key is registered", keyed(func(f *StartFacts) { f.Worker.KeyRegistered = false }), StartStep{Do: StartWaits, Missing: MissingKey}},
-		{"a worker in its turn is given its next task by its key", keyed(func(f *StartFacts) { f.Worker.State = WorkerInTurn }), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
-		{"a worker in its turn without a registered key is given no task", keyed(func(f *StartFacts) { f.Worker.State, f.Worker.KeyRegistered = WorkerInTurn, false }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
-		{"a launch bound to a key waits for that key", keyed(func(f *StartFacts) {
-			f.RunsWithKey, f.Worker.KeyRegistered, f.Dispatch = false, false, DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
-		}), StartStep{Do: StartWaits, Missing: MissingKey}},
+		{"a launch bound to a key waits, since no runtime registers one", keyed(func(*StartFacts) {}), StartStep{Do: StartWaits, Missing: MissingKey}},
+		{"a worker in its turn is given no launch bound to a key", keyed(func(f *StartFacts) { f.Worker.State = WorkerInTurn }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a process that Dispatch knows by its session needs no key", keyed(func(f *StartFacts) {
-			f.Worker.KeyRegistered, f.Dispatch = false, DispatchLaunch{Session: "kept", ReportRoute: true}
+			f.Dispatch = DispatchLaunch{Session: "kept", ReportRoute: true}
 		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true}},
 		{"a launch of an earlier process does not go to a later one by its key", keyed(func(f *StartFacts) { f.Launch.Generation = 2 }), StartStep{Do: StartWaits, Missing: MissingSession}},
 		{"a launch that holds another process does not go to this one by its key", keyed(func(f *StartFacts) { f.Launch.Generation, f.Launch.Process = 3, true }), StartStep{Do: StartWaits, Missing: MissingSession}},
-		{"a launch that holds its process is confirmed again by its key", keyed(func(f *StartFacts) {
+		{"a launch that holds its process still waits on its key", keyed(func(f *StartFacts) {
 			f.Launch.Generation, f.Launch.Process, f.Worker.OwnsLaunch = 3, true, true
-			f.Dispatch = DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
-		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		}), StartStep{Do: StartWaits, Missing: MissingKey}},
 		{"a launch bound to a key gets no second process", func(f *StartFacts) {
 			f.Worker, f.Dispatch = held, DispatchLaunch{Session: "kept", Open: true, ReportRoute: true, KeyBound: true}
 		}, StartStep{Do: StartWaits, Missing: MissingSession, Unbound: true}},
-		{"a kept session is told to Dispatch only with the key of its new process", func(f *StartFacts) {
-			f.Worker, f.Launch.Session, f.StartsByCommand, f.StartsWithKey = held, "kept", true, true
-		}, StartStep{Do: ConfirmLaunch, Way: ResumeSession, ByCommand: true, SessionUntold: true}},
 		{"a live session in another place is replaced", func(f *StartFacts) { f.Worker, f.Place, f.Confirmed = free, PlaceDiffers, true }, StartStep{Do: ReplaceSession, Reason: otherWorkspace}},
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 		}, StartStep{Do: RestartProcess}},
 		{"a refused launch is settled", func(f *StartFacts) { f.Failure = FailureRefused }, StartStep{Do: RefuseLaunch}},
 		{"a failure that nothing explains is given back", func(f *StartFacts) { f.Failure = FailureOther }, StartStep{Do: ReturnFailure}},
-		{"a start behind a pod round waits for it", func(f *StartFacts) { f.Failure = FailurePodRound }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a copy without the commit ends its launch", func(f *StartFacts) { f.Failure = FailureCheckout }, StartStep{Do: EndMismatch}},
 		{"a session with a copy without the commit is kept", func(f *StartFacts) { f.Failure, f.Launch.Session = FailureCheckout, "kept" }, StartStep{Do: StartWaits, Missing: MissingCheckout}},
 		{"a started process names its session itself", func(f *StartFacts) { f.Launch.Generation, f.Confirmed = 2, true }, StartStep{Do: AwaitSession}},
@@ -148,9 +138,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.RunsByCommand = false },
 		func(f *StartFacts) { f.StartsByCommand = true },
 		func(f *StartFacts) { f.StartsForMessage = true },
-		func(f *StartFacts) { f.RunsWithKey = true },
-		func(f *StartFacts) { f.StartsWithKey = true },
-		func(f *StartFacts) { f.AwaitsPod = true },
 		func(f *StartFacts) { f.PodPlaceOnly = true },
 		func(f *StartFacts) { f.Launch.Number = 2 },
 		func(f *StartFacts) { f.Launch.Outside = true },
@@ -166,9 +153,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Worker.Session = "" },
 		func(f *StartFacts) { f.Worker.OwnsLaunch = true },
 		func(f *StartFacts) { f.Worker.HoldsSession = true },
-		func(f *StartFacts) { f.Worker.InPodRound = true },
 		func(f *StartFacts) { f.Worker.Generation = 2 },
-		func(f *StartFacts) { f.Worker.KeyRegistered = true },
 		func(f *StartFacts) { f.Dispatch.Session = "kept" },
 		func(f *StartFacts) { f.Dispatch.Session = "other" },
 		func(f *StartFacts) { f.Dispatch.Open = true },
@@ -226,11 +211,10 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	walk(WorkerInTurn, func(f StartFacts, step StartStep) {
 		attaches := step.Do == AttachProcess || step.Do == ConfirmLaunch && step.Way == AttachProcess
 		unbound := f.Launch.Session == "" && f.Launch.Generation == 0 && !f.Launch.Process && !f.Launch.Prepared
-		knownBySession := f.Dispatch.ReportRoute && f.Dispatch.Session == f.Worker.Session
-		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
-		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
+		// No runtime registers a process key, so no launch that Dispatch bound to one goes to a process.
+		rightKey := !f.Dispatch.KeyBound
 		// A session that Dispatch already bound to the launch was found to fit before it was bound.
-		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
+		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:

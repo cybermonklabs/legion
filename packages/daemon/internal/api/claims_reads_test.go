@@ -318,8 +318,8 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 			if name == "the fixture" {
 				want = pgplan.FixtureLive
 			}
-			if len(list.Claims) != want || list.Next != "" || list.PodUpdateRounds == nil {
-				t.Errorf("the list answered %d claims, next %q; want the project's %d, no next and the sweep's record", len(list.Claims), list.Next, want)
+			if len(list.Claims) != want || list.Next != "" {
+				t.Errorf("the list answered %d claims, next %q; want the project's %d and no next", len(list.Claims), list.Next, want)
 			}
 		})
 	}
