@@ -105,6 +105,7 @@ type ComparisonReader struct {
 	failedDiscoveries map[string]map[string]bool
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
+	storedHeads       map[delivery.CommitOfIssue]delivery.StoredHead
 	eventsArrive      *bool
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool

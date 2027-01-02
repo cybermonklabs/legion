@@ -136,40 +136,24 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		return nil
 	}
 	c.readAnsweredElsewhere(ctx, checks)
+	commits := c.commitsToReadThrough(ctx, checks)
+	c.readStoredHeads(ctx, commits)
 	var reads []commitPullRead
 	planned := map[[2]string]bool{}
-	walked := map[[3]string]bool{}
-	for _, check := range checks {
-		if check.When != docs.CheckWhenBeforeMerge {
+	for _, commit := range commits {
+		key := [2]string{commit.Repo, commit.SHA}
+		if planned[key] {
 			continue
 		}
-		compared := c.comparedWith(ctx, check)
-		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
-				continue
-			}
-			walk := c.readThroughKey(ctx, result)
-			if walked[walk] {
-				continue
-			}
-			walked[walk] = true
-			repo, read := c.readThroughRepository(ctx, result)
-			key := [2]string{repo, result.CommitSHA}
-			if read != delivery.RepositoryReadable || planned[key] {
-				continue
-			}
-			planned[key] = true
-			if _, asked := c.AskedPulls[key]; asked {
-				continue
-			}
-			if c.server.CommitPulls.Refuses(repo, result.CommitSHA, Of(c.server).ResultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
-				continue
-			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, result.CommitSHA),
-				c.server.StoreOf(ctx).Pool, repo, result.CommitSHA, result.CheckIssueKey, c.Answers)
-			if err == nil && (!stored || unattributed) {
-				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
-			}
+		planned[key] = true
+		if _, asked := c.AskedPulls[key]; asked {
+			continue
+		}
+		if c.server.CommitPulls.Refuses(commit.Repo, commit.SHA, Of(c.server).ResultsNow()) || c.answeredElsewhereHolds(commit.Repo, commit.SHA) {
+			continue
+		}
+		if head, read := c.storedHeads[commit]; read && (!head.Stored || head.Unattributed) {
+			reads = append(reads, commitPullRead{repo: commit.Repo, sha: commit.SHA, issue: commit.IssueKey, order: len(reads)})
 		}
 	}
 	if len(reads) == 0 {
@@ -187,6 +171,57 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		}
 	}
 	return fetched
+}
+
+func (c *ComparisonReader) commitsToReadThrough(ctx context.Context, checks []displaymodel.CheckBlock) []delivery.CommitOfIssue {
+	var commits []delivery.CommitOfIssue
+	walked := map[[3]string]bool{}
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		compared := c.comparedWith(ctx, check)
+		for _, result := range check.Results {
+			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+				continue
+			}
+			walk := c.readThroughKey(ctx, result)
+			if walked[walk] {
+				continue
+			}
+			walked[walk] = true
+			if repo, read := c.readThroughRepository(ctx, result); read == delivery.RepositoryReadable {
+				commits = append(commits, delivery.CommitOfIssue{Repo: repo, SHA: result.CommitSHA, IssueKey: result.CheckIssueKey})
+			}
+		}
+	}
+	return commits
+}
+
+func (c *ComparisonReader) readStoredHeads(ctx context.Context, commits []delivery.CommitOfIssue) {
+	c.storedHeads = nil
+	heads, err := delivery.HeadsStoredAt(ctx, c.server.StoreOf(ctx).Pool, commits, c.Answers)
+	if err != nil {
+		slog.Warn("dispatch: read the stored pull request heads of the results' commits", apirefusal.LogFields(err)...)
+		return
+	}
+	c.storedHeads = make(map[delivery.CommitOfIssue]delivery.StoredHead, len(commits))
+	for index, commit := range commits {
+		c.storedHeads[commit] = heads[index]
+	}
+}
+
+// headSettled answers from readStoredHeads only where no later write can matter to this read: a commit that a pull request
+// attributed to its issue already heads, or one whose pull requests a read of any process stored.
+func (c *ComparisonReader) headSettled(commit delivery.CommitOfIssue) (stored, settled bool) {
+	head, read := c.storedHeads[commit]
+	if !read {
+		return false, false
+	}
+	if head.Stored {
+		return true, !head.Unattributed
+	}
+	return false, c.answeredElsewhereHolds(commit.Repo, commit.SHA)
 }
 
 func (c *ComparisonReader) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
@@ -238,7 +273,12 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 		return false
 	}
 	c.server.Hooks.BeforeResultsReadThrough(ctx, repo, sha)
-	stored, unattributed, err := c.headStoredAt(ctx, repo, sha, issue)
+	var unattributed bool
+	var err error
+	stored, settled := c.headSettled(delivery.CommitOfIssue{Repo: repo, SHA: sha, IssueKey: issue})
+	if !settled {
+		stored, unattributed, err = c.headStoredAt(ctx, repo, sha, issue)
+	}
 	switch {
 	case err != nil:
 		c.discoveryFailed(issue, repo)
@@ -258,6 +298,9 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 	discovered := c.discover(ctx, repo, sha, issue, reads[pair])
 	if discovered.cancelled {
 		return false
+	}
+	if discovered.learned {
+		c.storedHeads = nil
 	}
 	c.AskedPulls[pair] = discovered.failed
 	failed := discovered.failed

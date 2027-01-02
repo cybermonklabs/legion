@@ -23,7 +23,7 @@ type resultsHeadsRead struct {
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "sharedPullRequestHeadRepoQuery", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
-	{read: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+	{read: "HeadStoredAt", statement: "headsStoredAtQuery", text: headsStoredAtQuery},
 	{read: "mergeOfIssueQuery", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", statement: "mergeInQuery", text: mergeInQuery},
 	{read: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
@@ -58,6 +58,37 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 						t.Errorf("%s, given the request's answers, sent %d statements:\n\t%s\nwant one, the read's own, which ends with %s (resultsHeadsReads): "+
 							"both callers of a read run its one statement, and nothing beside it",
 							question, len(sent), strings.Join(sent, "\n\t"), read.statement)
+					}
+				}
+			})
+		}
+	})
+	t.Run("a list of commits is one statement and answers as each commit does alone", func(t *testing.T) {
+		for _, history := range foldHistories() {
+			t.Run(history.name, func(t *testing.T) {
+				t.Parallel()
+				pool, ctx, learned := foldSetup(t, history.steps)
+				for _, answers := range []HeadAnswers{{}, learned} {
+					var commits []CommitOfIssue
+					var want []StoredHead
+					for _, question := range foldQuestions(t, history.steps) {
+						if question.read != "HeadStoredAt" {
+							continue
+						}
+						stored, unattributed, err := HeadStoredAt(ctx, pool, question.args[0], question.args[1], question.args[2], answers)
+						if err != nil {
+							t.Fatalf("%s: %v", question, err)
+						}
+						commits = append(commits, CommitOfIssue{Repo: question.args[0], SHA: question.args[1], IssueKey: question.args[2]})
+						want = append(want, StoredHead{Stored: stored, Unattributed: unattributed})
+					}
+					recorder := &storetest.StatementRecorder{}
+					got, err := HeadsStoredAt(ctx, storetest.Traced(t, pool, recorder, nil), commits, answers)
+					if err != nil || !slices.Equal(got, want) {
+						t.Errorf("%d commits at once: %v, %v; each alone: %v", len(commits), got, err, want)
+					}
+					if sent := recorder.Statements(); len(sent) != 1 {
+						t.Errorf("%d commits sent %d statements, want one: %s", len(commits), len(sent), strings.Join(sent, "\n"))
 					}
 				}
 			})
