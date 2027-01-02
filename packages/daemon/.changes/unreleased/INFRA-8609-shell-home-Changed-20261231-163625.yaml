@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A shell command (`!`) that a client sends to an agent of the launcher runs in the agent's own home.
+  It sees what the agent wrote there, and what it writes there stays, so a tool that a person installs with it is there for the agent.
+time: 2026-12-31T16:36:25Z
+custom:
+    Issue: INFRA-8609

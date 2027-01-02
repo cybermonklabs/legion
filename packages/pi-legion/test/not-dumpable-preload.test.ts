@@ -27,10 +27,27 @@ const IGNORED_SET = path.join(import.meta.dir, "ignored-set-dumpable-preload.ts"
 const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
 const PRINT_NAMES =
   'printf "[%s] [%s]" "$(printenv BUN_OPTIONS || echo unset)" "$(printenv LEGION_NOT_DUMPABLE_PARENT || echo unset)"';
+// runAgent's agent also starts with the launch envelope's names: the report and data descriptor
+// numbers, and a marker copied from this test process, which is live but is never the agent or its
+// child, so it must change no process's dumpability.
+const PRINT_LAUNCH_NAMES =
+  'printf "[%s] [%s] [%s] [%s] [%s]" "$(printenv BUN_OPTIONS || echo unset)" "$(printenv LEGION_NOT_DUMPABLE_PARENT || echo unset)" "$(printenv LEGION_LAUNCHED_AGENT || echo unset)" "$(printenv LEGION_LAUNCH_REPORT_FD || echo unset)" "$(printenv LEGION_LAUNCH_DATA_FD || echo unset)"';
 
 const notLinux = process.platform !== "linux";
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
+
+const ownStat = notLinux ? "" : readFileSync("/proc/self/stat", "utf8");
+const LAUNCH_INPUT = {
+  LEGION_LAUNCHED_AGENT: `${process.pid}:${ownStat.slice(ownStat.lastIndexOf(") ") + 2).split(" ")[19]}`,
+  LEGION_LAUNCH_REPORT_FD: "3",
+  LEGION_LAUNCH_DATA_FD: "4",
+};
+const LAUNCH_REMOVED = {
+  LEGION_LAUNCHED_AGENT: null,
+  LEGION_LAUNCH_REPORT_FD: null,
+  LEGION_LAUNCH_DATA_FD: null,
+};
 
 const work = temporaryDirectory("not-dumpable-preload");
 const cleanup: Cleanup = [];
@@ -60,7 +77,7 @@ interface Run {
 async function runAgent(bunOptions: string): Promise<Run> {
   const home = path.join(work, "home");
   mkdirSync(home, { recursive: true });
-  const child = Bun.spawn([process.execPath, REPORT, PRINT_NAMES], {
+  const child = Bun.spawn([process.execPath, REPORT, PRINT_LAUNCH_NAMES], {
     cwd: work,
     env: {
       ...bunCacheOff,
@@ -68,6 +85,7 @@ async function runAgent(bunOptions: string): Promise<Run> {
       HOME: home,
       BUN_OPTIONS: bunOptions,
       [NOT_DUMPABLE_PARENT]: String(process.pid),
+      ...LAUNCH_INPUT,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -104,7 +122,7 @@ function expectNotDumpableOwners(
   if (reading.uid !== 0) expect(reading.statusOwner).not.toBe(reading.procOwner);
 }
 
-const NEITHER = "[unset] [unset]";
+const NEITHER = "[unset] [unset] [unset] [unset] [unset]";
 
 test.skipIf(notLinux)(
   "the agent: a Bun process whose parent is the pid LEGION_NOT_DUMPABLE_PARENT names is not dumpable, and drops the module's word and the variable, keeping --smol",
@@ -113,7 +131,7 @@ test.skipIf(notLinux)(
     const report = reportOf(await runAgent(options));
     expect(report.ppid).toBe(process.pid);
     expectNotDumpableOwners("agent", report);
-    const kept = { BUN_OPTIONS: "--smol", LEGION_NOT_DUMPABLE_PARENT: null };
+    const kept = { BUN_OPTIONS: "--smol", LEGION_NOT_DUMPABLE_PARENT: null, ...LAUNCH_REMOVED };
     expect({
       dumpable: report.dumpable,
       processEnv: report.processEnv,
@@ -124,8 +142,8 @@ test.skipIf(notLinux)(
       dumpable: 0,
       processEnv: kept,
       cEnv: kept,
-      nodeChildProcess: { status: 0, out: "[--smol] [unset]" },
-      bunSpawnProcessEnv: { status: 0, out: "[--smol] [unset]" },
+      nodeChildProcess: { status: 0, out: "[--smol] [unset] [unset] [unset] [unset]" },
+      bunSpawnProcessEnv: { status: 0, out: "[--smol] [unset] [unset] [unset] [unset]" },
     });
   }
 );
@@ -136,7 +154,7 @@ test.skipIf(notLinux)(
     const other = "--smol --title='legion  agent'";
     const report = reportOf(await runAgent(`${other} --preload=${bunOptionsPath(MODULE)}`));
     expect(report.dumpable).toBe(0);
-    const kept = { BUN_OPTIONS: other, LEGION_NOT_DUMPABLE_PARENT: null };
+    const kept = { BUN_OPTIONS: other, LEGION_NOT_DUMPABLE_PARENT: null, ...LAUNCH_REMOVED };
     expect({ processEnv: report.processEnv, cEnv: report.cEnv }).toEqual({
       processEnv: kept,
       cEnv: kept,
@@ -163,7 +181,7 @@ test.skipIf(notLinux)(
     console.log(
       `not the agent: uid ${grandchild.uid}, /proc/${grandchild.pid}/status owned by ${grandchild.statusOwner}, /proc/${grandchild.pid} by ${grandchild.procOwner}`
     );
-    const kept = { BUN_OPTIONS: "--smol", LEGION_NOT_DUMPABLE_PARENT: null };
+    const kept = { BUN_OPTIONS: "--smol", LEGION_NOT_DUMPABLE_PARENT: null, ...LAUNCH_REMOVED };
     expect({
       ppid: grandchild.ppid,
       handed: grandchild.handed,
@@ -174,7 +192,11 @@ test.skipIf(notLinux)(
       cEnv: grandchild.cEnv,
     }).toEqual({
       ppid: pid,
-      handed: { BUN_OPTIONS: options, LEGION_NOT_DUMPABLE_PARENT: String(process.pid) },
+      handed: {
+        BUN_OPTIONS: options,
+        LEGION_NOT_DUMPABLE_PARENT: String(process.pid),
+        ...LAUNCH_INPUT,
+      },
       dumpable: 1,
       statusOwner: grandchild.uid,
       procOwner: grandchild.uid,

@@ -93,6 +93,11 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range slices.Sorted(maps.Keys(launcherOwned)) {
 		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
 	}
+	if pod.RecordedControllerSandbox != "" {
+		for _, variable := range recordedPodEnv {
+			add(variable.name, "Legion's runtime sets in the controller's pod it starts through the Sessions recorder's agent-start (runtime.kubernetes.pod.recorded_controller_sandbox)", false)
+		}
+	}
 	if exchange != NoExchange {
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
 			add(name, "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience", false)
@@ -150,6 +155,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	carriesIdentity := exchange != NoExchange
 	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity, blockWork)
 	for i, volume := range pod.Volumes {
+		if pod.RecordedControllerSandbox != "" && slices.Contains(recordedVolumeNames, volume.Name) {
+			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in the controller's pod it starts through the Sessions recorder's agent-start (runtime.kubernetes.pod.recorded_controller_sandbox)", i, volume.Name)
+		}
 		if slices.Contains(volumes, volume.Name) {
 			if volume.Name == workDiskMountVolume || volume.Name == workDiskStateVolume {
 				return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is reserved for Block work", i, volume.Name)

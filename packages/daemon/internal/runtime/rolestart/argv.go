@@ -54,7 +54,7 @@ if (got !== want) {
 }
 `
 
-const startName = "legion-start"
+const startName = shimwire.AgentStartName
 
 // InstallLockWait is how many seconds an install in the start script waits for the shared cache's
 // lock: a third of the registration deadline, and at least one.
@@ -91,27 +91,6 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 		plugins.Contract,
 	)
 }
-
-const setupBlock = `n=$1
-shift
-if [ "$n" -gt 0 ]; then
-  (
-    i=0
-    for word do
-      if [ "$i" -eq 0 ]; then set --; fi
-      [ "$i" -lt "$n" ] || break
-      set -- "$@" "$word"
-      i=$((i + 1))
-    done
-    exec "$@"
-  ) </dev/null 1>&2 || {
-    status=$?
-    echo "legion setup: runtime.kubernetes.setup exited $status; not starting Oh My Pi" >&2
-    exit "$status"
-  }
-  shift "$n"
-fi
-`
 
 const claudeCodePin = "/opt/legion/claude-code"
 
@@ -209,7 +188,7 @@ func startScript(stateHome string, generation uint64, plugins *runtime.PluginIns
 	if plugins != nil {
 		script += installBlock(stateHome, generation, plugins, lockWait)
 	}
-	return script + setupBlock + "exec \"$@\"\n"
+	return shimwire.AgentStartScript(script)
 }
 
 // StartArgv is the argv that starts the role's agent: the agent's own argv when there is nothing to

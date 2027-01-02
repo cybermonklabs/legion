@@ -3,9 +3,9 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -132,33 +132,38 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
 			defer cancel()
 			active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}), agentSpawned: make(chan struct{})}
-			process, err := (&agentHost{m: r.m, generation: 5, active: active}).Start(ctx, agentrun.Command{
-				Argv: []string{
-					"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), openFilesEnv + "=" + files, self,
-				},
-				Environment: os.Environ(),
+			host := &agentHost{m: r.m, generation: 5, active: active}
+			opens := []string{"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), openFilesEnv + "=" + files, self}
+			process, err := host.Start(ctx, agentrun.Command{
+				Argv: append([]string{"/bin/sh", "-c", `"$@"; printf '\0'; read -r end`, "sh"}, opens...), Environment: os.Environ(),
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			said := make(chan string, 1)
 			go func() {
-				text, _ := io.ReadAll(process)
-				said <- string(text)
+				text, _ := bufio.NewReader(process).ReadString(0)
+				said <- text
 			}()
 			defer func() {
+				_ = process.Close()
 				if err := process.End(ctx); err != nil {
 					t.Error(err)
 				}
 			}()
+			want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused", "fd refused"}
 			select {
 			case text := <-said:
-				want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused", "fd refused"}
-				if got := strings.Split(strings.TrimSpace(text), "\n"); !slices.Equal(got, want) {
+				if got := strings.Split(strings.Trim(text, "\n\x00"), "\n"); !slices.Equal(got, want) {
 					t.Fatalf("the agent program found %q, want %q; the launcher's log: %s", got, want, r.m.log.stderr.(*lockedBuffer).String())
 				}
 			case <-time.After(waitBound(t)):
-				t.Fatal("the agent program did not end")
+				t.Fatal("the agent program did not look")
+			}
+			heard := &heardOutput{}
+			err = host.Run(ctx, agentrun.Command{Argv: opens, Environment: os.Environ(), Directory: "/", Output: heard, InHome: true})
+			if got := strings.Split(strings.TrimSpace(heard.String()), "\n"); err != nil || !slices.Equal(got, want) {
+				t.Fatalf("a command in the home of the agent found %q (%v), want %q", got, err, want)
 			}
 		})
 	}

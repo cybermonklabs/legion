@@ -31,6 +31,7 @@ go_test(
     srcs = [
         "argv_test.go",
         "env_test.go",
+        "reporting_start_test.go",
     ],
     data = [
         "//packages/daemon:files_docker_claude_code_all",  # keep
@@ -43,7 +44,9 @@ go_test(
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
     ],
 )
