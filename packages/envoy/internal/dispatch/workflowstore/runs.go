@@ -60,7 +60,28 @@ func (run StepRead) StartsAt(session string, at time.Time) []RunStart {
 
 // HiddenFrom answers whether the agents of a project that the reader does not see made the run.
 func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
-	return run.TeamProject != "" && !sees(run.TeamProject) || run.MadeBy.WorkflowActor().HiddenFrom("", sees)
+	return run.attemptHiddenFrom(sees) || run.recordHiddenFrom(sees)
+}
+
+// HiddenPullRequests answers the pull requests of the run that the reader does not learn from it: the
+// one of its step record where the record is hidden, and the one of its attempt where the attempt is.
+func (run StepRead) HiddenPullRequests(sees func(project string) bool) []StepPullRequest {
+	var hidden []StepPullRequest
+	if run.recorded != nil && run.recordHiddenFrom(sees) {
+		hidden = append(hidden, *run.recorded)
+	}
+	if run.attempted != nil && run.attemptHiddenFrom(sees) {
+		hidden = append(hidden, *run.attempted)
+	}
+	return hidden
+}
+
+func (run StepRead) attemptHiddenFrom(sees func(project string) bool) bool {
+	return run.TeamProject != "" && !sees(run.TeamProject)
+}
+
+func (run StepRead) recordHiddenFrom(sees func(project string) bool) bool {
+	return run.MadeBy.WorkflowActor().HiddenFrom("", sees)
 }
 
 // IssuesRuns answers, for each issue of keys, each run that Dispatch holds of it, once, in the
@@ -148,6 +169,7 @@ func OverNode(node, attempt StepRead) StepRead {
 		}
 	}
 	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
+	node.attempted = attempt.attempted
 	if node.Ended() {
 		return node
 	}
@@ -584,7 +606,7 @@ func numberedRuns(attempts []storedTaskRun) []StepRead {
 		run := attempts[i].run()
 		key := nativeStepOrdinal{run.Generation, run.Task, run.Kind}
 		ordinals[key]++
-		run.Attempt = ordinals[key]
+		run.Attempt, run.attempted = ordinals[key], run.PullRequest
 		runs = append(runs, run)
 	}
 	return runs
