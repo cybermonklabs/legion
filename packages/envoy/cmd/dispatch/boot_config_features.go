@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // All Dispatch boot settings that name projects use the same whole-key pattern.
@@ -49,8 +49,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	var err error
-	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
-	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
+	boot.RecipientsByLookup, err = recipientsByLookup(env)
+	problems.invalid(recipientsAtCommitSetting, err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
@@ -124,13 +124,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 }
 
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
-	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
-	switch boot.RoleDelivery {
-	case roleDeliveryListener:
+	var err error
+	if boot.RoleDelivery, err = roleresolution.RoleDelivery(env.lookup); err != nil {
+		problems.invalid(roleDeliverySetting, err)
 		return
-	case roleDeliveryService:
-	default:
-		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+	}
+	if boot.RoleDelivery == roleDeliveryListener {
 		return
 	}
 	if boot.NATSDisabled {
@@ -164,16 +163,15 @@ var rumIntakeHosts = map[string]string{
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
 // Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
-// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by aroundRUMConfig; the production build's twin reads
 // none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
-	var config routes.RUMConfig
-	override, err := rumIntakeOverride(env, localFixture)
-	if err != nil {
-		return nil, err
-	}
-	config.IntakeOrigin = override
+	return aroundRUMConfig(env, localFixture, readRUMConfig(env))
+}
+
+func readRUMConfig(env settingValues) *routes.RUMConfig {
 	const siteSetting = "DISPATCH_RUM_SITE"
+	var config routes.RUMConfig
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {
 		name   string
@@ -190,7 +188,7 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 		}
 	}
 	if config == (routes.RUMConfig{}) {
-		return nil, nil
+		return nil
 	}
 	host := rumIntakeHosts[config.Site]
 	if len(missing) != 0 || host == "" {
@@ -202,12 +200,10 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 			attrs = append(attrs, slog.String("unsupported", siteSetting))
 		}
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
-		return nil, nil
+		return nil
 	}
-	if config.IntakeOrigin.Host == "" {
-		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
-	}
-	return &config, nil
+	config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	return &config
 }
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what

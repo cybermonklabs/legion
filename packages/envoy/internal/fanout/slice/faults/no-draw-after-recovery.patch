@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -157,8 +157,7 @@
+ }
+ 
+ func (l *losses) stands(s *lossOf) bool {
+-	return !s.missing && s.key.StreamID == s.info.LogID && (s.now == "" || s.now == s.key.Value || s.now == s.key.Before) &&
+-		(s != l.log || !l.renewed || s.key.Value == l.renewal(s.key.Before))
++	return !s.missing && (s.now == "" || s.now == s.key.Value || s.now == s.key.Before)
+ }
+ 
+ func (s *lossOf) readInfo(ctx context.Context) error {

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	StateOpen     = "open"
+	StateOpen     = model.AskStateOpen
 	StateAnswered = "answered"
 	StateResolved = "resolved"
 )
@@ -37,10 +37,8 @@ func AnswerKinds() []string {
 // IssueIsOpen is the test that the issue of an ask, joined as i, is open, or that the ask has none.
 const IssueIsOpen = `i.key is null or i.closed_at is null`
 
-// RowOpenOf and RowAnsweredOf are the tests of an ask's state by its row alone.
-func RowOpenOf(ask string) string { return ask + `.state = '` + StateOpen + `'` }
-
-func RowAnsweredOf(ask string) string { return ask + `.state = '` + StateAnswered + `'` }
+// RowOpenOf is the test of an open ask by its row alone.
+func RowOpenOf(ask string) string { return model.AskRowOpenOf(ask) }
 
 func nodeOpenOf(ask string) string { return NodeStateOf(ask) + ` = '` + StateOpen + `'` }
 

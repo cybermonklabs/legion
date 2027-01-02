@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -23,7 +24,7 @@ type workflowWaitRequest struct {
 	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
 }
 
-func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, proof report.TaskWaitProof, declaration *report.TaskWaitDeclaration) {
+func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) {
 	issue := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, issue) {
 		return
@@ -36,6 +37,10 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	if declaration != nil && !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+		s.writeWorkerTaskWait(w, r, issue, id, writer, *declaration, false)
 		return
 	}
 	ctx := r.Context()
@@ -54,7 +59,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := authorizeTaskWait(ctx, tx, workflow, writer, proof, declaration != nil); err != nil {
+	if err := authorizeTaskWait(ctx, tx, workflow, writer, end.TaskWaitProof, declaration != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -62,12 +67,10 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 	var wait report.TaskWait
 	var changed bool
 	if declaration == nil {
-		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, proof, now)
+		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
-		declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
-		declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
-		if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
-			core.WriteError(w, r, apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
+		if err := normalizeTaskWait(declaration, now); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
@@ -77,7 +80,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if changed {
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: proof.Task}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: end.Task}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -91,7 +94,16 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
+	routing.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
+}
+
+func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) error {
+	declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
+	declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
+	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
+		return core.Errorf(apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
+	}
+	return nil
 }
 
 func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, writer core.IssueWriter, proof report.TaskWaitProof, declaring bool) error {

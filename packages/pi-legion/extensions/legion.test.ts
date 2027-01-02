@@ -37,6 +37,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   ROLE_TOPIC_PREFIX,
   roleToken,
+  SESSION_HEARTBEAT_MS,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
@@ -103,6 +104,11 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import {
+  holdPlainTimers,
+  letPlainTimersRun,
+  plainIntervals,
+} from "../../pi-envoy/test/plain-timers";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -245,6 +251,7 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
+  "OTEL_RESOURCE_ATTRIBUTES",
 ] as const;
 
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
@@ -365,6 +372,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  holdPlainTimers();
   for (const key of environmentKeys) delete process.env[key];
   const dispatchState = await mkdtemp(path.join(os.tmpdir(), "legion-dispatch-state-"));
   temporaryPaths.push(dispatchState);
@@ -374,6 +382,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   jest.useRealTimers();
+  letPlainTimersRun();
   setSystemTime();
   globalThis.fetch = originalFetch;
   resetEnvoyPluginInterfaceForTests();
@@ -557,6 +566,10 @@ async function createPi(
     models,
     pi,
   };
+}
+
+function tickAll(counted: readonly (() => void)[]): void {
+  for (const tick of [...counted, ...plainIntervals()]) tick();
 }
 
 function controllerPane(ticks: (() => void)[]): {
@@ -834,6 +847,18 @@ async function claimPane(options: {
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
       return Response.json({ grantId: `grant-${grants}`, expiresAt: "2099-01-01T00:00:00Z" });
+    }
+    if (url.pathname === "/legion/v1/state") {
+      // A real daemon always serves the state, and a root architect's first turn reads it for the
+      // goal context. This fixture's issues hold no REPO-42, so that read finds no open goal.
+      return Response.json(
+        JSON.parse(
+          await readFile(
+            path.join(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json"),
+            "utf8"
+          )
+        )
+      );
     }
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
@@ -4397,7 +4422,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    const lookups = sent.filter(({ path }) => path.startsWith("/api/v1/issues/REPO-42"));
+    const lookups = sent.filter(({ path }) => path.startsWith("/api/v2/issues/REPO-42"));
     expect(lookups.length).toBeGreaterThan(0);
     for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
@@ -4449,7 +4474,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     expect(new Set(asked.map(({ host }) => host))).toEqual(new Set(["profile.dispatch.example"]));
     expect(
-      asked.filter(({ pathname }) => pathname.startsWith("/api/v1/issues/REPO-42"))
+      asked.filter(({ pathname }) => pathname.startsWith("/api/v2/issues/REPO-42"))
     ).toHaveLength(1);
   });
 
@@ -4634,7 +4659,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await firstTurn(pane);
 
     holder = "";
-    pane.intervals[0]?.();
+    const [heartbeat = expect.unreachable()] = plainIntervals();
+    heartbeat();
     await settled("the regained role's second claims/ready", secondReady.promise);
 
     const readyBodies = daemonRequests(pane.requests).filter(
@@ -4739,7 +4765,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     offline = false;
     holder = "";
-    pane.intervals[0]?.();
+    expect(plainIntervals()).toEqual([]);
+    const heartbeat = pane.intervalPeriods.lastIndexOf(SESSION_HEARTBEAT_MS);
+    (pane.intervals[heartbeat] ?? expect.unreachable())();
     await settled("the re-registered pane to replay its report", replayed.promise);
     expect(sent).toEqual([expected, expected]);
     if (outcome === "refused") {
@@ -7549,7 +7577,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       controller.listener.lost = true;
       const reasserted = controller.nextSoftClaim();
-      for (const tick of paneTicks) tick();
+      tickAll(paneTicks);
       await settled("the listener to grant the pane's next soft claim", reasserted);
       const softClaims = controller.requests.filter(
         (request) =>
@@ -7687,7 +7715,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const secondContext = first.context("ses_controller_second");
     await startOperatorController(second, secondContext);
 
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
 
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7863,7 +7891,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const second = await createPi();
     legionExtension(second.pi);
     await startOperatorController(second, first.context("ses_controller_second"));
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
     connectGate.resolve();
     await starting;
@@ -7872,7 +7900,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(await followedTopics(first, firstContext)).not.toContain(topic);
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     const requestsBefore = first.requests.length;
-    for (const tick of ticks) tick();
+    tickAll(ticks);
     await new Promise<void>((resolve) => setImmediate(resolve));
     const next = registeredTopics(first.requests.slice(requestsBefore), "ses_controller_first");
     expect(next).toContain("notifications.agent.ses_controller_first");
@@ -7900,7 +7928,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const second = await createPi();
       legionExtension(second.pi);
       await startOperatorController(second, first.context("ses_controller_second"));
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7913,7 +7941,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       };
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
       await settled("the relay subject to be subscribed again", reopened.promise);
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const openSubjects = natsConnections
@@ -7959,7 +7987,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       legionExtension(second.pi);
       await startOperatorController(second, first.context("ses_controller_second"));
       replaced = true;
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await settled("the notice that this session no longer holds the role", refused.promise);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
@@ -7993,7 +8021,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       });
       jest.useRealTimers();
       await turn();
-      for (const tick of ticks) tick();
+      tickAll(ticks);
       await turn();
 
       const openSubjects = natsConnections
@@ -8463,6 +8491,40 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     const second = [...first, duplicate, nextTask];
     expect(await requestOf({ messages: second }, ctx)).toEqual({
       messages: [...first, nextTask],
+    });
+  });
+
+  test("a resent notice cannot make an empty reflection reuse earlier text", async () => {
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "legion.arms=memory%3Amemory";
+    const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => []);
+    expect(await beforeAgentStart({ prompt: "task" }, context)).toEqual({
+      message: expect.objectContaining({ details: { id } }),
+    });
+
+    const notice = copy(id);
+    const successful = {
+      role: "custom",
+      customType: "legion-first-reflection",
+      content: "An earlier memory suggestion.",
+      timestamp: 2,
+      details: { status: "ok" },
+    };
+    expect(await requestOf({ messages: [notice, successful, task] }, context)).toEqual({
+      messages: [
+        notice,
+        {
+          role: "user",
+          attribution: "agent",
+          content: successful.content,
+          timestamp: successful.timestamp,
+        },
+        task,
+      ],
+    });
+
+    const empty = { ...successful, content: "", details: { status: "empty" } };
+    expect(await requestOf({ messages: [notice, empty, copy(id), task] }, context)).toEqual({
+      messages: [notice, task],
     });
   });
 
@@ -9026,7 +9088,7 @@ describe("the vendor base trial", () => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
         issueReads.push(url.pathname);
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -9084,7 +9146,7 @@ describe("the vendor base trial", () => {
     expect(Reflect.get(Object(rootStart), "systemPrompt")).toContain("VENDOR");
     expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
     expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
-    expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
+    expect(issueReads.filter((path) => path === "/api/v2/issues/REPO-43").length).toBe(1);
     expect(
       await trialLineageFor(hostAgentRegistryMock.AgentRegistry.global()).assigneeOf("REPO-43")
     ).toBe("person@example.com");
@@ -9209,7 +9271,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch.trial.test") return paneFetch(input, init);
-      if (url.pathname === "/api/v1/issues/REPO-54") reads += 1;
+      if (url.pathname === "/api/v2/issues/REPO-54") reads += 1;
       return answer(init?.signal as AbortSignal);
     }) as typeof fetch;
     await worker.start();
@@ -10033,7 +10095,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.fields.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -10218,7 +10280,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ntools.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -10304,7 +10366,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ctrl.test") {
-        return url.pathname === "/api/v1/issues/REPO-44"
+        return url.pathname === "/api/v2/issues/REPO-44"
           ? Response.json({ key: "REPO-44", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }

@@ -824,7 +824,8 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # The pinned bazel-diff release used by the pull request's affected-target selection.
+  # The pinned bazel-diff release that selects the affected targets on pushes to main and on the merge bot's
+  # staging pushes.
   - name: bazel-diff
     version: 81.1.0
     digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
@@ -1469,7 +1470,7 @@ no_second_source:
   # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
   - name: omp
     url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: fbc9e0361cd3f8f0b3223b0420b06d8a1fdaeafe11d29387d7432ac82fff7fc7
+    digest: cb47ca15cb453cd2171f20c0dcd33358c75d2772ca19a2e6f0099eb828365083
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

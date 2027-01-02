@@ -1,11 +1,10 @@
+import type { Ask, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
-
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
@@ -267,6 +266,7 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
+    answeredAsksFailure,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -280,11 +280,11 @@ export function useMarginSheet(
     pendingActionIds,
     openAskCount,
     pinned,
+    pinnedLoading,
     pinnedAsksStatus,
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
     retryComments,
     retryItem,
     threads,
@@ -413,7 +413,7 @@ export function useMarginSheet(
       if (!thread.anchor?.orphaned) {
         const markId = threadMarkId(thread);
         if (markId !== undefined) {
-          documentBridge?.focusMark(markId);
+          requestAnimationFrame(() => documentBridge?.focusMark(markId));
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
@@ -746,7 +746,6 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
       onRetryIssue: () => issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
@@ -755,6 +754,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailures,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -765,7 +765,7 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issue.error,
       issueFetching: issue.isFetching,
       owner,
       issuePending: issue.isPending,
@@ -774,6 +774,7 @@ export function useMarginSheet(
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedLoading,
       pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,

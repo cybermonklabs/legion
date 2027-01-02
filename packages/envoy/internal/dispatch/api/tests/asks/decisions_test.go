@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -323,7 +322,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 	keeps := func() int {
 		t.Helper()
 		var count int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1`, decisions).Scan(&count); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from agreements where artifact_id = $1`, decisions).Scan(&count); err != nil {
 			t.Fatalf("count the Keeps: %v", err)
 		}
 		return count
@@ -337,7 +336,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 			{"a block that opens no section", paragraph},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(block.id), map[string]any{"text_sha256": sum}, "alice")
-			if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "TARGET_NOT_FOUND" || keeps() != 0 {
+			if response.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "TARGET_NOT_FOUND" || keeps() != 0 {
 				t.Fatalf("%s, a Keep on %s: status=%d body=%s, %d Keeps; want 404 TARGET_NOT_FOUND and none written",
 					when, block.what, response.Code, response.Body.String(), keeps())
 			}
@@ -357,7 +356,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 		t.Fatalf("the same document's saved read mark = %#v, want document %s version 1", mark, decisions)
 	}
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
@@ -545,28 +544,41 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	logs, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, Logger: logger})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
-	waitForOpenQuestions(t, handler, issue.Key, 2)
-	fine, broken := apitest.BlockAskID(t, handler, issue.Key, "fine"), apitest.BlockAskID(t, handler, issue.Key, "broken")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE",
+		":::ask{#store}\nWhich store?\n:::\n\n:::ask{#name}\nWhich name?\n:::\n\n:::ask{#port}\nWhich port?\n:::\n")
+	whole, _ := waitForOpenQuestions(t, handler, issue.Key, 3)
+	first, broken, last := whole.OpenQuestions[0].ID, whole.OpenQuestions[1].ID, whole.OpenQuestions[2].ID
 	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
 
-	view := testserver.ReadIssueDecisions(t, handler, issue.Key)
-	ids := []string{}
-	for _, question := range view.OpenQuestions {
-		ids = append(ids, question.ID)
-	}
-	if !slices.Equal(ids, []string{fine}) {
-		t.Errorf("open_questions = %v, want the one ask whose row decodes, %s", ids, fine)
-	}
-	warned := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
-	if warned == "" {
-		t.Fatalf("the read that left out the ask %s logged no warning naming it", broken)
-	}
-	for line := range strings.Lines(warned) {
-		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) || !strings.Contains(line, "issue="+issue.Key) ||
-			!strings.Contains(line, "decode its author") || strings.Contains(line, fine) {
-			t.Errorf("the read logged %q, want a WARN naming the ask %s of %s and its author, and not the ask %s", line, broken, issue.Key, fine)
-		}
+	said := ""
+	for _, read := range []struct{ name, target string }{
+		{"v1", "/api/v1/issues/" + issue.Key + "/decisions"},
+		{"v2", "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions"},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s, want the answer without the ask %s", read.target, response.Code, response.Body.String(), broken)
+			}
+			ids := []string{}
+			for _, question := range apitest.DecodeBody[struct {
+				OpenQuestions []struct {
+					ID string `json:"id"`
+				} `json:"open_questions"`
+			}](t, response).OpenQuestions {
+				ids = append(ids, question.ID)
+			}
+			if want := []string{first, last}; !slices.Equal(ids, want) {
+				t.Errorf("open_questions = %v, want the two asks whose rows decode, oldest first, %v", ids, want)
+			}
+			every := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
+			line := strings.TrimPrefix(every, said)
+			said = every
+			if strings.Count(strings.TrimSpace(line), "\n") != 0 || !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) ||
+				!strings.Contains(line, "issue="+issue.Key) || !strings.Contains(line, "decode its author") {
+				t.Errorf("the read logged %q, want one WARN naming the ask %s of %s and its author", line, broken, issue.Key)
+			}
+		})
 	}
 }
 

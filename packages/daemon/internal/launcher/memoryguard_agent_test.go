@@ -103,7 +103,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterWorkspaceRead, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, shimArgument, "host", "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterBroker, ppid: inventoryTesterAgent, exe: agent, args: []string{link, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterHelper, ppid: inventoryTesterBroker, exe: agent, args: []string{link, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterEval, ppid: inventoryTesterAgent, exe: agent, args: []string{link, ompEvalKernel}, ns: testerNamespace},
@@ -466,6 +466,71 @@ const (
 	runClaudeBinary  = "/legion/scratch/state/tester/claude-code/claude"
 	runNamespace     = "pid:[4026532400]"
 )
+
+// Oh My Pi has no adapter, so what it starts is a command and not the agent.
+func TestTheGuardKnowsOhMyPiOfARunOverACP(t *testing.T) {
+	t.Parallel()
+	const omp = "/opt/omp/bin/omp.real"
+	const (
+		initPID = 3300 + iota
+		ompPID
+		helperPID
+		commandPID
+		orphanPID
+	)
+	exe := launcherExe(t)
+	active := agentRunOf(initPID)
+	active.agent = omp
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: ompPID, ppid: initPID, exe: omp, args: []string{omp, "acp"}, ns: testerNamespace},
+		guardProcess{pid: helperPID, ppid: ompPID, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
+		guardProcess{pid: commandPID, ppid: ompPID, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
+		guardProcess{pid: orphanPID, ppid: initPID, exe: omp, args: []string{omp, "-p", "a question"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		ompPID:     {Role: "tester", Protected: true, Session: true, Agent: true},
+		helperPID:  {Role: "tester", Protected: true},
+		commandPID: {Role: "tester"},
+		orphanPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
+
+// Oh My Pi's start script runs in the place of the agent until it starts Oh My Pi, and the guard must not end it.
+func TestTheGuardSparesTheStartScriptOfOhMyPiOverACP(t *testing.T) {
+	t.Parallel()
+	const (
+		initPID = 3400 + iota
+		scriptPID
+		setupPID
+	)
+	active := agentRunOf(initPID)
+	active.agent = "/opt/omp/bin/omp.real"
+	pod := newGuardPod(t)
+	exe := launcherExe(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: scriptPID, ppid: initPID, exe: "/usr/bin/dash", args: []string{"/bin/sh", "-c", `make setup && exec "$@"`, "legion-start", active.agent, "acp"}, ns: testerNamespace},
+		guardProcess{pid: setupPID, ppid: scriptPID, exe: "/usr/bin/make", args: []string{"make", "setup"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		scriptPID: {Role: "tester", Protected: true, Session: true},
+		setupPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
 
 func agentRunOf(pid int) *child { return &child{pid: pid, runEnded: make(chan struct{})} }
 

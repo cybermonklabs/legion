@@ -178,6 +178,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 	} {
 		for _, application := range []string{giveWayApplication, "other"} {
 			t.Run(at.name+"/"+application, func(t *testing.T) {
+				t.Parallel()
 				ctx := context.Background()
 				url := testpg.URL(t)
 				admin := connect(t, ctx, url)

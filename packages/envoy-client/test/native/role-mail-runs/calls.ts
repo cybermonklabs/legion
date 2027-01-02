@@ -33,9 +33,9 @@ export interface Call {
   readonly reason?: string;
   readonly claims?: RoleClaimMode;
   readonly releases?: RoleReleaseMode;
-  readonly ifEpoch?: bigint;
+  readonly ifEpoch?: bigint | undefined;
   readonly process?: string;
-  readonly previous?: string;
+  readonly previous?: string | undefined;
 }
 
 export function keyOf(verb: Verb, l: Letter, copy = ""): string {

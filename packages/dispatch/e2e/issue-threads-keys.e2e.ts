@@ -5,10 +5,8 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-
+import type { Issue } from "@legion/contracts";
 import type { TestInfo } from "@playwright/test";
-
-import type { Issue } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
@@ -26,10 +24,13 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { pressChord } from "./keyboard";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { asUser } from "./users";
+import { signIn } from "./users";
+
+test.use({ conversation: "rule" });
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
 
@@ -409,19 +410,9 @@ const LABELS_CLOSED = async (page: Page) => {
 };
 
 const OPENED_BY_DIGIT: Difference = {
-  threads: { focus: "open thread", search: "" },
-  why: "a digit on a question's row in the single list opens the question, and the tab then holds the focus in the open question and draws no search box over it, where the Inbox has the focus on nothing",
+  threads: { search: "" },
+  why: "a digit on a question's row in the single list opens the question, and the tab then draws no search box over it, where the Inbox keeps its search",
 };
-
-const OPENED_BY_O =
-  "o opens the question inside the tab, where the Inbox opens the question's own page";
-
-function afterO(focus: string): Difference {
-  return {
-    threads: { focus, picked: "Hold", priority: PRIORITY, shows: "question" },
-    why: `${OPENED_BY_O}, on which 2 sets the issue's priority and picks nothing, and n opens nothing`,
-  };
-}
 
 const BESIDE: readonly Step[] = [
   {
@@ -515,10 +506,6 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("j"),
-    differs: {
-      threads: { focus: "row message" },
-      why: "with the focus on nothing j in the tab puts the focus on the row it opens, where the Inbox leaves it on nothing",
-    },
     inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
     name: "j with the focus on nothing",
   },
@@ -585,10 +572,6 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("1"),
-    differs: {
-      threads: { picked: "Other", priority: 1 },
-      why: "1 on an ordinary row that is not open sets the issue's priority in the tab and keeps the open question's pick, where the Inbox picks option 1 of the open question",
-    },
     inbox: at("question", "row message", { picked: "Ship", search: SEARCHED }),
     name: "1 on the message's row with the question open and Other picked",
   },
@@ -619,27 +602,12 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("o"),
-    differs: { threads: { focus: "open thread", shows: "question" }, why: OPENED_BY_O },
-    inbox: at("none", "elsewhere: main", { picked: "Ship" }),
+    differs: {
+      threads: { focus: "row question", picked: "", search: SEARCHED, shows: "nothing" },
+      why: "o on a question in no document moves nothing in the tab, where it lives, and the Inbox opens the question on its issue",
+    },
+    inbox: at("none", "elsewhere: main", { picked: "Ship", shows: "question" }),
     name: "o on the question's row in the single list",
-  },
-  {
-    act: press("2"),
-    differs: afterO("open thread"),
-    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
-    name: "2 in the question that o opened",
-  },
-  {
-    act: press("n"),
-    differs: afterO("dialog Decline to answer"),
-    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
-    name: "n in the question that o opened",
-  },
-  {
-    act: press("Escape"),
-    differs: afterO("open thread"),
-    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
-    name: "Escape from Decline to answer",
   },
 ];
 
@@ -664,10 +632,6 @@ const SINGLE: readonly Step[] = [
   { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
   {
     act: press("y"),
-    differs: {
-      threads: { focus: "open thread" },
-      why: "y on a question's row in the single list opens the question, and the tab then holds the focus in the open question, where the Inbox has the focus on nothing",
-    },
     inbox: at("none", "nothing", { copied: COPIED, shows: "question" }),
     name: "y on the question's row",
   },
@@ -798,7 +762,8 @@ async function walkOn(
   stopAtMiss: boolean
 ): Promise<Walked> {
   const { seeded, surface } = route;
-  const alice = await asUser(browser, "alice");
+  const alice = await browser.newContext();
+  await signIn(alice, "alice", { conversation: "rule" });
   await patchIssue(seeded.key, { priority: PRIORITY });
   try {
     const page = await alice.newPage();
@@ -819,7 +784,7 @@ async function walkOn(
 }
 
 function threadsAt(key: string, record?: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
+  return buildIssuePath({ key, kind: "threads", record });
 }
 
 async function compareWalks(
@@ -863,8 +828,8 @@ async function compareWalks(
   expect(threads.stopped, "the Threads tab's walk stopped").toBeUndefined();
 }
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 50 presses and clicks each at 1440 px.
-test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 and o open the question, a digit picks and n declines; the differences are j with the focus on nothing, 1 on another row while a question is open, and where a digit or o leaves the focus", async ({
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 47 presses and clicks each at 1440 px.
+test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, 1 on another row picks in the open question, and in the single list 2 opens the question and a digit picks; the differences are j with the focus on nothing, no search box over the question a digit opens, and o on a question in no document, which moves nothing in the tab", async ({
   browser,
 }, testInfo) => {
   await compareWalks(browser, testInfo, BESIDE, 1440);
@@ -894,7 +859,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
   page,
 }) => {
   const seeded = await seed({ more: true });
-  const conversation = `${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`;
+  const conversation = buildIssuePath({ key: seeded.key, kind: "conversation" });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(conversation);
   await page
@@ -967,21 +932,21 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     }
   });
   const origin = await page.evaluate(() => performance.timeOrigin);
-  const searched = `${threadsAt(seeded.key, seeded.ids.checkpoint)}&q=checkpoints`;
-  await page.keyboard.press("o");
+  const searched = `${threadsAt(seeded.key, seeded.ids.clock)}?q=checkpoints`;
   await expectAt(page, searched);
-  await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
-  await expect(
-    threadsRow(page, seeded.rows.checkpoint),
-    "o on a row that was not open moved the focus off it"
-  ).toBeFocused();
   const steps = await page.evaluate(() => history.length);
   await page.keyboard.press("o");
   await nextFrames(page);
   await sleep(300);
   await expectAt(page, searched);
-  expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+  expect(await page.evaluate(() => history.length), "o on a comment in no document navigated").toBe(
+    steps
+  );
+  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+  await expect(
+    threadsRow(page, seeded.rows.checkpoint),
+    "o on a comment in no document moved the focus off its row"
+  ).toBeFocused();
   expect(loads, "o loaded a page").toEqual([]);
   expect(await page.evaluate(() => performance.timeOrigin), "o reloaded the page").toBe(origin);
   await page.keyboard.press("f");
@@ -992,12 +957,14 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     .poll(() => firstRows(page, THREADS, 4), "the cleared search brought the list back")
     .toEqual(seeded.first);
   await page.keyboard.press("Escape");
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
-  await page.keyboard.press("k");
+  await expect(
+    threadsRow(page, seeded.rows.clock),
+    "Escape from the cleared search put no focus on the open clock's row"
+  ).toBeFocused();
   await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
   await expect(
     reply,
-    "the half-written reply of the clock was lost after o to another thread and back"
+    "the half-written reply of the clock was lost after a search and o on another row"
   ).toHaveValue(draft);
 
   await page.keyboard.press("f");
@@ -1008,20 +975,25 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     .toEqual([seeded.rows.question]);
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
-  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.clock)}&q=atomic`);
+  const atClock = `${threadsAt(seeded.key, seeded.ids.clock)}?q=atomic`;
+  await expectAt(page, atClock);
   await page.keyboard.press("o");
-  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}&q=atomic`);
-  await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
   await nextFrames(page);
+  await sleep(300);
+  await expectAt(page, atClock);
   await expect(
     threadsRow(page, seeded.rows.question),
-    "o on a question beside another open thread moved the focus off its row"
+    "o on a question in no document beside another open thread moved the focus off its row"
   ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}?q=atomic`);
+  await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
+  await nextFrames(page);
   await page.keyboard.press("Enter");
   await expect
     .poll(
       async () => (await readingOf(page, THREADS, seeded)).focus,
-      "Enter on the question that o opened put no caret in its answer box"
+      "Enter on the question that Enter opened put no caret in its answer box"
     )
     .toBe("answer box");
   expect(loads, "o or Enter on the question loaded a page").toEqual([]);
@@ -1044,7 +1016,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
 });
 
 // SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
-test("in the single layout of the Threads tab j moves the focus only, Enter opens the row, j opens the next thread, Escape closes it onto its row, j moves on from there, and r opens a row with the caret in its reply box @phone", async ({
+test("in the single layout of the Threads tab j moves the focus only, o on a question or a message in no document moves nothing, Enter opens the row, j opens the next thread, Escape closes it onto its row, j moves on from there, and r opens a row with the caret in its reply box @phone", async ({
   page,
 }) => {
   const seeded = await seed({ more: false });
@@ -1069,17 +1041,16 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
     await expectAt(page, threadsAt(seeded.key));
     await expect(threadsPane(page)).toHaveCount(0);
     await page.keyboard.press("o");
-    await expectAt(page, threadsAt(seeded.key, seeded.ids[name]));
-    await expect(threadsPane(page).getByText(WORDS[name]).first()).toBeVisible();
-    await expect(
-      threadsPane(page).getByTestId("inbox-pane-scroller"),
-      `o did not open the ${name} at the pane's scroller at ${width} px`
-    ).toBeFocused();
-    await page.keyboard.press("Escape");
+    await nextFrames(page);
+    await sleep(300);
     await expectAt(page, threadsAt(seeded.key));
     await expect(
+      threadsPane(page),
+      `o opened the ${name}, which is in no document, at ${width} px`
+    ).toHaveCount(0);
+    await expect(
       threadsRow(page, seeded.rows[name]),
-      `Escape did not close the ${name} onto its row at ${width} px`
+      `o moved the focus off the row of the ${name} at ${width} px`
     ).toBeFocused();
     if (name !== "question") continue;
     await page.keyboard.press("Enter");
@@ -1130,7 +1101,7 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
 });
 
 // SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
-test("on the Threads tab y on the question's row, the thread the tab shows first, copies the question's address and keeps it open, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+test("on the Threads tab y on the question's row, the thread the tab shows first, copies the question's address and keeps it open, e and s away from the list and the open thread keep the issue page's meaning, l on the page's body goes into the open thread and l on a control of the issue's header opens Edit labels, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
   context,
   page,
 }) => {
@@ -1178,8 +1149,16 @@ test("on the Threads tab y on the question's row, the thread the tab shows first
 
   await page.keyboard.press("l");
   await expect(
+    scroller,
+    "l on the page's body did not move the focus into the open thread"
+  ).toBeFocused();
+  await LABELS_CLOSED(page);
+
+  await header.getByRole("button", { name: "Edit title" }).focus();
+  await page.keyboard.press("l");
+  await expect(
     page.getByRole("combobox", { name: "Search or create label" }),
-    "l did not open Edit labels"
+    "l on a control of the issue's header did not open Edit labels"
   ).toBeVisible();
   await expect(scroller).not.toBeFocused();
   await page.keyboard.press("Escape");
@@ -1191,8 +1170,7 @@ test("on the Threads tab y on the question's row, the thread the tab shows first
   ] as const) {
     await clickRow("message")(page, THREADS, seeded);
     await expect(threadsRow(page, seeded.rows.message)).toBeFocused();
-    await page.keyboard.press("t");
-    await page.keyboard.press(second);
+    await pressChord(page, "t", second);
     await expect
       .poll(
         () => new URL(page.url()).pathname,

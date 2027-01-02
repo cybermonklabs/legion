@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The refusals of SetSlackChannels.
@@ -114,3 +116,32 @@ func (refusal slackChannelShared) Error() string {
 }
 
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
+
+// lockSlackChannels takes, for the rest of tx, the one lock every write of a project's Slack
+// channels takes before it reads any project's list, so two writes naming one channel for two
+// private projects cannot both read the other's list as it was and both commit. It comes after the
+// project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
+// write takes its locks, and a project's row is written only under that project's owner lock.
+func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
+	if _, err := advisorystore.TakeOf(&advisorystore.SlackChannels, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock the Slack channels: %w", err)
+	}
+	return nil
+}
+
+// SharedSlackChannel answers the first of channels, by id, that a private project other than key
+// lists, and that project, the first by key when several do; "" for both when none does.
+func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channels []string) (channel, other string, err error) {
+	err = q.QueryRow(ctx, `
+		select key, c from projects, unnest(slack_channels) c
+		where visibility = 'private' and key <> $1 and c = any($2)
+		order by c, key limit 1
+	`, key, channels).Scan(&other, &channel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the private projects listing the Slack channels of project %s: %w", key, err)
+	}
+	return channel, other, nil
+}

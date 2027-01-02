@@ -349,6 +349,7 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 		{name: "hidden_parent_on_visible_row", field: "parent"},
 		{name: "hidden_source_parent", field: "parent", cleared: true},
 		{name: "hidden_blocker_on_visible_row", field: "blocked_by"},
+		{name: "hidden_blocker_on_visible_row_of_a_plan_kept_with_needs", field: "needs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const project = "VAULT"
@@ -374,14 +375,20 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 				}
 				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, edit)}}
 				rows, ticks = rows[:1], ticks[:1]
-			case "blocked_by":
+			case "blocked_by", "needs":
 				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_blocker_add",
 					Arguments: apitest.CommandJSON(t, map[string]any{"issue": public, "blocked_by": []string{private}})}}
 				rows, ticks = rows[:1], ticks[:1]
 			}
 			path, client := w.Propose(t, "Change the targets", changes...)
 			plan := w.ReadPlan(t, path)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.RequireCommandStatus(t, "approve the real edits", w.Review(t, path, plan, ticks...), http.StatusOK)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.ApplyCommandRows(t, client, plan.Run, rows)
 
 			revoke := func() {
@@ -1347,6 +1354,7 @@ func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		waiting += w.Db.Pool.WritersInMemoryForTest()
 		return waiting, waiting == 2
 	})
 	if err := holder.Commit(ctx); err != nil {

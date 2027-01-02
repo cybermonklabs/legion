@@ -2,8 +2,7 @@
  *  Dispatch dismisses an ask's thread on the reader's own answer, keeps a thread in the Inbox on
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
-import { inboxThreadRow } from "@legion/contracts";
-import type { MyRepliesResponse } from "../web/src/api/types";
+import { inboxThreadRow, type MyRepliesResponse } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -274,7 +273,7 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
             `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
       );
       const afterSend = inboxReadAfter(page, sent);
-      await pane.getByRole("textbox", { name: "Comment" }).fill("Tell me when it is warm.");
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Tell me when it is warm.");
       await pane.getByRole("button", { name: "Send" }).click();
       expect((await sent).ok()).toBe(true);
       await afterSend;

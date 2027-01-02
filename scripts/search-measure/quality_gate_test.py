@@ -153,26 +153,20 @@ class EarlyRefusalTest(unittest.TestCase):
                         argv.append(flag)
                         if value is not True:
                             argv.append(str(value))
-                stdout, stderr = io.StringIO(), io.StringIO()
                 server.requests = []
                 server.answers = [(200, {"items": []})] * 2
                 upload = Mock()
-                with (redirect_stdout(stdout), redirect_stderr(stderr),
-                      patch.dict(os.environ, env | variables),
+                with (patch.dict(os.environ, env | variables),
                       patch("quality_dispatch.ReadOnlyDispatch", return_value=client),
                       patch("score_set.ReadOnlyDispatch", return_value=client),
                       patch("score_set.write_artifact", upload), patch("quality_gate.write_artifact", upload),
                       patch("quality_judge.write_artifact", upload),
                       patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)) as judge_call,
                       patch("quality_run.time", FakeClock()), patch("score_set.time", FakeClock())):
-                    try:
-                        result = main(argv)
-                    except SystemExit as error:
-                        result = error.code
+                    stdout, stderr = run_main(self, argv, status)
                 owner_root = f"/api/v2/issues/{REFERENCE_SET_ISSUE}"
-                self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
-                                  judge_call.call_count, stdout.getvalue(), case_out.exists()),
-                                 (status, True, [], 0, 0, "", False), stderr.getvalue())
+                self.assertEqual((message in stderr, server.requests, upload.call_count, judge_call.call_count,
+                                  stdout, case_out.exists()), (True, [], 0, 0, "", False), stderr)
                 item_reads = [path for path in client.reads
                               if path.startswith(item_path) or path in (item_issue, owner_root)]
                 self.assertEqual(item_reads, [])

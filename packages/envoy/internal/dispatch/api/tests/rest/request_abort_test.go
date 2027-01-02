@@ -118,7 +118,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
 	requireInternalError := func(t *testing.T, answer *httptest.ResponseRecorder) {
 		t.Helper()
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
 			t.Errorf("the request answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
 		}
 	}
@@ -217,7 +217,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -237,7 +237,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
 		}
 		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
@@ -247,14 +247,14 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testserver.TestServerOptions{})
 		apitest.SearchCoverageResponse(t, rig.handler)
-		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v1/search/coverage"
+		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v2/search-coverage"
 		coverage := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -355,7 +355,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -685,7 +685,10 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 					got.Kept = got.Kept || int64(conn.Conn().PgConn().PID()) == waiting[0]
 					conn.Release()
 				}
-				got.Closed = len(backendsOf(t, opened.database, `pid = $1`, waiting[0])) == 0
+				if err := opened.database.Pool.QueryRow(context.Background(), `select not exists (
+					select from pg_stat_activity where datname = current_database() and pid = $1)`, waiting[0]).Scan(&got.Closed); err != nil {
+					t.Fatalf("look for the backend of the waiting read: %v", err)
+				}
 				return got, got.Kept || got.Closed
 			})
 			if !ended.Kept {
@@ -698,7 +701,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 func backendsOf(t *testing.T, database *store.Store, where string, arg any) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select pid::bigint from pg_stat_activity
-		where datname = current_database() and pid <> pg_backend_pid() and `+where, arg)
+		where datname = current_database() and `+where, arg)
 	if err != nil {
 		t.Fatalf("read the server's sessions: %v", err)
 	}

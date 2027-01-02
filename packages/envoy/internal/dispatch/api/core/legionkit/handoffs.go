@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -20,7 +21,7 @@ const HandoffColumns = `id::text, issue_key, phase, version, author, created_at,
 
 func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
 	var read documentkit.HandoffRead
-	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
@@ -40,7 +41,7 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func ScanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {

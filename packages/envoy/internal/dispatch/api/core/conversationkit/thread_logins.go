@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func MessageThreadRoot(ctx context.Context, tx pgx.Tx, messageID string, inReplyTo *string) (string, error) {
+func MessageThreadRoot(ctx context.Context, q core.Queryer, messageID string, inReplyTo *string) (string, error) {
 	if inReplyTo == nil {
 		return messageID, nil
 	}
 	var root string
-	if err := tx.QueryRow(ctx, core.MessageThreadCTE+`
+	if err := q.QueryRow(ctx, core.MessageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, *inReplyTo).Scan(&root); err != nil {
 		return "", fmt.Errorf("find the thread root of message %s: %w", messageID, err)
@@ -31,7 +31,7 @@ func DirectThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) (
 			from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
 		`, *message.InReplyTo).Scan(&kind, &id); err != nil {
-			return nil, fmt.Errorf("find the thread root's author of message %s: %w", message.ID, err)
+			return nil, fmt.Errorf("find the author of the thread root of message %s: %w", *message.InReplyTo, err)
 		}
 	}
 	login := model.CanonicalLogin(id)

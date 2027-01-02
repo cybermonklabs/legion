@@ -1,0 +1,22 @@
+# nats-mailrules-earlier-row-tells-a-gap-at-each-look: fan-out's row still names a list of the log before, nobody has a list, and each look tells that loss anew.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARowOfAnEarlierLogAsksOnceForAListThatNobodyHas/the_copy_stands_and_the_record_names_the_present_log
+# must fail: TestARowOfAnEarlierLogAsksOnceForAListThatNobodyHas/fan-out_has_moved_the_row_on_in_the_present_log
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatAgedBeforeTheLogWasReplacedIsToldOnce/the_copy_and_the_record_stand
+# must fail: TestAListThatAgedBeforeTheLogWasReplacedIsToldOnce/no_record_of_the_session
+# must fail: TestAListThatAgedBeforeTheLogWasReplacedIsToldOnce/no_copy_and_a_confirmed_gap_for_the_new_log
+# must fail: TestAListThatAgedBeforeTheLogWasReplacedIsToldOnce/two_calls_at_once_without_a_record_of_the_session
+# package: ./internal/catchup/calls/
+# must fail: TestAListThatNobodyHasIsToldOnceHoweverOftenItIsCompared
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -386,7 +386,7 @@
+ 	}
+ 	if selected == nil {
+ 		out.Status = "no_list"
+-		outlived := f.Copied && (f.RowExpired || !rowCurrent && f.RecordLogID == f.LogID)
++		outlived := f.Copied && f.RowExpired
+ 		if f.Row.LogSeq != 0 && !outlived {
+ 			gap = gap.join(unknownListGap(f.Now))
+ 		}

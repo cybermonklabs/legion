@@ -108,7 +108,7 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	testwait.Until(t, "the relay to go over every event of the issue and every delivery intent", func() (string, bool) {
 		var unpublished, pending int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events where issue_key = $1 and published_at is null),
+			select (select count(*) from event_delivery where issue_key = $1 and published_at is null),
 			       (select count(*) from delivery_intents where state = 'pending')
 		`, rig.issue).Scan(&unpublished, &pending); err != nil {
 			t.Fatalf("read what the relay has left: %v", err)

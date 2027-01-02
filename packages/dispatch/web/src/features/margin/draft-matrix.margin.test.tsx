@@ -1,10 +1,10 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -31,7 +31,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { SentRequest } from "../conversation/send-request";
@@ -376,8 +375,8 @@ for (const held of HELD) {
     try {
       const thread = await holdInDetailsThreadA(page, held);
       const reply = replyField(thread);
-      const details = screen.getByRole("dialog", { name: "Details" });
-      await page.user.click(within(details).getByRole("button", { name: "Close" }));
+      const details = screen.getByRole("dialog", { hidden: true, name: "Details" });
+      await page.user.click(within(details).getByRole("button", { hidden: true, name: "Close" }));
       await waitFor(() => expect(details.hidden).toBe(true));
       const away = reply.isConnected ? "the thread view's reply still mounted" : "unmounted";
       await page.user.click(screen.getByRole("button", { name: "Open Details" }));
@@ -824,11 +823,11 @@ for (const held of HELD) {
     const page = await openMargin(true, stoppedCompose(held), "route");
     try {
       await holdInCompose(page, held);
-      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      await page.user.click(screen.getByText("Open second issue"));
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Compose on the second document" }));
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
-      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+      await page.user.click(screen.getByText("Back to the first issue"));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
       expect(await composeOnPhone()).toEqual(backOnPhone(held));
     } finally {

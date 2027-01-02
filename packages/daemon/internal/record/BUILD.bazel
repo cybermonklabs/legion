@@ -58,6 +58,7 @@ go_library(
         "outbox_messages.go",
         "outbox_notice_goal_check.go",
         "outbox_notice_kinds.go",
+        "outbox_notice_task_finished.go",
         "outbox_notices.go",
         "outbox_role_failure.go",
         "outbox_role_messages.go",
@@ -73,6 +74,7 @@ go_library(
         "phase_rows.go",
         "plan.go",
         "plan_tasks.go",
+        "pod_failures.go",
         "priority.go",
         "processed_under.go",
         "project.go",
@@ -168,6 +170,7 @@ go_library(
 )
 
 FENCE_READ_TESTS = [
+    "TestEachActorOwnerMethodRunsInTheFactsTransaction",
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
 ]
 
@@ -226,6 +229,7 @@ go_test(
         "fence_reads_test.go",
         "fence_test.go",
         "first_message_order_test.go",
+        "forget_dispatch_issue_test.go",
         "gate_basis_test.go",
         "gate_draft_publish_test.go",
         "gate_publish_test.go",
@@ -360,6 +364,7 @@ go_test(
         "step_starts_test.go",
         "stop_seen_test.go",
         "store_test.go",
+        "task_finished_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
         "task_tree_gate_test.go",
@@ -390,6 +395,7 @@ go_test(
     ],
     embed = [":record"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",

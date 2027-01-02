@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -74,47 +75,7 @@ const (
 
 const podUser = 1000
 
-var runtimeOwned = func() map[string]bool {
-	owned := map[string]bool{
-		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
-		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
-		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
-		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
-		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
-		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
-		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
-		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
-		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
-		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
-		launcher.TestPGVariable:          true,
-		runtime.SessionExclusiveVariable: true,
-		runtime.SystemPromptArmsVariable: true,
-	}
-	for _, name := range []string{
-		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
-		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
-		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
-	} {
-		owned[name] = true
-	}
-	for _, entry := range GitConfigEnv() {
-		owned[entry.Name] = true
-	}
-	owned[workspace.ReviewHeadEnv] = true
-	owned[workspace.ReviewBaseEnv] = true
-	owned[workspace.ReviewBaseRefEnv] = true
-	owned[workspace.ReviewComparisonEnv] = true
-	owned[workspace.ReviewCheckoutOnlyEnv] = true
-	owned[workspace.ReviewGitExecEnv] = true
-	owned[workspace.TaskRepositoryVariable] = true
-	owned[workspace.TaskDefaultBranchVariable] = true
-	owned[workspace.TaskWorktreeNameVariable] = true
-	owned[workspace.TaskWorktreeHeadVariable] = true
-	return owned
-}()
+var runtimeOwned = rolestart.RuntimeOwned()
 
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
@@ -252,9 +213,10 @@ type launch struct {
 	gh               string
 	claude           claudeInputs
 	codex            codexInputs
-	codexArms        codexArmExposure
+	codexArms        rolestart.Overlays
 	omp              ompInputs
 	ompRules         bool
+	envoyProgram     bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -291,7 +253,7 @@ func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
 		return err
 	}
 	l.workspace = located.Dir
-	if l.runsCodex() && !l.kept.virtual {
+	if l.runsCodexBridge() && !l.kept.virtual {
 		l.codex.writableRoots = codexCheckoutRoots(located, l.codex.work)
 	}
 	return nil
@@ -410,45 +372,14 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 	return r.dispatchBrokered() && l.trades(r)
 }
 
-func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
-	if l.kept != nil {
-		return l.kept.told, l.kept.carried
+func (l launch) overlays(r *Runtime) rolestart.Overlays {
+	switch {
+	case l.runsCodex():
+		return l.codexArms
+	case l.kept != nil:
+		return rolestart.Overlays{Files: l.kept.told, Carried: l.kept.carried, Whole: true}
 	}
-	return withVariantOverlays(l.spec.OwnConfigFiles(r.roleConfigFiles), runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
-}
-
-type codexArmExposure struct {
-	carried    []runtime.Variant
-	leftOut    []string
-	notCarried []string
-}
-
-func codexExperimentArms(variants []runtime.Variant) codexArmExposure {
-	var exposure codexArmExposure
-	var excludedFiles []string
-	for _, arm := range variants {
-		if len(arm.ConfigFiles) == 0 {
-			exposure.carried = append(exposure.carried, arm)
-			continue
-		}
-		exposure.notCarried = append(exposure.notCarried, arm.Experiment+"/"+arm.Name)
-		field := armOverlaysField(arm)
-		for _, file := range arm.ConfigFiles {
-			if slices.Contains(excludedFiles, file) {
-				continue
-			}
-			excludedFiles = append(excludedFiles, file)
-			exposure.leftOut = append(exposure.leftOut, field+" "+file+": Codex does not read "+settingsOverlays)
-		}
-	}
-	return exposure
-}
-
-func withVariantOverlays(own, variants []string) []string {
-	if len(variants) == 0 {
-		return own
-	}
-	return slices.Concat(own, variants)
+	return rolestart.StartOverlays(l.spec, r.roleConfigFiles)
 }
 
 type claudeInputs struct {
@@ -467,6 +398,9 @@ type ompInputs struct {
 func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
 	if spec.ResumeSession != "" {
 		return ompInputs{session: spec.ResumeSession}, nil
+	}
+	if spec.ResumeSessionFile == "" && spec.AgentProgram != "" {
+		return ompInputs{}, nil
 	}
 	if spec.ResumeSessionFile == "" {
 		id, err := uuid.NewV7()
@@ -521,6 +455,8 @@ func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime
 
 func (l launch) runsOMP() bool { return runtime.Of(l.spec.Backend) == runtime.BackendOmp }
 
+func (l launch) runsOMPBridge() bool { return l.runsOMP() && l.spec.AgentProgram == "" }
+
 func (l launch) resumesOMP() bool {
 	return l.runsOMP() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
 }
@@ -543,9 +479,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
-			spec.Role, claim.RoleImplementer, spec.Role)
+	if spec.AgentProgram != "" && !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
@@ -579,11 +515,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			return launch{}, refuse("%v", err)
 		}
 		l.codex = codex
-		l.codexArms = codexExperimentArms(spec.Variants)
+		l.codexArms = rolestart.StartOverlays(spec, r.roleConfigFiles)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" && spec.AgentProgram == "" {
-			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
+		if spec.ResumeByAgent && spec.AgentProgram == "" {
+			return launch{}, refuse("a Claude Code claim resumes its session from its transcript, whose path the daemon works out, never by the agent's own lookup of the session id %s", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {
@@ -592,7 +528,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
 			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), spec.ResumeSessionFile)
+			l.spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), l.spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -601,14 +538,17 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
-	if l.runsOMP() && l.trades(r) {
+	if l.runsOMP() && (l.trades(r) || !l.runsOMPBridge()) {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
 		}
 		l.omp = omp
+		if err := l.ompResumeRefusal(); err != nil && !l.runsOMPBridge() {
+			return launch{}, refuse("%v", err)
+		}
 	}
-	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" {
+	if r.captureSessionEvidence && l.runsOMPBridge() && l.omp.session == "" {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -682,11 +622,14 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	extensions := []string{"--extension", envoy, "--extension", legion}
 	if l.ompRules {
-		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+		extensions = append(extensions, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
 	}
-	argv = append(argv, "--model", l.spec.OhMyPiModel())
+	if !l.runsOMPBridge() {
+		return slices.Concat(agent, []string{"acp"}, extensions)
+	}
+	argv := append(slices.Concat(agent, extensions), "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
@@ -1141,31 +1084,18 @@ func (r *Runtime) operatorOverlays() []string {
 	return capabilities.OverlayEntries(r.pod.Env[settingsOverlays])
 }
 
-const settingsOverlays = "PI_CONFIG_FILES"
+const settingsOverlays = rolestart.SettingsOverlaysVariable
 
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	env := r.operatorEnv()
-	spec := l.spec
-	if l.runsCodex() {
+	overlays := l.overlays(r)
+	if overlays.Unread {
 		env = slices.DeleteFunc(env, func(entry corev1.EnvVar) bool { return entry.Name == settingsOverlays })
-		spec.Variants = l.codexArms.carried
 	} else {
-		overlays, carried := l.overlays(r)
-		told := strings.Join(overlays, ":")
-		env = composeEntry(env, settingsOverlays, func(operator string) string {
-			switch {
-			case l.kept != nil, operator == "":
-				return told
-			case told == "":
-				return operator
-			default:
-				return operator + ":" + told
-			}
-		})
-		spec.Variants = carried
+		env = composeEntry(env, settingsOverlays, overlays.Value)
 	}
 	return composeEntry(env, runtime.SpendAttributesVariable, func(operator string) string {
-		return runtime.SpendResourceAttributes(operator, spec)
+		return overlays.SpendAttributes(operator, l.spec)
 	})
 }
 
@@ -1273,6 +1203,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
+	if len(r.nativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ","))
+	}
 	if r.envoyURL != "" {
 		add("ENVOY_URL", r.envoyURL)
 	}
@@ -1324,28 +1257,27 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() && !l.runsCodex() {
+	if r.sessionStore.Kind.InDatabase() && !l.runsCodexBridge() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
+	}
+	if l.runsCodexBridge() {
 		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.resumesOMP() || (l.runsOMP() && l.omp.session != "") {
+	if l.runsOMP() && (l.spec.AgentProgram != "" || l.resumesOMP() || l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env
 }
 
-var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]string{
-	{"core.fsmonitor", ""},
-	{"core.hooksPath", "/dev/null"},
-}, workspace.PackWindowConfig())
+var gitConfigPairs = rolestart.GitConfigPairs()
 
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
@@ -1385,6 +1317,7 @@ func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 		{connectFlag, r.streamURL},
 		{"LEGION_DAEMON_URL", r.daemonURL},
 		{"ENVOY_NATS_URL", strings.Join(r.natsURLs, ",")},
+		{"ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ",")},
 		{"ENVOY_URL", r.envoyURL},
 		{"DISPATCH_URL", r.dispatchURL},
 		{"AGENT_SECRETS_URL", brokerURL},

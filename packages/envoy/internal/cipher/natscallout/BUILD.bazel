@@ -14,9 +14,10 @@ POSTGRES = [
     "TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs",
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
-    "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+    "TestSignInsThatWaitForACommitHoldUpNobodyElse",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
 
@@ -74,12 +75,16 @@ DROPS = [
 ]
 
 # keep
+LEVEL_BACK = ["TestLoginLevelHubTakesAFirstRaiseBack"]
+
+# keep
 LEVEL_FOLLOW = [
     "TestLoginLevelFollowAHubWithoutALevel",
     "TestLoginLevelFollowARaiseAndALowering",
     "TestLoginLevelFollowNamesEachKind",
     "TestLoginLevelFollowNamesWhomItAdmitted",
     "TestLoginLevelFollowShowsTheTag",
+    "TestLoginLevelHubAsksAJudgeToo",
     "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
 ]
 
@@ -88,25 +93,24 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
 # The moves of one level to the next, which natscallout_level_rolls_test runs and
-# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs its
-# four at once, in one round, inside a small test's deadline.
-LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/" + anchored([
-    "level_1_to_2",
-    "level_2_to_3",
-    "level_3_to_4",
-    "level_4_to_5",
-])
+# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs all of
+# its moves at once, in one round, inside a small test's deadline: its -test.parallel is at least the
+# number of its moves, and the 16 of natscallout_level_rolls_test leaves room for later levels.
+LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/^level_"
 
 # keep
-LEVEL_GOLDENS = [
-    "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-2.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-3.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
-    "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
+# The moves that turn the judge's queue on or off, which natscallout_level_judge_moves_test runs and
+# natscallout_level_moves_test skips.
+LEVEL_JUDGE_MOVES = anchored(LEVEL_MOVES) + "/^judge_"
+
+# keep
+EACH_GRANT = [
+    "TestEachConnectionIsFoundByTheRecordsBehindItsRight",
+    "TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount",
+    "TestFanoutSigninAnswerSize",
+    "TestNoNonOperatorGrantCanSourceTheNotificationStreamInProcess",
+    "TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize",
+    "TestTheAnswerNamesTheConfiguredAccount",
 ]
 
 # keep
@@ -217,7 +221,6 @@ go_library(
         "callout.go",
         "decide.go",
         "drops.go",
-        "expiry.go",
         "holdview.go",
         "hubclock.go",
         "labels.go",
@@ -231,6 +234,7 @@ go_library(
         "size.go",
         "stored_path.go",
         "tokens.go",
+        "turn.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -242,6 +246,7 @@ go_library(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
@@ -285,7 +290,6 @@ go_test(
         "early_family_test.go",
         "ended_test.go",
         "expiry_image_test.go",
-        "expiry_test.go",
         "fanout_test.go",
         "hand_out_test.go",
         "hold_budget_test.go",
@@ -303,6 +307,7 @@ go_test(
         "login_end_test.go",
         "login_test.go",
         "move_rows_test.go",
+        "new_servers_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -328,6 +333,7 @@ go_test(
         "scrape_test.go",
         "session_list_test.go",
         "session_path_test.go",
+        "shared_commit_test.go",
         "size_cluster_test.go",
         "size_test.go",
         "source_image_test.go",
@@ -337,10 +343,11 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
         "topology_streams_test.go",
+        "wake_advisories_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + EACH_GRANT + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -348,13 +355,12 @@ go_test(
     ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
+    shards = 1,  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
@@ -377,9 +383,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -388,6 +396,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -421,9 +430,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -432,6 +443,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -465,9 +477,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -476,6 +490,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -509,9 +524,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -520,6 +537,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -553,9 +571,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -564,6 +584,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -597,9 +618,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -608,6 +631,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -641,9 +665,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -652,6 +678,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -685,9 +712,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -696,6 +725,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -729,9 +759,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -740,6 +772,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -773,9 +806,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -784,6 +819,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -817,9 +853,11 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
+            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -828,6 +866,7 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
@@ -878,6 +917,19 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_each_grant_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(EACH_GRANT),
+        "-test.parallel=4",
     ],
     race = "on",
 )
@@ -949,6 +1001,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "natscallout_level_back_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_BACK),
+        "-test.parallel=2",
+    ],
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
+    race = "on",
+)
+
+# keep
+go_test_part(
     name = "natscallout_level_follow_test",
     size = "small",
     of = "natscallout_test",
@@ -957,7 +1023,7 @@ go_test_part(
         anchored(LEVEL_FOLLOW),
         "-test.parallel=%d" % len(LEVEL_FOLLOW),
     ],
-    data = LEVEL_GOLDENS,
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
     race = "on",
 )
 
@@ -970,10 +1036,24 @@ go_test_part(
         "-test.run",
         anchored(LEVEL_MOVES),
         "-test.skip",
-        LEVEL_ROLLS,
+        LEVEL_ROLLS + "|" + LEVEL_JUDGE_MOVES,
         "-test.parallel=4",
     ],
-    data = LEVEL_GOLDENS,
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_judge_moves_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        LEVEL_JUDGE_MOVES,
+        "-test.parallel=4",
+    ],
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
     race = "on",
 )
 
@@ -985,9 +1065,9 @@ go_test_part(
     args = [
         "-test.run",
         LEVEL_ROLLS,
-        "-test.parallel=4",
+        "-test.parallel=16",
     ],
-    data = LEVEL_GOLDENS,
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
     race = "on",
 )
 
@@ -1049,12 +1129,12 @@ go_control_run_test(
     timeout = "short",
     filter = "TestNoLoginReachesFanoutButItsOwners",
     library = ":natscallout",
-    message = "reaches what fan-out keeps by 16 calls, the first $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS",
+    message = ["TestNoLoginReachesFanoutButItsOwners/step_%s\treaches what fan-out keeps by 16 calls, the first $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS" % step for step in ("", "first-hold", "containment")],
     patch = "faults/login-with-a-nameless-create.patch",
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1064,12 +1144,12 @@ go_control_run_test(
     timeout = "short",
     filter = "TestNoLoginReachesFanoutButItsOwners",
     library = "//packages/envoy/natslayout",
-    message = "the test cannot get the rights of the login fanout-watch/service, while the hold is released: ",
+    message = ["TestNoLoginReachesFanoutButItsOwners/step_%s\tthe test cannot get the rights of the login fanout-watch/service, while the hold is released: " % step for step in ("first-hold", "containment")],
     patch = "faults/placement-of-an-unknown-kind.patch",
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1079,12 +1159,12 @@ go_control_run_test(
     timeout = "short",
     filter = "TestNoLoginReachesFanoutButItsOwners",
     library = ":natscallout",
-    message = "the login capture-read/capture-read, while the hold is released, reaches what fan-out keeps by 16 calls",
+    message = ["TestNoLoginReachesFanoutButItsOwners/step_%s\tthe login capture-read/capture-read, while the hold is released, reaches what fan-out keeps by 16 calls" % step for step in ("", "first-hold", "containment")],
     patch = "faults/service-with-fanouts-owner.patch",
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep

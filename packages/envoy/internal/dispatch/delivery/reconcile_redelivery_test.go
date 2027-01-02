@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const deployListing = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
@@ -186,7 +186,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	client := fake.newTestClient()
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	return func() {
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
@@ -661,7 +661,7 @@ func TestAMergeOfARepositoryTheAppIsNotInstalledOnIsNotSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.other.repo.pr.7", string(raw), "")
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock)).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	if saved := owedCount(t, ctx, pool); saved != 0 {
 		t.Errorf("replay kept %d merges of a repository the App is not installed on, want none", saved)
 	}
@@ -697,7 +697,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 		t.Fatalf("intake saved %d merges of the deploy repository while the App was not installed, want 1", saved)
 	}
 	fake.answerInstallation("acme/widgets", 0)
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock)).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("after the App was installed again: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
@@ -810,7 +810,7 @@ func TestASavedUnlabeledMergeIsStoredOnceItIsLabeled(t *testing.T) {
 	if saved := owedCount(t, ctx, pool); saved != 1 || mergeOf42Stored(t, ctx, pool) {
 		t.Fatalf("after the intake: %d saved envelopes and merge stored %t, want 1 and false", saved, mergeOf42Stored(t, ctx, pool))
 	}
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	before := reads.Load()
 	r.runOnce(ctx)
 	var attempts int64
@@ -831,39 +831,6 @@ func TestASavedUnlabeledMergeIsStoredOnceItIsLabeled(t *testing.T) {
 	r.runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("after the merge was labeled non-task: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
-	}
-}
-
-func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	logs := captureIntakeLogs(t)
-	fake := newFakeGitHub(t)
-	answerGitHub(t, fake, nil)
-	var pulls atomic.Int32
-	answerUnlabeledMergedPull(t, fake, 42, nil, &pulls)
-	natsClient := intakeTestClient(t)
-	tuning := tuningFor(t)
-	tuning.headWriteMaxDeliveries = 3
-	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
-	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	var reads atomic.Int64
-	intake.mergedHeadRecords = windowLegacyRead(func() (cirecord.State, bool, error) {
-		if reads.Add(1) == 1 {
-			return cirecord.State{}, false, errors.New("the CI record read failed")
-		}
-		return cirecord.State{}, false, nil
-	})
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-	observedHandBacks := countHandBacks(t, ctx, pool, intake, nil)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
-	awaitAcknowledged(t, natsClient)
-	handBacks := len(messagesOf(logs(), eventHandedBackLine))
-	if reads, saved := reads.Load(), owedCount(t, ctx, pool); handBacks != 1 || observedHandBacks.Load() != 1 || reads != 2 || saved != 1 {
-		t.Errorf("an unlabeled merge whose first CI read failed: handed back %d times (%d observed) over %d CI reads, %d saved envelopes; want handed back once over two reads, then saved", handBacks, observedHandBacks.Load(), reads, saved)
 	}
 }
 
@@ -898,7 +865,7 @@ func TestAnUnlabeledMergeWhoseHeadRowWriteFailedIsHandedBackFirst(t *testing.T) 
 	}
 }
 
-func TestAMergeWhoseLastCIWriteTimesOutSurvivesTheWindowRetryCap(t *testing.T) {
+func TestAMergeWhoseLastHeadWriteTimesOutSurvivesTheWindowRetryCap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -920,17 +887,17 @@ func TestAMergeWhoseLastCIWriteTimesOutSurvivesTheWindowRetryCap(t *testing.T) {
 			}
 			var lastError string
 			if err := m.pool.QueryRow(m.ctx, `select last_error from delivery_owed_envelopes where delivery_guid = $1`, m.guid).Scan(&lastError); err != nil ||
-				!strings.Contains(lastError, "lock the kept CI runs") {
-				t.Errorf("the retained envelope's error = %q, %v; want the merged-head CI write's failure", lastError, err)
+				!strings.Contains(lastError, "store the head of acme/widgets#42") {
+				t.Errorf("the retained envelope's error = %q, %v; want the head write's failure", lastError, err)
 			}
-			if kept := keptRuns(t, m.ctx, m.pool, m.head); len(kept) != 0 {
-				t.Errorf("before replay: kept CI runs %v, want none while the write is held", kept)
+			if heads := m.storedHeads(t); heads != 0 {
+				t.Errorf("before replay: %d head rows, want none while the write is held", heads)
 			}
 			if err := m.held.Rollback(m.ctx); err != nil {
-				t.Fatalf("release the merged head's CI write: %v", err)
+				t.Fatalf("release the head write: %v", err)
 			}
-			if reads := m.reads.Load(); handBacks != 1 || reads != 2 {
-				t.Errorf("before replay: %d hand-backs and %d CI reads, want 1 and 2", handBacks, reads)
+			if handBacks != 1 {
+				t.Errorf("before replay: %d hand-backs, want 1", handBacks)
 			}
 			m.replay(t)
 		})
@@ -951,7 +918,7 @@ func TestAMergeWhoseOwedWriteFailsAtTheWindowRetryCapIsHandedBack(t *testing.T) 
 			t.Errorf("before the retention-failure hand-back: %d owed writes, %v; want one refused write", inserts, err)
 		}
 		if err := m.held.Rollback(m.ctx); err != nil {
-			t.Errorf("release the merged head's CI write for redelivery: %v", err)
+			t.Errorf("release the head write for redelivery: %v", err)
 		}
 		close(retentionHandedBack)
 	})
@@ -966,8 +933,8 @@ func TestAMergeWhoseOwedWriteFailsAtTheWindowRetryCapIsHandedBack(t *testing.T) 
 	if inserts, err := owedInserts(); err != nil || inserts != 2 {
 		t.Errorf("after retrying retention: %d owed writes, %v; want one refused and one saved", inserts, err)
 	}
-	if reads := m.reads.Load(); handBacks != 2 || reads != 3 {
-		t.Errorf("before replay: %d hand-backs and %d CI reads, want 2 and 3", handBacks, reads)
+	if heads := m.storedHeads(t); handBacks != 2 || heads != 1 {
+		t.Errorf("before replay: %d hand-backs and %d head rows, want 2 and 1", handBacks, heads)
 	}
 	m.replay(t)
 }
@@ -987,7 +954,7 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	tuning.headWriteMaxDeliveries = 1
 	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.windowRepos, intake.mergedHeadRecords = []string{"acme/widgets"}, recordsOfOneSuccess()
+	intake.windowRepos = []string{"acme/widgets"}
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
@@ -1013,13 +980,10 @@ type windowCapMerge struct {
 	clock   *clocktest.Fake
 	intake  *Intake
 	held    pgx.Tx
-	records windowLegacyRead
-	record  cirecord.State
 	payload map[string]string
 	head    string
 	guid    string
 	labeled atomic.Bool
-	reads   atomic.Int32
 }
 
 func newWindowCapMerge(t *testing.T) *windowCapMerge {
@@ -1033,24 +997,12 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 	answerGitHub(t, m.fake, nil)
 	var pulls atomic.Int32
 	answerUnlabeledMergedPull(t, m.fake, 42, &m.labeled, &pulls)
-	m.record = cirecord.State{Checks: map[string]cirecord.Check{
-		"unit": {Name: "unit", CheckRunID: 9001, Status: "completed", Conclusion: "success",
-			URL: "https://github.com/acme/widgets/runs/9001", AppID: keptAppID, ObservedAt: deployMergedAt},
-	}}
-	m.records = windowLegacyRead(func() (cirecord.State, bool, error) {
-		if m.reads.Add(1) == 1 {
-			return cirecord.State{}, false, errors.New("the first CI record read failed")
-		}
-		return m.record, true, nil
-	})
+	refuseFirstInsert(t, ctx, pool, "pull_request_heads")
 	held, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if err := lockMergedHeadCI(ctx, held, "acme/widgets", m.head); err != nil {
-		t.Fatalf("hold the merged head's CI write: %v", err)
-	}
 	m.held = held
 	m.nats = intakeTestClient(t)
 	m.tuning = tuningFor(t)
@@ -1061,7 +1013,6 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	m.intake.clock = m.clock
 	m.intake.windowRepos = []string{"acme/widgets"}
-	m.intake.mergedHeadRecords = m.records
 	startIntake(t, m.intake)
 	awaitBoundDurable(t, m.nats)
 	return m
@@ -1079,12 +1030,15 @@ func (m *windowCapMerge) deliverPastTheLastDeadline(t *testing.T, later func(han
 		if claimed, err := effectClaimed(withDeliveryID(m.ctx, m.guid), m.pool, effectMergeWindow); err != nil || !claimed {
 			t.Errorf("before the first hand-back: merge-window effect claimed %t, %v; want committed", claimed, err)
 		}
+		if err := lockHeadLinkReadOf(m.ctx, m.held, deliveryRepo, 42); err != nil {
+			t.Errorf("hold the next delivery's head write: %v", err)
+		}
 	})
 	publishDelivery(t, m.nats, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), m.guid, m.payload)
 	waitFor(t, func() bool {
-		return m.reads.Load() == 2 && advisoryWaiter(t, m.ctx, m.pool)
+		return observed.Load() == 1 && advisoryWaiter(t, m.ctx, m.pool)
 	}, func() string {
-		return fmt.Sprintf("the last delivery did not wait on the merged head's CI write: %d CI reads; %s", m.reads.Load(), consumerState(m.nats))
+		return fmt.Sprintf("the last delivery did not wait on the head write: %d hand-backs; %s", observed.Load(), consumerState(m.nats))
 	})
 	m.clock.AwaitArmedAt(t, "the last delivery's message deadline", m.clock.Now().Add(m.tuning.messageTimeout))
 	m.clock.Advance(m.tuning.messageTimeout)
@@ -1095,11 +1049,18 @@ func (m *windowCapMerge) deliverPastTheLastDeadline(t *testing.T, later func(han
 func (m *windowCapMerge) replay(t *testing.T) {
 	t.Helper()
 	m.labeled.Store(true)
-	NewReconcile(m.pool, m.fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(m.records).runOnce(m.ctx)
+	NewReconcile(m.pool, m.fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(m.ctx)
 	if saved := owedCount(t, m.ctx, m.pool); saved != 0 || !mergeOf42Stored(t, m.ctx, m.pool) {
 		t.Errorf("after replay: %d saved envelopes; want none and the merge's timeline row stored", saved)
 	}
-	wantKept(t, "after replay", keptRuns(t, m.ctx, m.pool, m.head), m.record, 42, mergedHeadSourceMerge)
+	if heads := m.storedHeads(t); heads != 1 {
+		t.Errorf("after replay: %d head rows of the merge, want one", heads)
+	}
+}
+
+func (m *windowCapMerge) storedHeads(t *testing.T) int {
+	t.Helper()
+	return count(t, m.ctx, m.pool, `select count(*) from pull_request_heads where repo = $1 and number = 42 and state = 'merged' and head_sha = $2`, deliveryRepo, m.head)
 }
 
 // The intake and the replay of an owed delivery can handle one merge at the same time, and a
@@ -1127,22 +1088,8 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			settings := seedDeliverySettings(t, ctx, pool)
 			ctx = withDeliveryID(ctx, "delivery-42")
-			handle := func(settings DeliverySettings, label string, duringRead func()) (bool, error) {
-				fake := newFakeGitHub(t)
-				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
-					duringRead()
-					mustEncode(t, w, map[string]any{
-						"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-						"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
-						"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
-					})
-				})
-				fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
-						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
-					}}})
-				})
-				writer := pullRequestWriter{pool: pool, github: fake.newTestClient(), attributor: NewAttributor(), clock: clock.Real()}
+			handle := func(ctx context.Context, settings DeliverySettings, label string, duringRead func()) (bool, error) {
+				writer := pullRequestWriter{pool: pool, github: populationMergeClient(t, duringRead, nil, label), attributor: NewAttributor(), clock: clock.Real()}
 				return writer.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
 			}
 			saved := settings
@@ -1155,19 +1102,19 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 			}
 			nothing := func() {}
 			storeRow := sync.OnceFunc(func() {
-				if stored, err := handle(saved, "non-task", nothing); err != nil || !stored {
+				if stored, err := handle(withDeliveryID(ctx, "independent-42"), saved, "non-task", nothing); err != nil || !stored {
 					t.Errorf("control: the other handler stored the row = %t, %v", stored, err)
 				}
 			})
 			if !row.storedDuringRead {
 				storeRow()
 			}
-			_, err := handle(settings, "task", storeRow)
+			_, err := handle(ctx, settings, "task", storeRow)
 			if stored := mergeOf42Stored(t, ctx, pool); stored != row.left || (err != nil) != row.left {
 				t.Errorf("a handler that read #42 as a task answered %v with the row stored = %t, want the row left and an error = %t", err, stored, row.left)
 			}
 			if err != nil {
-				if _, err := handle(saved, row.labelAgain, nothing); err != nil {
+				if _, err := handle(ctx, saved, row.labelAgain, nothing); err != nil {
 					t.Errorf("handle the delivery again: %v", err)
 				}
 			}
@@ -1176,6 +1123,229 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnInFlightMergeWhoseReceiptWouldHideNewerFactsIsJudgedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "delivery-42")
+	handle := func(client *githubapp.Client) (bool, error) {
+		return pullRequestWriter{pool: pool, github: client, attributor: NewAttributor(), clock: clock.Real()}.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
+	}
+
+	other := populationMergeClient(t, func() {}, nil, "non-task")
+	finishOther := sync.OnceFunc(func() {
+		if stored, err := handle(other); err != nil || !stored {
+			t.Errorf("the other handler stored the merge = %t, %v", stored, err)
+		}
+	})
+	var requests replayRequests
+	client := populationMergeClient(t, finishOther, requests.record, "task")
+	if stored, err := handle(client); stored || err == nil || !mergeOf42Stored(t, ctx, pool) {
+		t.Fatalf("the in-flight handler answered %t, %v, want the newer row left in place and a retry", stored, err)
+	}
+
+	readBeforeRetry := requests.mark()
+	if stored, err := handle(client); stored || err != nil || mergeOf42Stored(t, ctx, pool) {
+		t.Fatalf("the retry answered %t, %v, want the excluded row deleted and the delivery settled", stored, err)
+	}
+	retryRequests := requests.between(readBeforeRetry, requests.mark())
+	if !replayAsked(retryRequests, "GET", "/repos/acme/widgets/pulls/42") {
+		t.Fatalf("the retry made requests %v, want it to read the pull request again", retryRequests)
+	}
+
+	readBeforeDuplicate := requests.mark()
+	if stored, err := handle(client); stored || err != nil {
+		t.Fatalf("the handled duplicate answered %t, %v", stored, err)
+	}
+	got := requests.between(readBeforeDuplicate, requests.mark())
+	if len(got) != 2 || !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42") || !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42/commits") {
+		t.Errorf("the next delivery made GitHub requests %v, want only the current pull request and first commit reads", got)
+	}
+}
+
+func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "delivery-42")
+	handle := func(client *githubapp.Client) (bool, error) {
+		return pullRequestWriter{pool: pool, github: client, attributor: NewAttributor(), clock: clock.Real()}.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
+	}
+
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, held)
+	if err := lockHeadLinkReadOf(ctx, held, deliveryRepo, 42); err != nil {
+		t.Fatalf("hold the pull request head lock: %v", err)
+	}
+
+	older := populationMergeClient(t, func() {}, nil, "non-task")
+	olderDone := make(chan struct{})
+	t.Cleanup(func() { <-olderDone })
+	go func() {
+		defer close(olderDone)
+		if stored, err := handle(older); err != nil || !stored {
+			t.Errorf("the older handler stored the merge = %t, %v, want true, nil", stored, err)
+		}
+	}()
+	// The older write's transaction starts before the other handler reads.
+	// Release it during that read so its row and receipt commit first.
+	waitFor(t, func() bool { return advisoryWaiter(t, ctx, pool) }, func() string {
+		return "the older handler did not reach the head lock before the other handler read"
+	})
+	finishOlder := sync.OnceFunc(func() {
+		if err := held.Commit(ctx); err != nil {
+			t.Errorf("release the pull request head lock: %v", err)
+			return
+		}
+		testwait.Receive(t, "the older handler to finish its write", olderDone)
+	})
+	newer := populationMergeClient(t, finishOlder, nil, "task")
+	stored, err := handle(newer)
+	if left := mergeOf42Stored(t, ctx, pool); stored || err != nil || left {
+		t.Fatalf("the in-flight handler answered %t, %v with row left = %t, want the older row deleted without a retry", stored, err, left)
+	}
+	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || !claimed {
+		t.Errorf("the receipt after the guarded delete is present = %t, %v, want true, nil", claimed, err)
+	}
+	if stored, err := handle(older); !stored || err != nil || !mergeOf42Stored(t, ctx, pool) {
+		t.Errorf("after the labels return to the measured population, the replay answered %t, %v, want the row restored", stored, err)
+	}
+}
+
+func TestReviewInFlightInclusionAfterExclusion(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "delivery-42")
+	handle := func(client *githubapp.Client) (bool, error) {
+		return pullRequestWriter{pool: pool, github: client, attributor: NewAttributor(), clock: clock.Real()}.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
+	}
+	excluding := populationMergeClient(t, func() {}, nil, "task")
+	var exclusionFinished atomic.Bool
+	finishExclusion := sync.OnceFunc(func() {
+		if stored, err := handle(excluding); stored || err != nil {
+			t.Errorf("the excluding handler answered %t, %v, want false, nil", stored, err)
+			return
+		}
+		exclusionFinished.Store(true)
+	})
+	including := populationMergeClient(t, finishExclusion, nil, "non-task")
+	stored, err := handle(including)
+	if !exclusionFinished.Load() {
+		t.Fatal("the exclusion did not finish during the including handler's read")
+	}
+	if present := mergeOf42Stored(t, ctx, pool); !stored || err != nil || !present {
+		t.Fatalf("the including handler answered %t, %v with row present = %t, want the measured row stored", stored, err, present)
+	}
+}
+
+func TestAReplayedMergeUsesCurrentPopulationLabels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, action  string
+		before, after []string
+		initiallyIn   bool
+	}{
+		{"remove task", "unlabeled", []string{"task", "non-task"}, []string{"non-task"}, false},
+		{"add task", "labeled", []string{"non-task"}, []string{"non-task", "task"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			writer := pullRequestWriter{
+				pool: pool, github: populationMergeClient(t, func() {}, nil, tc.before...),
+				events: events.NewBroker(), attributor: NewAttributor(), clock: clock.Real(), deadlines: clock.Real(), log: slog.Default(),
+			}
+			merge := deployMergePayload(42)
+			mergeCtx := withDeliveryID(ctx, "delivery-42")
+			if _, err := applyPullRequest(mergeCtx, writer, &settings, merge); err != nil {
+				t.Fatalf("handle the original merge: %v", err)
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
+				t.Fatalf("after the original merge, measured row present = %t, want %t", got, tc.initiallyIn)
+			}
+
+			var requests replayRequests
+			writer.github = populationMergeClient(t, func() {}, requests.record, tc.after...)
+			label := deployMergePayload(42)
+			label["action"], label["updated_at"] = tc.action, "2024-01-01T03:00:00Z"
+			if _, err := applyPullRequest(withDeliveryID(ctx, "label-42"), writer, &settings, label); err != nil {
+				t.Fatalf("handle the %s delivery: %v", tc.action, err)
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != tc.initiallyIn {
+				t.Fatalf("after the %s delivery, measured row present = %t, want %t until the close replays", tc.action, got, tc.initiallyIn)
+			}
+
+			before := requests.mark()
+			wrote, err := applyPullRequest(mergeCtx, writer, &settings, merge)
+			if got := mergeOf42Stored(t, ctx, pool); got == tc.initiallyIn || wrote == tc.initiallyIn || err != nil {
+				t.Fatalf("the replay answered %t, %v with measured row present = %t, want the replay to classify with labels %v", wrote, err, got, tc.after)
+			}
+			if got := requests.between(before, requests.mark()); !replayAsked(got, "GET", "/repos/acme/widgets/pulls/42") {
+				t.Errorf("the replay made GitHub requests %v, want it to read the current labels", got)
+			}
+		})
+	}
+}
+
+// applyPullRequest applies a pull request delivery as the intake and the reconcile do
+// (eventApply.pullRequest), with the failures joined.
+func applyPullRequest(ctx context.Context, w pullRequestWriter, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	wrote, failures := eventApply{pullRequestWriter: w}.pullRequest(ctx, settings, payload)
+	return wrote, errors.Join(failures...)
+}
+
+func TestAMergeSupersededByReopenRecordsNoTimelineReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	writer := pullRequestWriter{
+		pool: pool, github: populationMergeClient(t, func() {}, nil, "non-task"),
+		events: events.NewBroker(), attributor: NewAttributor(), clock: clock.Real(), deadlines: clock.Real(), log: slog.Default(),
+	}
+	reopen := deployMergePayload(42)
+	reopen["action"], reopen["state"], reopen["merged"] = "reopened", "open", "false"
+	reopen["updated_at"] = "2024-01-01T03:00:00Z"
+	delete(reopen, "merged_at")
+	if _, err := applyPullRequest(withDeliveryID(ctx, "reopen-42"), writer, &settings, reopen); err != nil {
+		t.Fatalf("handle the later reopen: %v", err)
+	}
+	mergeCtx := withDeliveryID(ctx, "delivery-42")
+	if stored, err := applyPullRequest(mergeCtx, writer, &settings, deployMergePayload(42)); stored || err != nil || mergeOf42Stored(t, ctx, pool) {
+		t.Fatalf("the earlier close answered %t, %v, want the reopen to prevent a measured row", stored, err)
+	}
+	if claimed, err := effectClaimed(mergeCtx, pool, effectPullRequest); claimed || err != nil {
+		t.Errorf("the earlier close has a measured-row receipt = %t, %v, want false, nil", claimed, err)
+	}
+}
+
+func populationMergeClient(t *testing.T, duringRead func(), record func(*http.Request), labels ...string) *githubapp.Client {
+	t.Helper()
+	fake := newFakeGitHub(t)
+	liveLabels := make([]map[string]string, 0, len(labels))
+	for _, label := range labels {
+		liveLabels = append(liveLabels, map[string]string{"name": label})
+	}
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		duringRead()
+		mustEncode(t, w, map[string]any{
+			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"user": map[string]any{"login": "octocat"}, "labels": liveLabels,
+			"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
+		})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+		}}})
+	})
+	return newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP, Record: record})
 }
 
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
@@ -1272,36 +1442,6 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 	}
 }
 
-// A server without the listener's CI reader still writes a saved merge's head and timeline rows,
-// and keeps the saved envelope for a server that can keep the final head's CI runs, without
-// failing its pass.
-func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	answerGitHub(t, fake, nil)
-	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
-	guid := testID(t)
-	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "a refused read")
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {
-		t.Errorf("a pass with no CI reader did not complete: %+v, %v", settings, err)
-	}
-	if !mergeOf42Stored(t, ctx, pool) {
-		t.Error("a pass with no CI reader did not store the saved merge's timeline row")
-	}
-	var attempts int
-	var lastError string
-	if err := pool.QueryRow(ctx, `select attempts, last_error from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&attempts, &lastError); err != nil {
-		t.Fatalf("read the saved merge still owed after replay: %v", err)
-	}
-	if attempts != 1 || !strings.Contains(lastError, "no reader") {
-		t.Errorf("the saved merge has %d failed attempts and error %q; want one failed attempt that names the missing reader", attempts, lastError)
-	}
-}
-
 // A saved merge's head row is written before the deploy repository's permission check, as the
 // intake writes it; its timeline row waits for the check to pass.
 func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
@@ -1313,8 +1453,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.permissions["actions"] = "none"
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
-	records := newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock)
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	var state string
 	if err := pool.QueryRow(ctx, `select state from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&state); err != nil {
 		t.Fatalf("read the head row of acme/widgets#42: %v", err)
@@ -1324,7 +1463,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	}
 	fake.permissions["actions"] = "read"
 	replayAtOnce(t, pool)
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("once the check passes: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
@@ -1367,7 +1506,7 @@ func TestAMergeGitHubKeepsRefusingInAnotherRepositoryFailsNoPass(t *testing.T) {
 	oweEnvelope(t, ctx, pool, guid, "notifications.github.other.repo.pr.7", `{"kind":"pr","action":"closed","repo":"other/repo",`+
 		`"number":"7","author":"octocat","state":"closed","merged":"true","merged_at":"2024-01-01T02:00:00Z",`+
 		`"updated_at":"2024-01-01T02:00:00Z","head_repo":"other/repo","head_sha":"`+sha("d")+`","base_ref":"main"}`, "")
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	r.runOnce(ctx)
 	settings, err := GetSettings(ctx, pool)
 	if err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {

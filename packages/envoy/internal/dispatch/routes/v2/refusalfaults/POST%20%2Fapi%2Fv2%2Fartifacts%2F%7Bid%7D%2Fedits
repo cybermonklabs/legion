@@ -1,0 +1,14 @@
+DELETE_COUNT_NOT_READ delete count above the document's
+DOCUMENT_DELETED_SINCE_READ document deleted since its read
+FIND_CROSSES_SPAN find crosses a marked span
+INSERT_DOES_NOT_FIT insert its parent cannot hold
+INVALID_ASK_BLOCK ask block refused
+INVALID_CHECK_BRANCHES check branches invalid
+INVALID_CI_CHECK ci check rule broken
+INVALID_MARKDOWN document's block pointer breaks a rule
+INVALID_OP edit op invalid
+INVALID_PRECONDITION edit precondition malformed
+NOT_DOCUMENT artifact not a document
+REPLACE_FIELDS replace op fields invalid
+TABLE_WIDTH table rows too wide
+TARGET_SPANS_BLOCKS quote spans blocks

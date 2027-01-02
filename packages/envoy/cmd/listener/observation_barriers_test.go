@@ -327,8 +327,7 @@ func observedListenerBarriers(t *testing.T) {
 	control.Release(t, renewHold.ID)
 
 	control.AwaitReached(t, 0, healthHold)
-	ctx := testwait.Context(t)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineID), natsgo.Context(ctx)); err != nil {
+	if err := deleteStoredConsumer(t, publisher.Conn, bus.ListenerDurable(machineID)); err != nil {
 		t.Fatalf("delete the listener's durable: %v", err)
 	}
 	rebindHold := control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})

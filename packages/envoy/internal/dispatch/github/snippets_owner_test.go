@@ -8,16 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var snippetTables = []string{
-	"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
-	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
+	"github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_snippet_files", "github_snippet_refs",
 }
 
-var snippetRules = []store.OwnerRule{
+var snippetRules = []ownerrule.Rule{
 	OwnerReadsSnippetAuthority, OwnerClaimsSnippetRead, OwnerReadsSnippetCache,
 	OwnerPublishesSnippetRead, OwnerReadsSnippetGenerations,
 }
@@ -26,9 +28,8 @@ func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.
 	t.Helper()
 	database := storetest.Open(t)
 	_, reader := linkedReader(t, database)
-	for _, table := range snippetTables {
-		exec(t, database, `alter table `+table+` enable row level security`)
-	}
+	exec(t, database, `alter table github_connections enable row level security`)
+	exec(t, database, `alter table duty_holds enable row level security`)
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice"}), "GET /snippet", snippetRules)
 	return database, requests, ctx, reader
@@ -39,8 +40,8 @@ type snippetRows struct{ claims, decisions, proofs, files, refs int }
 func countSnippetRows(t *testing.T, ctx context.Context, q store.Queryer) snippetRows {
 	t.Helper()
 	var rows snippetRows
-	if err := q.QueryRow(ctx, `select (select count(*) from github_read_claims), (select count(*) from github_repository_visibility),
-		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).
+	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like $1), (select count(*) from github_repository_visibility),
+		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`, SnippetClaimPrefix+"%").
 		Scan(&rows.claims, &rows.decisions, &rows.proofs, &rows.files, &rows.refs); err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +59,9 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if _, won, err := Claim(ctx, requests, repository, "file"); err != nil || won {
 		t.Fatalf("a second claim of a held read: %t %v", won, err)
 	}
-	stored := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
+	stored := File{RepositoryID: 3130, Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
 	published, err := Publish(ctx, requests, claim, Publication{
-		RepositoryID: 3130,
+		RepositoryID: stored.RepositoryID,
 		Decision:     &Decision{Visibility: Private, DecidedAt: claim.StartedAt},
 		Reader:       &reader.Key, Proof: &Proof{Granted: true, MadeAt: claim.StartedAt},
 		Files: []File{stored}, Blob: blob, ResolvedAt: claim.StartedAt,
@@ -95,8 +96,10 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if rows, want := countSnippetRows(t, t.Context(), database.Pool), (snippetRows{decisions: 1, proofs: 1, files: 1, refs: 1}); rows != want {
 		t.Errorf("the tables hold %+v, want %+v", rows, want)
 	}
-	if rows := countSnippetRows(t, ctx, requests); rows != (snippetRows{}) {
-		t.Errorf("the request's own statement reads %+v, want no row", rows)
+	for _, table := range snippetTables {
+		if _, err := requests.Exec(ctx, `select from `+table); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("the request's own statement on %s is answered %v, want SQLSTATE %s", table, err, pgerrcode.InsufficientPrivilege)
+		}
 	}
 }
 
@@ -115,7 +118,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 	file := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "source\n"}
 	steps := []struct {
 		name string
-		rule store.OwnerRule
+		rule ownerrule.Rule
 		run  func(context.Context) error
 	}{
 		{"Authority", OwnerReadsSnippetAuthority, func(ctx context.Context) error {
@@ -147,7 +150,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		}},
 	}
 	for _, step := range steps {
-		others := slices.DeleteFunc(slices.Clone(snippetRules), func(rule store.OwnerRule) bool { return rule == step.rule })
+		others := slices.DeleteFunc(slices.Clone(snippetRules), func(rule ownerrule.Rule) bool { return rule == step.rule })
 		if err := step.run(store.WithOwnerRules(ctx, "GET /others", others)); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Errorf("%s under every rule but its own answers %v, want it refused", step.name, err)
 		}
@@ -156,7 +159,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		t.Errorf("after the refused steps the tables hold %+v, want %+v", rows, want)
 	}
 	for _, step := range steps {
-		if err := step.run(store.WithOwnerRules(ctx, "GET /alone", []store.OwnerRule{step.rule})); err != nil {
+		if err := step.run(store.WithOwnerRules(ctx, "GET /alone", []ownerrule.Rule{step.rule})); err != nil {
 			t.Errorf("%s under its own rule alone: %v", step.name, err)
 		}
 	}

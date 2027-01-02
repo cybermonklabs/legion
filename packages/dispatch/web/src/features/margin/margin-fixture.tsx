@@ -1,13 +1,12 @@
+import type { Artifact, Ask, Comment, IssueDetails } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
 import { addressPath } from "../../lib/page-address";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath } from "../refs/routes";
-import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
 export const specArtifact: Artifact = {

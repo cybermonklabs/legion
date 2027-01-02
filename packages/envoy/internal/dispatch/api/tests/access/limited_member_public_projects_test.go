@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -155,7 +156,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	github.Carry("main", apitest.FormerA)
 	record := func(issue, check, run string) string {
 		return apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, full, apitest.ResultBody(
-			"dispatch://"+work+"/artifact/verification-md#b-"+check, "pass", apitest.FormerA, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"})).ID
+			"dispatch://"+work+"/artifact/verification-md#b-"+check, "pass", apitest.FormerA, map[string]any{"run": run, "run_branch": "main", "surface": "cli"})).ID
 	}
 	earlier := record(child, "both", limitedUnseenRun)
 	record(child, "unseen", limitedUnseenRun)
@@ -189,16 +190,46 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		send(t, full, http.MethodPost, "/api/v2/issues/"+work+"/result-carries", carry, http.StatusCreated)
 	})
-	t.Run("a question by a token that lists the unseen project", func(t *testing.T) {
+	t.Run("a question about the unseen project", func(t *testing.T) {
 		token := rig.NamingTokenOf(limited)
-		for _, asked := range []struct {
-			project string
-			status  int
-		}{{unseen, http.StatusCreated}, {apitest.MissingProject, http.StatusNotFound}} {
-			answer := rig.Send(t, token, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": asked.project})
-			if answer.Code != asked.status {
-				t.Errorf("a question about %s: %d %.400s, want %d", asked.project, answer.Code, answer.Body, asked.status)
+		ask := func(project string) map[string]any {
+			return map[string]any{"words": "What is open?", "project": project}
+		}
+		for caller, send := range map[string]func(project string) *httptest.ResponseRecorder{
+			"the limited member": func(project string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/going-requests", ask(project), limited)
+			},
+			"their token that lists it": func(project string) *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, "/api/v2/going-requests", ask(project))
+			},
+		} {
+			of, missing := send(unseen), send(apitest.MissingProject)
+			if missing.Code != http.StatusNotFound || of.Code != missing.Code || of.Body.String() != missing.Body.String() {
+				t.Errorf("%s asks about the unseen project: %d %.400s; about a missing one: %d %.400s", caller, of.Code, of.Body, missing.Code, missing.Body)
 			}
 		}
+		for login, projects := range map[string][]string{limited: {seen}, full: {seen, unseen, apitest.MissingProject}} {
+			for _, project := range projects {
+				if answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/going-requests", ask(project), login); answer.Code != http.StatusCreated {
+					t.Errorf("%s asks about %s: %d %.400s, want 201", login, project, answer.Code, answer.Body)
+				}
+			}
+		}
+
+		daemon, nobodys := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, unseen), apitest.LiveJobNamedToken(rig.Caller.Jkt)
+		daemon.Person, nobodys.Projects = limited, []string{unseen}
+		rig.Broker.Says("the unseen project's daemon", daemon)
+		rig.Broker.Says("a token of no person that lists the unseen project", nobodys)
+		requireTaken := func(when string) {
+			t.Helper()
+			for _, token := range []string{rig.NamingTokenOf(full), "the unseen project's daemon", "a token of no person that lists the unseen project"} {
+				if answer := rig.Send(t, token, http.MethodPost, "/api/v2/going-requests", ask(unseen)); answer.Code != http.StatusCreated {
+					t.Errorf("%s, %s asks about the unseen project: %d %.400s, want 201", when, token, answer.Code, answer.Body)
+				}
+			}
+		}
+		requireTaken("while no project is private")
+		rig.MakePrivate(t)
+		requireTaken("once the project is private")
 	})
 }

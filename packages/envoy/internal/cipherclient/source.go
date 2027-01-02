@@ -16,12 +16,23 @@ type Source interface {
 	Describe() string
 }
 
+// ProjectedToken reads a token from the file Path names, again at every trade, since whatever
+// writes the file (the kubelet, or a refresher) replaces the token in place before it lapses.
 type ProjectedToken struct {
 	Path    string
 	Setting string
+	// TokenType is the subject_token_type the token is sent with. Empty is the Kubernetes type, a
+	// pod's projected service-account token; oauthwire.SubjectTokenTypeJWT is a JWT that a broker
+	// provider of kind oidc verifies against its configured issuers.
+	TokenType string
 }
 
 func NewProjectedToken(path string) *ProjectedToken { return &ProjectedToken{Path: path} }
+
+// NewOIDCToken reads a JWT from the file path names and sends it as oauthwire.SubjectTokenTypeJWT.
+func NewOIDCToken(path string) *ProjectedToken {
+	return &ProjectedToken{Path: path, TokenType: oauthwire.SubjectTokenTypeJWT}
+}
 
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 	data, err := os.ReadFile(p.Path)
@@ -32,7 +43,7 @@ func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 	if token == "" {
 		return "", "", fmt.Errorf("%s is empty", p.Describe())
 	}
-	return token, oauthwire.SubjectTokenTypeKubernetes, nil
+	return token, p.tokenType(), nil
 }
 
 func (p *ProjectedToken) Describe() string {
@@ -40,7 +51,17 @@ func (p *ProjectedToken) Describe() string {
 	if setting == "" {
 		setting = MachineTokenFileVar
 	}
-	return "the projected service-account token " + setting + " names"
+	if p.tokenType() == oauthwire.SubjectTokenTypeKubernetes {
+		return "the projected service-account token " + setting + " names"
+	}
+	return "the OIDC token " + setting + " names"
+}
+
+func (p *ProjectedToken) tokenType() string {
+	if p.TokenType == "" {
+		return oauthwire.SubjectTokenTypeKubernetes
+	}
+	return p.TokenType
 }
 
 type MetadataIdentity struct {

@@ -915,6 +915,7 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 const (
 	accessTreeIssues      = 900
 	smallAccessTreeIssues = 400
+	tinyAccessTreeIssues  = 90
 	accessChainDepth      = 32
 )
 
@@ -1021,7 +1022,7 @@ func accessTreeLayout(profile Profile, issues int) *layout {
 		StatingChild:         l.issues[statingChild].key,
 		BelowStatingChild:    l.issues[belowStatingChild].key,
 		RestatingChild:       l.issues[restatingChild].key,
-		Leaf:                 l.issues[364].key,
+		Leaf:                 l.issues[min(364, issues-1)].key,
 		ChainTop:             l.issues[chainTop].key,
 		ChainEnd:             l.issues[chainTop+accessChainDepth].key,
 		Eventless:            l.issues[eventless].key,

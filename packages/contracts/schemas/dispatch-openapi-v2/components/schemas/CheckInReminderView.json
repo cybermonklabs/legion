@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "due_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "description": "The ID of the check_in.reminded event as decimal text.",
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "session_title": {
+      "description": "The newest title the session stamped; empty where it stamped none and where the reader may not see the session.",
+      "type": "string"
+    },
+    "text": {
+      "description": "The check-in's prompt when Dispatch recorded the reminder.",
+      "type": "string"
+    },
+    "thread_id": {
+      "description": "The first comment of the thread the reminder is in: its check-in's thread, which a move does not change.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "thread_id",
+    "session_id",
+    "session_title",
+    "due_at",
+    "recorded_at",
+    "text"
+  ],
+  "type": "object"
+}

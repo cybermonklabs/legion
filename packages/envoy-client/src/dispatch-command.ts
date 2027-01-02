@@ -1,6 +1,7 @@
 import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -20,6 +21,7 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
@@ -49,6 +51,8 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  ...LAUNCHER_COMMANDS,
+  ...ARCHITECT_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [
@@ -154,6 +158,24 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
+  },
+  dispatch_milestone: {
+    fields: ["action"],
+    literalFlags: [],
+    usage: [
+      "Usage: dispatch milestone list --issue KEY",
+      "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
+      "       set also takes [--issue-member KEY ... | --clear-issues]",
+      "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
+      "                     [--expected-at TIME | --clear-expected]",
+      "       dispatch milestone done --issue KEY --id ID",
+      "       dispatch milestone reopen --issue KEY --id ID",
+      "       dispatch milestone due --issue KEY --id ID --due-date DAY",
+      "       dispatch milestone remove --issue KEY --id ID",
+    ],
+    refusal: "Choose list, set, done, reopen, due or remove.",
+    introduction:
+      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 
@@ -369,6 +391,10 @@ function singular(field: string): string {
   return field.endsWith("s") ? field.slice(0, -1) : field;
 }
 
+function arrayItemFlag(command: string, name: string): string {
+  return command === "milestone" && name === "issues" ? "--issue-member" : `--${singular(name)}`;
+}
+
 function placeholder(info: FieldInfo): string {
   if (info.values !== undefined) return `<${info.values.join("|")}>`;
   if (info.kind === "number") return "<n>";
@@ -441,7 +467,7 @@ function flagTable(
       });
     } else {
       const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
-      add(`--${singular(name)}`, {
+      add(arrayItemFlag(commandName(spec.name), name), {
         field,
         action: "append",
         value: placeholder(info),
@@ -634,10 +660,11 @@ export function parseCommand(
   for (let index = 0; index < given.length; index++) {
     const token = given[index] as string;
     if (!token.startsWith("--")) {
-      if (surface.positional !== undefined) {
-        const field = surface.positional.fields[positionalIndex];
-        if (sawFlag || field === undefined) {
-          refusePositional(surface.positional.refusal);
+      const positional = surface.positional;
+      const field = positional?.fields[positionalIndex];
+      if (positional !== undefined && field !== undefined) {
+        if (sawFlag) {
+          refusePositional(positional.refusal);
         } else if (token === "-") {
           stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
@@ -655,7 +682,7 @@ export function parseCommand(
       if (bare !== undefined) {
         const { field, noun } = bare;
         const flag = `--${field}`;
-        if (index === 0) {
+        if (index === (positional?.fields.length ?? 0)) {
           if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
           const earlier = setBy.get(field);
@@ -666,6 +693,11 @@ export function parseCommand(
             reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
+        continue;
+      }
+      if (positional !== undefined) {
+        const word = token.replaceAll("'", "'\\''");
+        problems.push(`unexpected argument '${word}': put a value with spaces in quotes`);
         continue;
       }
       const flagged = `-${token.split("=", 1)[0]}`;
@@ -902,7 +934,7 @@ function fieldWords(command: string, field: string, info: FieldInfo, value: unkn
       if (texts.includes(undefined)) return flagWithValue(`--${name}-json`, JSON.stringify(value));
       return texts.flatMap((text) => flagWithValue(`--${singular(name)}`, text ?? ""));
     }
-    const flag = `--${singular(name)}`;
+    const flag = arrayItemFlag(command, name);
     return value.flatMap((item) => flagWithValue(flag, item === null ? "none" : scalarText(item)));
   }
   return flagWithValue(`--${name}`, scalarText(value));
@@ -939,13 +971,32 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
+type RetiredCommandCaller =
+  | { readonly sessionId: string | undefined }
+  | { readonly problem: string };
+
+function namedSession(caller: RetiredCommandCaller): string | undefined {
+  if ("problem" in caller || caller.sessionId === undefined) return undefined;
+  return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
+}
+
+function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+  const again = `run \`dispatch ${command.name}\` again`;
+  if ("problem" in caller) {
+    const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
+    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+  }
+  if (namedSession(caller) !== undefined || command.method === undefined) return "";
+  return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
+}
+
 export function retiredCommandRefusal(
   command: RetiredCommand,
-  session: string | undefined
+  caller: RetiredCommandCaller
 ): string {
-  const call = commandLine("dispatch_api", retiredCommandCall(command, session));
+  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}With your own values in it, this call does the job: ${call}`;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

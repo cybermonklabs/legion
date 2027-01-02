@@ -58,11 +58,16 @@ class ScoreCommandTest(unittest.TestCase):
                 self.assertRegex(err, rf"^{missing}\b[^\n]*\n$")
 
     def test_a_bad_dispatch_token_file_is_named_where_the_output_is_protected(self):
-        token = Path(self.enterContext(tempfile.TemporaryDirectory())) / "token"
-        for contents, reason in ((" \n", "bearer file is empty"), ("a token\n", "invalid bearer file contents")):
-            token.write_text(contents, encoding="utf-8")
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, contents, reason in (("empty", b" \n", "bearer file is empty"),
+                                       ("space", b"a token\n", "invalid bearer file contents"),
+                                       ("not-utf-8", b"a-\xfftoken\n", "cannot read bearer file"),
+                                       ("missing", None, "cannot read bearer file")):
+            token = directory / name
+            if contents is not None:
+                token.write_bytes(contents)
             environment = {"DISPATCH_URL": "https://example.invalid", "DISPATCH_TOKEN_FILE": str(token)}
-            with self.subTest(reason=reason), patch.dict(os.environ, environment, clear=True):
+            with self.subTest(token=name), patch.dict(os.environ, environment, clear=True):
                 out, err = run_main(self, ["read-set", "--issue", "ACME-10"], 1)
                 self.assertEqual(out, "")
                 self.assertIn(f"DISPATCH_TOKEN_FILE: {reason}", err)

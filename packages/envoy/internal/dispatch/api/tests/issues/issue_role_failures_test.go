@@ -165,6 +165,32 @@ func TestTheIssuesDaemonRecordsEachKindOfAgentFailure(t *testing.T) {
 	}
 }
 
+// A failure sent while another process holds its issue past the limit of a wait is refused with
+// EDIT_QUEUE_FULL and recorded nowhere, and the same failure is recorded once the issue is free.
+//
+// Control: with core.OwnerBusyRefusal out of the route's row, the run of this package fails and
+// names the route and the code.
+func TestAnAgentFailureOfABusyIssueIsToldToTryAgain(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.RoleHolderIssue(t, handler)
+	limits := database.Pool.TurnLimits()
+	limits.Wait = 200 * time.Millisecond
+	database.Pool.SetTurnLimitsForTest(limits)
+	failure := map[string]any{"kind": "start_failed", "role": "implementer", "cause": "launch_refused", "launch": 1, "at": "2026-12-01T10:00:00Z"}
+
+	hold := apitest.HoldIssueElsewhere(t, database, issue)
+	refused := sendRoleFailure(t, handler, issue, nil, failure)
+	if code := apitest.RefusalCode(refused.Body.Bytes()); refused.Code != http.StatusTooManyRequests || code != "EDIT_QUEUE_FULL" {
+		t.Errorf("a failure of a held issue answered %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body.String())
+	}
+	hold.Release()
+	if failures := roleFailedEvents(t, handler, issue); len(failures) != 0 {
+		t.Errorf("the refused failure is recorded: %+v", failures)
+	}
+	recordedRoleFailure(t, sendRoleFailure(t, handler, issue, nil, failure), http.StatusCreated, "the failure sent again once the issue is free")
+}
+
 // The daemon sends a failure again after a lost answer or a restart. A failure of a role, task,
 // launch and kind that the issue already holds appends nothing and answers 200 with the event that
 // holds it, as stored, whatever cause, detail, session or time the repeat names. The same launch
@@ -275,7 +301,7 @@ func TestAnAgentFailureNotifiesNobody(t *testing.T) {
 	}), http.StatusCreated, "the record of a lost agent")
 	testwait.Until(t, "the outbox to hand on event "+strconv.FormatInt(recorded.EventID, 10), func() (bool, bool) {
 		var done bool
-		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, recorded.EventID).Scan(&done); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, recorded.EventID).Scan(&done); err != nil {
 			t.Fatalf("read the publication of event %d: %v", recorded.EventID, err)
 		}
 		return done, done

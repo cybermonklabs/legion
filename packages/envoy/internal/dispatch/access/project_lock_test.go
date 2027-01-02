@@ -42,6 +42,10 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, err := RestorePrivate(ctx, tx, ev, LostPrivacy{Project: "PUB", Revision: 1, State: "committed"}, nil)
 			return err
 		}, writeProjectRow},
+		{"SetMemberKind", "PUB", func(ctx context.Context, tx pgx.Tx, _ *events.Broker) error {
+			_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
+			return err
+		}, writeProjectRow},
 		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
 			return err
@@ -79,7 +83,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin %s: %v", write.name, err)
 			}
-			writePID := store.BackendPID(tx)
+			writePID := store.ConnForTest(tx).PgConn().PID()
 			done := make(chan error, 1)
 			go func() {
 				done <- func() error {

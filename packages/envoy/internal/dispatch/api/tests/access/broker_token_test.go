@@ -20,11 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -121,8 +121,8 @@ func TestAPersonScopedBrokerTokenCarriesNoProject(t *testing.T) {
 	if decided.Session == nil || *decided.Session != apitest.BrokerTestSession {
 		t.Fatalf("whoami = %+v, want the session the token names", decided)
 	}
-	if decided.ProjectScope == nil || *decided.ProjectScope != ciphertoken.ProjectScopePerson {
-		t.Fatalf("whoami project_scope = %v, want %q: %s", decided.ProjectScope, ciphertoken.ProjectScopePerson, response.Body.String())
+	if decided.ProjectScope == nil || *decided.ProjectScope != cipheroauth.ProjectScopePerson {
+		t.Fatalf("whoami project_scope = %v, want %q: %s", decided.ProjectScope, cipheroauth.ProjectScopePerson, response.Body.String())
 	}
 }
 
@@ -423,7 +423,7 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-named-token-an-older-replica-answers-for"
 	rig.Broker.SaysRaw(token, fmt.Sprintf(`{"active":true,"session":%q,"person":%q,"project_scope":"named","project":%q,"exp":%d,"client_id":%q,"jkt":%q}`,
-		apitest.BrokerTestSession, apitest.BrokerTestPerson, apitest.BrokerTestProject, time.Now().Add(time.Hour).Unix(), ciphertoken.ExchangeClientID, caller.Jkt))
+		apitest.BrokerTestSession, apitest.BrokerTestPerson, apitest.BrokerTestProject, time.Now().Add(time.Hour).Unix(), cipheroauth.ExchangeClientID, caller.Jkt))
 	testserver.SeedProject(t, rig, "OTHER", "Other")
 	written := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": "OTHER", "title": "Written under an older replica's answer", "spec": "# Spec",
@@ -472,7 +472,7 @@ func TestAPersonTokenWithProjectsLimitsNoWriteYet(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-person-token-naming-a-project"
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, []string{apitest.BrokerTestProject}
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, []string{apitest.BrokerTestProject}
 	rig.Broker.Says(token, answer)
 	testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 	testserver.SeedProject(t, rig, "OTHER", "Other")
@@ -594,7 +594,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
 			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
-			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+			answer.NotHeldUntil, answer.ValidFor = cipheroauth.NotHeldUntilPassed, new(int64(0))
 		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
 			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
@@ -840,7 +840,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	}
 	for _, asking := range []string{"5", "90"} {
 		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(asking)
 			rig := testserver.NewBrokerTokenRig(t)
 			rig.Broker.Answers(presented, outage.Write)
 			unavailable(t, rig, asking)
@@ -1079,8 +1079,8 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	if answer.Project != nil {
 		t.Fatalf("whoami project = %q, want null: the token is held to no one project", *answer.Project)
 	}
-	if answer.ProjectScope == nil || *answer.ProjectScope != ciphertoken.ProjectScopePerson {
-		t.Fatalf("whoami project_scope = %v, want %q: %s", answer.ProjectScope, ciphertoken.ProjectScopePerson, who.Body.String())
+	if answer.ProjectScope == nil || *answer.ProjectScope != cipheroauth.ProjectScopePerson {
+		t.Fatalf("whoami project_scope = %v, want %q: %s", answer.ProjectScope, cipheroauth.ProjectScopePerson, who.Body.String())
 	}
 	if answer.SignInRequired == nil || !*answer.SignInRequired {
 		t.Fatalf("whoami answered %s, want sign_in_required true: Dispatch refuses every write of a machine nobody has signed in on", who.Body.String())
@@ -1290,7 +1290,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		}
 	}
 
-	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/broadcasts", token, map[string]any{
+	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/broadcasts", token, map[string]any{
 		"body": "To every session.",
 	}))
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {
@@ -1597,8 +1597,8 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 		project     *string
 		scope       string
 	}{
-		{"a job's named token", "a-job-named-token-asking-who-it-is", apitest.LiveJobNamedToken(caller.Jkt), new(apitest.BrokerTestProject), ciphertoken.ProjectScopeNamed},
-		{"a job's public token", "a-job-public-token-asking-who-it-is", apitest.LiveJobPublicToken(caller.Jkt, "PRIV"), nil, ciphertoken.ProjectScopePublic},
+		{"a job's named token", "a-job-named-token-asking-who-it-is", apitest.LiveJobNamedToken(caller.Jkt), new(apitest.BrokerTestProject), cipheroauth.ProjectScopeNamed},
+		{"a job's public token", "a-job-public-token-asking-who-it-is", apitest.LiveJobPublicToken(caller.Jkt, "PRIV"), nil, cipheroauth.ProjectScopePublic},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig.Broker.Says(row.token, row.answer)
@@ -1724,7 +1724,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		t.Fatalf("the golden file answers for %v, and this test names the actor of %v", kinds, slices.Sorted(maps.Keys(want)))
 	}
 	writer := answers["machine-login"]
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	rows := map[string]ciphertoken.Introspection{"the machine login's token with no read": writer}
 	want["the machine login's token with no read"] = identity{owner: &ada, scopes: personOnly}
 	maps.Copy(rows, answers)
@@ -2026,7 +2026,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 						t.Fatalf("read the holding backend: %v", err)
 					}
-					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{apitest.BrokerTestProject}, []string{apitest.BrokerTestPerson}); err != nil {
+					if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), hold); err != nil {
 						t.Fatalf("take the person's session-owner lock: %v", err)
 					}
 

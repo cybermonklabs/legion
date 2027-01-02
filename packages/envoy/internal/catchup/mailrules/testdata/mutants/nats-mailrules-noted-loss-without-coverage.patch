@@ -3,12 +3,12 @@
 # must fail: TestANotedLostStepRequiresCoverageOfItsWholeLoss
 --- a/packages/envoy/internal/catchup/mailrules/stretch.go
 +++ b/packages/envoy/internal/catchup/mailrules/stretch.go
-@@ -103,7 +103,7 @@
+@@ -101,7 +101,7 @@
  				return Stretch{}, errors.New("mailrules: fan-out gap entry is not covered by noted ranges")
  			}
  		case "noted_lost":
--			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
-+			if step.Gap != nil {
+-			if !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
++			if false {
  				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
  			}
  		default:

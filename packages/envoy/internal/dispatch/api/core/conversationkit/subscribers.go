@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -71,33 +72,36 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), subjects ...EventSubject) ([]Subscriber, bool) {
+// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns is another one than that of r where it
+// waited for the pod bindings.
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, bool) {
+	ctx := r.Context()
 	listed, ok := s.SubscribersOf(w, r, subjects...)
 	if !ok {
-		return nil, false
+		return ctx, nil, false
 	}
-	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
+	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
 	if err == nil {
-		subscribers, err = seenSubscribers(r.Context(), subscribers, visibleSessions)
+		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return nil, false
+		return ctx, nil, false
 	}
 	sortSubscribers(subscribers)
-	return subscribers, true
+	return ctx, subscribers, true
 }
 
-func seenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) ([]Subscriber, error) {
+func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) (context.Context, []Subscriber, error) {
 	ids := make([]string, len(subscribers))
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
-	visible, err := visibleSessions(ctx, ids)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visible[row.SessionID] }), nil
+	return ctx, slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visibility.Seen[row.SessionID] }), nil
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -210,26 +214,17 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 }
 
 func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
-	seen, err := s.SeesAgent(ctx, w, sessionID)
-	if err != nil || !seen {
-		return err
+	if !core.NamesDaemonSession(sessionID) {
+		after, seen, err := s.SeesAgent(ctx, w, sessionID)
+		if err != nil || !seen {
+			return err
+		}
+		ctx = after
 	}
 	return core.PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
 }
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
-
-func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	_, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	var input core.ActorInput
-	if !human && !s.DecodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
-	}
-	return s.SubscriptionRemover(w, r, input.Actor)
-}
 
 type UnsubscribeAnswer struct{}
 
@@ -270,7 +265,7 @@ func namesNoTopicToRemove(err error) bool {
 }
 
 func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
-	seen, err := s.SeesAgent(ctx, w, sessionID)
+	_, seen, err := s.SeesAgent(ctx, w, sessionID)
 	switch {
 	case err != nil || seen:
 		return err
@@ -296,14 +291,13 @@ func (s *Server) recordUnsubscribeRequest(
 			return model.Event{}, err
 		}
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
+	})
 	if err != nil {
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.Event{}, err
-	}
 	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
 	if err != nil {
 		return model.Event{}, err
@@ -366,7 +360,7 @@ func (s *Server) UnsubscribeSession(
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	core.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {
@@ -399,11 +393,4 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 	return slices.ContainsFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
 		return request.ID == requestID && request.Open
 	}), nil
-}
-
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
-	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
-		return visibility.Seen, err
-	}, subjects...)
 }

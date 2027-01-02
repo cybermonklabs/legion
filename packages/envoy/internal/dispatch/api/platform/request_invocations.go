@@ -5,7 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -18,7 +18,7 @@ func SweepRequestInvocations(ctx context.Context, pool *store.Pool) error {
 			where invocation.created_at < now() - make_interval(secs => $1)
 			limit $2 for update of invocation skip locked
 		))
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch); err != nil {
+	`, contracts.IdempotencyKeyTTL.Seconds(), core.MaintenanceSweepBatch); err != nil {
 		return err
 	}
 	return DeleteSweepBatches(ctx, pool, `
@@ -30,5 +30,5 @@ func SweepRequestInvocations(ctx context.Context, pool *store.Pool) error {
 				where step.login = invocation.login and step.generation = invocation.generation
 			) limit $2
 		)
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch)
+	`, contracts.IdempotencyKeyTTL.Seconds(), core.MaintenanceSweepBatch)
 }

@@ -1,6 +1,7 @@
 package legion
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -9,15 +10,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
 type agentPodRow struct {
-	SessionID        string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	AgentPod
+}
+
+type AgentPod struct {
 	Pod              string   `json:"pod"`
 	State            string   `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
 	Restarts         *int64   `json:"restarts"`
@@ -36,8 +43,8 @@ type agentPodRow struct {
 }
 
 type agentPodsQuery struct {
-	core.PageQuery `dispatch:"private"`
-	ID             []string `query:"id"`
+	routing.PageQuery `dispatch:"private"`
+	ID                []string `query:"id"`
 }
 
 func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +54,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.PodView == nil {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	roster, ok := s.AnsweredRoster(w, r)
@@ -65,58 +72,94 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, true)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writePodsUndecided(w, r, err)
 		return
 	}
-	if visibility.BindingErr != nil && len(visibility.Seen) > 0 {
-		message := podSeriesUnavailable
-		if errors.Is(visibility.BindingErr, podview.ErrNoLocations) {
+	rows, waited, unread := s.PodsOf(ctx, w, visibility, ids)
+	seen := func(id string) bool { return visibility.Seen[id] }
+	if waited {
+		if ctx, err = s.CallerAfterWait(ctx); err == nil {
+			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
+		}
+		if err != nil {
+			s.writePodsUndecided(w, r, err)
+			return
+		}
+	}
+	rows = slices.DeleteFunc(rows, func(row agentPodRow) bool { return !seen(row.SessionID) })
+	if err := unread; err != nil && slices.ContainsFunc(ids, seen) {
+		failed, message := "dispatch: cannot read the bound pods' series", podSeriesUnavailable
+		if visibility.BindingErr != nil {
+			failed = "dispatch: cannot read the pod bindings for the pods' series"
+		}
+		if errors.Is(err, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
-			core.RefusalConversionFields(r, visibility.BindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().WarnContext(r.Context(), failed,
+				core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		}
 		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
-	sessions := make([]podview.Session, 0, len(visibility.Seen))
-	for _, id := range ids {
-		if binding, ok := visibility.Bindings[id]; ok && visibility.Seen[id] {
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+}
+
+// writePodsUndecided answers a request whose caller's projects could not be read. A caller who left ended the read of the
+// pods too, so that is no fault of this server.
+func (s *Server) writePodsUndecided(w http.ResponseWriter, r *http.Request, err error) {
+	if accesslog.ClosedByClient(w, err) {
+		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
+		return
+	}
+	s.WriteHandlerError(w, r, err)
+}
+
+// PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
+// session_id, and whether their series took a wait. An error says why no pod could be read, and is for the caller to log
+// with what it answers.
+func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, waited bool, err error) {
+	seen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
+	if visibility.BindingErr != nil && len(seen) > 0 {
+		return nil, false, visibility.BindingErr
+	}
+	sessions := make([]podview.Session, 0, len(seen))
+	for _, id := range seen {
+		if binding, ok := visibility.Bindings[id]; ok {
 			sessions = append(sessions, podview.Session{ID: id, Binding: binding})
 		}
 	}
 	if len(sessions) == 0 {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
-		return
+		return []agentPodRow{}, false, nil
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
-	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
-	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
-	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
-			core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
-		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
-		return
+	readings, stored := s.Deps.PodView.StoredReadings(sessions)
+	if !stored {
+		httpanswer.DeclareReadBound(w, core.PodViewReadBound)
+		if readings, err = s.Deps.PodView.Read(ctx, sessions); err != nil {
+			return nil, true, err
+		}
 	}
-	rows := make([]agentPodRow, 0, len(readings))
+	rows = make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	return rows, !stored, nil
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
 
 func agentPodRowOf(reading podview.Reading) agentPodRow {
-	row := agentPodRow{
-		SessionID: reading.SessionID, Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
+	row := agentPodRow{SessionID: reading.SessionID, AgentPod: AgentPod{
+		Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
 		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
-	}
+	}}
 	if !reading.SpendReadAt.IsZero() {
 		row.SpendUSD = reading.SpendUSD
 	}

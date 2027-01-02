@@ -1,5 +1,3 @@
-import { http } from "msw";
-
 import type {
   Artifact,
   ArtifactText,
@@ -7,7 +5,9 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferences,
-} from "../api/types";
+} from "@legion/contracts";
+import { http } from "msw";
+import { documentReadHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
@@ -43,7 +43,7 @@ export function answerIssuePageReads(
         node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
       } satisfies GraphReferences);
     }),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    documentReadHandler(recordOf),
     http.get("/api/v1/artifacts/:id/text", () =>
       Response.json({
         markdown: "",

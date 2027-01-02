@@ -149,6 +149,9 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	} else {
 		watch, err = open()
 	}
+	if err == nil {
+		err = RefuseOtherStream("KV_"+kv.Bucket(), "KV_"+watch.Bucket())
+	}
 	if err != nil {
 		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
@@ -533,7 +536,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	}
 	if ctx.Done() != nil {
 		var zero T
-		if err := awaitConnectedFor(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn, kv.owner); err != nil {
 			return zero, false, onHandle(err, conn)
 		}
 		if ctx.Err() != nil {
@@ -547,17 +550,17 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	return value, answered, onHandle(err, conn)
 }
 
-func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
+func awaitConnectedFor(ctx context.Context, conn *nats.Conn, opener *Client) error {
 	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
 		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
 		if !answered {
-			return (*Client)(nil).unreadBeforeSend(ctx, conn)
+			return opener.unreadBeforeSend(ctx, conn)
 		}
 		if reconnecting {
-			return (*Client)(nil).lostOrClosed(nil, true)
+			return opener.lostOrClosed(nil, true)
 		}
 		return nil
 	}
@@ -708,11 +711,14 @@ func (w connWatch) takenOver(taken connWatch) (connWatch, bool) {
 	return taken, true
 }
 
-var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+var (
+	wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+	markOnly  = reflect.TypeFor[noWord]()
+)
 
 func endedOnly(err, ended error) bool {
 	for err != ended {
-		if reflect.TypeOf(err) != wordsOnly {
+		if kind := reflect.TypeOf(err); kind != wordsOnly && kind != markOnly {
 			return false
 		}
 		err = errors.Unwrap(err)
@@ -1326,7 +1332,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnectedFor(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn, nil); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
@@ -1448,6 +1454,9 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
+	if err := RefuseOtherStream("KV_"+kv.Bucket(), info.Config.Name); err != nil {
+		return StreamState{}, err
+	}
 	return StreamState{
 		Name:       info.Config.Name,
 		FirstSeq:   info.State.FirstSeq,

@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -75,23 +77,27 @@ func invocationStepState(status *int, liveLease, hasRecovery, committed bool) st
 type invocationBinding struct{ digest, generation string }
 
 func (s *Server) readInvocationSteps(ctx context.Context, owner, id string, refused *invocationBinding) (*string, []invocations.Step, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select i.digest, i.generation::text, step.step_key, step.status, coalesce(step.live_lease, false),
-		       coalesce(step.has_recovery, false), coalesce(step.committed, false)
-		from request_invocations i
-		left join lateral (
-			select s.step_key, k.status,
-			       k.status is null and coalesce(k.leased_at >= statement_timestamp() - make_interval(secs => $3), false) as live_lease,
-			       k.recovery is not null and not (k.recovery ? '`+apiMoveCore.PointOutside+`' and k.committed_at is not null) as has_recovery,
-			       k.committed_at is not null as committed
-			from request_invocation_steps s
-			join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key
-			where s.login = i.login and s.generation = i.generation
-			  and (not $5::boolean or k.committed_at is not null or k.recovery is not null or k.status between 200 and 299)
-		) step on true
-		where i.login = $1 and i.invocation_id = $2
-		  and i.created_at >= statement_timestamp() - make_interval(secs => $4)
-	`, owner, id, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), refused != nil)
+	var rows pgx.Rows
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) (err error) {
+		rows, err = q.Query(ctx, `
+			select i.digest, i.generation::text, step.step_key, step.status, coalesce(step.live_lease, false),
+			       coalesce(step.has_recovery, false), coalesce(step.committed, false)
+			from request_invocations i
+			left join lateral (
+				select s.step_key, k.status,
+				       k.status is null and coalesce(k.leased_at >= statement_timestamp() - make_interval(secs => $3), false) as live_lease,
+				       k.recovery is not null and not (k.recovery ? '`+core.PointOutside+`' and k.committed_at is not null) as has_recovery,
+				       k.committed_at is not null as committed
+				from request_invocation_steps s
+				join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key
+				where s.login = i.login and s.generation = i.generation
+				  and (not $5::boolean or k.committed_at is not null or k.recovery is not null or k.status between 200 and 299)
+			) step on true
+			where i.login = $1 and i.invocation_id = $2
+			  and i.created_at >= statement_timestamp() - make_interval(secs => $4)
+		`, owner, id, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), refused != nil)
+		return err
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("read an invocation and its steps: %w", err)
 	}

@@ -3,12 +3,12 @@
 # must fail: TestARenewalTellsWhetherTheLogTakesNothing/the_log_does_not_tell_its_state
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -75,7 +75,7 @@
- 		return nil, k.failed(session, "the session's record was not read", err)
+@@ -113,7 +113,7 @@
+ 		return k.failed(r.Session, "the mailboxes' identity was not read", err)
  	}
  	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
--		return nil, k.failed(session, "the log's identity was not read", fromLog(err))
-+		return nil, k.failed(session, "the log's identity was not read", err)
+-		return k.failed(r.Session, "the log's identity was not read", fromLog(err))
++		return k.failed(r.Session, "the log's identity was not read", err)
  	}
- 	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
- 		return nil, k.failed(session, "the mailboxes' identity was not read", err)
+ 	return nil
+ }

@@ -214,15 +214,15 @@ const (
 	v1TenfoldCountsName       = "routes-INFRA-7548-v1-tenfold.counts.sql"
 )
 
-func declaredV1ListKeys(t *testing.T) []string {
+func declaredListKeys(t *testing.T, version int, path string) []string {
 	t.Helper()
 	files, err := dispatchapi.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(files, func(file dispatchapi.OpenAPIFile) bool { return file.Version == 1 })
+	at := slices.IndexFunc(files, func(file dispatchapi.OpenAPIFile) bool { return file.Version == version })
 	if at < 0 {
-		t.Fatal("no OpenAPI document of /api/v1")
+		t.Fatalf("no OpenAPI document of /api/v%d", version)
 	}
 	var document struct {
 		Paths map[string]map[string]struct {
@@ -233,13 +233,13 @@ func declaredV1ListKeys(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	var keys []string
-	for _, parameter := range document.Paths["/api/v1/issues"]["get"].Parameters {
+	for _, parameter := range document.Paths[path]["get"].Parameters {
 		if parameter.In == "query" && parameter.Name != "session" {
 			keys = append(keys, parameter.Name)
 		}
 	}
 	if len(keys) == 0 {
-		t.Fatal("GET /api/v1/issues declares no query key")
+		t.Fatalf("GET %s declares no query key", path)
 	}
 	return keys
 }
@@ -273,7 +273,7 @@ func TestARowTakenInTurnGoesRoundItsValues(t *testing.T) {
 func TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole(t *testing.T) {
 	t.Parallel()
 	mix := checkIssueListMix(t, issueListV1TenfoldMixName)
-	declared := declaredV1ListKeys(t)
+	declared := declaredListKeys(t, 1, "/api/v1/issues")
 	missing := func(routes []route) []string {
 		read := map[string]bool{}
 		for _, rt := range routes {
@@ -578,13 +578,14 @@ func TestTheV1CountsTakeThePrivateProjectAndTheTokenForms(t *testing.T) {
 	private := fmt.Sprintf(corps, `,"private_project":"P02"`)
 	for _, c := range []struct {
 		name, side, profile, corpus, forms string
-		given, refused                     string
+		given, refused, after              string
 	}{
-		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", ""},
-		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", ""},
-		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", ""},
-		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project"},
-		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token"},
+		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", "", "5"},
+		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", "", "5"},
+		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", "", "5"},
+		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project", "5"},
+		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token", "5"},
+		{"a step that moves a count", "head", "tenfold", private, forms, "", "the step's writes moved the count of v1-route-no-holder, so", "3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -597,7 +598,12 @@ v2_listener_roster() { echo '{"reached":[],"held":[]}' >"$out/totals/roster-$1.j
 upload() { :; }
 stop_test_pg() { :; }
 copy_logs() { :; }
-stack_psql() { printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"; }
+stack_psql() {
+  printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"
+  local total=5
+  [ "$1" = dispatch_seed ] || total=$TEST_AFTER
+  printf 'v1-all\t9\nv1-route-no-holder\t%s\n' "$total"
+}
 v1_counts
 `,
 			} {
@@ -606,7 +612,7 @@ v1_counts
 				}
 			}
 			cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
-			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side)
+			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side, "TEST_AFTER="+c.after)
 			output, err := cmd.CombinedOutput()
 			if c.refused != "" {
 				var exit *exec.ExitError

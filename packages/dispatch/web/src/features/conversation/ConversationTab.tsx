@@ -1,4 +1,5 @@
-import { Button } from "@legion/design/ui";
+import type { UserState } from "@legion/contracts";
+import { Button, type Segment } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
@@ -11,42 +12,38 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { api, issueStateRequest } from "../../api/client";
+import { api } from "../../api/client";
 import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { JumpToLatest } from "../../components/JumpToLatest";
+import { SegmentedControl } from "../../components/SegmentedControl";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
+  dockedRoom,
   textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
-import { useDwell } from "../shell/useDwell";
+import { AppDialog } from "../shell/AppDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
-import { useSendMarkOnce } from "../writes/useSendMarkOnce";
+import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
 import {
   type ConversationActions,
@@ -93,11 +90,11 @@ interface ConversationTabProps {
   visible: boolean;
 }
 
-const FILTERS: readonly { readonly label: string; readonly value: ConversationFilter }[] = [
+const FILTERS = [
   { label: "All", value: "all" },
   { label: "Open", value: "open" },
   { label: "Closed", value: "closed" },
-];
+] as const satisfies readonly Segment<ConversationFilter>[];
 
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
@@ -147,12 +144,7 @@ export const ConversationTab = memo(function ConversationTab({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
     queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
   });
-  const head = useQuery({
-    queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-  });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
-  const headSeq = head.data?.[0]?.seq ?? 0;
   const conversations = useMemo(
     () =>
       buildConversations({
@@ -279,17 +271,15 @@ export const ConversationTab = memo(function ConversationTab({
           ),
     [phone.id, shown]
   );
-  const phoneThreadDialog = useDialog<HTMLElement>({
-    onClose: phone.leave,
-    open: phoneThread !== undefined,
-  });
+  const [threadSheet, setThreadSheet] = useState<HTMLElement | null>(null);
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
   const threadComposerLeft = useFocusHandOff(() => {
-    const view = phoneThreadDialog.containerRef.current;
-    if (view === null) return undefined;
-    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (threadSheet === null) return undefined;
+    const reply = firstFocusableIn(threadSheet, (control) =>
+      control.hasAttribute("data-comment-reply")
+    );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
     if (back !== null && back.getAttribute("aria-disabled") !== "true") return back;
@@ -324,15 +314,14 @@ export const ConversationTab = memo(function ConversationTab({
         <DraftOffer
           body={phone.parked.body}
           drop={{ label: "Discard my draft", press: phone.dropParked }}
-          lead={
-            <GoneReply
-              actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
-              parentKind={phone.replyTo.parentKind}
-            />
-          }
           replacement={phone.parked.replacement}
-        />
+        >
+          <GoneReply
+            actor={phone.replyTo.actor}
+            deleted={parkedFor === "deleted"}
+            parentKind={phone.replyTo.parentKind}
+          />
+        </DraftOffer>
       );
   }
   const newestShown = loading ? undefined : shown.at(0);
@@ -380,7 +369,7 @@ export const ConversationTab = memo(function ConversationTab({
     !follow.atTop &&
     !follow.newestCardOnScreen &&
     shown.length > 0;
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
 
@@ -420,35 +409,13 @@ export const ConversationTab = memo(function ConversationTab({
 
   const newestId = conversations[0]?.id;
   const phoneThreadIsNewest = phoneThread !== undefined && phoneThread.id === newestId;
-  const [readThrough, setReadThrough] = useState<{
-    readonly issueKey: string;
-    readonly seq: number;
-  }>();
-  const read = readThrough?.issueKey === issueKey ? readThrough : undefined;
-  const registerNewest = useDwell({
-    enabled:
-      visible &&
+  const registerNewest = useIssueReadMark(
+    issueKey,
+    visible &&
       handoffs.data !== undefined &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
-      newestId !== undefined &&
-      headSeq > 0,
-    onDwell: () => setReadThrough({ issueKey, seq: headSeq }),
-    resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
-    shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
-  });
-  useSendMarkOnce({
-    mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
-    onSuccess: (next, mark) =>
-      replaceQueryData<UserState>(queryClient, ["user-state"], (current) => ({
-        ...current,
-        [mark.issueKey]: next,
-      })),
-    request: (mark: { issueKey: string; seq: number }) =>
-      issueStateRequest(mark.issueKey, { last_read_seq: mark.seq }),
-    shouldSend: read !== undefined && read.seq > lastReadSeq,
-    target: `read:issue:${issueKey}`,
-    wake: lastReadSeq,
-  });
+      newestId !== undefined
+  );
 
   const pinConversation = (id: string) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -530,8 +497,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          className={`flex min-h-[calc(60dvh-var(--docked-room))] flex-col gap-3 ${dockedRoom}`}
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
@@ -567,38 +533,21 @@ export const ConversationTab = memo(function ConversationTab({
           </div>
           {}
           <div className="flex items-center justify-end">
-            <fieldset
-              aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
-            >
-              {FILTERS.map(({ label, value }) => (
-                <button
-                  aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-                    filter === value
-                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
-                      : textSecondaryOnCanvas
-                  }`}
-                  key={value}
-                  onClick={() => setFilter(value)}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
-            </fieldset>
+            <SegmentedControl
+              label="Conversations"
+              onChange={setFilter}
+              parts={FILTERS}
+              value={filter}
+            />
           </div>
           {}
           {jumpShown ? (
-            <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
+            <div
+              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-page-bar) [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               ref={jumpRef}
-              type="button"
             >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+              <JumpToLatest fresh={unreadCount} jump={follow.jumpToLatest} />
+            </div>
           ) : null}
           {}
           {phoneThread === undefined ? commentsFailure : null}
@@ -631,13 +580,14 @@ export const ConversationTab = memo(function ConversationTab({
           ) : null}
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (
-            <section
-              aria-label="Thread"
-              aria-modal="true"
-              className={`fixed inset-0 z-20 flex flex-col ${card}`}
-              hidden={phoneThread === undefined}
-              ref={phoneThreadDialog.containerRef}
-              role="dialog"
+            <AppDialog
+              keepMounted
+              label="Thread"
+              onClose={phone.leave}
+              open={phoneThread !== undefined}
+              placement="full"
+              popupRef={setThreadSheet}
+              {...{ [PHONE_THREAD_ATTRIBUTE]: "" }}
             >
               <header className={`flex items-center border-b px-1 py-3 ${borderDefault}`}>
                 <div className="flex min-h-11 items-center">
@@ -724,7 +674,7 @@ export const ConversationTab = memo(function ConversationTab({
                   />
                 </div>
               )}
-            </section>
+            </AppDialog>
           )}
           {}
           {shown.length === 0 &&

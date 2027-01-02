@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -217,7 +218,7 @@ func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
 	check := func(ctx context.Context, path string, env []string) error {
-		return checkModelKeyCommandOfRole(ctx, path, env, run)
+		return CheckModelKeyCommandOfRole(ctx, path, env, run)
 	}
 	file := settingsFile{
 		create: func() (*os.File, error) {
@@ -357,7 +358,9 @@ const roleModelKeyCheck = `exec 2>/dev/null
 key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
-func checkModelKeyCommandOfRole(
+// CheckModelKeyCommandOfRole runs the command in the file at path, as the role sees that path, and refuses one that
+// fails or prints nothing. Its output stays with the role.
+func CheckModelKeyCommandOfRole(
 	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
@@ -420,6 +423,16 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
+// RecordedTranscript is the transcript of the session that a claim recorded. The recorded file says only
+// in which folder it lies: Claude Code names a transcript for its session, so a file with another name holds
+// another conversation. A claim that recorded no session keeps the file.
+func RecordedTranscript(file, session string) string {
+	if file == "" || !IsSessionID(session) {
+		return file
+	}
+	return filepath.Join(filepath.Dir(file), session+".jsonl")
+}
+
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
 		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
@@ -429,4 +442,52 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// TranscriptPath is where Claude Code keeps the transcript of a session that runs in directory, which
+// must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
+func TranscriptPath(configDir, directory, session string) string {
+	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// HoldsConversation is whether Claude Code resumes a transcript: it ends on one where it finds no
+// conversation. It needs a line of the user or of Claude that is not a subagent's. Where neither has a line,
+// an attachment or a line of the system is enough.
+func HoldsConversation(transcript io.Reader) (bool, error) {
+	lines := bufio.NewReader(transcript)
+	subagents, others := false, false
+	for {
+		line, err := lines.ReadBytes('\n')
+		var entry struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+		}
+		if json.Unmarshal(line, &entry) == nil {
+			switch entry.Type {
+			case "user", "assistant":
+				if !entry.IsSidechain {
+					return true, nil
+				}
+				subagents = true
+			case "attachment", "system":
+				others = others || !entry.IsSidechain
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return others && !subagents, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
+func Resolved(directory string) string {
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		return resolved
+	}
+	return directory
 }

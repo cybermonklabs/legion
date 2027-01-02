@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactReview } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -8,12 +9,11 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { answerRoute, answerVersionReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, type WriteBounds } from "../../api/client";
-import type { Artifact, ArtifactReview } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalChip } from "./ApprovalChip";
 
 pressEachControlAtItsOwnPlace();
@@ -304,7 +304,7 @@ test("a request for changes names the version its dialog was opened on until the
     await submitChanges(user);
     await waitFor(() => expect(served.sent.map(({ version }) => version)).toEqual(sent));
     expect((await dialog().findByRole("alert")).textContent).toBe(READ_THEN_REQUEST);
-    expect(title().getAllByRole("alert")).toHaveLength(1);
+    expect(title().queryByRole("alert", { hidden: true })).toBeNull();
     expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
   }
   expect(served.recorded).toEqual([]);

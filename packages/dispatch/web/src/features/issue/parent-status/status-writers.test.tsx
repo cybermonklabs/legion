@@ -1,4 +1,14 @@
 import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  IssueSummary,
+  StatusChangeAnswer,
+  UpdateIssueInput,
+  UserIssueState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +23,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -23,18 +32,9 @@ import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
-import type {
-  Issue,
-  IssueChild,
-  IssueCoverage,
-  IssueDetails,
-  IssueSummary,
-  StatusChangeAnswer,
-  UpdateIssueInput,
-  UserIssueState,
-} from "../../../api/types";
+import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
-import { issueStatuses } from "../../project/board-model";
+import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -168,7 +168,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];
@@ -220,7 +220,9 @@ function renderOutlineHeader(shown: IssueDetails) {
       <QueryClientProvider client={signedIn()}>
         <KeymapProvider>
           <IssueScope />
-          <HeaderSlot issue={shown} route={route} />
+          <IssueWritesProvider issue={shown}>
+            <HeaderSlot issue={shown} route={route} />
+          </IssueWritesProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -360,8 +362,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
+      await user.click(await screen.findByRole("button", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -474,8 +475,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await screen.findByRole("combobox", { name: "Status" });
-      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
+      await screen.findByRole("combobox", { name: /^Status / });
+      await pickIn(user, () => screen.getByRole("combobox", { name: /^Status / }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -487,8 +488,7 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(closedChild);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
+      await user.click(await screen.findByRole("button", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();

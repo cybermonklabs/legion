@@ -5,17 +5,8 @@ import (
 
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func LegionProjectOf(key string) string {
-	project, _, _ := strings.Cut(key, "-")
-	return project
-}
-
-const LegionDaemonSessionPrefix = cipheroauth.LegionDaemonSessionPrefix
 
 func LegionDaemonSessionOf(key string) string {
 	return LegionDaemonSessionPrefix + LegionProjectOf(key)

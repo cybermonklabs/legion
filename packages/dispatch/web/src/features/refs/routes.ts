@@ -1,3 +1,4 @@
+import type { Anchor, Artifact, Ask, InboxThreadType } from "@legion/contracts";
 import { shortSessionId } from "@legion/contracts/actor-label";
 import { decodeBlockId, ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
@@ -12,10 +13,7 @@ import {
   PROJECT_KEY_PATTERN,
 } from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
-
-import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Artifact, InboxThreadType } from "../../api/types";
 import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
@@ -67,6 +65,11 @@ export type PagedReferenceRoute = Exclude<
   DispatchReferenceRoute,
   { kind: "person" | "requirement" | "check" }
 >;
+export type ItemReferenceRoute = Extract<
+  DispatchReferenceRoute,
+  { kind: "agent-artifact" | "artifact" | "ask" | "comment" | "document" | "spec" }
+>;
+export type ItemReference = `dispatch://${string}/${string}`;
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
 
@@ -87,7 +90,7 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
-export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
+export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply", "check-in"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
 // The address and the Type field use the same value for all three non-ask thread types.
@@ -100,6 +103,7 @@ export function inboxFilterType(type: string): string {
 export const INBOX_FILTER_VOCABULARY: Readonly<
   Record<InboxFilterField, readonly string[] | undefined>
 > = {
+  label: undefined,
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
   type: INBOX_TYPE_VALUES,
@@ -419,6 +423,8 @@ function pageRoutes(
   return { block: withBlock(route, id), page: route };
 }
 
+export function buildDispatchReference(route: ItemReferenceRoute): ItemReference;
+export function buildDispatchReference(route: DispatchReferenceRoute): string;
 export function buildDispatchReference(route: DispatchReferenceRoute): string {
   switch (route.kind) {
     case "requirement":
@@ -481,7 +487,7 @@ export function isAgentArtifact<T extends Pick<Artifact, "session_id">>(
 export function documentRoute(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
   version?: number
-): PagedReferenceRoute {
+): ItemReferenceRoute {
   if (isAgentArtifact(artifact)) {
     return version === undefined
       ? { kind: "agent-artifact", session: artifact.session_id, slug: artifact.slug }
@@ -501,7 +507,6 @@ export function documentRoute(
 }
 
 export interface ReferencedArtifact {
-  readonly owner: ArtifactOwner;
   readonly slug: string;
   readonly version: number | undefined;
 }
@@ -512,13 +517,11 @@ export function referencedArtifact(route: DispatchReferenceRoute): ReferencedArt
   }
   switch (route.kind) {
     case "artifact":
-      return { owner: { issue: route.key }, slug: route.slug, version: route.version };
+      return { slug: route.slug, version: route.version };
     case "document":
-      return route.item === undefined
-        ? { owner: { project: route.project }, slug: route.slug, version: route.version }
-        : undefined;
+      return route.item === undefined ? { slug: route.slug, version: route.version } : undefined;
     case "agent-artifact":
-      return { owner: { session: route.session }, slug: route.slug, version: route.version };
+      return { slug: route.slug, version: route.version };
     default:
       return undefined;
   }
@@ -579,7 +582,7 @@ export function itemRoute(
   kind: "ask" | "comment",
   item: { id: string; issue_key: string | null },
   document: DocumentOwner | undefined
-): PagedReferenceRoute | undefined {
+): ItemReferenceRoute | undefined {
   if (item.issue_key !== null) {
     return { id: item.id, key: item.issue_key, kind };
   }
@@ -605,6 +608,42 @@ export function documentItemPath(
   }
   const [pathname = "", search = ""] = path.split("?");
   return addressWithParam({ hash: "", pathname, search }, item.kind, item.id);
+}
+
+export type ItemInDocument = DocumentItem & {
+  readonly artifactID: string;
+  readonly blockID?: string | undefined;
+};
+
+export function askInDocument(
+  ask: Pick<Ask, "anchor" | "approval" | "block_artifact" | "block_id" | "id"> | undefined
+): ItemInDocument | undefined {
+  const artifactID =
+    ask?.anchor?.artifact_id ?? ask?.block_artifact?.id ?? ask?.approval?.artifact_id;
+  return ask === undefined || artifactID === undefined
+    ? undefined
+    : { artifactID, blockID: ask.block_id ?? undefined, id: ask.id, kind: "ask" };
+}
+
+export function commentInDocument(
+  comment:
+    | { readonly anchor?: Pick<Anchor, "artifact_id"> | null | undefined; readonly id: string }
+    | undefined
+): ItemInDocument | undefined {
+  const artifactID = comment?.anchor?.artifact_id;
+  return comment === undefined || artifactID === undefined
+    ? undefined
+    : { artifactID, id: comment.id, kind: "comment" };
+}
+
+export function documentAddress(
+  item: ItemInDocument,
+  artifacts: readonly Artifact[] | null | undefined
+): string | undefined {
+  const artifact = artifacts?.find((candidate) => candidate.id === item.artifactID);
+  return artifact === undefined || artifact.kind !== "doc"
+    ? undefined
+    : documentItemPath(artifact, { blockID: item.blockID, id: item.id, kind: item.kind });
 }
 
 export function issueArtifactItemPath(

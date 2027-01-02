@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -156,7 +157,7 @@ func iamCredentialsAt(t *testing.T, base string) *http.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	return &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "iamcredentials.googleapis.com" {
 			r = r.Clone(r.Context())
 			r.URL.Scheme, r.URL.Host, r.Host = standIn.Scheme, standIn.Host, standIn.Host

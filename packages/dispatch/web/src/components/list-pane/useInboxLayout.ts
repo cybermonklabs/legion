@@ -13,13 +13,16 @@
 
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import { putTheBoxAt } from "../../features/doc/readers-place";
+import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../../features/doc/readers-place";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
 } from "../../features/shell/useDialog";
-import { useUserPreference } from "../../features/shell/userPreference";
+import { footPassNow } from "../../hooks/useFootInset";
+import { useUserPreference } from "../../hooks/userPreference";
+import { focusOwnStop } from "../focus-place";
+import { ROW_SELECTOR } from "./list-types";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
@@ -103,7 +106,7 @@ export function useInboxLayout(pane: boolean): InboxLayout {
  */
 export function useSearchFocusAcrossLayouts(
   phonePage: boolean,
-  search: RefObject<HTMLInputElement | null>,
+  search: () => HTMLElement | null,
   phoneSearching: boolean,
   setPhoneSearching: (open: boolean) => void,
   fallbackFocus: (() => HTMLElement | null) | undefined
@@ -112,7 +115,8 @@ export function useSearchFocusAcrossLayouts(
   const layoutWas = useRef(phonePage);
   if (layoutWas.current !== phonePage) {
     layoutWas.current = phonePage;
-    heldFocus.current = search.current !== null && document.activeElement === search.current;
+    const field = search();
+    heldFocus.current = field !== null && document.activeElement === field;
   }
   useLayoutEffect(() => {
     if (!heldFocus.current) return;
@@ -128,7 +132,7 @@ export function useSearchFocusAcrossLayouts(
       return;
     }
     heldFocus.current = false;
-    search.current?.focus();
+    search()?.focus();
   });
 }
 
@@ -153,4 +157,184 @@ export function usePhoneItem(
   const steps: SwipeSteps = { next: stepTo(1), previous: stepTo(-1) };
   useSwipeBetweenItems(item, steps);
   return { ref: setItem, steps };
+}
+
+export interface ListFoot {
+  readonly away: number;
+  readonly ref: RefObject<HTMLElement | null>;
+  readonly shown: boolean;
+}
+
+interface ListPlace {
+  readonly offset: number;
+  readonly page: number;
+  readonly row: string | undefined;
+  readonly top: number;
+}
+
+export function scrollsInItself(box: HTMLElement | null): box is HTMLElement {
+  if (box === null) return false;
+  const { overflowY } = getComputedStyle(box);
+  return overflowY === "auto" || overflowY === "scroll";
+}
+
+function focusFell(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || !active.isConnected;
+}
+
+function listHolding(list: HTMLElement | null): HTMLElement | null {
+  const row = list?.querySelector<HTMLElement>(ROW_SELECTOR);
+  return row?.parentElement?.closest<HTMLElement>('ul, ol, [role="list"]') ?? list;
+}
+
+const SETTLE_MS = 1000;
+
+const READER_ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
+
+function rowIn(scroller: HTMLElement, id: string | undefined): HTMLElement | null {
+  return id === undefined
+    ? null
+    : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+}
+
+function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
+  return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+}
+
+function rowMove(row: HTMLElement, top: number, bottom: number): number {
+  const at = row.getBoundingClientRect();
+  if (at.top < top) return at.top - top;
+  return at.bottom > bottom ? Math.min(at.bottom - bottom, at.top - top) : 0;
+}
+
+function showTheRow(scroller: HTMLElement, row: HTMLElement, foot: ListFoot | undefined): boolean {
+  const jump = foot?.ref.current ?? null;
+  const awayAt = foot?.away ?? Number.POSITIVE_INFINITY;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const client = document.documentElement.clientHeight;
+    const list = scroller.getBoundingClientRect();
+    const bottom = Math.min(jump?.getBoundingClientRect().top ?? client, list.bottom);
+    scroller.scrollTop += rowMove(row, Math.max(0, list.top), bottom);
+    if (jump === null && scroller.scrollTop > awayAt) return false;
+    const away = jump !== null && scroller.scrollTop > awayAt;
+    const moved = rowMove(row, 0, away ? jump.getBoundingClientRect().top : client);
+    moveTheBox(null, moved);
+    if (moved === 0 || !footPassNow()) return true;
+  }
+  return true;
+}
+
+export function useReadingViewPlace({
+  columns,
+  foot,
+  list,
+  listScroller,
+  open,
+  region,
+}: {
+  readonly columns: boolean;
+  readonly foot: ListFoot | undefined;
+  readonly list: RefObject<HTMLElement | null>;
+  readonly listScroller: RefObject<HTMLElement | null>;
+  readonly open: string | undefined;
+  readonly region: RefObject<HTMLElement | null>;
+}): void {
+  const place = useRef<ListPlace | undefined>(undefined);
+  const left = useRef<string | undefined>(undefined);
+  const placed = useRef<string | undefined>(undefined);
+  const showing = useRef<HTMLElement | undefined>(undefined);
+  const footNow = useRef(foot);
+  useLayoutEffect(() => {
+    footNow.current = foot;
+  });
+  if (open !== undefined && left.current === undefined) {
+    const scroller = listScroller.current;
+    if (scrollsInItself(scroller) && scroller.getClientRects().length > 0) {
+      const row = rowIn(scroller, open);
+      place.current = {
+        offset: row === null ? 0 : offsetIn(scroller, row),
+        page: whereTheReaderIs(null),
+        row: row === null ? undefined : open,
+        top: scroller.scrollTop,
+      };
+    }
+  }
+  useLayoutEffect(() => {
+    const was = left.current;
+    left.current = open;
+    const box = region.current?.parentElement ?? null;
+    if (open !== undefined) {
+      if (box !== null && placed.current !== open && scrollsInItself(listScroller.current)) {
+        placed.current = open;
+        box.scrollIntoView({ block: "start" });
+      }
+      return;
+    }
+    if (was === undefined) return;
+    const covered = placed.current !== undefined && box !== null && box.getClientRects().length > 0;
+    placed.current = undefined;
+    const back = place.current;
+    place.current = undefined;
+    const scroller = listScroller.current;
+    if (columns || !scrollsInItself(scroller)) return;
+    if (covered) putTheBoxAt(null, back?.page ?? 0);
+    if (back !== undefined) {
+      footPassNow();
+      scroller.scrollTop = back.top;
+      const kept = rowIn(scroller, back.row);
+      const moved = kept === null ? 0 : offsetIn(scroller, kept) - back.offset;
+      if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+    }
+    const row = rowIn(scroller, was);
+    if (focusFell()) {
+      const holder = row === null ? listHolding(list.current) : null;
+      if (row !== null) row.focus({ preventScroll: true });
+      else if (holder !== null) focusOwnStop(holder);
+    }
+    const stepped = back !== undefined && back.row !== was;
+    if (row === null || !(covered || stepped)) return;
+    let done = false;
+    const look = () => {
+      if (done) return;
+      const now = rowIn(scroller, was) ?? row;
+      if (showTheRow(scroller, now, footNow.current)) return;
+      showing.current = now;
+    };
+    look();
+    const frame = requestAnimationFrame(look);
+    const settling = new AbortController();
+    const rows = list.current;
+    const grown =
+      rows === null || typeof ResizeObserver !== "function" ? null : new ResizeObserver(look);
+    if (rows !== null) grown?.observe(rows);
+    const settled = () => {
+      done = true;
+      showing.current = undefined;
+      cancelAnimationFrame(frame);
+      grown?.disconnect();
+      settling.abort();
+    };
+    for (const type of READER_ACTS) {
+      document.addEventListener(type, settled, {
+        capture: true,
+        passive: true,
+        signal: settling.signal,
+      });
+    }
+    const timer = window.setTimeout(settled, SETTLE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      settled();
+    };
+  }, [columns, list, listScroller, open, region]);
+  const footShown = foot?.shown === true;
+  useLayoutEffect(() => {
+    const row = showing.current;
+    showing.current = undefined;
+    const scroller = listScroller.current;
+    if (row === undefined || scroller === null || !footShown) return;
+    footPassNow();
+    showTheRow(scroller, row, footNow.current);
+  }, [footShown, listScroller]);
 }

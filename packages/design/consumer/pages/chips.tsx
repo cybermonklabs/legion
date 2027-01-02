@@ -1,6 +1,7 @@
 import {
   type BarSize,
   Chip,
+  ChipSize,
   ChipText,
   type ChipTone,
   ChoiceChips,
@@ -40,6 +41,11 @@ const STATES = [
   ["Changes requested", "refused"],
 ] as const satisfies readonly (readonly [string, StatedTone])[];
 
+const KINDS = [
+  ["Question", "question", "question"],
+  ["Blocking", "danger", undefined],
+] as const;
+
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 
 function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
@@ -58,6 +64,21 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
             value={index === 0 ? undefined : { value: String(index) }}
           />
         ))}
+      </div>
+      <div className={CONTROL_WRAP} data-row="kinds">
+        {KINDS.map(([label, tone, sign]) =>
+          [false, true].map((selected) => (
+            <Chip
+              key={`${label} ${selected}`}
+              label={label}
+              onClick={onPress}
+              selected={selected}
+              sign={sign}
+              size="page"
+              tone={tone}
+            />
+          ))
+        )}
       </div>
       <ChoiceChips
         choices={CHOICES.map((value) => ({ label: value, value }))}
@@ -117,8 +138,29 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="text">
-        <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+        <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
+        <ChipText label="Not requested" size="page" tone="draft" wrap />
       </div>
+      <div className={CONTROL_WRAP} data-row="size">
+        <Chip label="Rewritten" onClick={onPress} size="page" />
+        <ChipSize label="Rewritten" />
+      </div>
+      <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
+        <ChipText label="Approved v1" tone="success" />
+        <ChipText label="Not requested" tone="draft" wrap />
+        <ChipText label={LONG_NAME} tone="waiting" />
+        <ChipText label={LONG_NAME} tone="waiting" wrap />
+      </div>
+      <table className="w-48 text-sm" data-row="cell">
+        <tbody>
+          <tr>
+            <td>
+              <ChipText label="Awaiting approval" tone="waiting" />
+            </td>
+            <td>{`${LONG_NAME}, ${LONG_NAME}`}</td>
+          </tr>
+        </tbody>
+      </table>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />

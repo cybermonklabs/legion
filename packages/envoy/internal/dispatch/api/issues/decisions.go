@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -101,7 +102,7 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
@@ -117,7 +118,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}, IndexOwed: owed})
+	routing.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}, IndexOwed: owed})
 }
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
@@ -189,16 +190,20 @@ func (s *Server) specOpenQuestions(
 	if err != nil {
 		return nil, err
 	}
-	for _, undecodable := range answer.Undecoded {
-		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
-			"ask", undecodable.AskID, "issue", key, "err", undecodable)
-	}
+	s.WarnOfUndecodedQuestions(key, answer.Undecoded)
 	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
 	for index, read := range answer.Asks {
 		questions[index].Ask, questions[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&questions[index].ShapedAsk)
 	}
 	return questions, nil
+}
+
+func (s *Server) WarnOfUndecodedQuestions(key string, undecoded []*asks.UndecodableError) {
+	for _, undecodable := range undecoded {
+		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+			"ask", undecodable.AskID, "issue", key, "err", undecodable)
+	}
 }
 
 func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
@@ -208,7 +213,7 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, s.Deps.Store.Pool, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}

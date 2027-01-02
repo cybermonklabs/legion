@@ -1,9 +1,15 @@
 import { spyOn } from "bun:test";
+import type {
+  InboxRow,
+  IssueDetails,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   inboxQuery,
@@ -12,13 +18,6 @@ import {
   myInboxCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  InboxRow,
-  IssueDetails,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
@@ -47,7 +46,7 @@ export function seedInbox(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
   restores.push(spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {})));
-  restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
+  restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }));
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, [...asks]);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));

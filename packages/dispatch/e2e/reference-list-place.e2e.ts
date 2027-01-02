@@ -1,17 +1,19 @@
-/** @stack real the list's rows are the server's agents, and a document's line is a live document's */
-import { setLiveSessions } from "./agents";
+/** @stack real the lists' rows are the server's agents and issues and the commands that the live relay
+ *  carries, and a document's line is a live document's */
+import { listedSession, seedCommands, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { setDefaultFont } from "./default-font";
 import { DOCUMENT_PAGES } from "./document-pages";
 import { openSpec, placeCaret } from "./editor";
 import { asSession } from "./inbox-threads";
+import { expectClearPresses } from "./press-areas";
 import { hiddenParts, highlightedRow, isKeywords, openFresh, refPicker } from "./ref-picker";
 import { ANCHOR } from "./reference-surfaces";
 import { resetDatabase } from "./reset";
 import { searchable, searchPath } from "./search";
 import { expect, type Locator, type Page, type Request, test } from "./test";
-import { signIn } from "./users";
+import { asUser, signIn } from "./users";
 
 const crew = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"].map((title) => ({
   session_id: `crew-${title.toLowerCase()}`,
@@ -19,6 +21,8 @@ const crew = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"].map((title
 }));
 
 const [ada] = crew;
+
+const relayed = listedSession("01a2f3b4-0005-7000-8000-000000000001", "Ivy");
 
 const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
 
@@ -65,6 +69,23 @@ async function newIssueSpec(page: Page): Promise<Locator> {
   return page
     .getByRole("dialog", { name: "Create issue" })
     .getByRole("textbox", { name: "Spec (optional)" });
+}
+
+const commands = ["compact", "model", "effort", "review", "usage", "help"].map((name) => ({
+  description: `Runs ${name} in the session`,
+  name,
+  source: "builtin",
+}));
+
+async function pressUnder(row: Locator): Promise<void> {
+  const box = await row.boundingBox();
+  if (box === null) throw new Error("the row to press under is not drawn");
+  const at = { x: box.x + box.width / 2, y: box.y + box.height + 3 };
+  const under = await row
+    .page()
+    .evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute("role"), at);
+  expect(under, "what lies between two rows").toBe("listbox");
+  await row.page().mouse.click(at.x, at.y);
 }
 
 const LONG_QUESTION = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
@@ -124,7 +145,7 @@ for (const { open, place, sizes } of [
   },
   {
     open: changesReason,
-    place: "Request changes, which no scroll moves",
+    place: "Request changes, which scrolls by itself",
     sizes: [
       { font: 16, height: 390, whole: true, width: 844 },
       { font: 24, height: 700, whole: true, width: 1280 },
@@ -205,6 +226,99 @@ test("an open list takes the room that a taller window gives, in an answer box a
   await expect(highlightedRow(list)).toBeInViewport({ ratio: 0.99 });
 });
 
+// SLOW(>=2s): a live view is opened on the session's replay, and its list twice, the second time with
+// large letters.
+test("the list of slash commands has rows 28 px high, stays whole over an agent's composer with large letters, and takes no focus from Shift+Tab", async ({
+  page,
+}) => {
+  await seedCommands(relayed, commands, crew);
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await page.goto(`/agents/${relayed.session_id}/live`);
+  const field = page.getByTestId("agent-composer").locator("textarea");
+  const list = page.getByRole("listbox", { name: "Slash commands" });
+  await field.fill("/");
+  const mode = list.getByRole("option", { name: /^Aside/ });
+  await expect(mode).toBeVisible();
+  expect.soft((await mode.boundingBox())?.height).toBe(28);
+
+  await field.fill("");
+  await setDefaultFont(page, 32);
+  await field.fill("/");
+  await expect(list.getByRole("option", { name: /^\/help/ })).toBeAttached();
+  await expect.poll(() => hiddenParts(list)).toEqual([]);
+  await field.press("ArrowUp");
+  await expect(lastRow(list)).toHaveAttribute("aria-selected", "true");
+  await expect(lastRow(list)).toBeInViewport({ ratio: 0.99 });
+
+  await field.press("Shift+Tab");
+  await expect(field).not.toBeFocused();
+  expect(
+    await page.evaluate(() => {
+      const at = document.activeElement;
+      return { lost: at === document.body, onTheList: at?.closest('[role="listbox"]') != null };
+    })
+  ).toEqual({ lost: false, onTheList: false });
+});
+
+// SLOW(>=2s): a live view and a page with an answer box are loaded, and the list is opened in each.
+test("the chosen row of the references looks the same over an agent's box and under an answer box", async ({
+  page,
+}) => {
+  const list = refPicker(page);
+  const look = () =>
+    highlightedRow(list).evaluate((row) => {
+      const { backgroundColor, borderRadius, boxShadow, cursor, padding } = getComputedStyle(row);
+      return { backgroundColor, borderRadius, boxShadow, cursor, padding };
+    });
+  await seedCommands(relayed, commands, crew);
+  await page.goto(`/agents/${relayed.session_id}/live`);
+  await page.getByTestId("agent-composer").locator("textarea").fill("@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  const overTheAgentsBox = await look();
+  const card = await answerCard(page, "Which release path?");
+  await openFresh(card.getByLabel("Your answer"), "@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  expect(await look()).toEqual(overTheAgentsBox);
+});
+
+// SLOW(>=2s): three lists are opened over an agent's composer at each of four widths, and every press
+// of their rows is read, then the mouse is pressed between two rows.
+test("by touch each row of the lists over an agent's composer takes a 44 px press that reaches over no neighbour, and a press between two rows leaves the typing in the box", async ({
+  browser,
+}) => {
+  const { issue } = await seedAsk();
+  await createIssue({ project: "CORE", title: "Room for a second list" });
+  await searchable("room", "issue", issue.key);
+  await seedCommands(relayed, commands, crew);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [390, 820, 1024, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/agents/${relayed.session_id}/live`);
+      const field = page.getByTestId("agent-composer").locator("textarea");
+      for (const { last, text } of [
+        { last: /^\/help/, text: "/" },
+        { last: "Hal", text: "@" },
+        { last: /^Room for a second list/, text: "#room" },
+      ]) {
+        await field.fill(text);
+        const list = page.getByRole("listbox");
+        await expect(list.getByRole("option", { name: last })).toBeAttached();
+        await expectClearPresses(list.getByRole("option"), `under ${text} at ${width} px`);
+        await field.fill("");
+        await expect(page.locator('[role="listbox"]'), "what a closed list leaves").toHaveCount(0);
+      }
+      await field.fill("/");
+      await pressUnder(page.getByRole("listbox").getByRole("option", { name: /^\/compact/ }));
+      await page.keyboard.type("he");
+      await expect(field, `typed after a press between two rows at ${width} px`).toHaveValue("/he");
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): the agents and a search are held back, and the list grows after the reader has scrolled.
 test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
   page,
@@ -254,6 +368,48 @@ test("rows that come late bring the longer list into the window, but not once th
     if (away) expect(await topOf(field), text).toBe(rests);
     else await expect(list).toBeInViewport({ ratio: 0.99 });
   }
+});
+
+// SLOW(>=2s): a question longer than the window is drawn, and two of the page's reads are held back.
+test("rows that come together with a read of the conversation bring the longer list into the window", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    let together = false;
+    const plain = window.fetch;
+    const fetchHeld = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await plain(input, init);
+      const { pathname, searchParams } = new URL(answer.url);
+      const newest = pathname.endsWith("/events") && searchParams.get("order") === "desc";
+      if (together || !(newest || pathname === "/api/v1/agents")) return answer;
+      const text = await answer.text();
+      const { headers, status } = answer;
+      await new Promise<void>((tell) => held.push(tell));
+      return Object.assign(new Response(text, { headers, status }), {
+        json: async () => JSON.parse(text),
+        text: async () => text,
+      });
+    };
+    Object.assign(window, {
+      fetch: fetchHeld,
+      heldReads: () => held.length,
+      tellTogether: () => {
+        together = true;
+        for (const tell of held) tell();
+      },
+    });
+  });
+  const card = await answerCard(page, LONG_QUESTION);
+  await page.setViewportSize({ height: 700, width: 1280 });
+  const field = card.getByLabel("Your answer");
+  const list = await openFresh(field, "@");
+  await expect.poll(() => page.evaluate("heldReads()")).toBeGreaterThanOrEqual(2);
+  await expect(list.getByRole("option", { name: "Hal" })).toHaveCount(0);
+  await whereItRests(field);
+  await page.evaluate("tellTogether()");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  await expect(list).toBeInViewport({ ratio: 0.99 });
 });
 
 // SLOW(>=2s): in each of two windows the list is opened twice, and scrolled out of the window each time.

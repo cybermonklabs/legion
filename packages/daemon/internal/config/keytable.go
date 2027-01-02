@@ -186,8 +186,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
 		},
 		{
-			Name: "model_key_command", Default: "Claude Code uses its existing credentials", RequiredBy: "no",
-			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code. Use a command such as `cat /path/to/key`, with the file readable from the role. Claude Code runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Name: "model_key_command", Default: "Claude Code uses its existing credentials, and Codex its projected token", RequiredBy: "no",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex that `acp_roles` names. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
 			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
@@ -244,6 +244,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "nats_urls", Default: "none: the daemon reads no notification stream", RequiredBy: "when runtime is kubernetes: every pod's Envoy client connects to NATS, and when `dispatch_url` is configured: the workflow's intake reads Envoy's notification stream",
 			Description: "The NATS URLs the daemon and every pod's Envoy client connect to, in order and each once; the daemon reads Dispatch's issue events and each repository's GitHub events from the notification stream they carry.",
 			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NatsURLs = v }),
+		},
+		{
+			Name: "native_nats_urls", Default: "none: an agent has servers for the native path only where its own `envoy.json` names them", RequiredBy: "no",
+			Description: "The NATS URLs every agent's Envoy client connects to when the Envoy listener puts its session on the native path, in order and each once; each agent receives them as `ENVOY_NATIVE_NATS_URL`, and the daemon itself connects to none of them. Where one set of servers carries both paths, name it here and in `nats_urls`.",
+			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NativeNatsURLs = v }),
 		},
 		{
 			Name: "nats_nkey_seed_file", Default: "the agents connect to NATS with no nkey user", RequiredBy: "no",
@@ -309,20 +314,20 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
-			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
+			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}`, `{tmux: {…}}` or `{actors: {…}}`, whose block the loader reads; a bare `kubernetes` or `actors` scalar is refused, since the block is the only source of what a pod or an actor needs. This release reads and checks `actors`, and its daemon refuses to start with it.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, warnings, err := readRuntime(value)
+				kubernetes, tmux, actors, warnings, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
-				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Kubernetes, file.Tmux, file.Actors = kubernetes, tmux, actors
 				file.Warnings = append(file.Warnings, warnings...)
 				return nil
 			},
 		},
 		{
 			Name: callerRecordsKey, Default: "the daemon reads and writes no caller record, so a pod's model call takes its class from the gateway's other sources; the gateway stops counting a record 3 minutes after its `writtenAt`, so removing the block needs no other step", RequiredBy: "no",
-			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb (docs/kubernetes/configuration.md, Caller records).",
+			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb.",
 			Read:        reads(readCallerRecords, func(f *fileConfig, v *CallerRecordsConfig) { f.CallerRecords = v }),
 		},
 		{
@@ -337,7 +342,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs the implementer, and each other role that `acp_roles` names. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Under Kubernetes an implementer on Codex that `acp_roles` does not name requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -347,7 +352,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, and `worker_backends` must name `claude` for each role listed. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, `claude` or `codex`. Oh My Pi and Codex need Kubernetes. Codex needs no microVM and no kept volume there, `model_key_command` can take the place of its projected token, and the pods need `NATS_AUTH: broker`, because only Envoy's own program brings it its messages. Its requests carry no tags from `LEGION_CODEX_TAGS_COMMAND`. With `implementer` or a role on Codex listed, `codex_issues` must be empty. On Kubernetes, `architect` also needs `runtime.kubernetes.agent_secrets`. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
 			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{
@@ -420,7 +425,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_session_max_age_hours", Default: "`72`", RequiredBy: "no",
-			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
+			Description: "Under `controller: daemon`, how many hours old the project controller's session may grow, read from its ID or counted from its first registration where the ID tells no time, before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readHoursOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerSessionMaxAge = v }),
 		},
 		{
@@ -455,8 +460,23 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
-			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is the pod's termination grace and so has a floor the loader refuses a shorter value against.",
-			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
+			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+		},
+		{
+			Name: "tool_call_limit_seconds", RequiredBy: "no",
+			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
+			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
+		},
+		{
+			Name: "wait_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a tool call that waits for a subagent or a background job.",
+			Positive:    &positiveKey{Value: 14400, Duration: func(c *Config) *time.Duration { return &c.WaitCallLimit }},
+		},
+		{
+			Name: "model_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a call of the model: how long a turn may go on with no open tool call and nothing new from the model.",
+			Positive:    &positiveKey{Value: 7200, Duration: func(c *Config) *time.Duration { return &c.ModelCallLimit }},
 		},
 		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",
@@ -652,6 +672,62 @@ var nestedKeys = []memberGroup{
 		{Name: "session_dsn_file", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The file holding the `postgres://` URL of that database, kept as a path: a relative path resolved against this file's directory, and against the working directory too where this file was named by a relative path, and an absolute one kept as written; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
 	}},
+	{Path: actorsKey, Members: []member{
+		{Name: "api_address", Default: "none: a block that names no address is refused", RequiredBy: "yes",
+			Description: "The HTTPS origin of Agent Substrate's control API, `https://<host>[:port]` with a lowercase DNS name and no user, path, trailing slash, query or fragment, not a bare `host:port`: the daemon dials it over gRPC with TLS, at port 443 where it names none, to make, suspend, resume and delete its actors."},
+		{Name: "api_audience", Default: "`api_address`", RequiredBy: "no",
+			Description: "The audience of the Google ID token the daemon presents to the control API."},
+		{Name: "issue_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",
+			Description: "The name of the actor template CI wrote for the project's issue actors, a DNS label: the template sets the image, PID 1's command `legion launcher --actor …`, the resources and the volume, and the daemon writes no template."},
+		{Name: "controller_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",
+			Description: "The name of the actor template CI wrote for the project's controller actor, a DNS label."},
+		{Name: "worker_stream_host", Default: "none: a block that names no host is refused", RequiredBy: "yes",
+			Description: "The DNS name of the project's worker stream, in lowercase, with no scheme, port or path: an actor's launcher dials it over WSS, and the actor token it says hello with has the audience `https://` and this name."},
+		{Name: "actor_token_issuers", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
+			Description: "The actor-token issuers the daemon trusts, one for each Agent Substrate stack, each with its `url` and an optional `ca_file`, each named once: the daemon reads each issuer's keys by OIDC discovery and refuses a token that another issuer signed."},
+		{Name: "token_routes", Default: "none: a block that names no routes is refused", RequiredBy: "yes",
+			Description: "The HTTPS origins of the actor-token routes the egress gateway inspects, one for each audience and each origin its own: `launcher`, `model_gateway` and `cipher`. A process in an actor GETs `<origin>/v1/actor-token` with no credential, and the gateway puts the actor token for that route's audience into the request."},
+		{Name: "egress", Default: "none: a block that names no hosts is refused", RequiredBy: "yes",
+			Description: "The hosts an actor reaches, each `host` or `host:port` with a lowercase DNS name and port 443 where none is named, from which the daemon writes each actor's egress policy: no host is both passed through and inspected."},
+	}},
+	{Path: actorsIssuersKey, Members: []member{
+		{Name: "url", Default: "none: an issuer that names no URL is refused", RequiredBy: "yes",
+			Description: "The issuer's HTTPS origin exactly as the `iss` claim of its tokens names it: `https://<host>[:port]`, with no path, query or fragment."},
+		{Name: "ca_file", Default: "the system's certificate authorities", RequiredBy: "no",
+			Description: "A clean absolute path to a PEM bundle of the only certificate authorities trusted for this issuer's discovery document and keys."},
+	}},
+	{Path: actorsRoutesKey, Members: []member{
+		{Name: "launcher", Default: "none: a block that names no launcher route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token an actor's launcher says hello with (`legion launcher --actor-token-url`): its audience is `https://` and `worker_stream_host`."},
+		{Name: "model_gateway", Default: "none: a block that names no model gateway route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token an agent's model client presents to the model gateway: its audience is `" + ModelGatewayAudience + "`."},
+		{Name: "cipher", Default: "none: a block that names no Cipher route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token PID 1 keeps fresh for Cipher: its audience is the HTTPS origin of `egress.cipher_api`."},
+	}},
+	{Path: actorsEgressKey, Members: []member{
+		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Envoy's WebSocket listener, which NATS reaches: passed through."},
+		{Name: "envoy_listener", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Envoy's HTTP listener: passed through."},
+		{Name: "dispatch", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Dispatch's API: passed through."},
+		{Name: "cipher_api", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Cipher's API: passed through, and its HTTPS origin is the audience of the Cipher token route."},
+		{Name: "cipher_airlock", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Cipher's airlock and its port: passed through, with no relay."},
+		{Name: "session_store", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "The session store's pooler and its port, such as `pooler.internal:6432`: passed through, the client starting TLS at once."},
+		{Name: "model_gateway", Default: "`" + defaultModelGatewayHost + "`", RequiredBy: "no",
+			Description: "The model gateway: passed through."},
+		{Name: "github", Default: "`" + defaultGitHubHost + "`", RequiredBy: "no",
+			Description: "GitHub over HTTPS: passed through."},
+		{Name: "google_apis", Default: "`[]`", RequiredBy: "no",
+			Description: "Google API hosts, each a name under `googleapis.com`: inspected, the gateway putting the exchanged Google token into each request."},
+		{Name: "build_endpoints", Default: "`[]`", RequiredBy: "no",
+			Description: "The control-plane endpoints of the build clusters' Kubernetes APIs: inspected."},
+		{Name: "grade_endpoints", Default: "`[]`", RequiredBy: "no",
+			Description: "The control-plane endpoints of the grade clusters' Kubernetes APIs: inspected."},
+	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
 			Description: "The namespace every pod, volume, Secret and Sandbox the daemon makes lives in."},
@@ -692,7 +768,7 @@ var nestedKeys = []memberGroup{
 		{Name: "repository_cache", Default: "every cache runs on the daemon's own sizes and intervals", RequiredBy: "no",
 			Description: "The cache pod of each repository a live record names, which workspace-init uses to fill an issue pod's clone before GitHub supplies its delta."},
 		{Name: "setup", Default: "a role starts its Oh My Pi with nothing run first", RequiredBy: "no",
-			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']` (docs/kubernetes/configuration.md, Configuration, gives the full example, which names the step that failed, and explains each step)."},
+			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']`."},
 		{Name: "skills_repository", Default: "", RequiredBy: "no",
 			Description: "Removed: a role installs its skills with Oh My Pi's own commands in `setup`; the loader refuses a file that still sets it."},
 		{Name: "test_postgres", Default: "`false`", RequiredBy: "no",
@@ -748,7 +824,7 @@ var nestedKeys = []memberGroup{
 		{Name: "volume", Default: "`20Gi`", RequiredBy: "no",
 			Description: "How large the cache pod's own volume is, which holds the repository's bare clone, as a Kubernetes quantity."},
 		{Name: "refresh_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long the cache waits between its fetches from GitHub, in whole minutes."},
+			Description: "The least time between two of the cache's fetches from GitHub, in whole minutes: a push notice or an issue pod's tip starts a fetch no sooner than this after the last one began, an hourly backstop fetches when neither comes, and the cache publishes to its bucket and checks its history this often between fetches."},
 		{Name: "retain_hours", Default: "`168`", RequiredBy: "no",
 			Description: "How long a cache outlives the last live record that names its repository before the orphan sweep deletes it with its volume and its Secret, in whole hours; a live record or a launch that names the repository again before that keeps its cache."},
 		{Name: "resources", Default: "the cache's container takes the daemon's own reservation", RequiredBy: "no",
@@ -930,7 +1006,7 @@ var nestedKeys = []memberGroup{
 		{Name: "issuer", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
 			Description: "The exact `iss` of the projected ServiceAccount tokens of the project's pods, an https URL that the deployment sets, such as `https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>` for a GKE cluster; the daemon does not derive it. An entry whose issuer differs from the token's `iss` counts for nothing."},
 		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials, since the daemon runs in the cluster where the gateway reads the record, whatever cluster `runtime.kubernetes.kubeconfig` names for the pods", RequiredBy: "no",
-			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses a user that runs a credential command (`exec` or `auth-provider`)."},
+			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses an `exec` user, because client-go does not end its credential command when a request ends, and an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends."},
 		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "when the kubeconfig sets no current context",
 			Description: "Which context of that kubeconfig reaches the record; naming one requires `kubeconfig`."},
 	}},

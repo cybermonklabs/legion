@@ -3,127 +3,72 @@ package issuekit
 import (
 	"context"
 
-	"time"
-
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// WriteDecisionKeep records the actor's agreement with the decision, as the text it was read at. It appends decision.kept
+// where the agreement changed, and with eachAct for one that stands already too.
 func (s *Server) WriteDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision,
+	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, eachAct bool,
 ) (model.DecisionKeep, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(*document.IssueKey))
+	})
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	keep, event, err := s.keepDecisionNode(ctx, tx, actor, document, decision)
+	document, err = documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
 		return model.DecisionKeep{}, err
+	}
+	current, err := s.KeptDecision(ctx, tx, actor, document, decision.BlockID)
+	if err != nil {
+		return model.DecisionKeep{}, err
+	}
+	if current.TextSHA256 != decision.TextSHA256 {
+		return model.DecisionKeep{}, core.Errorf(apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+	}
+	agreement, changed, err := agreements.Agree(ctx, tx, model.CanonicalLogin(actor.ID), agreements.Decision{
+		ArtifactID: document.ID, BlockID: current.BlockID, TextSHA256: current.TextSHA256, ChangedVersion: current.ChangedVersion,
+	}, agreements.MakerOf(actor))
+	if err != nil {
+		return model.DecisionKeep{}, err
+	}
+	var appended []model.Event
+	if changed || eachAct {
+		event, err := s.AppendEvent(ctx, tx, model.DecisionKept.New(core.IssueOwner(*document.IssueKey).Event(actor), actor, model.DecisionKeptEventPayload{
+			ArtifactID: document.ID, BlockID: current.BlockID, ChangedVersion: current.ChangedVersion,
+		}))
+		if err != nil {
+			return model.DecisionKeep{}, err
+		}
+		appended = append(appended, event)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.DecisionKeep{}, err
 	}
-	s.Publish(ctx, event)
-	return keep, nil
+	s.Publish(ctx, appended...)
+	return agreement.Keep(document.ID, current.BlockID), nil
 }
 
-func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
-	own := core.IssueOwner(*document.IssueKey)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	document, err := documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
-	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	current, found, err := s.ReadDecisionNode(ctx, tx, actor, document, decision.BlockID)
-	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	if !found || current.Replaced {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
-	}
-	if current.TextSHA256 != decision.TextSHA256 {
-		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-	}
-	decision = current
-	login := model.CanonicalLogin(actor.ID)
-	address := refs.BlockAddress(document.RefKey, decision.BlockID)
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
-	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	var tuples []graphstore.Tuple
-	for _, kept := range earlier {
-		if kept.ToKind != graphstore.KindPerson || kept.ToID != login {
-			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
-				ToKind: kept.ToKind, ToID: kept.ToID, At: at, Who: actor, Asserted: false,
-			})
-		}
-	}
-	tuples = append(tuples,
-		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
-			ToKind: graphstore.KindPerson, ToID: login, At: at, Who: actor, Asserted: true,
-		},
-		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
-			ToKind: graphstore.KindValue, ToID: decision.TextSHA256, At: at, Who: actor, Asserted: true,
-		},
-	)
-	held := graphstore.PlanUncaused([]graphstore.Node{graphstore.PersonNode(login, actor, at, graphstore.NoEvent)}, tuples)
-	keep := model.DecisionKeep{ArtifactID: document.ID}
-	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, held)
-		b.Queue("", `
-			insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)
-			values ($1::uuid, $2, $3, $4, $5, $6)
-			on conflict (artifact_id, block_id) do update
-				set text_sha256 = excluded.text_sha256, changed_version = excluded.changed_version,
-					kept_by = excluded.kept_by, kept_at = excluded.kept_at
-			returning block_id, text_sha256, changed_version, kept_by, kept_at
-		`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion, login, at).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
-		})
-		if err := s.Deps.Events.QueueAppend(b, model.DecisionKept.New(own.Event(actor), actor, model.DecisionKeptEventPayload{
-			ArtifactID:     document.ID,
-			BlockID:        decision.BlockID,
-			ChangedVersion: decision.ChangedVersion,
-		}), func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	return keep, event, nil
-}
-
-func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, error) {
+func (s *Server) KeptDecision(ctx context.Context, q core.Queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, error) {
 	notFound := core.Errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
 	if document.IssueKey == nil {
 		return displaymodel.Decision{}, notFound
 	}
-	node, found, err := s.ReadDecisionNode(ctx, s.Deps.Store.Pool, who, document, blockID)
+	node, found, err := s.ReadDecisionNode(ctx, q, who, document, blockID)
 	if err != nil {
 		return displaymodel.Decision{}, err
 	}

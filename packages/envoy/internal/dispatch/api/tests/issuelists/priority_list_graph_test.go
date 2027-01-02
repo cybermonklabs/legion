@@ -214,7 +214,7 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 	}
 	tuples = append(tuples, retractedAdvancesTuple("PRD03-1", listGraphLargest, listGraphStart.Add(time.Second)))
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, [][]any{
+	apitest.CopySeededEvents(t, database, [][]any{
 		apitest.SeededEvent("PRD01-12", 1, "issue.updated", issuestest.SeededIssuePayload(t, "backlog", "status"), listGraphStart.Add(time.Minute)),
 	})
 	for _, query := range []string{

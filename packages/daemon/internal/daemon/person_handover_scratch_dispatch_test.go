@@ -588,7 +588,11 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 			Primary bool   `json:"primary"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
+	upload := map[string]any{"name": name, "content": content}
+	if token := r.documentToken(key, name); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
@@ -811,15 +815,14 @@ func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	if err != nil {
 		r.t.Fatalf("open the notification stream: %v", err)
 	}
-	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
-		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
-			message, err := stream.GetLastMsgForSubject(ctx, subject)
-			var envelope struct {
-				EventID string `json:"event_id"`
-			}
-			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
-		})
-	}
+	subject := dispatchSubject(r.cfg.Project+"."+key, event.Type)
+	testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		var envelope struct {
+			EventID string `json:"event_id"`
+		}
+		return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+	})
 }
 
 func (r *personHandoverRig) mirrored(key string, seq int64) string {

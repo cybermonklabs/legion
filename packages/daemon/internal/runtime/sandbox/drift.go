@@ -21,6 +21,7 @@ import (
 
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodDeleter  = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
@@ -483,6 +484,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
+		r.tellFailure(ctx, s, runtime.PodFailure{Update: true}, err)
 		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
 	}
 	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)
@@ -572,6 +574,36 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 		return "", lack
 	}
 	return string(pod.UID), lack
+}
+
+func (r *Runtime) IssuePodSlots(issue string) ([]claim.Agent, bool) {
+	own, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil, false
+	}
+	building := r.turnHeld(own)
+	name, _ := r.issueSandbox(issue)
+	building = building || r.turnHeld(name)
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return nil, building
+	}
+	if pod := r.storedPod(name); r.livePod(s, pod) {
+		return agentSlotsOf(pod.Spec), false
+	}
+	if coming := agentSlotsOf(s.Spec.PodTemplate.Spec); s.mode() != modeSuspended && slices.ContainsFunc(coming, claim.IsPodPlace) {
+		return coming, false
+	}
+	return nil, building
+}
+
+func agentSlotsOf(pod corev1.PodSpec) []claim.Agent {
+	built := builtRoles(pod)
+	slots := make([]claim.Agent, len(built))
+	for i, role := range built {
+		slots[i] = slotOf(role)
+	}
+	return slots
 }
 
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {

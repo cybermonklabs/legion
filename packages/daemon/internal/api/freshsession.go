@@ -95,7 +95,15 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 				fmt.Sprintf("could not read the task custody of %s before its fresh session: %v", token, err))
 			return 0, "", freshStarted, false
 		}
-		if taskHeld {
+		needsSlot, err := s.startNeedsSlot(r.Context(), c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the admission slot of a worker to start in a fresh session", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not read the admission slot of %s before its fresh session: %v", token, err))
+			return 0, "", freshStarted, false
+		}
+		// The fresh session starts a process at once. Only the phase's own start waits for the slot.
+		if taskHeld || needsSlot {
 			status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
 			return status, notRestarted, outcomeOf(started), ok
 		}
@@ -174,7 +182,7 @@ func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool 
 
 func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) {
 	pending := c.Pending
-	if !supervise.HoldsWork(pending) {
+	if !supervise.HoldsWork(pending) || pending.WaitID != "" {
 		return false, nil
 	}
 	if pending.CheckLook.Look <= 0 || s.pool == nil {
@@ -212,9 +220,13 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	case supervise.ProcessUnanswered:
 		s.refuseUnreadableProcess(w, r, token, op)
 	case supervise.ProcessRuns:
-		if state := m.View().State; state != supervise.StateWorking {
+		switch state := m.View().State; {
+		case state != supervise.StateWorking:
 			s.refuseNoLongerWorking(w, r, token, op, state)
-		} else {
+		case s.agentRun != nil && s.agentRun(token, m.Claim().Generation):
+			s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+				"%s is in a turn, and %s. %s", token, op.cutsTheTurn, s.waysOutOfTheTurn(token)))
+		default:
 			s.refuseInATurn(w, r, token, op)
 		}
 	case supervise.ProcessReplacedByLaunch:
