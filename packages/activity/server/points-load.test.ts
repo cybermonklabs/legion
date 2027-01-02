@@ -91,15 +91,16 @@ async function startWithModel() {
   // module, which took most of each worker's start.
   await Bun.write(
     entryPath,
-    `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
-import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
-import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { probeSurfaces } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
-if (process.argv[2] === "--refresh") {
+    `if (process.argv[2] === "--refresh") {
   // The test publishes; this writer waits until the service goes.
   process.once("disconnect", () => process.exit(0));
   await new Promise(() => {});
 }
+// Imported here, not at the top: a static import loads before the writer's wait.
+const { z } = await import(${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))});
+const { defineRoute } = await import(${JSON.stringify(join(import.meta.dir, "http.ts"))});
+const { runService } = await import(${JSON.stringify(join(import.meta.dir, "index.ts"))});
+const { probeSurfaces } = await import(${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))});
 const schema = z.strictObject({
   pid: z.int(),
   openedWith: z.string().nullable(),
