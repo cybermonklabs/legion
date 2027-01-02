@@ -109,6 +109,7 @@ The `backup/-/*=<account>` kind admits the job that copies the stores with exact
 Of each store that the job copies, the grant reads the stream's info, its list of consumers and each stored message by its number, and nothing else.
 Of the role service's stores the job copies `envoy_role_succession` and the four streams of role mail.
 `envoy_role_leases` and `envoy_role_outcomes` come back empty after a loss, because a lease from a copy could name a holder that no longer is one.
+So the login `backup-roleleases` has nothing to copy: its account holds the leases alone.
 It makes no consumer, and none of its calls writes, changes or deletes anything.
 On the servers of the native layout each of its logins sits in the reader's account beside the stores, `READER_<account>`.
 Whoever runs as its account can read every stored message of those stores, those of private projects among them.

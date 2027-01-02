@@ -342,6 +342,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-move", "kind:role-storage", "kind:session-move",
 	}, names)
+	require.True(t, slices.IsSorted(names), "the builders by name")
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
 			if !slices.Contains(row.writers, builder.Name) {

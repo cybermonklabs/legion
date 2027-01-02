@@ -4,8 +4,8 @@
 # must fail: TestProgramsSignInOnBothSets/role-storage_as_role-storage
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -843,7 +843,14 @@
- 	case config.NATSJSRead, config.NATSBackup:
+@@ -882,7 +882,14 @@
+ 	case entry.Kind == config.NATSJSRead, entry.Kind == config.NATSBackup:
  		account, placed = placeByStoreAccount(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
  	default:
 -		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})

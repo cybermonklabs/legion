@@ -60,9 +60,6 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	outside := map[string][]string{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
-			if name == "Backup()" && strings.HasSuffix(entry, ".KV_envoy_ci_evidence") {
-				continue
-			}
 			tokens := strings.Split(entry, ".")
 			switch tokens[0] {
 			case "$KV":
@@ -77,7 +74,12 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
+	require.Equal(t, map[string][]string{
+		"Backup()": {
+			"$JS.API.STREAM.INFO.KV_envoy_ci_evidence", "$JS.API.CONSUMER.LIST.KV_envoy_ci_evidence", "$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+		},
+		"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...),
+	}, outside, "the rights on a store that no layout holds")
 }
 
 // The backup's set reads the records of moves and lists their stream's consumers, as for each store that it copies.
