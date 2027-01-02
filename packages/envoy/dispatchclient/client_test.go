@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -133,6 +134,28 @@ func TestSendProblemAndOutcome(t *testing.T) {
 				t.Errorf("lost problem fields: %+v", problem.Problem)
 			}
 		})
+	}
+}
+
+func TestSendKeepsRefusalBody(t *testing.T) {
+	t.Parallel()
+	const body = "{\n  \"code\": \"POSSIBLE_DUPLICATE\", \"candidates\": [{\"key\": \"OPS-2\"}]\n}\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	req := issueRequest()
+	req.Route.Document = tools.Unlisted
+	_, err := New(Options{BaseURL: server.URL, Doer: server.Client()}).Send(t.Context(), req, nil)
+	refusal := requireClientError(t, err, "POSSIBLE_DUPLICATE", NotApplied, true)
+	raw := reflect.ValueOf(refusal).Elem().FieldByName("Body")
+	if !raw.IsValid() || raw.Type() != reflect.TypeFor[[]byte]() {
+		t.Fatal("refusal does not expose Body []byte")
+	}
+	if got := string(raw.Bytes()); got != body {
+		t.Errorf("refusal body = %q, want exact server body %q", got, body)
 	}
 }
 
