@@ -89,8 +89,16 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 // (storetest.RunBesideFrom).
 func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
 	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
-		return storetest.RunBesideFrom(run, from, filled, beside())
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{Filled: beside()})
 	}, first)
+}
+
+// RunTestsBesideFrom is RunTests, except that it also makes the OpenFrom templates that beside names
+// beside the package's parallel tests, as RunTestsBeside makes its Filled ones.
+func RunTestsBesideFrom(m *testing.M, beside ...storetest.From) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{From: beside})
+	})
 }
 
 func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
@@ -224,7 +232,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
-	Serve                  func(served *api.ServerForTest, mounted http.Handler) http.Handler
+	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -496,7 +504,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		runRelayOnWake(served, publisher, relayWake, atEnd)
 	}
 	if options.Serve != nil {
-		return options.Serve(served, mux), database, deps, served
+		return options.Serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }

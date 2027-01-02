@@ -103,6 +103,6 @@ type LabelsAnswer struct {
 
 var windowPolicy = routing.Policy{
 	Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-	Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+	Programs: []routing.Program{routing.MergeBotCheck},
 	Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, dayInvalid},
 }

@@ -40,7 +40,7 @@ var Stagings = routing.Declare(Operations, routing.Operation[StagingsInput, Stag
 	},
 	Policy: recordList("staging", StagingPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal:       routing.InternalAddress{Programs: []routing.Program{routing.DispatchCommand, routing.MergeBotCheck}},
+		Programs:       []routing.Program{routing.DispatchCommand, routing.MergeBotCheck},
 		PublisherReads: true,
 		Refusals: []apicode.Refusal{
 			valueInvalid, repositoryInvalid, dayInvalid, unconfigured,

@@ -47,7 +47,7 @@ func listVisibleDay[T any](ctx context.Context, s *core.Server, in *issuechanges
 	if err != nil {
 		return list, err
 	}
-	page, err := paging.Open(in.Address(), in.Limit)
+	page, err := paging.Open(in.Page())
 	if err != nil {
 		return list, err
 	}

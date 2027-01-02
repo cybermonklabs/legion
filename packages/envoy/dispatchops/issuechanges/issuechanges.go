@@ -75,7 +75,7 @@ func changeList(name string, paging resource.Paging, dayInvalid apicode.Conditio
 	return routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightFiltered, OnRequestPool: true,
 		Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Resource: name, Key: "{id}", List: resource.Bounds, Orders: paging.Orders(),
 		Refusals: slices.Concat(resource.ListRefusals, paging.Refusals(), []apicode.Refusal{
 			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}, {Condition: dayInvalid, Code: apicode.InvalidQuery},
