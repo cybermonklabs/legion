@@ -296,8 +296,7 @@ func TestWhatTheReaderTakesWronglyIsNamedAndCountsAsChanged(t *testing.T) {
 // Two packages can have copies that differ in what no program keeps. Then a change of either counts, and copies that are the same count as one.
 func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 	work, program, _ := built(t, "amd64", "ex/a")
-	p := held(t, work, program, false, nil)
-	say := func() *Said {
+	say := func(p *Program) *Said {
 		t.Helper()
 		said, err := p.Say(func(f *Function) []string {
 			if strings.HasPrefix(f.Name, "ex") && !strings.Contains(f.Name, ".init") {
@@ -310,7 +309,8 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 		}
 		return said
 	}
-	right := say()
+	p := held(t, work, program, false, nil)
+	right := say(p)
 	if len(right.Copies) > 0 {
 		t.Errorf("of these the program is said not to show which it has: %q", right.Copies)
 		for node, more := range p.others {
@@ -320,30 +320,74 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 		}
 	}
 	tried, shown := 0, 0
-	for node, more := range p.others {
-		for _, one := range append([]int32{int32(node)}, more...) {
-			o, i := p.at(int(one))
-			if !o.own || !o.isText(i) || tried == 200 {
+	for k := range p.names {
+		n := &p.names[k]
+		if n.at == 0 || len(n.copies) < 2 || tried == 60 {
+			continue
+		}
+		for _, one := range n.copies {
+			if o, i := p.at(int(one)); !o.isText(i) || one != n.node && !p.proof.alike(int(n.node), int(one), steps) {
 				continue
 			}
 			tried++
-			// What its place has to be a multiple of.
-			s := o.symbol(i)
-			s[17] ^= 64
-			said := say()
-			s[17] ^= 64
+			said := say(held(t, work, program, false, func(p *Program) {
+				// What its place has to be a multiple of.
+				o, i := p.at(int(one))
+				o.symbol(i)[17] ^= 64
+			}))
 			if len(said.Copies) == 0 {
 				// Nothing here leads to it.
 				continue
 			}
-			if shown++; !slices.Contains(said.Copies, p.title(node)) || maps.Equal(said.Code, right.Code) {
-				t.Errorf("one copy of %s is another one, and %q is said of it", p.title(node), said.Copies)
+			if shown++; !slices.ContainsFunc(said.Copies, func(title string) bool { return strings.HasPrefix(title, n.text) }) || maps.Equal(said.Code, right.Code) {
+				t.Errorf("one copy of %s is another one, and %q is said of it", n.text, said.Copies)
 			}
 		}
 	}
-	t.Logf("%d things have several copies that fit; of %d copies changed, %d count", len(p.others), tried, shown)
+	t.Logf("of %d copies changed, %d count", tried, shown)
 	if shown < 2 {
 		t.Error("UNKNOWN: too few copies were changed")
+	}
+}
+
+// What each thread has for itself stands at one distance for all. A function that reaches elsewhere is named.
+func TestAnotherDistanceToWhatEachThreadHasIsNamed(t *testing.T) {
+	work, program, _ := built(t, "amd64", "ex/a")
+	first := held(t, work, program, true, nil)
+	data, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	places, tried := 0, 0
+	for n, at := range first.proof.at {
+		o, i := first.at(n)
+		if at == 0 || !o.isText(i) || first.proof.against[n] != nil {
+			continue
+		}
+		for what := range o.places(i) {
+			if binary.LittleEndian.Uint16(what[5:]) != toThread {
+				continue
+			}
+			places++
+			code, ok := first.proof.l.bytes(at, uint64(o.size(i)))
+			if !ok || len(code) < 32 || tried == 6 || bytes.Count(data, code) != 1 {
+				continue
+			}
+			tried++
+			other, from := slices.Clone(data), bytes.Index(data, code)+int(binary.LittleEndian.Uint32(what))
+			binary.LittleEndian.PutUint32(other[from:], binary.LittleEndian.Uint32(other[from:])-8)
+			name := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(name, other, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if p := held(t, work, name, true, nil); p.proof.against[n] == nil {
+				t.Errorf("%s reaches another place of its thread, and nobody says so", o.name(i))
+			}
+		}
+	}
+	t.Logf("%d places lead there, and %d were changed", places, tried)
+	if places < 3 || tried < 2 {
+		t.Error("UNKNOWN: too few places were changed")
 	}
 }
 

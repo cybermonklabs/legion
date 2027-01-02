@@ -267,7 +267,8 @@ func (v *proof) alike(x, y, deep int) bool {
 		}
 		to, and := o.node(r), q.node(s)
 		if to < 0 || and < 0 {
-			if to >= 0 || and >= 0 || o.calls(r) != q.calls(s) {
+			// One package can call a function of runtime by its number and another one by its name. Then it is the same if it stands at the same place.
+			if a, b := v.where(o, r), v.where(q, s); (a == 0 || a != b) && (to >= 0 || and >= 0 || o.calls(r) != q.calls(s)) {
 				return false
 			}
 			continue
@@ -278,6 +279,17 @@ func (v *proof) alike(x, y, deep int) bool {
 	}
 	_, _, more := next()
 	return !more
+}
+
+// where says at which place of the program that stands which a symbol names, or 0.
+func (v *proof) where(o *object, r ref) uint64 {
+	if r.pkg == builtin {
+		return v.builtins[r.i]
+	}
+	if n := o.node(r); n >= 0 {
+		return v.at[n]
+	}
+	return 0
 }
 
 // try is a question to fits.

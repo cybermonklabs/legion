@@ -321,6 +321,33 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 	}
 }
 
+// The compiler lists an embedded file with its name and its length only, so here another text has the same of both.
+func TestAnotherTextInAnEmbeddedFileRunsWhatReadsIt(t *testing.T) {
+	dir := module(t)
+	write(t, dir, "low/embedded.go", "package low\n\nimport _ \"embed\"\n\n//go:embed text.txt\nvar Text string\n\n//go:embed text.txt\nvar Raw []byte\n")
+	write(t, dir, "low/text.txt", strings.Repeat("first text\n", 400))
+	write(t, dir, "embedded_test.go", "package m\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/low\"\n)\n\nfunc TestText(t *testing.T) { t.Log(low.Text) }\nfunc TestRaw(t *testing.T)  { t.Log(string(low.Raw)) }\n")
+	b, before := load(t, dir, analysis.Options{})
+	text, raw := record(t, dir, b, before, false, "TestText"), record(t, dir, b, before, false, "TestRaw")
+	gone := record(t, dir, b, before, false, "TestGone")
+	for _, c := range []struct {
+		name, text string
+		reads      bool
+	}{{"the same text", "first text\n", true}, {"another text", "other text\n", false}} {
+		write(t, dir, "low/text.txt", strings.Repeat(c.text, 400))
+		_, now := load(t, dir, analysis.Options{})
+		if now.Unknown != "" {
+			t.Fatalf("%s: %s", c.name, now.Unknown)
+		}
+		one, why := text.Holds(now)
+		two, whyTwo := raw.Holds(now)
+		rest, whyRest := gone.Holds(now)
+		if one != c.reads || two != c.reads || !rest {
+			t.Errorf("%s: the text is kept: %v (%s), the bytes: %v (%s), what reads neither: %v (%s)", c.name, one, why, two, whyTwo, rest, whyRest)
+		}
+	}
+}
+
 // The compiler names a function without a name by a number, so only the place where it begins says which declaration it is in. Here code of a.go is built
 // into the one in b.go, and that begins at the line of the other.
 func TestAFunctionWithoutANameStandsInItsOwnFile(t *testing.T) {
