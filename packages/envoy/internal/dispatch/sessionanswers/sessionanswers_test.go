@@ -219,10 +219,10 @@ func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *tes
 // session that a delivery to this one lists all the same, and one on an issue; each sent to the
 // session or to a role the session holds, with a person's reply in the role's thread. A message
 // that reached the session through its issue's route alone, and a comment, come as comments with
-// no mark. The base writes each of these posts but the comment as a message, which the bridge
-// carries to the comment of the same id, and each delivery's receipt as a message.delivery. Each
-// session's list marks its own: the other recipient's copy is marked in that recipient's list and
-// is in none of the reader's. The read at a cut marks each item as the read of the present does.
+// no mark. Each of these posts but the comment is stored as a moved post: a comment with the id
+// that its message had. Each session's list marks its own: the other recipient's copy is marked in
+// that recipient's list and is in none of the reader's. The read at a cut marks each item as the
+// read of the present does.
 func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -306,8 +306,8 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 // message did, and no project owns it. So the answers view lists it to that session, as it lists a
 // direct message, though the deployment holds a private project and the session reads no project.
 // Each post is a person's, and the session's own attempt of it is sent or queued: the direct post
-// and the broadcast copy that release 1 writes, and a direct message the base wrote, which the
-// bridge carried and whose attempt release 1's relay sent to the session. A second such message, to
+// and the broadcast copy that release 1 writes, and a direct message that moved to a comment and
+// whose attempt release 1's relay sent to the session. A second such message, to
 // another session, is in that session's list alone. A person's comment on the private project's
 // issue reached the session too, and is listed only while the session reads the project. Release 1's relay sent
 // each as a comment, so a reader that does not declare targetedComments is told of comments with no

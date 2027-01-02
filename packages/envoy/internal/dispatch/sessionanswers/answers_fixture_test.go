@@ -658,7 +658,7 @@ func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, st
 	f.mentionTarget(m, delivery)
 	f.exec(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
-		values ($1, $2, 1, $3, $4, $5, $6)
+		values ($1, $2, 1, $3, nullif($4, ''), $5, $6)
 	`, m.ID, m.Target, delivery, session, state, at)
 }
 

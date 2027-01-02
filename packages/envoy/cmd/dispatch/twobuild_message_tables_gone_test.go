@@ -30,6 +30,7 @@ func rowsWhoseFillStoodInEvents(t *testing.T) *store.Store {
 		string(rows),
 		`select setval(oid::regclass, 1000000) from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace`,
 		`update issues set last_seq = (select coalesce(max(seq), 0) from events where issue_key = key)`,
+		`update release_pass_receipts set completed_at = clock_timestamp()`,
 	} {
 		if err := storetest.RunScript(t.Context(), database.Pool, script); err != nil {
 			t.Fatal(err)

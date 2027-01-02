@@ -26,7 +26,7 @@ import (
 // document and comment arms do: it misses the question.
 //
 // The server's bound here is 400 copies, the most that a search of one project takes from the
-// ask arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
+// ask arm, so BIG still holds more than one search takes. The product's bound of 6,590 would
 // need ten times the rows. The test copies the windows in one statement, since the trigger that
 // copies each as it is written is slow. It also gathers the statistics of embeddings, as a server
 // has them: without them each search reads all the windows again for each of its candidates.
