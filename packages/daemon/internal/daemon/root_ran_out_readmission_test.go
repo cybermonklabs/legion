@@ -80,6 +80,12 @@ func TestAStartThatCarriesAReadmissionTheRanOutClaimTookLaunchesNothing(t *testi
 	}
 
 	o.queue(t, readmitted)
+	// The start must finish before the claim is read: a start that launched the claim again would leave it
+	// launching, and a read before the start ran would find the claim as it was.
+	testwait.Eventually(t, "the start that carries "+o.key+"'s taken re-admission to finish", func() bool {
+		o.passTheHour(t, 100*time.Millisecond)
+		return o.rows(t, "op", "start") == 0
+	})
 	o.passTheHour(t, 5*time.Second)
 	held := o.readClaim(t)
 	if got := o.launches.Load(); got != launched || held.State != supervise.StateFailed || held.Generation != again.Generation {
