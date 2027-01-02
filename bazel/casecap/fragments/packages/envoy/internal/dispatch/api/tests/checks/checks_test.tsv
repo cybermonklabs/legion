@@ -198,7 +198,6 @@
 ["TestAnEditBesideABrokenCICheckIsNotRefused"]	300
 ["TestAnEndedClaimsSessionRecordsWithNoRole"]	300
 ["TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob"]	300
-["TestAnIdentityFieldInTheBodyIsRefused"]	300
 ["TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding"]	300
 ["TestAnIssueWhoseChecksNameNoBranchComparesEachCheckWithEachOpenHead"]	300
 ["TestAnObservedTextPastTheBoundIsCutAndSaysSo"]	300

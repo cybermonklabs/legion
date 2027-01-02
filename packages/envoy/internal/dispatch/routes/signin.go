@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"html"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -307,24 +306,15 @@ func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, rea
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
 	case errors.Is(reason, identity.ErrNotMember):
-		message = html.EscapeString(email) + " is not in the group that may use Dispatch. Ask an administrator to add you, then sign in again."
+		message = email + " is not in the group that may use Dispatch. Ask an administrator to add you, then sign in again."
 	case errors.Is(reason, identity.ErrNotInDomain):
-		message = html.EscapeString(email) + " is not in the domain that may use Dispatch. Sign in with your Google Workspace account."
+		message = email + " is not in the domain that may use Dispatch. Sign in with your Google Workspace account."
 	case errors.Is(reason, identity.ErrEmailNotVerified):
-		message = html.EscapeString(email) + ": email not verified. Google has not verified this account's email address, so Dispatch cannot name you by it."
+		message = email + ": email not verified. Google has not verified this account's email address, so Dispatch cannot name you by it."
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
 	}
-	setPageHeaders(w.Header(), host, "", framedByNone)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusForbidden)
-	fmt.Fprintf(w, `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Dispatch: sign-in refused</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
-<h1>Sign-in refused</h1>
-<p>%s</p>
-<p><a href="%s">Sign in with a different account</a></p>
-</body></html>
-`, message, html.EscapeString("/auth/start?next="+url.QueryEscape(next)))
+	deadEnd{
+		title: "Sign-in refused", reason: message, address: signInAddress(next), action: "Sign in with a different account",
+	}.write(w, host, http.StatusForbidden)
 }
