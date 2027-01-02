@@ -89,16 +89,18 @@ const READS: Readonly<Record<string, unknown>> = {
     offset: 0,
   },
   "/api/v1/issues/DSP-1": issue,
-  "/api/v2/issues/DSP-1": issue,
+  "/api/v2/issues/DSP-1": {
+    ...issue,
+    coverage: {
+      issue: "DSP-1",
+      spec_artifact_id: null,
+      has_plan: false,
+      requirements: [],
+      gaps: [],
+    },
+  },
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v2/issues/DSP-1/coverage": {
-    issue: "DSP-1",
-    spec_artifact_id: null,
-    has_plan: false,
-    requirements: [],
-    gaps: [],
-  },
   "/api/v2/references": { node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 },
 };
 

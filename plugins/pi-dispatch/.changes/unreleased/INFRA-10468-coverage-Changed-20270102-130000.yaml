@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch read` of an issue asks for its coverage as a part of the issue,
+  `GET /api/v2/issues/{key}?include=coverage`, in place of `GET /api/v2/issues/{key}/coverage`.
+  The lines that it prints stay the same. When Dispatch does not give the coverage, the command prints
+  the rest of the issue and `Coverage: unavailable`, as before.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10468

@@ -24,12 +24,16 @@ interface Coverage {
 
 const directories = useDispatchCliDirectories();
 
+function checkOfTheRequirement(issue: string): string {
+  return `:::check{#k1 serves="dispatch://${issue}/spec#b-r1" surface="cli" run="go test ./..."}\nThe check that proves it.\n:::\n`;
+}
+
 describe.skipIf(!dispatchStackEnabled)(
-  "an insert the real CLI anchors inside a requirement, against a real Dispatch",
+  "a requirement that the real CLI edits and reads, against a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
 
-    const { asPerson, createIssue, upload, docEditOps } = dispatchCliLive({
+    const { asPerson, createIssue, upload, docEditOps, runAs } = dispatchCliLive({
       stack: () => stack,
       session: SESSION,
       person: PERSON,
@@ -46,13 +50,9 @@ describe.skipIf(!dispatchStackEnabled)(
       await stack?.stop();
     }, 60_000);
 
-    test("lands inside the requirement, which its check still serves", async () => {
+    test("an insert lands inside the requirement, which its check still serves", async () => {
       const issue = await createIssue(PROJECT, "Insert into a requirement");
-      await upload(
-        issue.key,
-        "verification.md",
-        `:::check{#k1 serves="dispatch://${issue.key}/spec#b-r1" surface="cli" run="go test ./..."}\nThe check that proves it.\n:::\n`
-      );
+      await upload(issue.key, "verification.md", checkOfTheRequirement(issue.key));
       const spec = `/api/v1/artifacts/${issue.primary_artifact_id}`;
       const { markdown } = await asPerson<{ markdown: string }>("GET", `${spec}/text`);
       const blocks = await asPerson<ArtifactBlock[]>("GET", `${spec}/blocks`);
@@ -72,11 +72,27 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(after.markdown).toContain(
         `:::requirement{#r1}\nThe read succeeds.\n\n${INSERTED}\n:::\n\nAfter.\n`
       );
-      const coverage = await asPerson<Coverage>("GET", `/api/v2/issues/${issue.key}/coverage`);
+      const { coverage } = await asPerson<{ coverage: Coverage }>(
+        "GET",
+        `/api/v2/issues/${issue.key}?exclude=artifacts&include=coverage`
+      );
       const requirement = coverage.requirements.find((row) => row.block_id === "r1");
       expect(requirement?.text).toContain(INSERTED);
       expect(requirement?.checks).toBe(1);
       expect(coverage.gaps).toEqual([]);
+    }, 120_000);
+
+    test("read names the requirement that no check serves, until one does", async () => {
+      const issue = await createIssue(PROJECT, "Cover a requirement");
+      const coverageLines = async () => {
+        const { code, stdout, stderr } = await runAs(SESSION, "read", ["--issue", issue.key]);
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+        return stdout.split("\n").filter((line) => line.startsWith("Coverage:"));
+      };
+
+      expect(await coverageLines()).toEqual(["Coverage: r1 has no check"]);
+      await upload(issue.key, "verification.md", checkOfTheRequirement(issue.key));
+      expect(await coverageLines()).toEqual([]);
     }, 120_000);
   }
 );

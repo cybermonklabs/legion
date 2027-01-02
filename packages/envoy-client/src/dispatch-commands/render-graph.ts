@@ -6,9 +6,12 @@ import type {
   GraphEdgeKind,
   GraphNode,
   GraphReferences,
-  IssueCoverage,
 } from "@legion/contracts";
-import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueCoverage,
+  IssueReadV2,
+  ReferenceSummaryV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {

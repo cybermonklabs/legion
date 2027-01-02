@@ -27,7 +27,6 @@ import {
   askBody,
   askReadBody,
   commentBody,
-  coverageBody,
   ISSUE,
   issueReadBody,
   issueResultsBody,
@@ -87,7 +86,6 @@ const ANSWERS_ROUTES = [
 const NO_HISTORY_ROUTES = [
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
-  "/api/v2/issues/{key}/coverage",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
@@ -682,8 +680,6 @@ function answerFor(
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };
     }
-    case "GET /api/v2/issues/{key}/coverage":
-      return { body: coverageBody() };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":

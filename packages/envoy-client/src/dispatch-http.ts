@@ -58,7 +58,6 @@ import type {
   HandoffSummary,
   Issue,
   IssueCheckResults,
-  IssueCoverage,
   IssuePriority,
   IssueRouteStatus,
   ItemBlocks,
@@ -152,6 +151,7 @@ import {
   type DispatchLimitSet,
   type EditArtifactResponseV2,
   type FinishedIssue,
+  type IssueCoverage,
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
@@ -3184,7 +3184,16 @@ export class DispatchClient {
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
-    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key), "coverage"]);
+    const read: Pick<IssueReadV2, "key" | "coverage"> = await this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(key)],
+      undefined,
+      { include: "coverage", exclude: "artifacts" }
+    );
+    if (read.coverage === undefined) {
+      throw new Error(`Dispatch answered issue ${read.key} without its coverage.`);
+    }
+    return read.coverage;
   }
 
   async issueCheckIn(issue: string): Promise<IssueCheckInRead> {

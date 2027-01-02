@@ -10,7 +10,6 @@ import type {
   IssueAdvance,
   IssueClaim,
   IssueComponents,
-  IssueCoverage,
   IssueProgress,
   IssueRouteStatus,
   MessageEventPayload,
@@ -26,6 +25,7 @@ import {
 } from "@legion/contracts";
 import type {
   AgentStateRow,
+  IssueCoverage,
   IssueReachV2,
   IssueReadV2,
   ReferenceDirectionV2,

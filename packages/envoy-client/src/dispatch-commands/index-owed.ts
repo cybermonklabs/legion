@@ -1,4 +1,4 @@
-import type { IssueCoverage } from "@legion/contracts";
+import type { IssueCoverage } from "@legion/contracts/dispatch-api-v2";
 import { dispatchDocumentRef } from "../dispatch-owner";
 
 /** A line for each document whose newest text an answer about blocks could not count yet. */
