@@ -5,11 +5,13 @@
 **Change:**
 - When the listener hears that a session's path has ended, it marks the session's registration entry. From then on every copy of the listener counts the session as gone.
 - A direct message, a message to its role and Dispatch's question whether the session runs all get the answer of a stopped session. Legion's daemon is handed the message.
+- No connection probe asks for a session that its old path no longer serves. A program from before the end stays connected until the broker cuts it, and its answer kept the message on the old path.
+- The session reaper says in its log that the path has ended, at the level of information.
 - The mark counts for that one registration. If the end is taken back and the session registers again, it is there again.
 - Who came after a session that had gone back to the old path and was then ended is read from the record of its move again, not from its older list on the new path.
 
 **Proven by:**
-- `TestADirectMessageReachesASessionOnTheNewPath` in `cmd/listener`, with two agents whose entry still stands: one that never moved and one that had come back. Without the repair each message is answered 200, lies on the old stream, and the daemon hears nothing.
+- `TestADirectMessageReachesASessionOnTheNewPath` in `cmd/listener`, with three ended sessions: one that never moved, one that had come back, and one whose entry the reaper has deleted. Each has a program that still answers the connection probe. Without the repair each message is answered 200, lies on the old stream, and the daemon hears nothing.
 - `TestTheSuccessorsRouteGoesByTheRecordOfAMoveBeforeTheList`, with an end after the way back. Without the repair the route reads the older list.
 - `TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration` in `internal/session`: the mark after the word of another path, a next registration by a build that copies the field, and a late mark.
 

@@ -4,21 +4,31 @@
 
 **Change:**
 - `envoy-infra log-move copy` makes a live copy of each store on the new servers, which no program notices. `compare` compares every message of both sides, on each of the new servers.
-- `envoy-infra log-move switch` holds the old stores, makes the copies the stores, sets every reader to its place, turns the log's name and ends the connections to the old servers. Senders are refused for some seconds and send again.
+- `envoy-infra log-move switch` holds the old stores, makes the copies the stores, sets every reader to its place once it has read what its store holds for it, turns the log's name and ends the connections to the old servers. Senders are refused for some seconds and send again.
 - A switch that fails, or that takes longer than a minute, goes back by itself. `back` goes back by hand, until a new store has taken a message. Both watch the stores that they opened for five seconds, and open again one that a late request held.
 - On the new servers the log takes batches, and nobody can delete or purge a message of it. The move sets both, as INFRA-7052's trial did.
 - A command that died is started again. It reads in the stores' metadata how far the last one came.
 - `envoy-infra topology apply` leaves a store that the move has in hand as it is, and says so.
 
-@PROVEN@
+**Proven by:** live tests on two clusters of three servers each, with a link between them, while programs write to the log and to each store beside it and read from them:
+- `TestALogMovesWhileProgramsWriteAndRead`: copy, compare and switch. Each stored message is on the new servers once, each reader gets each message, and each key has its newest value.
+- `TestASwitchGoesOnAfterADeathAt…` and `TestTheWayBackGoesOnAfterADeathAt…`: the command dies after each of its changes in turn. Started again it ends the switch or goes back, and no message is lost.
+- `TestAReaderThatOnlySeemsToHaveReadEverythingIsWaitedFor`: a server that is behind says of a reader that nothing is left to read. Without the rule for this, the switch goes on and the reader never gets those messages.
+- `TestAStoreThatOpensLate`, `TestAHoldThatArrivesLateIsTakenBack` and `TestASwitchThatTakesTooLongGoesBack`: requests that arrive after the command has looked, and the limit.
+- `TestTheOldLeaderDiesInTheWait`: the server that leads the old log dies in the middle.
+- `TestTheCommandMovesTheDeclaredStores`: the command line itself, with the nine declared stores.
 
-@NOTPROVEN@
+**Not proven:**
+- No run on staging yet. The tests' Kubernetes is a fake one, so the Deployment, its annotation and the Service have not been changed by this command on a cluster.
+- The tests sign in with passwords. One platform token for both sets of servers is not tried.
+- The size of production's log. INFRA-7052's trial had that size, with a tool of its own that takes the same steps.
 
 ## Contract change census
 
 | Contract | Producers | Readers | What a reader needs to change |
 | --- | --- | --- | --- |
 | The metadata key `envoy_log_move` of a store | `infra/logmove` | `internal/topology` (`apply`, `check`), in `envoy-infra` and in the services that apply their own stores | Done here. An earlier release of the topology run would open a held store, so the release with this change has to run before a move |
+| The annotation `envoy-infra-log-move/pods` of the listener's Deployment: how many pods it had before the switch stopped it | `infra/logmove` | `infra/logmove` alone | nothing |
 | The grants `natsgrant.LogMoveSource` and `natsgrant.LogMoveTarget` | `natsgrant/log_move.go` | nobody yet: the accounts of INFRA-9024 take them | nothing |
 
 Searches over the whole repository: `git grep` for `RecoveryMetadataPrefix`, `heldConfig` and `compareStream`.
