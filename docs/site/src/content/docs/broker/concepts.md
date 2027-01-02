@@ -3744,6 +3744,30 @@ the request to its person, and the broker never presents its own token in that a
 The judge's other settings are all-or-none, and the
 [configuration reference](/legion/broker/reference/config/) gives each one.
 
+## Roles from the front
+
+The broker's account lists say who may do what: `BROKER_API_ACCOUNTS` gives a caller its powers,
+`BROKER_POD_REGISTRARS` names who registers a pod's session, `BROKER_SERVICE_LOGINS` gives a
+token login its service, and the exchange lists give a pod's token its scope, person and session.
+An Envoy and Open Policy Agent front can decide the same things from groups. The front verifies the
+caller, removes any copy of its headers that the client sent, and names the caller's groups and
+principal in `X-Theorem-Roles` and `X-Theorem-Principal`. Where the request's body carries the
+token that the broker judges, it names that token's groups and principal in
+`X-Theorem-Subject-Roles` and `X-Theorem-Subject-Principal`.
+
+A role is the part of a group's address that `BROKER_ROLE_GROUP` leaves open: under
+`access-broker-{role}@example.com`, the group `access-broker-exchange-acme@example.com` is the role
+`exchange-acme`. A pod in that group trades for a token that acts for the owner Dispatch names of
+the project `ACME`. `read-only` gives a token that reads as the pod's one `service-<name>` role,
+`jobs-<project>` a job's token over those projects, and `issue-create` lets the token create issues.
+A pod's session name comes from its principal: the rest of the name after
+`BROKER_ROLE_PRINCIPAL_PREFIX`.
+
+Under `BROKER_ROLE_FRONT=enforce` the roles decide each family of decisions that
+`BROKER_ROLE_FRONT_FAMILIES` names, and the broker never falls back to a list for those. A workload
+principal acts only through the front: the broker refuses a Google-issued credential of one. The
+[operations guide](/legion/broker/operate/#the-role-front) gives the settings and each family.
+
 ## The audit record
 
 Everything a person decides rests on a **credential-request record**

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The secrets broker can take from an Envoy and Open Policy Agent front what its account lists decide. `BROKER_ROLE_FRONT` is `off` (the default) or `enforce`. `BROKER_ROLE_GROUP` gives a role's group address with `{role}`, and `BROKER_ROLE_PRINCIPAL_PREFIX` the start of every workload principal's name; both are required under enforce. While the front is off, the broker reads none of the front's headers.
+  Under enforce, `BROKER_ROLE_FRONT_FAMILIES` names the families the roles decide: `powers` (BROKER_API_ACCOUNTS), `registrars` (BROKER_POD_REGISTRARS), `services` (BROKER_SERVICE_LOGINS, and a pod's enrollment held to its roles), `exchange` (a pod's token exchange, in place of the exchange lists) and `vm` (a VM's exchange held to its service role). Unset, it is every family. An unknown or repeated family stops the broker at start. A family it leaves out keeps its list and reads no header. The setting is temporary.
+  A request that a family decides with no roles header, the header twice, or an entry that is not a group address is `403 ROLE_HEADER_REFUSED`; roles that give the caller nothing the request needs are `403 ROLE_REQUIRED`, and `access_denied` at the token exchange. A pod whose roles fix its session is `409 SESSION_FIXED` at `POST /v1/oauth/exchange/pod-sessions`.
+  Under enforce, whatever the families, the broker refuses a Google-issued credential whose account is a workload principal, at the token exchange and from an API or NATS caller.
+time: 2027-01-02T10:44:32Z
+custom:
+  Issue: INFRA-10531
