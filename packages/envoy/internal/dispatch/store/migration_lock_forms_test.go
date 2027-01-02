@@ -85,7 +85,7 @@ func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map
 		oids[i] = standing[name].oid
 	}
 	rows, err := q.Query(ctx, `
-		select name, not exists (select from pg_class c where c.relname = name and c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v'))
+		select name, not exists (select from pg_class c where c.relname = name and c.relkind in ('r', 'p', 'v'))
 		from unnest($1::oid[], $2::text[]) standing (id, name) where not exists (select from pg_class c where c.oid = id)`, oids, names)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,9 @@ func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map
 	var name string
 	var nameFree bool
 	if _, err := pgx.ForEachRow(rows, []any{&name, &nameFree}, func() error {
-		dropped[name], gone[name] = true, nameFree
+		if nameFree {
+			dropped[name], gone[name] = true, true
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
