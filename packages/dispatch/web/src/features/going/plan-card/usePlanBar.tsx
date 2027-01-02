@@ -1103,8 +1103,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
     if (viewSize(view) !== placedSize.current) {
-      followNewest();
-      return;
+      if (following.current) {
+        followNewest();
+        return;
+      }
+      // The view changed size while the person reads higher up: take the new size, so this
+      // scroll and the next are still read as the person's, and the end still loses New reply.
+      placedSize.current = viewSize(view);
     }
     const now = newestOffset(view);
     const top = view.scrollTop;
