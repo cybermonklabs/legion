@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -825,6 +827,85 @@ func TestASavepointRolledBackOverTheMarkingBatchLeavesTheKeyMarkedAtCommit(t *te
 	}
 	if writes := rig.Writes(t); !slices.Equal(writes, []int32{1}) {
 		t.Fatalf("the repeat ran the write again: writes %v, want [1]", writes)
+	}
+}
+
+func TestACommitHookAfterTheMarkingBatchLeavesTheKeyMarked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		write func(ctx context.Context, tx pgx.Tx, run int32) (atCommit store.BeforeCommit, err error)
+	}{
+		{"it_rolls_back_the_savepoint_that_holds_the_batch", func(ctx context.Context, tx pgx.Tx, run int32) (store.BeforeCommit, error) {
+			if _, err := tx.Exec(ctx, "insert into keyed_rig_writes values ($1)", run); err != nil {
+				return nil, err
+			}
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			err = store.RunWrite(ctx, savepoint, func(b *store.WriteBatch) error {
+				b.Queue("", "insert into keyed_rig_writes values (999)")
+				return nil
+			})
+			return func(ctx context.Context, _ pgx.Tx) error { return savepoint.Rollback(ctx) }, err
+		}},
+		{"it_writes_after_a_batch_that_changed_no_row", func(ctx context.Context, tx pgx.Tx, run int32) (store.BeforeCommit, error) {
+			err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				b.Queue("", "update keyed_rig_writes set run = run where false")
+				return nil
+			})
+			return func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "insert into keyed_rig_writes values ($1)", run)
+				return err
+			}, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var rig *testserver.KeyedRig
+			rig = testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+				var atCommit store.BeforeCommit
+				ctx := store.WithBeforeWrite(r.Context(), nil, func(ctx context.Context, tx pgx.Tx) error { return atCommit(ctx, tx) })
+				err := func() error {
+					tx, err := rig.Database.Pool.Begin(ctx)
+					if err != nil {
+						return err
+					}
+					defer tx.Rollback(ctx)
+					if atCommit, err = tc.write(ctx, tx, run); err != nil {
+						return err
+					}
+					return tx.Commit(ctx)
+				}()
+				if err != nil {
+					api.ServerWriteHandlerErrorForTest(rig.Server, w, r, err)
+					return
+				}
+				testserver.AnswerRun(run, w, r)
+			})
+			if _, err := rig.Database.Pool.Exec(t.Context(), "create table keyed_rig_writes (run integer not null)"); err != nil {
+				t.Fatal(err)
+			}
+			const key = "hook-after-the-mark"
+			if first := rig.Send(t, "a", nil, "alice", key); first.Code != http.StatusCreated {
+				t.Fatalf("first request returned %d: %s", first.Code, first.Body.String())
+			}
+			if !apitest.CommittedAt(t, rig.Database, key) {
+				t.Fatal("the commit kept the write and left the key unmarked")
+			}
+			if writes := rig.Writes(t); !slices.Equal(writes, []int32{1}) {
+				t.Fatalf("first transaction persisted %v, want [1]", writes)
+			}
+			apitest.LoseAnswer(t, rig.Database, key)
+			repeat := rig.Send(t, "a", nil, "alice", key)
+			if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+				t.Fatalf("repeat after the lost answer returned %d %q, want 409 %s", repeat.Code, code, contracts.IdempotencyKeyCommitted)
+			}
+			if writes := rig.Writes(t); !slices.Equal(writes, []int32{1}) {
+				t.Fatalf("the repeat ran the write again: writes %v, want [1]", writes)
+			}
+		})
 	}
 }
 
