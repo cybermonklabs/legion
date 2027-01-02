@@ -30,6 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
+var matrixRowsHiddenAtTheGate = map[string]bool{
+	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
+	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
+}
+
 func unreadableStateOnTheRoutes(each writeMatrixCase) bool {
 	if strings.Contains(each.state, "missing") || each.targets["comment"] == matrixOwnerlessComment {
 		return false
