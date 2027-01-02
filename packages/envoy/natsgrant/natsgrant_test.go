@@ -60,6 +60,9 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	outside := map[string][]string{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
+			if name == "Backup()" && strings.HasSuffix(entry, ".KV_envoy_ci_evidence") {
+				continue
+			}
 			tokens := strings.Split(entry, ".")
 			switch tokens[0] {
 			case "$KV":
@@ -77,6 +80,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
+// The backup's set reads the records of moves and lists their stream's consumers, as for each store that it copies.
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
 // tool's set writes the records. The topology Job's set, which makes the table's stores, names the
@@ -94,6 +98,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
 	require.Equal(t, reads, natsgrant.TransferReads())
 	want := map[string][]string{
+		"Backup()":               {reads[0], "$JS.API.CONSUMER.LIST.KV_envoy_transfers", reads[1]},
 		"Listener(m)":            reads,
 		"ListenerHost(m)":        reads,
 		"WebhookListener(m)":     reads,
@@ -164,6 +169,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 			"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
+			"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
@@ -588,9 +594,17 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	publish = append(publish, firstRoleGroupCalls()...)
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
 	publish = append(publish, topologyLogCalls()...)
 	return append(publish, leftoverCalls()...)
+}
+
+func firstRoleGroupCalls() []string {
+	return []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups.group.rest",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_groups_copy.group.rest",
+	}
 }
 
 func leftoverCalls() []string {
@@ -651,10 +665,16 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyThe
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
+		"$KV.>",
 		"notifications.>",
 	}
-	require.Equal(t, []string{"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*"}, collisions(grant, forbidden),
-		"Topology() publishes a subject past the declared stores and the leftover")
+	require.ElementsMatch(t, []string{
+		"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy collides with $JS.API.STREAM.MSG.GET.*",
+		"$KV.envoy_role_groups.group.small collides with $KV.>", "$KV.envoy_role_groups.group.rest collides with $KV.>",
+		"$KV.envoy_role_groups_copy.group.small collides with $KV.>", "$KV.envoy_role_groups_copy.group.rest collides with $KV.>",
+	}, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores, the first records of the role groups and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
@@ -694,9 +714,12 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"backup", natsgrant.Backup(), natsgrant.BackupInbox, nil},
 		{"session-watch", natsgrant.SessionWatch(), natsgrant.SessionWatchInbox, nil},
 		{"wake-advisories", wakes, "", []string{natslayout.WakeAdvisoriesInbox() + ".>"}},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
+		{"role-move", natsgrant.RoleMove(), natsgrant.RoleMoveInbox, nil},
+		{"role-move-census", natsgrant.RoleMoveCensus(), natsgrant.RoleMoveCensusInbox, nil},
 		{"session-move", natsgrant.SessionMove(), natsgrant.SessionMoveInbox, nil},
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
@@ -1113,12 +1136,13 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		want := map[string][]string{
-			"HoldCensus()":    {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
-			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
-			"RoleService()":   {"$SYS.REQ.USER.INFO"},
-			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
-			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
-			"Fanout()":        {"$SYS.REQ.USER.INFO"},
+			"HoldCensus()":     {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
+			"ConnectionCut()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
+			"RoleMoveCensus()": {"$SYS.REQ.SERVER.PING.CONNZ"},
+			"RoleService()":    {"$SYS.REQ.USER.INFO"},
+			"RoleStorage()":    {"$SYS.REQ.USER.INFO"},
+			"CatchupAnswer()":  {"$SYS.REQ.USER.INFO"},
+			"Fanout()":         {"$SYS.REQ.USER.INFO"},
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -1128,7 +1152,7 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 		require.Equal(t, want, system, name)
 		_, found := natsgrant.NamesSystemSubject(grant)
-		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "RoleMoveCensus()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
 	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {

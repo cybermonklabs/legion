@@ -13,4 +13,4 @@
 +	return account, true
  }
  
- // placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
+ func placeByStoreAccount(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {

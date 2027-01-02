@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "backup.go",
         "catchup.go",
         "census.go",
         "connection_cut.go",
@@ -30,6 +31,7 @@ go_library(
         "protected.go",
         "role.go",
         "role_leases.go",
+        "role_move.go",
         "role_storage.go",
         "role_stores.go",
         "wake_advisories.go",
@@ -61,6 +63,7 @@ go_test(
     srcs = [
         "acp_relay_test.go",
         "audit_test.go",
+        "backup_test.go",
         "catchup_names_test.go",
         "catchup_server_test.go",
         "catchup_test.go",
@@ -115,6 +118,7 @@ go_test(
         "protected_server_test.go",
         "protected_test.go",
         "role_leases_test.go",
+        "role_move_test.go",
         "role_storage_test.go",
         "role_stores_test.go",
         "role_test.go",

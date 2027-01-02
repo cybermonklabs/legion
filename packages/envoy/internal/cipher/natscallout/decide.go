@@ -137,8 +137,8 @@ type Decision struct {
 	// Neither gets a drawn length.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
-	// places it in, the system account for the hold's census user and the connection-cut login, and ""
-	// for the account BROKER_NATS_ACCOUNT names (admit).
+	// places it in, the system account for the hold's census user, the connection-cut login and the census
+	// user of role-move, and "" for the account BROKER_NATS_ACCOUNT names (admit).
 	Account         string
 	UnreadAuthority error
 	// EndUnread is whether the user is let in though nobody could read if its pod or account has ended.
@@ -282,8 +282,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.FanoutAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSBackup:
+		return natsgrant.Backup()
 	case config.NATSRoleStorage:
 		return natsgrant.RoleStorage()
+	case config.NATSRoleMove:
+		return natsgrant.RoleMove()
 	case config.NATSAuditRead:
 		return natsgrant.AuditRead()
 	case config.NATSAuditDrill:
@@ -358,6 +362,8 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantCatchupStore
 	case config.NATSSessionMove:
 		return natsgrant.FamilyGrantSessionMove
+	case config.NATSRoleMove:
+		return natsgrant.FamilyGrantRoleMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}
@@ -573,11 +579,14 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
+	if system && natsgrant.IsRoleMoveCensus(d.Grant) {
+		return nil
+	}
 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
-		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census and of the connection cut alone")
+		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census, of the connection cut and of role-move's census alone")
 	}
 	if direction, open := natsgrant.OpenDirection(d.Grant); open {
 		return refuse(labelOpenDirection, openDirectionReason(direction))
@@ -899,11 +908,15 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
 	var account string
-	switch entry.Kind {
-	case config.NATSConnectionCut:
+	switch {
+	case entry.Kind == config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
-	case config.NATSJSRead:
-		account, placed = placeOfReader(layout, user)
+	case user == natscred.RoleMoveCensusUser:
+		// No listener connects to a new server, so there is nobody for this user to list.
+		grant = natsgrant.RoleMoveCensus()
+		account, placed = natslayout.SystemAccount, layout.Step != natslayout.StepNative
+	case entry.Kind == config.NATSJSRead, entry.Kind == config.NATSBackup:
+		account, placed = placeByStoreAccount(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}

@@ -68,7 +68,7 @@ func nativeStores(streams []string) ([]nativeStore, error) {
 		{native.MailboxStream, MailboxesAccount, []string{native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}},
 	}
 	for n := range topology.RoleMailStreams {
-		placed = append(placed, nativeStore{n.Name(), MailboxesAccount, []string{n.Prefix() + "*.*.*"}})
+		placed = append(placed, nativeStore{n.Name(), MailboxesAccount, []string{n.Prefix() + "*.*.*", n.Prefix() + contracts.RoleMailboxCutoffs}})
 	}
 	for _, in := range []struct {
 		account string
@@ -106,14 +106,14 @@ var watchedBuckets = []string{
 var nativeStoreAccounts = []string{JetStreamAccount, MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, CIStateAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
-	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
+	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, RoleMoveAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
 	DaemonAccount, ClickHouseAccount, WakesAccount, AuditDrillAccount,
 }
 
 var nativeWhys = map[string]string{
 	JetStreamAccount: "The log alone: a reader that somebody makes on another store can have no copy delivered onto a subject that the log keeps.",
 	MailboxesAccount: "The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies " +
-		"delivered onto another's subjects, so only the repair's and the backup's users sit here.",
+		"delivered onto another's subjects, so only the repair's user sits here.",
 	RoleLeasesAccount:     "The leases alone, which decide who holds a role: no reader made on another store can write one.",
 	RoleSuccessionAccount: "The succession of each role alone, apart from the leases, so a reader made on one reaches no key of the other.",
 	CIStateAccount: "The buckets whose keys Dispatch and the listeners watch. Those programs write all of them, and nothing else, so a " +
@@ -129,7 +129,9 @@ var nativeWhys = map[string]string{
 		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +
 		"answer at one.",
-	RoleAccount:     "The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.",
+	RoleAccount: "The role service's login for its stores alone: of all programs it alone writes a succession, and only the tool that moves role groups writes a lease, an outcome or a role's mail beside it.",
+	RoleMoveAccount: "The tool that moves role groups, apart from the role service's login: in one account it could have an answer of the server delivered " +
+		"to the call with which that login empties the leases or the successions.",
 	FanoutAccount:   "Fan-out's storing login alone, the only account from which a session's mail is stored.",
 	TopologyAccount: "The job that makes the stores, the only identity that may create or change one.",
 	StepDownAccount: "The login that moves a store's leader, apart from the programs, so none of them can move one.",
@@ -174,7 +176,9 @@ func declareNative() (Layout, error) {
 	n.clients()
 	n.right(ClientsAccount, OperatorAtNative().Publish)
 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
-	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
+	storage := natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)
+	n.right(RoleAccount, storage.Publish, storage.PublishDeny...)
+	n.right(RoleMoveAccount, natsgrant.RoleMove().Publish)
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
 	n.right(StepDownAccount, AtNative(natsgrant.KindStepDown, natsgrant.StepDown()).Publish)
 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
@@ -187,6 +191,11 @@ func declareNative() (Layout, error) {
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
 			n.service(account, ReaderAccount(account), read, readResponse)
+		}
+	}
+	for _, st := range stores {
+		if get := jsAPI + "STREAM.MSG.GET." + st.stream; slices.Contains(natsgrant.Backup().Publish, get) {
+			n.service(st.account, ReaderAccount(st.account), get, Response{})
 		}
 	}
 
@@ -252,7 +261,7 @@ func nativePlacements() []Placement {
 	for _, account := range nativeStoreAccounts {
 		p = append(p,
 			place(natsgrant.KindOperator, OperatorUser(account), account),
-			place(KindBackup, natscred.BackupUserPrefix+AccountWord(account), account),
+			place(natsgrant.KindBackup, natscred.BackupUserPrefix+AccountWord(account), ReaderAccount(account)),
 			place(natsgrant.KindJSRead, readerUser(account), ReaderAccount(account)),
 		)
 	}
@@ -268,6 +277,7 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+		place(natsgrant.KindRoleMove, natscred.RoleMoveUser, RoleMoveAccount),
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
@@ -370,7 +380,7 @@ func OperatorAtNative() natsgrant.Permissions {
 	return grant
 }
 
-func (n *nativeBuilder) right(to string, publish []string) {
+func (n *nativeBuilder) right(to string, publish []string, refused ...string) {
 	takesInfo := false
 	for _, entry := range publish {
 		stream := calledStream(entry)
@@ -379,7 +389,9 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case ended(stream):
 		case !strings.HasPrefix(entry, jsSubjects):
-			n.publish(to, entry)
+			n.publish(to, entry, refused)
+		case stream == topology.LeftoverStream:
+			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {
@@ -414,16 +426,17 @@ func (n *nativeBuilder) account(stream string) string {
 	return ""
 }
 
-func (n *nativeBuilder) publish(to, entry string) {
+func (n *nativeBuilder) publish(to, entry string, refused []string) {
 	if slices.Contains(subjectsWithoutAStore, entry) {
 		return
 	}
 	kept := slices.ContainsFunc(endedSubjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, entry) })
 	for _, st := range n.stores {
 		for _, subject := range st.keeps {
-			if meet, ok := natsgrant.SubjectsMeet(entry, subject); ok {
+			meet, ok := natsgrant.SubjectsMeet(entry, subject)
+			kept = kept || ok
+			if ok && !slices.ContainsFunc(refused, func(deny string) bool { return bus.SubjectContains(deny, meet) }) {
 				n.crossing(st.account, to, meet, Response{})
-				kept = true
 			}
 		}
 	}

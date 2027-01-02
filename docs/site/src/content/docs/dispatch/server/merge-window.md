@@ -424,14 +424,23 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
-A verdict that revokes a recorded pass is ordered before its repository's first success, so GitHub does not show two conflicting pull requests as passing.
-A refused write can leave the old success visible until a later pass.
-Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
-Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
-At ordinary pull-request heads, a success that replaces a `failure` or an `action_required` recorded at the same head posts before every other new verdict, whatever the delivery rank of its pull request; such successes post in delivery-rank order among themselves.
-While the hour's attempts are spent, a red check that a pull request no longer earns would otherwise wait behind each ranked head's new verdict, and a pull request with no Dispatch issue ranks below them all.
-Such a success still posts after the installation's merge-group acknowledgements and after the clearing successes ranked above it, and so after the failures that revoke a recorded pass in the repositories of those writes, since each such failure posts just before its repository's first success.
-Whether a success replaces one of them is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.
+An installation's new runs post in four classes, in this order, whatever the delivery ranks across them:
+
+1. A verdict that revokes a recorded pass, so GitHub does not show two conflicting pull requests as passing.
+   A refused write can leave the old success visible until a later pass.
+
+2. A merge group's run: its entry is already in the queue, its check holds the queue, and it has no delivery rank.
+   Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
+
+3. The first run at a head where none is recorded.
+
+4. A run that replaces the conclusion recorded at its head.
+
+In a class, successes post before the other verdicts.
+Merge groups then post by queue position, and other heads by delivery rank, except that in the last class a success that replaces a `failure` or an `action_required` recorded at the same head posts before the other successes, whatever the delivery rank of its pull request.
+A first run posts before the runs that replace a recorded conclusion because one event can change the verdicts of hundreds of heads that have a run, and while the hour's attempts are spent a head with no run would otherwise wait behind all of them for many passes.
+Where a ruleset requires the window's check, GitHub holds a head with no run as it holds a head with a red run, and where none does, a pull request at a head with no run can merge with no verdict posted.
+Whether a head has a run, and its conclusion, is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.
 When the installation's limit refuses the reservation of a create, the pass also ends its writes in every other repository of that installation that still has writes to send, so a write ordered after the refused one cannot take an attempt that the limit frees a moment later; a repository with nothing left to send completes its pass as usual.
 A pass can outlast a repository's check token, so it renews a token that has ended or is in its last minute where it groups the repositories by installation, before it reads back the writes at each head that got no clear answer, and before each run that it creates or updates.
 Where GitHub gives no new token, that repository's checks wait for a later pass at the retry time of the mint.

@@ -188,6 +188,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	programs := []*rigStatic{
 		nativeLogin(l, natsgrant.KindCatchupStore, natscred.CatchupStoreUser, natsgrant.CatchupStore()),
 		nativeLogin(l, natsgrant.KindRoleStorage, natscred.RoleStorageUser, natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)),
+		nativeLogin(l, natsgrant.KindRoleMove, natscred.RoleMoveUser, natsgrant.FamilyDeny(natsgrant.RoleMove(), natsgrant.FamilyGrantRoleMove)),
 		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
@@ -697,6 +698,79 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 			require.Empty(t, drain(t, sessions[to].hears[i]), "the session on %s heard at %s what neither its mail nor the role service sent", c.names[to], address)
 		}
 	}
+}
+
+func TestAnAnswerToTheBackupReachesNoSessionAndNoStoreAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	const id, contextID = "ses-layout", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const stored = `"data":"c3RvcmVk"`
+	live, err := native.SessionLiveSubject(id, contextID)
+	require.NoError(t, err)
+	mail := native.SessionMailboxPrefix + id + "." + contextID
+	hears := func(account string, subjects ...string) *rigStatic {
+		return &rigStatic{name: "fixture-hears-" + account, account: account, grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: subjects}}
+	}
+	backup := nativeLogin(l, natsgrant.KindBackup, natscred.BackupUserPrefix+"mailboxes", natsgrant.Backup())
+	admin := everythingIn(natslayout.MailboxesAccount)
+	own, session, program := hears(backup.account, live, mail), hears(natslayout.SessionAccount, live), hears(natslayout.ProgramsAccount, live)
+	c := startRigCluster(t, withStatic(t, h.text(t, l), backup, admin, own, session, program))
+	c.awaitMetaLeader(t)
+	storing := static(t, c.servers[0].url, admin.name, admin.seed)
+	mailbox := createIn(t, storing.Conn, native.MailboxStream, "notifications.envoy.mailbox.session.>")
+	storeOn(t, storing.Conn, mail, "stored")
+	hear := func(s *rigServer, user *rigStatic, subject string) *natsgo.Subscription {
+		conn := static(t, s.url, user.name, user.seed)
+		sub, err := conn.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, conn.Flush())
+		return sub
+	}
+	var others []*natsgo.Subscription
+	for _, s := range c.servers {
+		others = append(others, hear(s, session, live), hear(s, program, live))
+	}
+	answers := map[string]*natsgo.Subscription{live: hear(c.servers[0], own, live), mail: hear(c.servers[0], own, mail)}
+	testwait.Until(t, "a live message that the session and the program hear on each server", func() (int, bool) {
+		require.NoError(t, storing.Publish(live, []byte("live")))
+		require.NoError(t, storing.Flush())
+		heard := 0
+		for _, sub := range others {
+			if n, _, err := sub.Pending(); err == nil && n > 0 {
+				heard++
+			}
+		}
+		return heard, heard == len(others)
+	})
+
+	asking := backup.connect(t, c.servers[0].url)
+	get, question := "$JS.API.STREAM.MSG.GET."+native.MailboxStream, []byte(`{"seq":1}`)
+	answer, err := asking.RequestWithContext(rigContext(t), get, question)
+	require.NoError(t, err)
+	require.Contains(t, string(answer.Data), stored)
+	for _, aimed := range []string{live, mail} {
+		require.NoError(t, asking.PublishRequest(get, aimed, question))
+		for said := ""; !strings.Contains(said, stored); {
+			m, err := answers[aimed].NextMsgWithContext(rigContext(t))
+			require.NoError(t, err, "the answer to %s", aimed)
+			said = string(m.Data)
+		}
+	}
+	testwait.Span(t, noAnswer, "an answer that crosses comes as fast as the one in the backup's account")
+	heard := 0
+	for _, sub := range others {
+		n, _, err := sub.Pending()
+		require.NoError(t, err)
+		for range n {
+			m, err := sub.NextMsgWithContext(rigContext(t))
+			require.NoError(t, err)
+			if strings.Contains(string(m.Data), stored) {
+				heard++
+			}
+		}
+	}
+	require.Equal(t, map[string]uint64{"heard": 0, "stored": 1}, map[string]uint64{"heard": uint64(heard), "stored": streamMsgs(t, mailbox)})
 }
 
 // Each account with stores reports the calls on them to the audit reader under its own name, once, and the

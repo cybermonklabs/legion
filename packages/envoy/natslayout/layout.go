@@ -15,8 +15,8 @@ import (
 // store at the first hold; the containment cut moves the other stores into the nine store accounts
 // after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
 // Every other account holds the identities that must not share an account with CLIENTS' clients.
-// StepNative has another callout account, GlobalAccount; SESSION, PROGRAMS, TOPOLOGY, STEPDOWN, DAEMON, WAKES and
-// AUDIT_DRILL are its alone.
+// StepNative has another callout account, GlobalAccount; SESSION, PROGRAMS, TOPOLOGY, STEPDOWN, DAEMON, WAKES,
+// AUDIT_DRILL and ROLE_MOVE are its alone.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -40,6 +40,7 @@ const (
 	SessionAccount        = "SESSION"
 	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
+	RoleMoveAccount       = "ROLE_MOVE"
 	StepDownAccount       = "STEPDOWN"
 	DaemonAccount         = "DAEMON"
 	WakesAccount          = "WAKES"
@@ -71,14 +72,12 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 // request that long after it.
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
-// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// every session, every program that follows topics under its own name (natsgrant.Program), and whoever
-// copies the stores of one account.
+// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render, every
+// session, and every program that follows topics under its own name (natsgrant.Program).
 const (
 	KindStatic  = "static"
 	KindSession = "session"
 	KindProgram = "program"
-	KindBackup  = "backup"
 )
 
 // LiveSubjects are the live subjects of every session: the store of its mail repeats each message there, and
@@ -355,6 +354,16 @@ func JSReadUsers() []string {
 	users := make([]string, len(nativeStoreAccounts))
 	for i, account := range nativeStoreAccounts {
 		users[i] = readerUser(account)
+	}
+	return users
+}
+
+// BackupUsers are the CONNECT users of the backup at StepNative, one for each account with stores, in its reader
+// account.
+func BackupUsers() []string {
+	users := make([]string, len(nativeStoreAccounts))
+	for i, account := range nativeStoreAccounts {
+		users[i] = natscred.BackupUserPrefix + AccountWord(account)
 	}
 	return users
 }

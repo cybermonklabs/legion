@@ -119,13 +119,11 @@ func placeOf(layout natslayout.Layout, occupant natslayout.Occupant) (account st
 	return account, layout.Step != natslayout.StepNative || account != layout.CalloutAccount
 }
 
-// placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
-// every other server one reader sees every stream, as the user service.
-func placeOfReader(layout natslayout.Layout, user string) (account string, placed bool) {
-	if layout.Step != natslayout.StepNative && user != natscred.ServiceUser {
+func placeByStoreAccount(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {
+	if layout.Step != natslayout.StepNative && occupant.User != natscred.ServiceUser {
 		return "", false
 	}
-	return placeOf(layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user})
+	return placeOf(layout, occupant)
 }
 
 func noAccount(occupant natslayout.Occupant) *Refusal {

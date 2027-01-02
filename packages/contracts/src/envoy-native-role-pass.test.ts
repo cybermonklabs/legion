@@ -1,12 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-pass.json";
+import { decodeRoleClaimAnswer, decodeRoleEndAnswer } from "./envoy-native-role-calls";
 import {
+  decodeRolePassMail,
   decodeRolePassRead,
+  encodeRolePassMail,
   encodeRolePassRead,
   parseRoleGroupNumber,
+  ROLE_GROUP_NUMBER_HEADER,
+  ROLE_MOVE_HEADER,
+  ROLE_PASS_MAIL_SUBJECT,
+  ROLE_SIDE_CHANGED_HEADER,
   type RolePassRead,
   roleGroupNumberText,
 } from "./envoy-native-role-pass";
+import { decodeRoleSendAnswer } from "./envoy-native-role-service";
+import { decodeRoleLeaseRead } from "./envoy-native-roles";
 
 type Row = Record<string, unknown>;
 
@@ -24,8 +33,8 @@ const questions = vectors.questions as readonly {
 }[];
 const first = questions[0]?.body as Row;
 
-function changed({ set = {}, unset = [] }: Refusal): string {
-  const record = structuredClone(first);
+function changed({ set = {}, unset = [] }: Refusal, from: Row = first): string {
+  const record = structuredClone(from);
   const parent = (path: string): [Row, string] => {
     const tokens = path.split(".");
     const key = tokens.pop() as string;
@@ -68,6 +77,27 @@ describe("the question who holds a role, from the role service to a listener", (
   });
 });
 
+describe("the word that mail waits, from the role service to the listeners", () => {
+  test("has its own subject", () => {
+    expect(ROLE_PASS_MAIL_SUBJECT).toBe(vectors.mail_subject as typeof ROLE_PASS_MAIL_SUBJECT);
+  });
+
+  for (const row of vectors.mail) {
+    test(`is taken and written again: ${row.name}`, () => {
+      const mail = decodeRolePassMail(row.text);
+      expect(mail).toEqual({ ...row.mail, holder_epoch: BigInt(row.mail.holder_epoch) });
+      if (!row.lenient) expect(encodeRolePassMail(mail)).toBe(row.text);
+    });
+  }
+
+  for (const row of vectors.mail_refused as readonly Refusal[]) {
+    test(`is refused for its reason: ${row.name}`, () => {
+      const body = JSON.parse(vectors.mail[0]?.text ?? "") as Row;
+      expect(() => decodeRolePassMail(changed(row, body))).toThrow(row.refusal);
+    });
+  }
+});
+
 describe("the number of a group's record on a call that is passed on", () => {
   for (const row of vectors.group_numbers as readonly { text: string; number?: number }[]) {
     test(`${JSON.stringify(row.text)} names ${row.number ?? "none"}`, () => {
@@ -81,4 +111,24 @@ describe("the number of a group's record on a call that is passed on", () => {
       expect(() => roleGroupNumberText(number)).toThrow();
     }
   });
+});
+
+describe("the headers that carry the number of a group's record", () => {
+  test("have one name in both languages", () => {
+    expect(ROLE_GROUP_NUMBER_HEADER).toBe(vectors.group_number_header);
+    expect(ROLE_SIDE_CHANGED_HEADER).toBe(vectors.side_changed_header);
+    expect(ROLE_MOVE_HEADER).toBe(vectors.move_header);
+  });
+
+  const readers: Readonly<Record<string, (body: string) => unknown>> = {
+    send: (body) => decodeRoleSendAnswer(body).outcome,
+    read: (body) => decodeRoleLeaseRead(body)?.result,
+    claim: (body) => decodeRoleClaimAnswer(body).result,
+    release: (body) => decodeRoleEndAnswer(body).result,
+  };
+  for (const { call, body } of vectors.side_changed_answers) {
+    test(`a ${call} is to be tried again where the side has changed`, () => {
+      expect(readers[call]?.(JSON.stringify(body))).toBe("unavailable");
+    });
+  }
 });

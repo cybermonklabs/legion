@@ -11,4 +11,4 @@
 +	return slices.Delete(users, 2, 3)
  }
  
- // StoreAccountWords are the words (AccountWord) of every store account of every declared step.
+ // BackupUsers are the CONNECT users of the backup at StepNative, one for each account with stores, in its reader

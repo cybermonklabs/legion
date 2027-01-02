@@ -60,6 +60,21 @@
   {
     "route": "PUT /v1/legion/agents/sessions/{id}",
     "method": "PUT",
+    "path": "/v1/legion/agents/sessions/ses-retro-in-place",
+    "body": {
+      "session_id": "ses-retro-in-place",
+      "legion_project": "sjawharlegion",
+      "issue": "LEGION-7",
+      "role": "retro",
+      "role_token": "legion-sjawharlegion-legion-7-place-1",
+      "title": "Legion retro · LEGION-7",
+      "harness": "omp",
+      "started_at": "2026-10-20T09:15:00.000Z"
+    }
+  },
+  {
+    "route": "PUT /v1/legion/agents/sessions/{id}",
+    "method": "PUT",
     "path": "/v1/legion/agents/sessions/019a2e51-f158-78d3-8cce-c93ee37ddc8e",
     "body": {
       "session_id": "019a2e51-f158-78d3-8cce-c93ee37ddc8e",

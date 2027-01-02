@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -29,6 +30,7 @@ type Store struct {
 	messages   map[string]rolemailbox.Copy
 	broken     map[string]bool
 	leaderless [topology.RoleMailStreams]bool
+	cutoffs    [topology.RoleMailStreams]map[contracts.CutoffGroup]rolemailbox.Cutoff
 }
 
 func partOf(subject string) topology.RoleMailStream {
@@ -114,6 +116,7 @@ func (s *Store) Lose(of ...rolemailbox.Name) {
 		s.last[part], s.used[part] = 0, 0
 		maps.DeleteFunc(s.messages, func(subject string, _ rolemailbox.Copy) bool { return partOf(subject) == part })
 		maps.DeleteFunc(s.broken, func(subject string, _ bool) bool { return partOf(subject) == part })
+		s.cutoffs[part] = nil
 	}
 }
 
@@ -139,12 +142,50 @@ func (s *Store) Identity(ctx context.Context, of rolemailbox.Name) (string, erro
 	return fmt.Sprintf("in-memory-%d-%d", part, s.losses[part]), s.answers(ctx, part)
 }
 
+// CutOff writes a cutoff of a group into every part, as a mover does.
+func (s *Store) CutOff(group contracts.CutoffGroup, number uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for part := range s.cutoffs {
+		if s.cutoffs[part] == nil {
+			s.cutoffs[part] = map[contracts.CutoffGroup]rolemailbox.Cutoff{}
+		}
+		s.last[part]++
+		s.cutoffs[part][group] = rolemailbox.Cutoff{Group: group, Number: number, Sequence: s.last[part]}
+	}
+}
+
+// LoseCutoffs deletes every cutoff and nothing else.
+func (s *Store) LoseCutoffs() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.cutoffs[:])
+}
+
+func (s *Store) cutoff(part topology.RoleMailStream, group contracts.CutoffGroup) rolemailbox.Cutoff {
+	if last, stands := s.cutoffs[part][group]; stands {
+		return last
+	}
+	return rolemailbox.Cutoff{Group: group}
+}
+
+// Cutoff implements rolemailbox.Store.
+func (s *Store) Cutoff(ctx context.Context, of rolemailbox.Name, group contracts.CutoffGroup) (rolemailbox.Cutoff, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	part := partOf(string(of))
+	return s.cutoff(part, group), s.answers(ctx, part)
+}
+
 // Put implements rolemailbox.Store.
-func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.takes(ctx, subject); err != nil {
 		return err
+	}
+	if s.cutoff(partOf(subject), read.Group).Sequence != read.Sequence {
+		return rolemailbox.ErrCutOff
 	}
 	if _, there := s.messages[subject]; there {
 		return rolemailbox.ErrThere

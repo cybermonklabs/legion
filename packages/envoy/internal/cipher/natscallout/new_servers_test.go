@@ -56,13 +56,18 @@ func TestANewServerAdmitsThoseWhoHaveAnAccountThere(t *testing.T) {
 	}
 }
 
-func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
+func TestALoginOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
 	t.Parallel()
-	r := newPlacementRig(t, config.NATSJSRead)
-	r.setPhase(t, natsgrant.OperatorPhaseReleased)
-	for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
-		for _, user := range natslayout.JSReadUsers() {
-			r.refusedAs(t, "no_account", natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user}, tags...)
+	for kind, users := range map[config.NATSServiceKind][]string{
+		config.NATSJSRead: natslayout.JSReadUsers(),
+		config.NATSBackup: natslayout.BackupUsers(),
+	} {
+		r := newPlacementRig(t, kind)
+		r.setPhase(t, natsgrant.OperatorPhaseReleased)
+		for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
+			for _, user := range users {
+				r.refusedAs(t, "no_account", natslayout.Occupant{Kind: string(kind), User: user}, tags...)
+			}
 		}
 	}
 }

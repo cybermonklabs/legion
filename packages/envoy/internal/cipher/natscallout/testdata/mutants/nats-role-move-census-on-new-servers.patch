@@ -1,0 +1,15 @@
+# nats-role-move-census-on-new-servers: the census user of role-move gets a place in the system account of a new server too.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheCensusOfTheRoleMoveIsPlacedOnTodaysServersAlone/streams-operator-made
+# must fail: TestANewServerAdmitsThoseWhoHaveAnAccountThere
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -848,7 +848,7 @@
+ 	case user == natscred.RoleMoveCensusUser:
+ 		// No listener connects to a new server, so there is nobody for this user to list.
+ 		grant = natsgrant.RoleMoveCensus()
+-		account, placed = natslayout.SystemAccount, layout.Step != natslayout.StepNative
++		account, placed = natslayout.SystemAccount, true
+ 	case entry.Kind == config.NATSJSRead, entry.Kind == config.NATSBackup:
+ 		account, placed = placeByStoreAccount(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
+ 	default:

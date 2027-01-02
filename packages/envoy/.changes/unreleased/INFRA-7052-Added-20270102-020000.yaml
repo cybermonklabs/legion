@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The NATS auth service admits the job that copies the stores, by an entry `backup/-/*=<service account>` in `BROKER_NATS_SERVICES`. Its login only reads: of each copied store the stream's info, the list of its consumers and its stored messages. On servers with `accountLayout: native` it sits in the reader account beside each store account, which changes their accounts file, so those servers take this release by a restart. An older auth service refuses to start on the entry, so update every auth service before you add it, and remove it before you go back.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-7052

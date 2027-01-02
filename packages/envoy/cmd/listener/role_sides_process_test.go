@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -50,8 +51,8 @@ func (h *sidesHub) serveRoles(t *testing.T) {
 	t.Helper()
 	calls, _ := natscred.RoleService(natscred.ServiceFile(h.credential(t, passRoleService), natscred.ServiceTokenFileEnvVar))
 	stores, _ := natscred.RoleStorage(natscred.ServiceFile(h.credential(t, passRoleStorage), natscred.ServiceTokenFileEnvVar))
-	dial := func(credential natsgo.Option, inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(credential natsgo.Option, inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(h.URL(), credential, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}

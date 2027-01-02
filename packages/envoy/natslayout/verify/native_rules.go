@@ -116,21 +116,21 @@ func answersOf(c reviewed.NativeCrossing) string {
 	return "the answers " + c.Answers
 }
 
-func (j *judge) reachedStores(grant natsgrant.Permissions) []string {
+func (j *judge) reachedStores(o occupant) []string {
 	var reached []string
 	for _, a := range j.l.Accounts {
-		if a.JetStream == nil {
+		if a.JetStream == nil || o.Kind == natsgrant.KindBackup && o.account != natslayout.ReaderAccount(a.Name) {
 			continue
 		}
-		for _, entry := range grant.Publish {
+		for _, entry := range o.grant.Publish {
 			tokens := strings.Split(entry, ".")
 			if slices.ContainsFunc(streamTokens(tokens), func(p int) bool { return p < len(tokens) && slices.Contains(a.JetStream.Streams, tokens[p]) }) {
 				reached = append(reached, entry)
 			}
 		}
 		for _, c := range j.captures(a.Name) {
-			for _, entry := range grant.Publish {
-				if meet, ok := natsgrant.SubjectsMeet(entry, c.subject); ok && publishes(natsgrant.Permissions{Publish: []string{entry}, PublishDeny: grant.PublishDeny}, c.subject) {
+			for _, entry := range o.grant.Publish {
+				if meet, ok := natsgrant.SubjectsMeet(entry, c.subject); ok && publishes(natsgrant.Permissions{Publish: []string{entry}, PublishDeny: o.grant.PublishDeny}, c.subject) {
 					reached = append(reached, meet)
 				}
 			}
@@ -151,7 +151,7 @@ func rightWithoutCrossing(j *judge) {
 		carried := func(subject string) bool {
 			return slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.Subject) })
 		}
-		for _, reached := range j.reachedStores(o.grant) {
+		for _, reached := range j.reachedStores(o) {
 			for _, subject := range j.lanesOf(reached, o.grant) {
 				if !carried(reached) && !carried(subject) {
 					j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
