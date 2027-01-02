@@ -25,7 +25,7 @@ var Operations = routing.NewSet("searches", routing.Policy{Versions: routing.Onl
 // RecordsPaging is the order of the search records, the oldest search first. Its columns are those of the
 // row r of search_records.
 var RecordsPaging = resource.PagedBy(keyset.Order{Name: "searched_at", Fixed: true, Columns: []keyset.Column{
-	{SQL: "r.searched_at", Type: keyset.Time}, {SQL: "r.id", Type: keyset.UUID},
+	{SQL: "r.searched_at", Type: keyset.Time, Descending: true}, {SQL: "r.id", Type: keyset.UUID},
 }})
 
 var readNoHistory = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}

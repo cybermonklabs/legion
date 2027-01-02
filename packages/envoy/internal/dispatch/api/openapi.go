@@ -1102,7 +1102,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
 	}
-	if core.CallerKindFactsOf(p.Caller.Kind).SignInAlone {
+	if false {
 		ofAToken := tokenCodes()
 		codes = slices.DeleteFunc(codes, func(code apicode.Code) bool { return slices.Contains(ofAToken, code) })
 	}
