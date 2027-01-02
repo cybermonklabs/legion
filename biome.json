@@ -123,6 +123,8 @@
       "!packages/envoy/loadtest/testdata/listener-*.json",
       "!packages/envoy/loadtest/testdata/routes-v*.json",
       "!packages/activity/server/surfaces/pulls/recorded-sql.json",
+      "!packages/activity/server/surfaces/overview/deploys-recorded-sql.json",
+      "!packages/activity/server/surfaces/timeline/subagents.recording.json",
       "!packages/activity/server/sources/testdata/recorded-sql.json"
     ]
   },

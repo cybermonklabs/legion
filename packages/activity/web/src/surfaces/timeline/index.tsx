@@ -30,13 +30,13 @@ import {
 } from "../../../../shared/session-membership";
 import {
   activityResolutionMs,
+  finishedIssueStatus,
   type IssueHours,
   rolesSchema,
   sessionsSchema,
   subagentsSchema,
   type Timeline,
   timelineCompactionsParam,
-  finishedIssueStatus,
   timelineFinishedParam,
   timelinePageSchema,
 } from "../../../../shared/timeline";
