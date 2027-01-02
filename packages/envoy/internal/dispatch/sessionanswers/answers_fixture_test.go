@@ -255,6 +255,7 @@ func (f *answersFixture) placeOtherSessions() {
 	for _, table := range []string{"session_projects", "session_reached_projects"} {
 		f.exec(`insert into ` + table + ` (session_id, project_key) select 'session-elsewhere-' || n, 'AN' from generate_series(1, 5000) n`)
 	}
+	f.exec(`insert into session_owners (session_id, login) select 'session-elsewhere-' || n, 'carol' from generate_series(1, 5000) n`)
 }
 
 func (f *answersFixture) writeNoise() {

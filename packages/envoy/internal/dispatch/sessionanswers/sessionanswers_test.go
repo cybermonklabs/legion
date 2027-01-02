@@ -792,7 +792,15 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the deliveries: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comments, comment_deliveries`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		insert into events (seq, type, actor, payload, notify, created_at)
+		select 0, 'comment.delivery', '{"kind":"system","id":"relay"}', jsonb_build_object('comment_id', comment_id, 'target', target,
+			'attempt', attempt, 'delivery', delivery, 'session_id', session_id, 'state', state), false, created_at
+		from comment_deliveries
+	`); err != nil {
+		t.Fatalf("seed the receipts of the deliveries: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comments, comment_deliveries, events`); err != nil {
 		t.Fatalf("analyze the deliveries: %v", err)
 	}
 
