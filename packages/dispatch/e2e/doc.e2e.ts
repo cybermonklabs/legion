@@ -693,7 +693,7 @@ test("a document in a hidden tab, whose timers run once a minute, stays on one c
   await createProject({ key: "HIDE", name: "Hidden tab" });
   const issue = await createIssue({
     project: "HIDE",
-    spec: "# Document behind another tab\n\nIt stays connected.\n",
+    spec: "It stays connected.\n",
     title: "Hidden document connection",
   });
   const alice = await asUser(browser, "alice");
