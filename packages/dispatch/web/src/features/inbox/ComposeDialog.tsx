@@ -26,6 +26,7 @@ import { compositionDelivery, useBroadcastComposition } from "../agents/broadcas
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
+import { DiscardDraftPrompt } from "../conversation/DiscardDraftPrompt";
 import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
@@ -34,7 +35,7 @@ import {
   useComposeAdditionalSends,
   useHeldSends,
 } from "../conversation/held-sends";
-import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
+import type { HostDraft } from "../conversation/MentionComposer";
 import {
   type Address,
   commandWithoutTextRefusal,
