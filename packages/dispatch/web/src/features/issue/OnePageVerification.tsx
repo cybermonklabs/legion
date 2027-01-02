@@ -15,7 +15,6 @@ import {
   VerificationTab,
   type WhenProps,
 } from "../verification/VerificationTab";
-import { BelowDocument } from "./below-document";
 
 const ServedChecks = lazy(() => import("./ServedChecks"));
 
@@ -77,7 +76,7 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
   const here = coverage.data?.requirements?.map((statement) => statement.ref) ?? [];
   const settled = props.documentSettled && !coverage.isPending;
   return (
-    <BelowDocument settled={settled}>
+    <>
       <VerificationTab
         {...props}
         Run={CopiedRun}
@@ -95,8 +94,9 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
           When={WhenWords}
           active={active}
           issueKey={props.issueKey}
+          settled={settled}
         />
       </Suspense>
-    </BelowDocument>
+    </>
   );
 }

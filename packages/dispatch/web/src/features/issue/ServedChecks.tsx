@@ -16,7 +16,6 @@ import {
   type ScreenshotProps,
   type WhenProps,
 } from "../verification/VerificationTab";
-import { useDocumentSettled } from "./below-document";
 import { issuesNamedBelow, placeChecks, type ServedStatement } from "./served-checks";
 
 interface CheckParts {
@@ -125,10 +124,10 @@ function StatementWords({
 
 export default function ServedChecks({
   issueKey,
+  settled,
   ...parts
-}: CheckParts & { issueKey: string }): ReactNode {
+}: CheckParts & { issueKey: string; settled: boolean }): ReactNode {
   const { active } = parts;
-  const settled = useDocumentSettled();
   const client = useQueryClient();
   const statements: readonly ServedStatement[] =
     useQuery({ ...issueCoverageQuery(issueKey), enabled: active }).data?.requirements ?? [];
