@@ -5,12 +5,14 @@ package store
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -603,11 +606,81 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"the request's event", "going_events", "request_id = '" + olderRequest + "'"},
 }
 
+type directPostHistory struct {
+	name   string
+	digest [32]byte
+}
+
+func directPostHistoryDigest(t *testing.T, database *Store) [32]byte {
+	t.Helper()
+	reads := []string{
+		`select 'migrations' as part, to_jsonb(t) as datum, false as named from public.schema_migrations t`,
+		`select 'progress' as part, to_jsonb(t) as datum, false as named from public.key_fills t`,
+		`select 'switch' as part, to_jsonb(t) as datum, false as named from public.key_fill_control t`,
+		`select 'projects' as part, to_jsonb(t) as datum, false as named from public.projects t where t.key in ('DIRPUB', 'DIRPRIV')`,
+		`select 'session' as part, to_jsonb(t) as datum, false as named from public.agent_sessions t where t.id = $1`,
+	}
+	for _, item := range namesDirectPost {
+		reads = append(reads, "select "+quoteLiteral(item.name)+" as part, to_jsonb(t) as datum, true as named from public."+
+			pgx.Identifier{item.table}.Sanitize()+" t where "+item.where)
+	}
+	var names, rows int
+	var contents string
+	err := database.Pool.QueryRow(t.Context(), `select count(distinct part) filter (where named), count(*) filter (where named),
+		coalesce(jsonb_agg(jsonb_build_array(part, datum) order by part, datum), '[]')::text from (`+strings.Join(reads, " union all ")+
+		`) as contents`, agentOfPrivate).Scan(&names, &rows, &contents)
+	if err != nil || names != len(namesDirectPost) || rows != names {
+		t.Fatalf("read direct-post history: %d names and %d rows, want %d of each: %v", names, rows, len(namesDirectPost), err)
+	}
+	return sha256.Sum256([]byte(contents))
+}
+
+func buildDirectPostHistory(t, owner *testing.T, before int, ended bool) directPostHistory {
+	t.Helper()
+	admin := adminDatabaseURL(t)
+	base := migratedTemplates.template(t, admin, before)
+	copy, err := testdb.CreateScratch(t.Context(), admin.String(), base, "dispatch_direct_history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.Cleanup(func() {
+		if err := copy.Drop(context.Background(), admin.String()); err != nil {
+			owner.Error(err)
+		}
+	})
+	database, err := Open(t.Context(), copy.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	database.FileSearch = FileSearchAll
+	database = withTestDeadline(t, letSitIdle(t, database))
+	requireNoOwableIndexStands(t, database, base)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
+	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
+	if ended {
+		changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+	}
+	changeRow(t, database, unpauseKeyFill)
+	writeOlderDirectPosts(t, database)
+	started := time.Now()
+	migrateAbove(t, database, before, latestVersion)
+	replay := time.Since(started)
+	digest := directPostHistoryDigest(t, database)
+	database.Pool.Close()
+	if err := execOnAdmin(context.Background(), admin, "alter database "+pgx.Identifier{copy.Name}.Sanitize()+" with allow_connections false"); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("DIRECT_POST_SNAPSHOT ended=%t digest=%x replay_ns=%d", ended, digest, replay.Nanoseconds())
+	return directPostHistory{name: copy.Name, digest: digest}
+}
+
 // TestTheFillRepairsTheDirectPostsFromBefore: the stamps of the release before give a direct post no keys, and its
 // broadcast looks finished without the project of the agent. The fill had ended by then, or it had not begun. The controls
 // leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two.
 func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 	t.Parallel()
+	owner := t
 	before := versionBeforeDirectPosts(t)
 	for _, state := range []struct {
 		name  string
@@ -624,18 +697,22 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 			directPostRequestKeysStep: {"the answer kept for the broadcast"},
 		}},
 	} {
+		var firstHistory sync.Once
+		var history directPostHistory
 		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
 			t.Run(state.name+"/without "+without, func(t *testing.T) {
 				t.Parallel()
-				database := openMigratedTestStore(t, before)
-				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
-				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
-				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+				firstHistory.Do(func() {
+					history = buildDirectPostHistory(t, owner, before, state.ended)
+				})
+				if history.name == "" {
+					t.Fatal("another control could not build the direct-post history")
 				}
-				changeRow(t, database, unpauseKeyFill)
-				writeOlderDirectPosts(t, database)
-				migrateAbove(t, database, before, latestVersion)
+				database := openTemplateCopy(t, adminDatabaseURL(t), history.name)
+				if digest := directPostHistoryDigest(t, database); digest != history.digest {
+					t.Fatalf("the direct-post clone has history %x, want %x", digest, history.digest)
+				}
+				t.Logf("DIRECT_POST_CLONE name=%s ended=%t digest=%x", t.Name(), state.ended, history.digest)
 				var paused bool
 				if err := database.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != state.ended {
 					t.Errorf("the migration leaves the fill paused %t (%v), want %t", paused, err, state.ended)
