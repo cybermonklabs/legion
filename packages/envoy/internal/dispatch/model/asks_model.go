@@ -26,7 +26,7 @@ const RewriteByPerson = "person"
 // its first rewrite and its refine both followed, "" where they gave none. Kept names the rules of
 // what a rewrite keeps (reviewer.Keep) that the instructions asked this rewrite to change and it
 // kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
-// Dispatch's side question, and QuestionMessage the message that keeps that question and its
+// Dispatch's side question, and QuestionMessage the direct post that keeps that question and its
 // answer, on the asking session's own conversation, absent where no side question was sent.
 // Original carries the words before the run's first write, including rich block wording. A
 // refine's previous wording is the first rewrite, while its Original stays the same.

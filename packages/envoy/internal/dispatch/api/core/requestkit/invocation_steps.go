@@ -6,9 +6,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -35,7 +38,9 @@ func invocationStepState(status *int, liveLease, hasRecovery bool) string {
 // A step that outlived its invocation is refused under the generation it was claimed in, and a later
 // invocation of the same id is none of its own, so a generation that is no longer bound lists none.
 func (s *Server) durableInvocationSteps(ctx context.Context, owner string, input *invocationInput, generation string) ([]invocations.Step, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
+	var rows pgx.Rows
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) (err error) {
+		rows, err = q.Query(ctx, `
 		select step.step_key, step.status, step.live_lease, step.has_recovery
 		from request_invocations i
 		join lateral (
@@ -51,6 +56,8 @@ func (s *Server) durableInvocationSteps(ctx context.Context, owner string, input
 		  and i.created_at >= statement_timestamp() - make_interval(secs => $4)
 		  and i.digest = $5 and ($6 = '' or i.generation::text = $6)
 	`, owner, input.id, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), input.digest, generation)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the steps of an invocation: %w", err)
 	}

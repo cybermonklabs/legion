@@ -10,12 +10,13 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/schema":                  "the kinds of block and of lens, and the server's own limits: no project's row",
 })
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/definitions/{id}",
+	"GET /api/v2/definitions/{id}/stream",
+	"POST /api/v2/definitions",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"GET /api/v2/block-schema",
 	"GET /api/v2/me/definitions",
 	"GET /api/v2/me/reviews",
-	"GET /api/v2/schema",
-	"POST /api/v2/markdown-file-round-trips",
-	"POST /api/v2/markdown-round-trips",
-	"POST /api/v2/markdown-round-trips: a file",
 })

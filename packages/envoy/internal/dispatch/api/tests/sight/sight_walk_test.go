@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -215,7 +216,7 @@ const (
 	sightVisibleMilestone = "Visible evaluation for the sight walk"
 )
 
-func seedSightMilestones(t *testing.T, f *testserver.SightFixture, hidden string, visible []apitest.ProjectFixture) {
+func seedSightMilestones(t *testing.T, f *routedrives.SightFixture, hidden string, visible []apitest.ProjectFixture) {
 	t.Helper()
 	seed := func(issue, name string) {
 		path := "/api/v2/issues/" + issue
@@ -290,7 +291,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
-	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	f := world.fixture(t, sightTourRig(tour), func(f *routedrives.SightFixture) { seeds = plantSight(t, tour, f) })
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {

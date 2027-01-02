@@ -306,7 +306,7 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	apitest.SeedExec(t, database, "lose the events of withdrawals", `
 		create function lose_event() returns trigger language plpgsql as 'begin return null; end';
 		create trigger lose_withdrawals before insert on events for each row
-			when (new.type = 'message.withdrawn') execute function lose_event()`)
+			when (new.type = 'comment.withdrawn') execute function lose_event()`)
 	send := invocationSender(t, handler, "refused-after-it-wrote")
 
 	for _, step := range []struct {

@@ -11,6 +11,11 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/projects/{key}/asks/waiting-count": "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 })
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/asks: a source's question map",
+	"GET /api/v2/asks: waiting on me, with the thread and the mark",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"GET /api/v2/asks",
 	"GET /api/v2/asks: read by a person who does not see a private project",

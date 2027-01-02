@@ -273,7 +273,10 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
-			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				if read := tour.Send(t, tour.RequireMounted(t, http.MethodGet, "/me"), TourRequest{As: TourBearer(tour.PersonToken)}, ""); read.Code != http.StatusOK {
+					t.Fatalf("read /me with the person's token: %d %s", read.Code, read.Body.String())
+				}
 				return TourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: TourBearer(tour.PersonToken)}
 			},
 		},

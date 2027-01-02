@@ -1520,7 +1520,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
-	var message, mention, ask, root, closeWait string
+	var message, mention, direct, ask, root, closeWait string
 	daemonTarget := "session:" + fenceTestDaemon
 	outagePath := "/api/v2/projects/" + fenceTestProject + "/legion-outages"
 	outageJoin := func(item, effect int) map[string]any {
@@ -1545,9 +1545,13 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 	}
 	askTheDaemon := func(t *testing.T) {
 		message = apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, apitest.BrokerTestPerson).ID
-		apitest.SeedExec(t, rig.Database, "the message's attempt to the daemon's session", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
+		apitest.SeedExec(t, rig.Database, "the message's target, the daemon's session, and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, message, daemonTarget, fenceTestDaemon)
 	}
 	mentionTheDaemon := func(t *testing.T) {
 		mention = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, apitest.BrokerTestPerson).ID
@@ -1558,6 +1562,21 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			)
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+	}
+	writeToTheDaemon := func(t *testing.T) {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			insert into comments (author, body, direct_session_id)
+			values (jsonb_build_object('kind', 'user', 'id', $1::text), 'A direct post for the daemon.', $2) returning id::text`,
+			apitest.BrokerTestPerson, fenceTestDaemon).Scan(&direct); err != nil {
+			t.Fatalf("write a direct post to the daemon's session: %v", err)
+		}
+		apitest.SeedExec(t, rig.Database, "the direct post's mention of the daemon's session and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, direct, daemonTarget, fenceTestDaemon)
 	}
 	claimIt := func(t *testing.T) {
 		apitest.WantStatus(t, "the daemon's claim of the issue",
@@ -1653,6 +1672,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/comments/{id}/replies", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: daemonDirectReplies, before: writeToTheDaemon, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+direct+"/direct-replies", 2,
+				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/issues/{key}/comments", before: askAQuestion, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
@@ -2268,7 +2291,7 @@ func TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait(t *testing
 		return request
 	}
 	apitest.WantStatus(t, "the message before the raise", rig.Serve(message("a-message-before-the-raise")), http.StatusCreated)
-	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from messages`) }
+	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from comments`) }
 	messages, checks := stored(), rig.checkCounts(t)
 	var runs atomic.Int64
 	*api.ServerDecodedWriteSteppedForTest(rig.Served) = func() { runs.Add(1) }
