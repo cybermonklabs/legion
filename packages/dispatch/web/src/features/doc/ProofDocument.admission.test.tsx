@@ -55,7 +55,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
 import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
@@ -1202,6 +1202,34 @@ test("a page with no connection dot says that unsent edits of a read-only docume
     );
   } finally {
     view.unmount();
+  }
+});
+
+test("a page with no connection dot says that a sent edit is late to be confirmed, until it is", async () => {
+  const words = "1 edit saved in this browser, not confirmed by Dispatch yet.";
+  for (const hasConnectionDot of [false, true]) {
+    const { pending, status, sync, view } = renderProofDocument({ hasConnectionDot });
+    const line = () => within(view.container).queryByRole("status");
+    try {
+      await sync();
+      const sent = (at: number) =>
+        act(() => {
+          status("connected");
+          pending({ count: 1, kept: 0, oldestAt: at, readOnly: false, stored: true });
+        });
+      sent(Date.now());
+      expect(line()).toBeNull();
+      sent(Date.now() - SEND_DEADLINE_MS);
+      if (hasConnectionDot) {
+        expect(line()).toBeNull();
+        continue;
+      }
+      expect(line()).toHaveTextContent(words);
+      act(() => pending({ count: 0, kept: 0, readOnly: false, stored: true }));
+      expect(line()).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 

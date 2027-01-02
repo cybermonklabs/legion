@@ -16,13 +16,15 @@ func waitingDeletionsOf(live *crdt.Doc, ids crdt.ContentIDs) (waits waitingDelet
 	if ids.Deletes.IsEmpty() {
 		return waits
 	}
-	clocks := live.StateVector()
-	for _, span := range guardedRangesOf(crdt.ExcludeIDSet(ids.Deletes, ids.Inserts)) {
-		if end := span.clock + span.length; end > clocks[span.client] {
-			waits.reach = waits.reach.with(span.client, end)
-			waits.ranges++
+	others := guardedRangesOf(crdt.ExcludeIDSet(ids.Deletes, ids.Inserts))
+	live.View(func(view *crdt.ApplyView) {
+		for _, span := range others {
+			if end := span.clock + span.length; end > view.Clock(span.client) {
+				waits.reach = waits.reach.with(span.client, end)
+				waits.ranges++
+			}
 		}
-	}
+	})
 	if waits.ranges == 0 {
 		return waits
 	}

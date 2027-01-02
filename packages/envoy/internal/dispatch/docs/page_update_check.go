@@ -413,7 +413,7 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 	connection, actor := senderOf(info.Context)
 	if !errors.As(err, &refused) || len(refused.Items) == 0 {
 		if pastWork(err) {
-			s.log().Warn("dispatch: a page's document update that inserts nothing is not saved, since its work passes the bound on one message",
+			s.log().Warn("dispatch: a page's document update is not confirmed, since its work passes the bound on one message",
 				"room", info.Room, "connection", connection, "actor", actor, "error", LoggedError(err))
 		}
 		return answer
@@ -465,12 +465,12 @@ func (s *Service) refusePastWork(info websocket.PeerUpdateInfo, err error) error
 	}
 	var holds crdt.StateVector
 	info.Doc.View(func(view *crdt.ApplyView) { holds = view.StateVector() })
-	items := firstClocks(rangesFrom(ranges, holds))
+	items := itemsBesideWaiting(ranges, holds, judge.waitingRanges())
 	if len(items) == 0 {
 		return err
 	}
 	stored := s.refuseMessages(info.Room, judge, judge.refusedBy(items, nil),
-		refusalDecision{items: items, cause: err, alone: true, applied: holds})
+		refusalDecision{items: items, cause: err, alone: true, applied: holds, repeats: ranges, sender: socketAdmissionOf(info.Context)})
 	return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: err, stored: stored}}
 }
 

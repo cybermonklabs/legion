@@ -29,6 +29,15 @@ func (instance *roomInstance) queueParked(origin any) (uint64, *schemaAdmission)
 	return instance.delivery.parkedQueued, admission
 }
 
+func (instance *roomInstance) senderOf(origin any) *schemaAdmission {
+	if instance == nil {
+		return nil
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.peers[origin]
+}
+
 func (instance *roomInstance) storedParked(seq uint64) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
