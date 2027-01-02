@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { loopPass } from "../lib/gc.mjs";
 import { repositoryDir } from "../lib/podstore.mjs";
 import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { env, run } from "./helpers.mjs";
@@ -54,4 +55,18 @@ test("the marks command reads every chain the store knows, and says when it know
   const r = run(["marks"], e2);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual([r.json.chains, r.json.read, r.json.failed], [1, 2, 0]);
+});
+
+test("a failing marks read in the gc loop is named by a code of its own, never by its message", async () => {
+  const { e, source } = await fourBases();
+  ready(e, source, source.commits[3]);
+  // A backend the store cannot open: its message names the setting's value, which no log may carry.
+  const bad = { ...e, CODEGRAPH_BASES_BACKEND: "nonsense-5e1f:/secret/path" };
+  const pass = await loopPass({
+    root: e.CODEGRAPH_BASES_STORE,
+    env: bad,
+    isWithdrawn: () => false,
+  });
+  assert.deepEqual(pass.hooks, [{ ok: false, error: "marks-Error" }]);
+  assert.ok(!JSON.stringify(pass).includes("secret"), JSON.stringify(pass));
 });

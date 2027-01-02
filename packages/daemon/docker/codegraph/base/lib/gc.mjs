@@ -33,19 +33,26 @@ export function loopLockPath(root) {
 }
 
 // R20's read of the withdrawal marks: both buckets' index of every chain the store knows (its engine and repository
-// directories and marks.json), recorded in <root>/marks.json.
+// directories and marks.json), recorded in <root>/marks.json. A bucket it cannot read counts in failed; any other fault
+// throws with the code marks-<the fault's reason>, so the loop's pass record names the marks read (errorReason).
 export async function readMarks({ root, env }) {
-  const keys = knownChains(root);
-  if (keys.length === 0) return { state: "nothing-to-read", chains: 0 };
-  const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
-  const counts = await readChains({
-    backend,
-    buckets: bucketNames(env),
-    root,
-    keys,
-    now: Date.now,
-  });
-  return { state: counts.failed ? "partial" : "read", chains: keys.length, ...counts };
+  try {
+    const keys = knownChains(root);
+    if (keys.length === 0) return { state: "nothing-to-read", chains: 0 };
+    const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
+    const counts = await readChains({
+      backend,
+      buckets: bucketNames(env),
+      root,
+      keys,
+      now: Date.now,
+    });
+    return { state: counts.failed ? "partial" : "read", chains: keys.length, ...counts };
+  } catch (error) {
+    throw Object.assign(new Error("the marks read failed"), {
+      code: `marks-${errorReason(error)}`,
+    });
+  }
 }
 
 // What each pass of the loop runs before gc: async ({ root, env }) => a JSON summary. The marks read runs first, so gc
