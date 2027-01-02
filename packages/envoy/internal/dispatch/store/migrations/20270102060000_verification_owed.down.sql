@@ -21,7 +21,6 @@ drop function verification_window_in_repo(text, integer, text, text, boolean);
 drop function verification_owe_repository(text);
 drop function verification_owe_stacked(text, text);
 drop function verification_owe_pull_request(text, integer);
-drop function verification_owe_head(text, text);
 drop function verification_owe(text);
 drop table verification_decisions;
 drop function verification_decisions_append_only();
