@@ -1472,7 +1472,7 @@ test("a mounted editor does not reconnect into a document made unreadable while 
 
   await expect(page.getByText("A person decides whether to replace the document")).toBeVisible();
   await expect(documentEditor(page)).toBeHidden();
-  const text = await page.request.get(`/api/v1/artifacts/${upload.artifact.id}/text`);
+  const text = await page.request.get(`/api/v2/artifacts/${upload.artifact.id}?include=text`);
   expect(text.status()).toBe(409);
   await expect(text.text()).resolves.toContain(`"code":"DOC_SCHEMA"`);
   expect(sockets()).toBe(2);
