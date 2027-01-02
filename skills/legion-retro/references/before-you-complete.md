@@ -15,8 +15,14 @@ Never move the checkout.
      Require success with no diff.
    - Name `<head>` and `<revision>` in the summary.
      Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
-3. **Check the shared workspace.** Use the directory on the task's `Working copy:` line as `<copy>`.
-   Use `$LEGION_WORKSPACE` if the line names none.
-   Require `@` to be `<revision>` or its direct child with no other parent.
-   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths.
+3. **Check the shared workspace.** This command must succeed and print nothing:
+
+   ```sh
+   jj -R "<copy>" log -r '((change_id(<recorded change ID>) ~ divergent()) | (::@ ~ empty())) ~ ::(remote_bookmarks() | commit_id(<revision>) | commit_id(<recorded commit ID>))' --no-graph -T 'commit_id ++ "\n"'
+   ```
+
+   It prints the recorded change if anything changed it, also only its description, and each commit in or under `@` that holds an edit.
+   It leaves out what is pushed and what was in or under `@` when you recorded it.
+   So it passes where the merger or Legion moved `@` and left no unpushed edit there or in the recorded change. An empty commit, such as a clean base merge, holds no edit.
+
 4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

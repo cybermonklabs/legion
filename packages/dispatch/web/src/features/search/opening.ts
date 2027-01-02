@@ -1,5 +1,5 @@
+import { appKeymap, type KeymapAction } from "../../hooks/keymap";
 import type { PageAddress } from "../../lib/page-address";
-import { appKeymap, type KeymapAction } from "../shell/keymap";
 import { readSelectedIssues, scopeAtCursor } from "./bar-scope";
 
 export interface Opening {

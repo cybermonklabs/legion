@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Saving a document with thousands of links no longer takes 20 s or more on a database whose tables
+  PostgreSQL analyzed while their first rows were being written. The writes of links, references and
+  excerpts compared each link of the document with each stored one there.
+time: 2027-01-02T01:46:00Z
+custom:
+  Issue: INFRA-7364

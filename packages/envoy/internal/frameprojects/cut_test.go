@@ -362,7 +362,7 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 	t.Parallel()
 	const (
 		became = `,"attempt":2,"state":"failed","session_id":"ses_v","title":"Builds PRIV-2","duplicate":true,"envelope_id":"env-7","error":"PRIV-2 has ended","resolve_error":"no holder","reply_id":"c9","accepted_at":"2026-12-31T20:00:00Z","accepted_as":"steer","first_tried_at":"2026-12-31T19:00:00Z","stopped_at":"2026-12-31T20:00:00Z","withdrawn_at":"2026-12-31T20:00:00Z","of_a_later_build":"ses_v"}`
-		kept   = `,"attempt":2,"state":"queued","session_id":null,"duplicate":false,"envelope_id":null,"error":null,"resolve_error":null,"reply_id":null,"accepted_at":null,"accepted_as":null}`
+		kept   = `,"attempt":2,"state":"queued","session_id":null,"duplicate":false,"envelope_id":null,"error":null,"resolve_error":null,"reply_id":null}`
 		own    = `,"attempt":2,"state":"sent","session_id":"ses_reader","envelope_id":"env-7","reply_id":"c9"}`
 
 		waiting = `{"message_id":"m1","attempt":1,"state":"queued","session_id":"","envelope_id":null,"error":null}`

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A notice, the news of a design, the text of a start and a refused report that reach an agent that gets its tasks by command name the `dispatch` or `legion controller` command that does what they ask, in place of an operation of the `legion` tool.
+  Where no command does it, they say what the agent can do: an agent by command cannot withdraw a defect, so the notice of a defect tells it to put that to a person with `dispatch ask`.
+  `legion controller` commands print the daemon's refusals in the same words.
+  The `Legion` line of a task that was stopped names `dispatch plan register` beside `register_plan`.
+time: 2027-01-02T04:36:25Z
+custom:
+  Issue: INFRA-8609
