@@ -163,8 +163,11 @@ func openTupleStores(t *testing.T) tupleStores {
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
 	}
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
-	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
-	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
+	stores[0].process = stores[0].builds.launchPrevious(t, maps.Clone(settings))
+	stores[1].builds.b = stores[1].builds.launchCurrent(t, stores[1].builds.databaseURL(t), maps.Clone(settings))
+	stores[1].process = stores[1].builds.b
+	waitTwoBuildHealthy(t, stores[0].process)
+	waitTwoBuildReady(t, stores[1].process)
 	for _, held := range stores {
 		held.name = held.builds.buildName(held.process)
 		held.process.createProject(t, open, "Two stores' open project")
