@@ -640,13 +640,19 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 			map[string]any{"body": "Is the crane free?", "delivery": "steer"}, bob, "crane"), http.StatusCreated)
 		sent := apitest.DecodeBody[readPost](t, answer)
 		testserver.AwaitIntentsSettled(t, database, sent.ID)
-		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != model.DeliveryStateSent {
-			t.Errorf("bob's write to s1 under a key answers %s, want one attempt, sent", answer.Body)
+		if len(sent.Deliveries) != 1 {
+			t.Errorf("bob's write to s1 under a key answers %s, want one attempt", answer.Body)
 		}
 		return sent.ID
 	}
-	if first, again := keyed(), keyed(); first != again {
+	first, again := keyed(), keyed()
+	if first != again {
 		t.Errorf("bob's write to s1 makes the post %s, and its repeat %s, want the same", first, again)
+	}
+	for _, thread := range threads("s1") {
+		if thread.Message.ID == first && (len(thread.Message.Deliveries) != 1 || thread.Message.Deliveries[0].State != model.DeliveryStateSent) {
+			t.Errorf("bob reads his keyed write to s1 as %+v, want one attempt, sent", thread.Message)
+		}
 	}
 	requireThreads("somebody else's agent", "s1", "Alice, and bob below.", "Is the crane free?", "Is the quay dry?")
 
