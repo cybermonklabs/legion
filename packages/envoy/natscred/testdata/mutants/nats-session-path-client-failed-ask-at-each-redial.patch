@@ -1,14 +1,14 @@
 # nats-session-path-client-failed-ask-at-each-redial: a trade that failed after a drop is repeated at each redial.
 # package: ./natscred/
-# must fail: TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater
---- a/packages/envoy/natscred/session.go
-+++ b/packages/envoy/natscred/session.go
-@@ -166,7 +166,7 @@
- 	c.mu.Lock()
- 	failed, again := c.refusals.askFailed, c.refusals.askAgain
- 	c.mu.Unlock()
--	if failed != nil && c.now().Before(again) {
-+	if false && c.now().Before(again) {
- 		return nil, failed
+# must fail: TestTwoRefusalsDuringAHoldKeepTheTokenAndTradeAtMostOncePerRetryWait
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -345,7 +345,7 @@
+ func (c *Client) token(ctx context.Context, seen uint64) (*Token, error) {
+ 	held := c.held.Load()
+ 	now := c.now()
+-	if held != nil && now.Before(held.renewsAt) {
++	if held != nil && held.keptWait == 0 && now.Before(held.renewsAt) {
+ 		return held, nil
  	}
- 	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
+ 	if _, outage := c.outageLeft(now); outage != nil {

@@ -251,7 +251,7 @@ func public(h func(*server, http.ResponseWriter, *http.Request)) routeHandler {
 // launcherAuth is a route for a machine's launcher (agent-secrets-helper, or the Legion daemon),
 // which signs each call's Proof header with the key its machine login's credential is bound to.
 // Once the proof and the credential check, its hold step asks the hold gate (Deps.Hold) about the
-// person the credential names as its operator (refuseHeldLauncher): one Dispatch holds is refused
+// person the credential names as its operator (refuseHeldLauncher): a held person is refused
 // 403 MEMBERSHIP_HELD, and every person is 503 HOLD_UNCHECKABLE while the gate cannot decide. A
 // service's login names no operator and is asked nothing.
 func launcherAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.Credential)) routeHandler {
@@ -261,7 +261,7 @@ func launcherAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.Cre
 }
 
 // launcherEndAuth is launcherAuth without the hold step, for the routes that only end access or
-// list what to end: a person Dispatch holds may call them, because they only end or list access.
+// list what to end: a held person may call them, because they only end or list access.
 func launcherEndAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.Credential)) routeHandler {
 	return routeHandler{auth: authLauncher, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.launcher)
@@ -271,7 +271,7 @@ func launcherEndAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.
 // sessionAuth is a route for an enrolled agent session, which signs each call's Proof header with
 // its own key, and which acts only on its own enrollment, requests and grants. Once the proof
 // checks, its hold step asks the hold gate (Deps.Hold) about the person the session's enrollment
-// names as its operator (refuseHeldProof): one Dispatch holds is refused 403 MEMBERSHIP_HELD, and
+// names as its operator (refuseHeldProof): a held person is refused 403 MEMBERSHIP_HELD, and
 // every person is 503 HOLD_UNCHECKABLE while the gate cannot decide. A pod's enrollment names no
 // operator and is asked nothing.
 func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, requests.SessionPrincipal)) routeHandler {
@@ -281,7 +281,7 @@ func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, requests.Se
 }
 
 // sessionEndAuth is sessionAuth without the hold step, for the routes that only end access: a
-// session whose person Dispatch holds may call them, because they only end access.
+// session whose person is held may call them, because they only end access.
 func sessionEndAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authProof, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.enrollment)
@@ -291,7 +291,7 @@ func sessionEndAuth(h func(*server, http.ResponseWriter, *http.Request, string))
 // renewAuth is session authentication for the one route that gives an ended enrollment a distinct
 // refusal. A skewed/malformed proof remains PROOF_INVALID; only proof.ErrNotLive is
 // ENROLLMENT_NOT_LIVE so the pod renewer can stop rather than retry an enrollment that cannot
-// recover. It asks no hold: a session renews its lease while Dispatch holds its person, so a hold
+// recover. It asks no hold: a session renews its lease while its person is held, so a hold
 // ends no session.
 func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authRenewProof, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
@@ -985,7 +985,7 @@ func routes() []apiRoute {
 		// once, the same for every name, and the reread runs after that answer; a session that
 		// signs the call is answered once the reread is done, with whether the broker now serves
 		// the name, why not, and as which type; a proof the broker does not accept as a session's
-		// is 401 PROOF_INVALID, whatever the name; and a session whose person Dispatch holds is
+		// is 401 PROOF_INVALID, whatever the name; and a session for a held person is
 		// refused as on every session route, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. It works
 		// for at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a
 		// store that does not answer a session's reread is 500 INTERNAL before they give up; the

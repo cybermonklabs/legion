@@ -1,4 +1,4 @@
-# nats-session-path-first-side-for-a-held-person: the hub and a listener's word both take a token whose person Dispatch holds.
+# nats-session-path-first-side-for-a-held-person: the hub and a listener's word both take a token for a held person.
 # package: ./internal/cipher/oauth/
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-held-person/bound-to-nobody/on-none
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-held-person/bound-to-the-listener-alone/on-none

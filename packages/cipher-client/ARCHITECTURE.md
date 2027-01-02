@@ -51,7 +51,12 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 - The token client trades again once half a token's life has passed, as the Go client does, and `testdata/renewal.json` holds both to that rule.
   On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
-  While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
+  While that token is live and no server has refused it, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer.
+  Where a wait and a trade fit within the time left, renewal can finish before the token expires.
+
+- A server's refusal makes the token due for renewal and leaves it available until expiry or replacement.
+  If the trade is refused during a hold, it starts again after 15 seconds, then 30, then every 60 seconds while the token is live.
+  An issuer-ended sign-in clears the token as a final refusal.
 
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
   So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.

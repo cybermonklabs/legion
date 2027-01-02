@@ -444,12 +444,11 @@ func TestDaemonDelegationSubjectHeld(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
 	}, nil)
-	clock := &gateClock{}
-	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil),
+		ciphertest.WithHoldSource(dispatch.HoldSource))
 	requireDaemonDelegationToken(t, f.Response)
 	podForm := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
 	dispatch.SetHeld(ciphertest.DelegationPerson, true)
-	clock.pastCache()
 	pod := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
 	got := decode[daemonDelegationRefusal](t, pod.Body)
 	if pod.Status != http.StatusBadRequest || got.Error != "membership_held" || pod.AccessToken != "" || pod.RefreshToken != "" {
@@ -464,12 +463,40 @@ func TestDaemonDelegationSubjectHeld(t *testing.T) {
 	service := f.RegisterSubject(t, "acme-held-person-service", ciphertest.DelegationServiceAccount)
 	requireDaemonDelegationToken(t, f.Trade(t, service.Session))
 	dispatch.SetHeld(ciphertest.DelegationPerson, false)
-	clock.pastCache()
 	served := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
 	if served.Status != http.StatusOK || served.AccessToken == "" {
 		t.Fatalf("served subject's own trade = %d %s, want 200 with a token", served.Status, served.Body)
 	}
 	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+}
+
+// TestDaemonDelegationActorHeld holds the daemon's own person, not the subject's: R2 refuses each
+// use of a credential that names a held person, and the daemon's token names its person
+// (delegationGrant asks the hold about the actor as well as the subject).
+func TestDaemonDelegationActorHeld(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil),
+		ciphertest.WithHoldSource(dispatch.HoldSource))
+	requireDaemonDelegationToken(t, f.Response)
+	service := f.RegisterSubject(t, "acme-held-daemon-service", ciphertest.DelegationServiceAccount)
+	dispatch.SetHeld(ciphertest.DelegationDaemonPerson, true)
+	for _, session := range []string{f.Subject.Session, service.Session} {
+		before := delegationTokenCounts(t, f.Broker)
+		response := f.Trade(t, session)
+		got := decode[daemonDelegationRefusal](t, response.Body)
+		if response.Status != http.StatusBadRequest || got.Error != "membership_held" || response.AccessToken != "" || response.RefreshToken != "" {
+			t.Errorf("held daemon's delegation for %s = %d %s, want 400 membership_held without tokens", session, response.Status, response.Body)
+		}
+		if after := delegationTokenCounts(t, f.Broker); after != before {
+			t.Errorf("held daemon's delegation for %s changed token rows from %v to %v", session, before, after)
+		}
+	}
+	dispatch.SetHeld(ciphertest.DelegationDaemonPerson, false)
+	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+	requireDaemonDelegationToken(t, f.Trade(t, service.Session))
 }
 
 // If this test fails because it is brittle, delete it.

@@ -92,7 +92,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
 {"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
-{"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
+{"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"no hold source is configured"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
 {"time":"2026-11-22T18:14:08.848234227Z","severity":"INFO","message":"pod-session registrars","entries":1,"registration_audience":false}
 {"time":"2026-11-22T18:14:08.848250011Z","severity":"INFO","message":"session account pairs","state":"off","detail":"BROKER_SESSION_ACCOUNT_PAIRS is unset, so an account is refused a session name another account holds"}
@@ -146,6 +146,8 @@ metrics port from its `broker metrics listening` line, and the address of its pr
 `DEV_BROKER_PROXY_URL` names, bound before the broker so the broker can name it at boot.
 `broker: profiles applied` says how many of the profiles file's entries the broker serves and
 refuses, and the SHA-256 of the file it read.
+The `project access check` line reports whether the broker reads projects and member kinds from Dispatch.
+The separate `hold of refused people` line reports that the broker has no hold source.
 
 With Docker, the script prints `dev-broker: Postgres via dev-postgres.sh...` before it creates the database.
 
@@ -530,8 +532,8 @@ form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `
 naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
 `listener` token, which may use those two routes and nothing else. The answer below is an
 illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
-a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
-the token's `exp` or the person's `not_held_until` comes sooner.
+a reader may act on it, counted from its own send of the introspection. It is at most six seconds
+and can be shorter when the token is near `exp`.
 `authority` states what the token may do; `packages/envoy/internal/cipher/oauthwire/authority.go` describes it.
 Its last member is `"member":"full"` or `"member":"limited"` where the token request carried `envoy_member=true`; this one did not:
 

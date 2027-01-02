@@ -5867,7 +5867,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
   Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
-  Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
+  Before the token-storage transaction, issuance checks the current account policy, the stored issuer against the account's current entry (`identity.PodProvider.IssuerNamed`), the subject person's project visibility and the entry's fixed session.
+  With a hold source, issuance also checks the subject person's hold before the transaction.
   That transaction locks the permanent registration, refuses an account or issuer that changed meanwhile, and takes the ordinary claim on the subject's session name.
 
 - The `oidc` identity provider (`internal/cipher/identity/oidcissuer`) takes the workload tokens of the OIDC issuers that `BROKER_OIDC_ISSUERS` lists.
@@ -5935,13 +5936,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The token exchange asks that one too, where it decides which token the person may have.
   The text of an error of either question can hold the person's address, so the error of a refused trade, and that of an enrollment refused for a kind that the broker does not know, hold the fixed words of `projectaccess.UnreadKindError` in its place.
 
-- The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer the hold gate accepts by its deadline.
-  The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline, or one without a deadline where `BROKER_HOLD_REQUIRES_DEADLINE` is on.
-  So a sign-in of a person whose rights stand waits for no write, also when many programs sign in at the same time.
-  Every other answer is stored first, because another copy of the broker, or this one after a restart, serves a person by the stored answer while Dispatch cannot be asked, and must not give back what Dispatch has refused.
+- The secrets broker can use a dated full member-kind answer from Dispatch before it saves it, so a concurrent sign-in need not wait for a database write.
+  It saves a dated answer that takes access away before returning it, because any replica can use the stored member kind while Dispatch cannot be asked.
   A late write has the same time limit as each other write, and its failure leaves the same marks.
   Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
   The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
+
+- Cipher enforces a person's hold at credential use when supplied with a hold source.
+  Cipher uses Dispatch's project and person routes for project access and member kind, and starts with the hold gate off because it has no hold source.
+  Introspection readers still accept `not_held_until` from older brokers, which can bound a NATS login's expiry.
 
 - A loss of access at Dispatch also ends the rights that the secrets broker gave: when a person leaves a project, when a person becomes a limited member, and when a project turns private.
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
@@ -6002,7 +6005,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
-  The reads of a token, of who holds its session's name and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
+  The reads of a token, of who holds its session's name and of a person's saved member kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
   So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
@@ -6031,8 +6034,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No look waits for an earlier one, so one that hangs hides no end from the next.
   The first look that counts for a call comes 4 seconds after the call's own check at the latest, so what a request waits before it leaves adds nothing to the ten seconds.
   A look goes by no answer from before a loss, so no message about the loss has to reach the process that carries the call.
-  A person on hold keeps an open call for up to about 40 seconds: Dispatch sends no note of a hold yet, so a look goes by an answer of up to 30 seconds ago.
-  With such a note, a hold will end the call within ten seconds too.
+  With a hold source, the proxy also checks the person's hold while a call is open and ends the call if the person is held.
   A look that fails ends no call, so a failover of the database cuts none.
   A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 

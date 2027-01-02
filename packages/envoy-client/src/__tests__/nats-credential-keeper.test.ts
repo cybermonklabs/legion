@@ -850,11 +850,15 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
-  test("a token dropped while the broker is away is presented no more", async () => {
-    const broker = stubBroker(600);
+  test("a redial keeps the refused token while the broker still owes an answer", async () => {
+    const releaseFailure = Promise.withResolvers<void>();
+    const broker = stubBroker(600, releaseFailure.promise);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     await credential.ready();
-    credential.authenticator("nonce-1");
+    const first = broker.state.minted[0]?.value;
+    expect(first).toBeDefined();
+    expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: first });
+    const expiresAt = credential.expiresAt().getTime();
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, quiet, quiet);
     try {
@@ -864,9 +868,11 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
-      expect(credential.authenticator("nonce-2")).toBeUndefined();
-      expect(credential.expiresAt().getTime()).toBe(0);
+      expect(broker.state.failuresSent).toBe(0);
+      expect(credential.authenticator("nonce-2")).toMatchObject({ auth_token: first });
+      expect(credential.expiresAt().getTime()).toBe(expiresAt);
     } finally {
+      releaseFailure.resolve();
       stop();
     }
   });
@@ -1350,7 +1356,8 @@ describe("a broker credential on a token client of the host's own", () => {
       credential.refused(ProtocolHandler.toError(VIOLATION));
       credential.refused(ProtocolHandler.toError(VIOLATION));
       expect(dropped).toEqual([first.accessToken]);
-      expect(client.inHand()).toBeUndefined();
+      expect(client.inHand()).toBe(first);
+      expect(client.renewalOf(first)).toBe(0);
       await credential.ready();
       expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_own", "ses_own"]);
       expect(credential.authenticator("nonce-2")).toMatchObject({

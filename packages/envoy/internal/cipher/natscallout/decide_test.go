@@ -7,6 +7,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -1229,9 +1229,9 @@ func TestRefusals(t *testing.T) {
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
 		return oauthwire.Introspection{}, errors.New("dial tcp: connection refused")
 	}}
+	holdReadErr := errors.New("sign-in service read failed")
 	uncheckable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
-		return oauthwire.Introspection{}, &oauth.HoldUncheckableError{Verdict: hold.Verdict{Kind: hold.BrokerRefused, Person: "person@example.com",
-			Err: fmt.Errorf("hold: Dispatch refused the broker's account: %w", dispatchread.ErrBrokerRefused)}}
+		return oauth.HoldAnswer(oauthwire.Introspection{}, hold.Verdict{Kind: hold.Uncheckable, Person: "person@example.com", Err: holdReadErr})
 	}}
 	cancelled := Deps{
 		Introspect: func(ctx context.Context, _ string) (oauthwire.Introspection, error) {
@@ -1268,16 +1268,16 @@ func TestRefusals(t *testing.T) {
 		{"a token that names no expiry", deps, nil, unbounded.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
 		{"a session id that is not one subject token", deps, nil, dotted.request(t, "nonce"), labelBadSessionID, "session id is not one subject token"},
 		{"a broker that does not answer", unreachable, nil, a.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable"},
-		{"a token whose person's hold cannot be read", uncheckable, nil, a.request(t, "nonce"), labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read"},
-		{"a token whose person Dispatch holds", deps, nil, held.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
-		{"a token whose person's not-held answer has passed its deadline", deps, nil, lapsed.request(t, "nonce"), labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline"},
+		{"a token whose person's hold cannot be read", uncheckable, nil, a.request(t, "nonce"), labelHoldUncheckable, "hold unchecked: whether the sign-in service holds the token's person cannot be read"},
+		{"a token whose person the sign-in service holds", deps, nil, held.request(t, "nonce"), labelMembershipHeld, "membership held: the sign-in service holds the token's person"},
+		{"a token with an expired legacy not-held answer", deps, nil, lapsed.request(t, "nonce"), labelDeadlinePassed, "hold unchecked: the token's not-held answer has passed its deadline"},
 		{"a token whose answer names no validity", deps, nil, noValidity.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
 		{"a token whose answer names a validity below zero", deps, nil, negative.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
 		{"a token whose answer names a validity past eight seconds", deps, nil, excessive.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
 		{"a token whose answer holds for no time before its expiry", deps, nil, expiring.request(t, "nonce"), labelTokenNotLive, "token not live"},
 		{"a token whose answer ran out in its introspection", slowDeps, nil, slow.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended"},
 		{"a token naming no expiry whose answer holds for no time", deps, nil, unboundedZero.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
-		{"a token whose person Dispatch holds and whose answer names no validity", deps, nil, heldNoValidity.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
+		{"a held person's token whose answer names no validity", deps, nil, heldNoValidity.request(t, "nonce"), labelMembershipHeld, "membership held: the sign-in service holds the token's person"},
 		{"a budget spent in the token's introspection", cancelled, spent, a.request(t, "nonce"), labelBudget, "decision exceeded its budget at the token's introspection"},
 		{"a service token that does not verify", deps, nil, serviceRequest("forged"), labelServiceToken, "service token not verified"},
 		{"a budget spent in the service token's verification", cancelled, spent, serviceRequest("held-token"), labelBudget, "decision exceeded its budget at the service token's verification"},
@@ -1300,6 +1300,10 @@ func TestRefusals(t *testing.T) {
 			require.Equal(t, row.label, refused.Label)
 			require.True(t, strings.HasPrefix(refused.Reason, row.reason), "%q does not begin %q", refused.Reason, row.reason)
 			require.NotContains(t, refused.Reason, "\n")
+			if row.label == labelHoldUncheckable {
+				require.ErrorIs(t, refused.Cause, holdReadErr)
+				require.NotContains(t, refused.Reason, holdReadErr.Error())
+			}
 			for _, secret := range []string{row.req.Token, row.req.Sig, row.req.Password} {
 				if secret != "" {
 					require.NotContains(t, refused.Reason, secret)
@@ -1426,7 +1430,7 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_served", row.life)
-			s.answer.NotHeldUntil = row.notHeldUntil
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"not_held_until":%d}`, row.notHeldUntil), &s.answer))
 			req := s.request(t, "nonce")
 			req.Received = now
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, req)

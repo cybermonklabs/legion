@@ -1113,7 +1113,7 @@ path can be on both sides.
 | The session | What is stored | What the listener is told |
 | --- | --- | --- |
 | No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
-| No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
+| No path, and the hub would store `native` or refuse the token | nothing | `none` and the problem `try_again`: it does not serve |
 | On `legacy` | the day of its last use | `legacy`: it serves |
 | On `native` | nothing | `native`: it does not serve |
 | A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |

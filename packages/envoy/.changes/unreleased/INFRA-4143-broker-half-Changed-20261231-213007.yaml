@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Remove `BROKER_HOLD_REQUIRES_DEADLINE` from every broker's environment before upgrading.
+  The broker refuses to start while it is set. `BROKER_PROJECT_ACCESS_URL` and
+  `BROKER_PROJECT_ACCESS_TOKEN_FILE` configure only project access and member-kind reads from
+  Dispatch. This release has no source for sign-in holds, so the broker does not apply them.
+time: 2026-12-31T21:30:07Z
+custom:
+  Issue: INFRA-4143

@@ -245,7 +245,7 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
 	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
 	keptKind(t, st, keptBob, projectaccess.MemberRestricted, "the last restricted answer")
-	if err := st.KeepPersonAnswer(t.Context(), keptCarol, projectaccess.MemberFull, nil, time.Time{}, nil, 0); err != nil {
+	if err := st.KeepMemberKind(t.Context(), keptCarol, projectaccess.MemberFull, time.Time{}, 0); err != nil {
 		t.Fatalf("seed a saved full kind with no date: %v", err)
 	}
 	if date := keptKind(t, st, keptCarol, projectaccess.MemberFull, "seeding the undated row"); !date.IsZero() {
@@ -324,7 +324,7 @@ func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 
 func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	t.Helper()
-	body := `{"person":"` + keptAda + `","member_kind":"` + kind + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) + `"}`
+	body := `{"member_kind":"` + kind + `","as_of":"` + asOf.Format(time.RFC3339Nano) + `"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
@@ -333,21 +333,24 @@ func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	return server.URL
 }
 
-func TestAnOlderAnswerDoesNotReplaceTheKeptKind(t *testing.T) {
-	url := storetest.URL(t)
-	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
-	t2 := t1.Add(time.Second)
-	newer := newKeptRig(personDispatch(t, projectaccess.MemberRestricted, t2), "token", openStore(t, url))
-	newer.kindOf(t, keptAda, projectaccess.MemberRestricted, "from the answer as of t2")
-	older := newKeptRig(personDispatch(t, projectaccess.MemberFull, t1), "token", openStore(t, url))
-	older.kindOf(t, keptAda, projectaccess.MemberFull, "from the answer as of t1, read after it")
-	st := openStore(t, url)
-	if asOf := keptKind(t, st, keptAda, projectaccess.MemberRestricted, "the older answer's write"); !asOf.Equal(t2) {
-		t.Fatalf("the kept answer rests on %v; want t2 %v", asOf, t2)
+func TestAnOlderOrEqualAnswerDoesNotReplaceTheKeptKind(t *testing.T) {
+	t2 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
+	for name, conflicting := range map[string]time.Time{"older": t2.Add(-time.Second), "equal": t2} {
+		t.Run(name, func(t *testing.T) {
+			url := storetest.URL(t)
+			newer := newKeptRig(personDispatch(t, projectaccess.MemberRestricted, t2), "token", openStore(t, url))
+			newer.kindOf(t, keptAda, projectaccess.MemberRestricted, "from the first answer")
+			laterRead := newKeptRig(personDispatch(t, projectaccess.MemberFull, conflicting), "token", openStore(t, url))
+			laterRead.kindOf(t, keptAda, projectaccess.MemberFull, "from the conflicting answer, read second")
+			st := openStore(t, url)
+			if asOf := keptKind(t, st, keptAda, projectaccess.MemberRestricted, "writing the conflicting answer"); !asOf.Equal(t2) {
+				t.Fatalf("the kept answer rests on %v; want the first answer's %v", asOf, t2)
+			}
+			down := projectaccesstest.NewServer(t, nil, nil)
+			down.SetDown(true)
+			keepingClientOf(down, st).refused(t, keptAda, "at a process whose Dispatch is down")
+		})
 	}
-	down := projectaccesstest.NewServer(t, nil, nil)
-	down.SetDown(true)
-	keepingClientOf(down, st).refused(t, keptAda, "at a process whose Dispatch is down")
 }
 
 func refuseKeeps(t *testing.T, st *store.Store) (allow func()) {
@@ -401,7 +404,7 @@ func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch is down after the kept promotion")
 }
 
-func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing.T) {
+func TestADemotionFromThePersonRouteIsKeptAtAsOf(t *testing.T) {
 	url := storetest.URL(t)
 	st := openStore(t, url)
 	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
@@ -411,9 +414,9 @@ func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing
 		w.Header().Set("Content-Type", "application/json")
 		switch phase.Load() {
 		case 0:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
+			_, _ = w.Write([]byte(`{"member_kind":"full","as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
 		case 1:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"restricted","as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
+			_, _ = w.Write([]byte(`{"member_kind":"restricted","as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"down"}`))
@@ -425,53 +428,14 @@ func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing
 	keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
 	phase.Store(1)
 	r.clock.advance(projectaccess.CacheTTL)
-	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers the demotion with held left out")
+	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers the demotion")
+	if asOf := keptKind(t, st, keptAda, projectaccess.MemberRestricted, "the live demotion"); !asOf.Equal(t2) {
+		t.Fatalf("the demotion is kept as of %v; want its as_of %v", asOf, t2)
+	}
 	phase.Store(2)
 	r.clock.advance(projectaccess.CacheTTL)
-	r.refused(t, keptAda, "while Dispatch is down after a demotion it answered with held left out")
-	newKeptRig(server.URL, "token", openStore(t, url)).refused(t, keptAda,
-		"at a second process while Dispatch is down after a demotion the first answered with held left out")
-}
-
-func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
-	st := storetest.Open(t)
-	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
-	r := keepingClientOf(dispatch, st)
-	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
-	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read")
-	if standing, found, err := st.PersonStanding(t.Context(), keptAda); err != nil || !found || standing.Held || !standing.AsOf.Equal(asOf) {
-		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of the kind's as_of %v", keptAda, standing, found, err, asOf)
-	}
-
-	refuseStandingKeeps(t, st)
-	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
-	dispatch.SetHeld(keptAda, true)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers her restricted and held")
-	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(asOf) {
-		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, asOf)
-	}
-
-	dispatch.SetDown(true)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.refused(t, keptAda, "while Dispatch is down after the demotion no write kept")
-	if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || !kept.Held || kept.Unkept == nil {
-		t.Fatalf("KeptHold(%s) while Dispatch is down after the held answer no write kept = %+v (found %t, %v); want held and not kept", keptAda, kept, found, err)
-	}
-}
-
-func refuseStandingKeeps(t *testing.T, st *store.Store) {
-	t.Helper()
-	for _, statement := range []string{
-		`create or replace function refuse_person_standing_writes() returns trigger language plpgsql as $$
-			begin raise exception 'this test refuses every write to person_standing'; end $$`,
-		`create trigger person_standing_refused before insert or update on person_standing
-			for each row execute function refuse_person_standing_writes()`,
-	} {
-		if _, err := st.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.refused(t, keptAda, "while Dispatch is down after the demotion")
+	newKeptRig(server.URL, "token", openStore(t, url)).refused(t, keptAda, "at a second process while Dispatch is down after the demotion")
 }
 
 func stalledDispatch(t *testing.T) (url string, calls func() int) {
@@ -754,7 +718,7 @@ func TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody(t *testing.T)
 // keeperOfNoPerson fails to keep each answer about a person.
 type keeperOfNoPerson struct{ projectaccess.Keeper }
 
-func (keeperOfNoPerson) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time, int64) error {
+func (keeperOfNoPerson) KeepMemberKind(context.Context, string, string, time.Time, int64) error {
 	return errors.New("the store takes no answer now")
 }
 

@@ -1021,27 +1021,20 @@ func dispatchUnreachable(err error) error {
 }
 
 func (p *Provider) heldRefusal(ctx context.Context, person string) error {
-	_, err := p.heldUntil(ctx, person)
-	return err
-}
-
-func (p *Provider) heldUntil(ctx context.Context, person string) (time.Time, error) {
 	if person == "" {
-		return time.Time{}, nil
+		return nil
 	}
 	switch v := p.exchange.Hold.Decide(ctx, person); v.Kind {
 	case hold.Served:
-		return v.Until, nil
+		return nil
 	case hold.Held:
-		return time.Time{}, (&oauth2.RFC6749Error{
+		return (&oauth2.RFC6749Error{
 			ErrorField:       oauthwire.MembershipHeld,
 			DescriptionField: v.Words(),
 			CodeField:        http.StatusBadRequest,
 		}).WithWrap(v.Err).WithDebugError(v.Err)
-	case hold.BrokerRefused:
-		return time.Time{}, refusedByDispatch(v.Err)
 	default:
-		return time.Time{}, oauth2.ErrServerError.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
+		return oauth2.ErrServerError.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	}
 }
 
@@ -1165,7 +1158,7 @@ func (p *Provider) actingMachine(ctx context.Context, session *oauthstore.Exchan
 	if holder != principal {
 		return nil
 	}
-	until, err := p.heldUntil(ctx, machine.Decided.Person)
+	err = p.heldRefusal(ctx, machine.Decided.Person)
 	if err == nil {
 		err = p.projectAccess(projectaccess.OrKeptPublic(ctx), oauthwire.SubjectTokenTypeGoogle, principal, machine.Decided)
 	}
@@ -1175,17 +1168,8 @@ func (p *Provider) actingMachine(ctx context.Context, session *oauthstore.Exchan
 		}
 		return nil
 	}
-	now := p.exchange.lifetimeClock().Now()
-	admitted := now.Add(admittedLifetime)
-	if !until.IsZero() {
-		if !until.After(now) {
-			return machineUndecided(errors.New("the deadline the entry's person was served until has passed"))
-		}
-		if until.Before(admitted) {
-			admitted = until
-		}
-	}
-	session.ActorPrincipal, session.AdmittedUntil = principal, admitted.UTC()
+	session.ActorPrincipal = principal
+	session.AdmittedUntil = p.exchange.lifetimeClock().Now().Add(admittedLifetime).UTC()
 	return nil
 }
 
@@ -1332,13 +1316,11 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 	case hold.Served:
 		return holder, person, nil
 	case hold.Held:
-		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
+		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a held person's session name",
 			"session", name, "holder", holder, "person", person, "principal", principal, "enrollment", enrollment)
 		return "", "", nil
-	case hold.BrokerRefused:
-		return "", "", refusedByDispatch(v.Err)
 	default:
-		return "", "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the holder of this session name is held; try again.").WithWrap(v.Err).WithDebugError(v.Err)
+		return "", "", oauth2.ErrTemporarilyUnavailable.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	}
 }
 

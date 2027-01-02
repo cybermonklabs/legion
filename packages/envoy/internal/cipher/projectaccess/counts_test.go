@@ -243,11 +243,11 @@ func TestAnAnswerWithoutItsCountsIsAFailedWrite(t *testing.T) {
 // keeperWithoutNone fails to keep that a person is no member.
 type keeperWithoutNone struct{ projectaccess.Keeper }
 
-func (k keeperWithoutNone) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k keeperWithoutNone) KeepMemberKind(ctx context.Context, person, kind string, asOf time.Time, count int64) error {
 	if kind == projectaccess.MemberNone {
 		return errors.New("the store takes no answer now")
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+	return k.Keeper.KeepMemberKind(ctx, person, kind, asOf, count)
 }
 
 func TestAKeptRestrictedStandsOverALaterNoneThatIsNotKept(t *testing.T) {
@@ -318,10 +318,6 @@ func TestWhatALossLeavesInMemory(t *testing.T) {
 		{"a full member, after their loss", lost(keptAda, "PRIV"), kind(keptAda), projectaccess.MemberFull, true},
 		{"a full member, after the loss of somebody else", lost(keptBob, "PRIV"), kind(keptAda), projectaccess.MemberFull, false},
 		{"a limited member, after their loss", lost(keptBob, "PRIV"), kind(keptBob), projectaccess.MemberRestricted, false},
-		{"a person who is not held, after their loss", lost(keptAda, "PRIV"), func(ctx context.Context, client *projectaccess.Client) (string, error) {
-			answer, err := client.Person(ctx, keptAda)
-			return strconv.FormatBool(answer.Held), err
-		}, "false", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

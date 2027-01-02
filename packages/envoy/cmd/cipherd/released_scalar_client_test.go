@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -251,16 +252,11 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // producer's old jkt member to another name: the released verifier refuses the live row and this
 // same test fails, without changing the probe or its expected outcomes.
 //
-// The person rows hold the release to what it did before validity, against the same candidate
-// binary on a second database, with the project-access check on and, once each person has logged
-// in, a deadline required, as an IAP deployment's broker runs. A future not-held deadline verifies,
-// names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
-// listener refuses a held caller after verification, not the verifier. A passed deadline either
-// verifies with the release's own Lapsed judging it lapsed or is refused as broker_unreachable
-// for zero validity; neither outcome admits a fresh caller.
-//
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
+// The candidate serves people normally with legacy hold and deadline fields in Dispatch's replies.
+// Its held answer comes from an injected hold source. The released verifier checks the identity
+// and hold fields in both cases.
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
+	t.Parallel()
 	const heldPerson, deadlinePerson, passedPerson = "ivy@example.com", "dan@example.com", "lee@example.com"
 	client := openReleasedScalarClient(t)
 	databaseURL := storetest.URL(t)
@@ -303,10 +299,11 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 		t.Errorf("the actual released verifier read the revoked control as %s, want not_active", results[1].Outcome)
 	}
 
-	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
+	dispatch := projectaccesstest.NewReleasedServer(t, nil, map[string]string{
 		heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull, passedPerson: projectaccess.MemberFull,
 	})
-	gateEnv := append(projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch), giveUp, "BROKER_TEST_SECOND=")
+	projectEnv := projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch)
+	gateEnv := append(slices.Clone(projectEnv), giveUp, "BROKER_TEST_SECOND=")
 	gate := startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	heldKey, heldToken := releasedSession(t, gate.Addr, apiToken, heldPerson, "released-client-ivy")
@@ -314,41 +311,43 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	passedKey, passedToken := releasedSession(t, gate.Addr, apiToken, passedPerson, "released-client-lee")
 	stopBroker(t, gate)
 	dispatch.SetHeld(heldPerson, true)
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(time.Hour))
+	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
+	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
-	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
-	deadline := time.Now().Add(6 * time.Second)
-	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
-	status, answer, _ = gated.scalarAnswer(t, deadlineToken, apiToken)
-	requireBeforeDeadline(t, deadline, "candidate's future-deadline answer")
-	if status != http.StatusOK || !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() {
-		t.Fatalf("the future deadline = %d %+v, want active, not held and not_held_until %d", status, answer, deadline.Unix())
+	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the legacy field observation")
+	for _, row := range []struct {
+		person string
+		key    *ecdsa.PrivateKey
+		token  string
+	}{
+		{heldPerson, heldKey, heldToken},
+		{deadlinePerson, deadlineKey, deadlineToken},
+		{passedPerson, passedKey, passedToken},
+	} {
+		status, answer, raw := gated.scalarAnswer(t, row.token, apiToken)
+		_, hasDeadline := raw["not_held_until"]
+		if status != http.StatusOK || !answer.Active || answer.Held || hasDeadline || answer.ValidFor == nil || *answer.ValidFor != 6 {
+			t.Fatalf("the candidate's answer for %s with legacy Dispatch fields = %d %v, want active with valid_for 6", row.person, status, raw)
+		}
+		result := client.verify(t, gated.base, apiToken, row.key, row.token)[0]
+		if result.Outcome != "verified" || result.Caller.Person != row.person || result.Caller.Held ||
+			!result.Caller.NotHeldUntil.IsZero() || result.Lapsed {
+			t.Errorf("the released verifier read the candidate's answer as %+v, want verified as %s with no hold or deadline", result, row.person)
+		}
 	}
-	results = client.verify(t, gated.base, apiToken, deadlineKey, deadlineToken)
-	requireBeforeDeadline(t, deadline, "released verifier's reading of the future deadline")
-	requireFutureDeadline(t, results[0], deadlinePerson, deadline)
+
+	stopBroker(t, gate)
+	gate = startBrokerWithFakeHold(t, projectEnv, heldPerson, "")
+	gate.Await(t, "token exchange")
+	gated = newPlainBroker(gate.Addr)
+	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
 	status, answer, _ = gated.scalarAnswer(t, heldToken, apiToken)
 	if status != http.StatusOK || !answer.Active || !answer.Held {
 		t.Fatalf("the held person's token = %d %+v, want active and held", status, answer)
 	}
 	requireHeld(t, client.verify(t, gated.base, apiToken, heldKey, heldToken)[0], heldPerson)
-
-	stopBroker(t, gate)
-	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
-	gate.Await(t, "token exchange")
-	gated = newPlainBroker(gate.Addr)
-	status, answer, _ = gated.scalarAnswer(t, passedToken, apiToken)
-	if status != http.StatusOK || !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
-		t.Fatalf("the passed deadline = %d %+v, want active, not held, not_held_until %d and explicit valid_for 0", status, answer, oauthwire.NotHeldUntilPassed)
-	}
-	passed := client.verify(t, gated.base, apiToken, passedKey, passedToken)[0]
-	verifiedLapsed := passed.Outcome == "verified" && passed.Caller.Person == passedPerson && passed.Lapsed
-	refusedLapsed := passed.Outcome == "standing_lapsed" && !passed.Lapsed && passed.Caller.Person == ""
-	if !verifiedLapsed && !refusedLapsed {
-		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed or standing_lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
-	}
 }
 
 func startReleasedBroker(t *testing.T, binary string, env []string) *brokerProcess {

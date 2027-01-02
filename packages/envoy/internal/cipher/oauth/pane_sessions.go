@@ -223,6 +223,17 @@ func (p *Provider) entryPerson(machine string) string {
 	return ""
 }
 
+// PanePerson answers the person the exchange entry of the machine identity machine names now,
+// whom its panes trade for, or "" when the entry does not permit pane registration (paneEntry).
+// The pane-session route checks the person's hold before it registers a pane (api's registerPaneSession).
+func (p *Provider) PanePerson(machine string) string {
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if !paneEntry(listing, listed) {
+		return ""
+	}
+	return listing.Person
+}
+
 // ReleasePaneSession marks released the machine identity machine's live registration of session
 // at a generation at most generation, and answers 1 when such a registration is released after the
 // call and 0 otherwise (oauthstore.Store.ReleasePaneSession). From its commit the exchange admits

@@ -65,12 +65,16 @@ type tokenLoginResponse struct {
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
-// person's pod of a role namespace each refusal writePodPersonRefusal answers, a request
+// person's pod of a role namespace each refusal writePodPersonRefusal answers, 403 MEMBERSHIP_HELD
+// for a pod acting for a held person, or 503 HOLD_UNCHECKABLE when the person's hold cannot be
+// checked (refuseHeldAnswer), a request
 // object that does not verify or repeats a jti 400 REQUEST_INVALID, a key another live credential
 // holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
-// Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED.
+// Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED. A hold
+// refuses only the new login: the pod's live login is neither moved nor ended, and its upkeep is
+// served, as every held credential's is.
 func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
@@ -110,6 +114,21 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 			giveBackAddress()
 		}
 		return
+	}
+	if operator := account.Operator(); operator != "" {
+		if err := login.CheckTokenLogin(account, body.Request); err != nil {
+			if !tokenLoginEnded(w, r) {
+				writeTokenLoginRefusal(w, err)
+			}
+			return
+		}
+		if held, unchecked := s.refuseHeldAnswer(w, r, operator); held {
+			if unchecked {
+				giveBackLogin()
+				giveBackAddress()
+			}
+			return
+		}
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
 	if err != nil {

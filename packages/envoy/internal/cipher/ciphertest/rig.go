@@ -137,30 +137,29 @@ type rigConfig struct {
 	podRegistrars       api.PodRegistrars
 	projectAccess       *projectaccess.Client
 
-	projectAccessNow func() time.Time
-	dispatchReads    clock.Clock
+	dispatchReads clock.Clock
 
 	projects projectaccess.Access
 
-	holdRequiresDeadline bool
-	profiles             string
-	startAirlock         func(*requests.Machine)
-	edge                 bool
-	secondPodIssuer      bool
-	edgeDeviceLimit      *ratelimit.Limit
-	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
-	dispatchSignInOff    bool
-	oidcIssuer           bool
-	secretStore          secretstore.Store
-	storeName            string
-	storeFields          map[string]string
-	storePrefix          string
-	openStore            secretstore.Backend
-	rereadBudget         *ratelimit.Limit
-	storeCheck           func(ctx context.Context) error
-	observe              func(*http.Request)
-	renewalAnswer        time.Duration
-	directory            record.Directory
+	holdSource        hold.Source
+	profiles          string
+	startAirlock      func(*requests.Machine)
+	edge              bool
+	secondPodIssuer   bool
+	edgeDeviceLimit   *ratelimit.Limit
+	edgeDeviceLogin   func(api.DeviceLoginFunc) api.DeviceLoginFunc
+	dispatchSignInOff bool
+	oidcIssuer        bool
+	secretStore       secretstore.Store
+	storeName         string
+	storeFields       map[string]string
+	storePrefix       string
+	openStore         secretstore.Backend
+	rereadBudget      *ratelimit.Limit
+	storeCheck        func(ctx context.Context) error
+	observe           func(*http.Request)
+	renewalAnswer     time.Duration
+	directory         record.Directory
 }
 
 const (
@@ -287,7 +286,6 @@ func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Acco
 		if now != nil {
 			c.projectAccess.UseClock(now)
 		}
-		c.projectAccessNow = now
 	}
 }
 
@@ -295,15 +293,15 @@ func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
 }
 
-func WithHoldRequiresDeadline() Option {
-	return func(c *rigConfig) { c.holdRequiresDeadline = true }
+func WithHoldSource(source hold.Source) Option {
+	return func(c *rigConfig) { c.holdSource = source }
 }
 
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
 
-// WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
+// WithAccessClock selects access-token and project-access time without changing proof or I/O clocks.
 func WithAccessClock(c clock.Clock) Option {
 	return func(config *rigConfig) { config.accessClock = c }
 }
@@ -349,9 +347,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
 	for _, option := range options {
 		option(&config)
-	}
-	if config.holdRequiresDeadline && config.projectAccess == nil {
-		t.Fatal("ciphertest: WithHoldRequiresDeadline needs WithDispatchAccess: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, as the broker's boot refuses BROKER_HOLD_REQUIRES_DEADLINE without BROKER_PROJECT_ACCESS_URL")
 	}
 	if config.projectAccess != nil && config.projects != nil {
 		t.Fatal("ciphertest: WithDispatchAccess and WithProjectAccess each give the token exchange its reader of Dispatch; give one")
@@ -510,18 +505,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		reqMachine.Projects = config.projectAccess
 	}
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
-	var gate *hold.Gate
+	gate := hold.New(config.holdSource)
 	if config.projectAccess != nil {
-		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
-		now := config.projectAccessNow
 		if config.accessClock != nil {
-			now = config.accessClock.Now
-			config.projectAccess.UseClock(now)
+			config.projectAccess.UseClock(config.accessClock.Now)
 		}
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
-			c.hold = gate
 			if config.dispatchReads != nil {
 				c.dispatchReadLimit = 2 * time.Hour
 			}
@@ -533,6 +523,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
 		c.accessClock = config.accessClock
+		c.hold = gate
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{

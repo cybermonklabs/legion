@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,11 +116,11 @@ func TestDaemonDelegationTradeSubjectService(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
 	}, nil)
-	clock := &gateClock{}
-	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	clock := clocktest.New(time.Now())
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.Now))
 	subject := f.RegisterSubject(t, "acme-service-agent", ciphertest.DelegationServiceAccount)
 	dispatch.SetDown(true)
-	clock.pastCache()
+	clock.Advance(projectaccess.CacheTTL + time.Second)
 	ordinary := ciphertest.TokenForm(t, f.Broker.URL, subject.Key,
 		ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
 	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {

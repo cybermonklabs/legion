@@ -263,7 +263,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	refusedTheName(t, status, body, session)
 	answer, err = f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !answer.Active || !answer.Held || answer.Person != "" {
-		t.Fatalf("Introspect of the box's earlier token while Dispatch holds %s = %+v, %v; want active and held, naming no person", person, answer, err)
+		t.Fatalf("Introspect of the box's earlier token while %s is held = %+v, %v; want active and held, naming no person", person, answer, err)
 	}
 }
 
@@ -273,7 +273,7 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	d := newHoldDispatch(t, nil, person)
 	f := newSignInFixtureWith(t, d.configure)
 	ctx := context.Background()
-	const lapsed, kept = "box-lapsed-keyless", "box-hold-unkept"
+	const lapsed, kept = "box-lapsed-keyless", "box-hold-uncheckable"
 	f.enrolsBox(t, newKey(t), lapsed)
 	key := newKey(t)
 	f.enrolsBox(t, key, kept)
@@ -286,23 +286,17 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	d.hold(person)
 	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !answer.Active || answer.Held {
-		t.Fatalf("Introspect of the keyless trade's token while Dispatch holds %s = %+v, %v; want active and not held: the trade was not the holder's key", person, answer, err)
+		t.Fatalf("Introspect of the keyless trade's token while %s is held = %+v, %v; want active and not held: the trade was not the holder's key", person, answer, err)
 	}
 
-	d.loseStore()
+	d.standIn.SetHoldUncheckable(true)
 	status, body := f.exchange(t, f.boxTrade(t, signInMachine, kept), newKey(t))
 	refusedTheName(t, status, body, kept)
 	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), key)
-	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked whether the holder of this session name is held")
+	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", uncheckableWords)
 	if description, _ := body["error_description"].(string); strings.Contains(description, person) {
-		t.Errorf("the refusal while the hold cannot be kept says %q, which names the holder %s", description, person)
+		t.Errorf("the refusal while the hold is uncheckable says %q, which names the holder %s", description, person)
 	}
-
-	d.refuseAccount()
-	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), key)
-	expectTrade(t, "the box's trade with its key while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
-	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), newKey(t))
-	refusedTheName(t, status, body, kept)
 }
 
 // If this test fails because it is brittle, delete it.

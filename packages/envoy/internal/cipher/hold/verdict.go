@@ -1,24 +1,13 @@
 package hold
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"net/http"
-	"time"
-
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-)
+import "net/http"
 
 type Kind int
 
 const (
 	Served Kind = iota
 	Held
-	HeldUnkept
-	DeadlinePassed
 	Uncheckable
-	BrokerRefused
 )
 
 const (
@@ -27,38 +16,9 @@ const (
 )
 
 type Verdict struct {
-	Kind            Kind
-	Person          string
-	Until           time.Time
-	Err             error
-	words           string
-	requireDeadline bool
-}
-
-func (g *Gate) Decide(ctx context.Context, person string) Verdict {
-	until, err := g.checkUntil(ctx, person)
-	kind, words := decode(err)
-	return Verdict{Kind: kind, Person: person, Until: until, Err: err, words: words, requireDeadline: g != nil && g.access.RequireDeadline}
-}
-
-func decode(err error) (Kind, string) {
-	switch held := errors.Is(err, errHeld); {
-	case err == nil:
-		return Served, ""
-	case held && errors.Is(err, errUncheckable):
-		return HeldUnkept, kindWords(HeldUnkept)
-	case held:
-		return Held, ""
-	case errors.Is(err, errDeadlinePassed):
-		return DeadlinePassed, kindWords(DeadlinePassed)
-	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return BrokerRefused, kindWords(BrokerRefused)
-	case errors.Is(err, errNoDeadline):
-		return Uncheckable, "Dispatch's answer that they are not held names no deadline, which this broker requires"
-	case errors.Is(err, errNoAnswer):
-		return Uncheckable, "the broker could not ask Dispatch, and keeps no answer Dispatch gave for them"
-	}
-	return Uncheckable, kindWords(Uncheckable)
+	Kind   Kind
+	Person string
+	Err    error
 }
 
 func (v Verdict) Words() string {
@@ -68,30 +28,11 @@ func (v Verdict) Words() string {
 	case Held:
 		return v.HeldWords()
 	}
-	words := v.words
-	if words == "" {
-		words = kindWords(v.Kind)
-	}
-	return "whether Dispatch holds " + v.Person + " cannot be read: " + words
-}
-
-func kindWords(k Kind) string {
-	switch k {
-	case HeldUnkept:
-		return "the broker could not keep Dispatch's answer that holds them"
-	case DeadlinePassed:
-		return "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
-	case BrokerRefused:
-		return "Dispatch refused the broker's own account"
-	}
-	return "the broker could not ask Dispatch, nor read the last answer Dispatch gave"
+	return "Cipher cannot reach the sign-in service, so it cannot check holds. Nothing is revoked. Try again in a few minutes. A new sign-in does not help."
 }
 
 func (v Verdict) HeldWords() string {
-	if v.requireDeadline {
-		return fmt.Sprintf("Google's Workspace Directory no longer confirms %s; their credentials work again once it does", v.Person)
-	}
-	return fmt.Sprintf("%[1]s's credentials are held by Dispatch; they work again when %[1]s signs in to Dispatch, or when Dispatch can confirm %[1]s with Google again", v.Person)
+	return "Your credentials are held by the sign-in service. Sign in to Dispatch again to end the hold. Nothing needs to be issued again."
 }
 
 func (v Verdict) Refusal() (status int, code, words string) {

@@ -64,8 +64,8 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within oauthwire.MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
-// that reading, and the holder counts it from its own send, which came before any of them.
+// answer within oauthwire.MaxValidFor and the token's expiry less ValidForSkew.
+// Readers count the validity from when they sent their request.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
 		return answer
@@ -75,13 +75,10 @@ func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Intro
 }
 
 func validFor(answer oauthwire.Introspection, now time.Time) int64 {
-	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
+	if answer.ExpiresAt == 0 {
 		return 0
 	}
 	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
-	if answer.NotHeldUntil != 0 {
-		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
-	}
 	if left <= 0 {
 		return 0
 	}
@@ -295,13 +292,9 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
 	switch v.Kind {
 	case hold.Served:
-		if !v.Until.IsZero() {
-			answer.NotHeldUntil = v.Until.Unix()
-		}
+		return answer, nil
 	case hold.Held:
 		answer.Held = true
-	case hold.DeadlinePassed:
-		answer.NotHeldUntil = oauthwire.NotHeldUntilPassed
 	default:
 		return oauthwire.Introspection{}, &HoldUncheckableError{Verdict: v}
 	}

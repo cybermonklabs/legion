@@ -14,7 +14,7 @@
 -	"github.com/sjawhar/envoy/natslayout"
  )
  
- // pathLimit and listLimit bound each question about the path and the list, and the hold gate's readReserve keeps
+ // pathLimit and listLimit bound the path and list reads. A write that shares the path read's
 @@ -129,8 +128,6 @@
  		return today, nil
  	case deps.NativeGrant == nil:

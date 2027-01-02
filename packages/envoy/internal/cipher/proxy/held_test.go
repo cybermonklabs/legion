@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -17,19 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
-// never holds. ada's grant is the rig's own; bob's is a grant of his own of the same name, bound to
-// the same host, with a value of its own.
+// Ada's grant is the rig's own. Bob has a grant for the same host and a value of his own.
 const (
 	heldPerson   = "ada@example.com"
 	servedPerson = "bob@example.com"
@@ -40,33 +34,10 @@ const (
 
 var bobPlaceholder = placeholder.Prefix + "bobbobbobbobbobbobbobbobbobbob01"
 
-// The words K2 gives the airlock's answers to ada, spelled out here rather than read from the
-// proxy, so a change to what the proxy says is a change this row sees. adaDirectoryHeld is what a
-// broker that requires a deadline (an IAP deployment's) says of a hold instead, and adaLapsed what
-// it says once Dispatch's answer that ada is not held has passed its deadline.
 const (
-	adaHeld          = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
-	adaDirectoryHeld = "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does"
-	adaUncheckable   = "whether Dispatch holds ada@example.com cannot be read: "
-	unkeptHeldAnswer = adaUncheckable + "the broker could not keep Dispatch's answer that holds them"
-	adaLapsed        = adaUncheckable + "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
-	brokerRefused    = "Dispatch refused the broker's own account"
+	adaHeld         = "Your credentials are held by the sign-in service. Sign in to Dispatch again to end the hold. Nothing needs to be issued again."
+	holdUnavailable = "Cipher cannot reach the sign-in service, so it cannot check holds. Nothing is revoked. Try again in a few minutes. A new sign-in does not help."
 )
-
-// standInAccount is the bearer the gate's Dispatch client presents: the stand-in's own, or, once a
-// row refuses it, one the stand-in refuses, which is Dispatch refusing the broker's own account
-// (dispatchread.ErrBrokerRefused).
-type standInAccount struct {
-	bearer  string
-	refused atomic.Bool
-}
-
-func (a *standInAccount) Read() (string, error) {
-	if a.refused.Load() {
-		return "a bearer the stand-in does not take", nil
-	}
-	return a.bearer, nil
-}
 
 // heldStand is the service behind the bound host for these rows: a joined connection and a
 // streamed answer for each person, at a path of each one's own, and the stand-in service's own
@@ -99,21 +70,13 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 	}
 }
 
-// heldRig is the rig with a real hold in front of the proxy: the gate's Dispatch stand-in, the
-// store the gate keeps its answers in, the clock the gate and its client read, the account the
-// client presents, the count of answers, how many connections the proxy port has accepted, and
-// the words the gate gives a hold of ada.
+// heldRig gives the proxy a hold source and grants for two people.
 type heldRig struct {
 	*rig
-	access    *projectaccess.Client
-	dispatch  *projectaccesstest.Server
-	store     *store.Store
-	clock     *testClock
-	account   *standInAccount
-	registry  *metrics.Registry
-	accepts   atomic.Int64
-	stand     *heldStand
-	heldWords string
+	holds    *projectaccesstest.Server
+	registry *metrics.Registry
+	accepts  atomic.Int64
+	stand    *heldStand
 }
 
 // newHeldRig builds the rig with ada's grant and bob's, the proxy counting its answers on answers,
@@ -121,38 +84,15 @@ type heldRig struct {
 // many rigs' answers on one counter hands its own.
 func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Counter) *heldRig {
 	t.Helper()
-	return newHeldRigWith(t, registry, answers, false)
-}
-
-// newHeldRigWith is newHeldRig with the client's RequireDeadline set as requireDeadline says, as
-// BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker. Such a broker serves a
-// person only on an answer with a deadline, so the stand-in then answers ada not held until a day
-// after the rig's clock starts, and bob until two days after, as an IAP deployment's Dispatch
-// answers each person with their last active Workspace Directory answer plus 24 hours.
-func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.Counter, requireDeadline bool) *heldRig {
-	t.Helper()
 	if answers == nil {
 		answers = answer.NewAnswers(registry)
 	}
 	h := &heldRig{
-		store:     storetest.Open(t),
-		clock:     &testClock{now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)},
-		registry:  registry,
-		stand:     &heldStand{joins: map[string]*frameStand{}, streams: map[string]chan error{}},
-		heldWords: adaHeld,
+		holds:    projectaccesstest.NewServer(t, nil, nil),
+		registry: registry,
+		stand:    &heldStand{joins: map[string]*frameStand{}, streams: map[string]chan error{}},
 	}
-	h.dispatch = projectaccesstest.NewServer(t, nil, map[string]string{heldPerson: projectaccess.MemberFull, servedPerson: projectaccess.MemberFull})
-	if requireDeadline {
-		h.dispatch.SetNotHeldUntil(heldPerson, h.clock.read().Add(24*time.Hour))
-		h.dispatch.SetNotHeldUntil(servedPerson, h.clock.read().Add(48*time.Hour))
-		h.heldWords = adaDirectoryHeld
-	}
-	h.account = &standInAccount{bearer: h.dispatch.Token}
-	h.access = projectaccess.New(h.dispatch.URL, h.account, nil)
-	h.access.UseClock(h.clock.read)
-	h.access.RequireDeadline = requireDeadline
-	h.access.Keep(h.store, slog.New(slog.DiscardHandler), nil)
-	gate := hold.New(hold.Config{Access: h.access, Log: slog.New(slog.DiscardHandler), Now: h.clock.read})
+	gate := hold.New(h.holds.HoldSource)
 	h.rig = newRig(t, Options{Hold: gate, Watch: watchFast, Answers: answers}, func(c net.Conn) net.Conn {
 		h.accepts.Add(1)
 		return c
@@ -178,28 +118,6 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 // streamed answer at.
 func joinPathOf(who string) string   { return "/v1/socket/" + who }
 func streamPathOf(who string) string { return "/v1/stream/" + who }
-
-// passThirtySeconds moves the clock the gate and its client read past the client's cache, so the
-// next check of each person asks the stand-in again.
-func (h *heldRig) passThirtySeconds() {
-	h.clock.set(h.clock.read().Add(projectaccess.CacheTTL + time.Second))
-}
-
-// refuseStandingWrites makes person_standing refuse every insert and update, as a database that
-// takes reads and no writes: the gate cannot keep the next held answer Dispatch gives it.
-func (h *heldRig) refuseStandingWrites(t *testing.T) {
-	t.Helper()
-	for _, statement := range []string{
-		`create function refuse_person_standing_writes() returns trigger language plpgsql as $$
-			begin raise exception 'this row refuses every write to person_standing'; end $$`,
-		`create trigger person_standing_refused before insert or update on person_standing
-			for each row execute function refuse_person_standing_writes()`,
-	} {
-		if _, err := h.store.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 // counted is the count of the proxy's answers under outcome and code.
 func (h *heldRig) counted(t *testing.T, outcome, code string) int {
@@ -331,12 +249,8 @@ func (h *heldRig) refused(t *testing.T, status int, code, words, what string, dr
 	t.Helper()
 	failures := h.counted(t, "failed", code)
 	got := drive()
-	if got.status != status {
-		served := ""
-		if got.status < 300 {
-			served = ": served in " + caseOf(code)
-		}
-		t.Fatalf("%s was answered %d %q; want %d %s%s", what, got.status, got.body, status, code, served)
+	if got.status != status || got.header.Get(codeHeader) != code {
+		t.Fatalf("%s was answered %d %s %q; want %d %s", what, got.status, got.header.Get(codeHeader), got.body, status, code)
 	}
 	id := got.id()
 	if !answerIDPattern.MatchString(id) {
@@ -358,37 +272,30 @@ func (h *heldRig) refused(t *testing.T, status int, code, words, what string, dr
 	answersCountedReach(t, h.registry, `outcome="failed",code="`+code+`",caller_class="`+answer.CallerAirlock+`"`, failures+1)
 }
 
-// caseOf names, for a failure message, the case a row's code is answered in.
-func caseOf(code string) string {
-	if code == "HOLD_UNCHECKABLE" {
-		return "the uncheckable case"
-	}
-	return "the held case"
-}
-
 // cutWithinTheWatch fails t unless s's joined connection and streamed answer are each cut by the
 // watch, the joined connection and the stream each logging one line with status 403 and the words
 // the gate gives a hold of ada, and the service's side of the stream ended.
 func (h *heldRig) cutWithinTheWatch(t *testing.T, s *side, when string) {
 	t.Helper()
-	h.cutWithin(t, s, http.StatusForbidden, h.heldWords, when)
+	h.cutWithin(t, s, http.StatusForbidden, adaHeld, when)
 }
 
 // cutWithin fails t unless s's joined connection and streamed answer are each cut by the watch,
 // the joined connection and the stream each logging one line with status and reason, and the
 // service's side of the stream ended.
-func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when string) {
+func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when string, extraFrames ...string) {
 	t.Helper()
 	if err := s.join.SetReadDeadline(time.Now().Add(cutWait)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
 	}
 	if rest, err := io.ReadAll(s.joinReader); err != nil || len(rest) != 0 {
-		t.Fatalf("%s's joined connection %s was not cut within %v, the watch interval being %v (%q, %v): ada was served", s.who, when, cutWait, watchFast, rest, err)
+		t.Fatalf("%s's joined connection %s was not cut within %v, the watch interval being %v (%q, %v)", s.who, when, cutWait, watchFast, rest, err)
 	}
-	_, _ = s.join.Write([]byte("a frame after the hold\n"))
+	_, _ = s.join.Write([]byte("a frame after the cut\n"))
 	time.Sleep(5 * watchFast)
-	if frames := s.joinStand.read(); !slices.Equal(frames, []string{s.who + "'s frame before any hold"}) {
-		t.Fatalf("the service read %q on %s's joined connection; want the one frame from before the hold", frames, s.who)
+	wantFrames := append([]string{s.who + "'s frame before any hold"}, extraFrames...)
+	if frames := s.joinStand.read(); !slices.Equal(frames, wantFrames) {
+		t.Fatalf("the service read %q on %s's joined connection; want the frames %q from before the cut", frames, s.who, wantFrames)
 	}
 
 	if err := streamEnd(t, fmt.Sprintf("%s's streamed answer %s to be cut by the watch, its interval being %v", s.who, when, watchFast), s.stream); err == nil {
@@ -435,194 +342,82 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 	}
 }
 
-// TestHeldAirlockOpenConnectionIsRefused: for ada, a new connection, a request on an open bound
-// connection with the grant's values cached, a joined connection and a streamed answer are each
-// served; the stand-in then answers ada held and the gate's clock moves past 30 seconds. A new
-// connection and a plain request are then refused 403 MEMBERSHIP_HELD, as is the next request on
-// the open connection, with no value leaving and none read; and the joined connection and the
-// streamed answer are cut within the watch. When the broker cannot keep the held answer, the new
-// connection and the next request are refused 503 HOLD_UNCHECKABLE and the carried calls are cut
-// all the same. With the stand-in refusing the broker's account, a new request is refused 503
-// HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
-//
-// The named reverts: take the gate's check out of serveProxy, serveBound or readWatched, and the
-// row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
-// the rows of the uncheckable case fail naming it.
-// If this test fails because it is brittle, delete it.
-func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
-	for _, row := range []struct {
-		name      string
-		unkept    bool
-		status    int
-		code      string
-		words     string
-		refusedTo string
-	}{
-		{name: "Dispatch holds ada", status: http.StatusForbidden, code: "MEMBERSHIP_HELD", words: adaHeld, refusedTo: "after the hold"},
-		{name: "Dispatch holds ada and the broker cannot keep that answer", unkept: true,
-			status: http.StatusServiceUnavailable, code: "HOLD_UNCHECKABLE", words: unkeptHeldAnswer, refusedTo: "after the unkept hold"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			h := newHeldRig(t, metrics.New(), nil)
-			ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
-			bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
-
-			h.dispatch.SetHeld(heldPerson, true)
-			if row.unkept {
-				h.refuseStandingWrites(t)
-			}
-			h.passThirtySeconds()
-
-			h.cutWithinTheWatch(t, ada, row.refusedTo)
-			h.refusedNewConnection(t, ada, row.status, row.code, row.words, row.refusedTo)
-			h.grants.setPolicyVersion("policy-after-the-hold")
-			reads := h.grants.valueReads(testGrantID)
-			h.refusedOnOpen(t, ada, row.status, row.code, row.words, row.refusedTo)
-			if got := h.grants.valueReads(testGrantID) - reads; got != 0 {
-				t.Fatalf("ada's next request on the open connection %s read the grant's values %d times; want the hold asked before any value is read", row.refusedTo, got)
-			}
-
-			time.Sleep(5 * watchFast)
-			h.served(t, h.client(bobPlaceholder), bob, "a new connection "+row.refusedTo)
-			h.served(t, bob.open, bob, "the next request on his open connection "+row.refusedTo)
-			h.carriesOn(t, bob, row.refusedTo)
-		})
+func TestTheNextProxyCallRefusesAHoldFromTheSource(t *testing.T) {
+	t.Parallel()
+	h := newHeldRig(t, metrics.New(), nil)
+	ada := &side{
+		who: "ada", placeholder: workerPlaceholder, value: workerValue,
+		grantID: testGrantID, open: h.client(workerPlaceholder),
 	}
+	h.served(t, ada.open, ada, "before the hold")
 
-	t.Run("Dispatch refuses the broker's own account", func(t *testing.T) {
+	const bound = 10 * time.Second
+	start := time.Now()
+	h.holds.SetHeld(heldPerson, true)
+	ada.open.Timeout = bound
+	h.refusedOnOpen(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaHeld, "after the hold")
+	if elapsed := time.Since(start); elapsed > bound {
+		t.Errorf("the next proxy request took %v after the hold, want at most %v", elapsed, bound)
+	}
+}
+
+// TestHeldAirlockOpenConnectionIsRefused checks the hold before any more values reach the service.
+func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
+	t.Run("the source holds ada", func(t *testing.T) {
 		h := newHeldRig(t, metrics.New(), nil)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
-		h.account.refused.Store(true)
-		h.passThirtySeconds()
-		for _, s := range []*side{ada, bob} {
-			words := "whether Dispatch holds " + s.who + "@example.com cannot be read: " + brokerRefused
-			h.refusedNewConnection(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
-			h.refusedOnOpen(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
-		}
-		before := h.dispatch.Calls()
-		testwait.Until(t, fmt.Sprintf("the stand-in to be asked three more times than %d", before), func() (int, bool) {
-			got := h.dispatch.Calls()
-			if got >= before+3 {
-				return got, true
-			}
-			h.clock.set(h.clock.read().Add(2 * time.Second))
-			return got, false
-		})
-		h.carriesOn(t, ada, "while Dispatch refuses the broker: the uncheckable case leaves a carried call alone")
-		h.carriesOn(t, bob, "while Dispatch refuses the broker")
-	})
-}
-
-// TestHeldAirlockCarriedCallUnderADeadline: on a broker that requires a deadline
-// (BROKER_HOLD_REQUIRES_DEADLINE, an IAP deployment's), with Dispatch answering ada not held until
-// a day ahead and bob until two days ahead, each of ada's calls is served before anything changes.
-// When Dispatch then holds ada, her joined connection and streamed answer are cut within the watch,
-// and a new connection and a plain request are refused, 403 MEMBERSHIP_HELD in the words such a
-// broker gives a hold, that the Workspace Directory, not a sign-in, ends it. When instead the gate's
-// clock passes ada's deadline with Dispatch still answering it, her carried calls are cut 503
-// HOLD_UNCHECKABLE, saying Dispatch's answer that she is not held has passed its deadline, and so
-// are her new connection and plain request: a call already carried does not outlive the deadline
-// a new one is refused at. Bob's calls are served throughout.
-//
-// Controls: carryHold ending a held person's call in the words of a broker that requires no
-// deadline (the held row fails naming the cut's words); carryHold leaving a call alone once its
-// person's deadline passed (the lapsed row fails naming ada served).
-// If this test fails because it is brittle, delete it.
-func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
-	t.Run("Dispatch holds ada", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
-		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
-		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
-
-		h.dispatch.SetHeld(heldPerson, true)
-		h.passThirtySeconds()
+		h.holds.SetHeld(heldPerson, true)
 		h.cutWithinTheWatch(t, ada, "after the hold")
-		h.refusedNewConnection(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaDirectoryHeld, "after the hold")
+		h.refusedNewConnection(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaHeld, "after the hold")
+		h.grants.setPolicyVersion("policy-after-the-hold")
+		reads := h.grants.valueReads(testGrantID)
+		h.refusedOnOpen(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaHeld, "after the hold")
+		if got := h.grants.valueReads(testGrantID) - reads; got != 0 {
+			t.Fatalf("ada's next request on the open connection read the grant's values %d times; want the hold checked before any value is read", got)
+		}
 
-		time.Sleep(5 * watchFast)
 		h.served(t, h.client(bobPlaceholder), bob, "a new connection after the hold")
+		h.served(t, bob.open, bob, "the next request on his open connection after the hold")
 		h.carriesOn(t, bob, "after the hold")
 	})
 
-	t.Run("ada's deadline passes", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
-		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
-		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
-
-		h.clock.set(h.clock.read().Add(24*time.Hour + time.Second))
-		h.cutWithin(t, ada, http.StatusServiceUnavailable, adaLapsed, "once her deadline passed")
-		h.refusedNewConnection(t, ada, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", adaLapsed, "once her deadline passed")
-
-		time.Sleep(5 * watchFast)
-		h.served(t, h.client(bobPlaceholder), bob, "a new connection once ada's deadline passed")
-		h.carriesOn(t, bob, "once ada's deadline passed")
-	})
-}
-
-// dispatchDown is the outage of TestHeldAirlockCarriedCallWhileDispatchIsDown: the gate's Dispatch
-// stand-in answers nothing, and the connection read of each grant fails as the requests package's
-// project check fails while it cannot ask Dispatch (requests.ErrProjectAccessUnavailable), which
-// refuses no grant and leaves a carried call to the reads after it.
-func (h *heldRig) dispatchDown(t *testing.T) {
-	t.Helper()
-	if err := h.access.AwaitKept(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	h.dispatch.SetDown(true)
-	unavailable := fmt.Errorf("airlock connection: the project check: %w", requests.ErrProjectAccessUnavailable)
-	h.grants.refuseConnection(workerPlaceholder, unavailable)
-	h.grants.refuseConnection(bobPlaceholder, unavailable)
-}
-
-// TestHeldAirlockCarriedCallWhileDispatchIsDown: the hold is asked of a carried call's person even
-// when the connection read cannot say whether the grant still carries it, as it cannot while
-// Dispatch is down and the grant holds a project-tagged name. Each of ada's and bob's calls is
-// served; then Dispatch goes down, and with it the project check of each connection read.
-//
-//   - A hold the broker kept: another broker process kept Dispatch's answer that holds ada just
-//     before the outage (person_standing), and the gate's 30-second cache of her earlier answer
-//     lapses. Her joined connection and streamed answer are cut within the watch, 403
-//     MEMBERSHIP_HELD in the gate's words: an outage releases nobody Dispatch held.
-//   - A deadline passed: on a broker that requires a deadline, the gate's clock passes ada's kept
-//     deadline during the outage. Her carried calls are cut 503 HOLD_UNCHECKABLE, saying Dispatch's
-//     answer that she is not held has passed its deadline.
-//
-// In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
-// check that cannot ask Dispatch ends no carried call.
-//
-// Control: readWatched leaving the call to the connection read when that read fails (the hold
-// asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
-// fails naming her served.
-// If this test fails because it is brittle, delete it.
-func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
-	t.Run("a hold the broker kept", func(t *testing.T) {
+	t.Run("the source is uncheckable", func(t *testing.T) {
 		h := newHeldRig(t, metrics.New(), nil)
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
-		h.dispatchDown(t)
-		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil, 0); err != nil {
-			t.Fatalf("keep a held answer of %s: %v", heldPerson, err)
+		h.holds.SetHoldUncheckable(true)
+		const when = "while the hold source is uncheckable"
+		for _, s := range []*side{ada, bob} {
+			h.refusedNewConnection(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", holdUnavailable, when)
+			h.refusedOnOpen(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", holdUnavailable, when)
 		}
-		h.passThirtySeconds()
-		h.cutWithinTheWatch(t, ada, "while Dispatch is down, the broker having kept her hold")
+		before := len(h.logs.lines(holdUnreadable))
+		testwait.Until(t, "the watch to log more unreadable holds", func() (int, bool) {
+			n := len(h.logs.lines(holdUnreadable))
+			return n, n >= before+3
+		})
+		h.carriesOn(t, ada, when)
+		h.carriesOn(t, bob, when)
 
-		time.Sleep(5 * watchFast)
-		h.carriesOn(t, bob, "while Dispatch is down")
+		h.grants.endGrant(workerPlaceholder, testGrantID)
+		h.cutWithin(t, ada, http.StatusProxyAuthRequired, requests.ErrGrantNotLive.Error(), "after her grant ends", "ada's frame "+when)
+		h.carriesOn(t, bob, "after ada's grant ends")
 	})
+}
 
-	t.Run("a deadline passed", func(t *testing.T) {
-		h := newHeldRigWith(t, metrics.New(), nil, true)
-		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
-		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
+// TestHeldAirlockCarriedCallWhileProjectAccessIsUnavailable checks the hold independently of a failed project read.
+func TestHeldAirlockCarriedCallWhileProjectAccessIsUnavailable(t *testing.T) {
+	h := newHeldRig(t, metrics.New(), nil)
+	ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
+	bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
-		h.dispatchDown(t)
-		h.clock.set(h.clock.read().Add(24*time.Hour + time.Second))
-		h.cutWithin(t, ada, http.StatusServiceUnavailable, adaLapsed, "while Dispatch is down, once her deadline passed")
-
-		time.Sleep(5 * watchFast)
-		h.carriesOn(t, bob, "while Dispatch is down, his deadline a day ahead")
-	})
+	unavailable := fmt.Errorf("airlock connection: the project check: %w", requests.ErrProjectAccessUnavailable)
+	h.grants.refuseConnection(workerPlaceholder, unavailable)
+	h.grants.refuseConnection(bobPlaceholder, unavailable)
+	h.holds.SetHeld(heldPerson, true)
+	h.cutWithinTheWatch(t, ada, "while project access is unavailable")
+	h.carriesOn(t, bob, "while project access is unavailable")
 }

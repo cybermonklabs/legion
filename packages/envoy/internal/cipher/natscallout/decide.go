@@ -630,7 +630,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		}
 		var uncheckable *oauth.HoldUncheckableError
 		if errors.As(err, &uncheckable) {
-			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
+			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether the sign-in service holds the token's person cannot be read").because(err)
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
 	}
@@ -703,9 +703,9 @@ func sessionRefusal(err error) *Refusal {
 	case errors.Is(err, ciphertoken.ErrSessionName):
 		return refuse(labelBadSessionID, "session id is not one subject token")
 	case errors.Is(err, ciphertoken.ErrPersonHeld):
-		return refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
+		return refuse(labelMembershipHeld, "membership held: the sign-in service holds the token's person")
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
-		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
+		return refuse(labelDeadlinePassed, "hold unchecked: the token's not-held answer has passed its deadline")
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return refuse(labelTokenNotLive, "token not live")
 	case ciphertoken.RanOut(err):

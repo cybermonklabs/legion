@@ -18,11 +18,9 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// pathLimit and listLimit bound each question about the path and the list, and the hold gate's readReserve keeps
-// both and endLimit free after its question to Dispatch. Only a write that shares its commit waits longer, for
-// as long as the decision has left but for listLimit, where the list is still to come, and answerReserve: a
-// disk that stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
-// answerReserve, but the answers of a whole batch are due at the same moment.
+// pathLimit and listLimit bound the path and list reads. A write that shares the path read's
+// commit can use the rest of the decision's time after reserving time for the list and answer.
+// The service-end read has its own endLimit.
 const (
 	pathLimit     = 200 * time.Millisecond
 	listLimit     = 200 * time.Millisecond

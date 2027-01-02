@@ -175,10 +175,7 @@ type Deps struct {
 	// Its routes, every one under /approve and /signin/, are mounted only when it is set, so a
 	// broker that signs nobody in, and a test rig that wires no page, answer each of them 404.
 	Approval *approval.Page
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide), which cmd/cipherd builds where BROKER_PROJECT_ACCESS_URL is set, on
-	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
-	// holds nobody.
+	// Hold checks a person's hold. With no gate, everyone is served.
 	Hold *hold.Gate
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
@@ -651,20 +648,21 @@ func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who cal
 	return s.refuseHeld(w, r, who.enrollmentOperator)
 }
 
-// refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
-// session's enrollment or a machine login's credential names, and writes the refusal when it does
-// or cannot tell, reporting whether it refused, by the gate's Verdict: 403 MEMBERSHIP_HELD naming
-// the person in the gate's words for hold.Held, and 503 HOLD_UNCHECKABLE, saying why in fixed
-// words, for every kind that decides nothing, a held answer the gate could not keep among them
-// (hold.Verdict.Words). The gate's own error goes to the log alone. No person (an unmapped pod's
-// enrollment, a service's login) is asked nothing, and neither is anyone on a broker with no
-// gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
-// reads each refusal's code from writeError's own argument.
+// refuseHeld checks the hold of the person a session or machine login acts for and writes
+// the refusal when the person is held or the verdict is unavailable.
 func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
+	refused, _ := s.refuseHeldAnswer(w, r, person)
+	return refused
+}
+
+// refuseHeldAnswer also reports whether the hold was uncheckable so token login can
+// refund its rate limit charge for a service failure.
+func (s *server) refuseHeldAnswer(w http.ResponseWriter, r *http.Request, person string) (refused, uncheckable bool) {
 	if person == "" {
-		return false
+		return false, false
 	}
-	return writeVerdictRefusal(w, s.deps.Hold.Decide(r.Context(), person))
+	v := s.deps.Hold.Decide(r.Context(), person)
+	return writeVerdictRefusal(w, v), v.Kind == hold.Uncheckable
 }
 
 // writeVerdictRefusal is refuseHeld's answer for the verdict v.
@@ -675,7 +673,7 @@ func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
 	case hold.Held:
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
-		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", v.Person, "error", v.Err)
+		slog.Error("broker: cannot check the person's hold, so their credential is refused", "person", v.Person, "error", v.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
 	}
 	return true
@@ -695,14 +693,12 @@ type heldAgain struct{ hold.Verdict }
 
 func (h heldAgain) Error() string { return h.Words() }
 
-// recheckHold is the hold step of a release that waited (requests.CallerCheck.Again): it asks
-// Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
-// a person whom the hold step would refuse.
+// recheckHold asks for the person's verdict again after a release waits (requests.CallerCheck.Again).
 func (s *server) recheckHold(ctx context.Context, person string) error {
 	if person == "" {
 		return nil
 	}
-	if v := s.deps.Hold.Decide(projectaccess.Fresh(ctx), person); v.Kind != hold.Served {
+	if v := s.deps.Hold.Decide(ctx, person); v.Kind != hold.Served {
 		return heldAgain{v}
 	}
 	return nil

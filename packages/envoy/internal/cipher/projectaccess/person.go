@@ -23,20 +23,9 @@ func (c *Client) failureTTL() time.Duration {
 
 type cachedPerson struct {
 	kind   string
-	held   *bool
 	asOf   time.Time
-	until  time.Time
 	at     time.Time
 	counts accesscount.Counts
-}
-
-// personUse is what one reader takes from a person's answer: how long an answer is young, whether it
-// refuses the person what the reader asks for, and whether one from before a loss of access does no harm
-// there, since the loss does not concern it.
-type personUse struct {
-	keep      func(cachedPerson) time.Duration
-	refuses   func(cachedPerson) bool
-	lossproof bool
 }
 
 type failedRead struct {
@@ -51,33 +40,12 @@ type personFlight struct {
 	err       error
 }
 
-type cachedOnlyKey struct{}
-
-var ErrNotCached = errors.New("projectaccess: no young answer is cached")
-
-func CachedOnly(ctx context.Context) context.Context {
-	return context.WithValue(ctx, cachedOnlyKey{}, true)
-}
-
-func cachedOnly(ctx context.Context) bool {
-	marked, _ := ctx.Value(cachedOnlyKey{}).(bool)
-	return marked
-}
-
 func (c *Client) MemberKind(ctx context.Context, person string) (string, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
 		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
 	}
-	answer, err := c.personAnswer(ctx, person, personUse{
-		keep: func(cached cachedPerson) time.Duration {
-			if !knownKind(cached.kind) {
-				return c.failureTTL()
-			}
-			return CacheTTL
-		},
-		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
-	})
+	answer, err := c.personAnswer(ctx, person)
 	if err == nil && !knownKind(answer.kind) {
 		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
 	}
@@ -98,57 +66,24 @@ func knownKind(kind string) bool {
 	return false
 }
 
-type PersonAnswer struct {
-	MemberKind   string
-	Held         bool
-	AsOf         time.Time
-	NotHeldUntil time.Time
-	AskedAt      time.Time
-	Unkept       error
+func (c *Client) cachedKindIsYoung(answer cachedPerson) bool {
+	ttl := CacheTTL
+	if !knownKind(answer.kind) {
+		ttl = c.failureTTL()
+	}
+	return c.now().Sub(answer.at) < ttl
 }
 
-func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error) {
-	person = record.CanonicalLogin(person)
-	if person == "" {
-		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
-	}
-	answer, err := c.personAnswer(ctx, person, personUse{
-		keep:      func(cachedPerson) time.Duration { return CacheTTL },
-		refuses:   func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
-		lossproof: true,
-	})
-	switch {
-	case err != nil:
-		return PersonAnswer{}, err
-	case answer.held == nil:
-		return PersonAnswer{}, fmt.Errorf("%w: %s", ErrNoHeldField, person)
-	case answer.asOf.IsZero():
-		return PersonAnswer{}, fmt.Errorf("projectaccess: dispatch's answer for %s names held and no as_of", person)
-	}
-	read := PersonAnswer{MemberKind: answer.kind, Held: *answer.held, AsOf: answer.asOf, NotHeldUntil: answer.until, AskedAt: answer.at}
-	if read.Held {
-		read.Unkept = c.keepHeldAgain(ctx, person)
-	}
-	return read, nil
-}
-
-func (c *Client) personAnswer(ctx context.Context, person string, use personUse) (cachedPerson, error) {
-	var basis basis
-	if !use.lossproof || accesscount.From(ctx) != nil {
-		ctx = Expect(ctx, person)
-		basis = c.basisOf(ctx, accesscount.Person(person))
-	}
+func (c *Client) personAnswer(ctx context.Context, person string) (cachedPerson, error) {
+	ctx = Expect(ctx, person)
+	basis := c.basisOf(ctx, accesscount.Person(person))
 	if isAskedNow(ctx) {
-		return c.personAnswerNow(ctx, person, use, basis)
+		return c.personAnswerNow(ctx, person, basis)
 	}
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < use.keep(cached) && basis.takes(cached.counts, use.refuses(cached)) {
+	if cached, ok := c.people[person]; ok && c.cachedKindIsYoung(cached) && basis.takes(cached.counts, cached.kind == MemberRestricted) {
 		c.mu.Unlock()
 		return cached, nil
-	}
-	if cachedOnly(ctx) {
-		c.mu.Unlock()
-		return cachedPerson{}, fmt.Errorf("%w: %s", ErrNotCached, person)
 	}
 	ttl := c.failureTTL()
 	if failed, ok := c.failures[person]; ok && c.now().Sub(failed.at) < ttl {
@@ -173,11 +108,11 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	select {
 	case <-flight.done:
 		switch {
-		case flight.err != nil, basis.takes(flight.answer.counts, use.refuses(flight.answer)):
+		case flight.err != nil, basis.takes(flight.answer.counts, flight.answer.kind == MemberRestricted):
 		case basis.decision != nil:
 			basis.decision.Move()
 		case joined:
-			return c.personAnswerNow(ctx, person, use, basis)
+			return c.personAnswerNow(ctx, person, basis)
 		}
 		return flight.answer, flight.err
 	case <-ctx.Done():
@@ -185,9 +120,9 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	}
 }
 
-func (c *Client) personAnswerNow(ctx context.Context, person string, use personUse, basis basis) (cachedPerson, error) {
+func (c *Client) personAnswerNow(ctx context.Context, person string, basis basis) (cachedPerson, error) {
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < use.keep(cached) && basis.takes(cached.counts, use.refuses(cached)) {
+	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.cachedKindIsYoung(cached) && basis.takes(cached.counts, cached.kind == MemberRestricted) {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -238,10 +173,8 @@ func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, e
 	counts := c.counts(ctx, accesscount.Person(person))
 	asked := c.now()
 	var answer struct {
-		MemberKind   string    `json:"member_kind"`
-		Held         *bool     `json:"held"`
-		AsOf         time.Time `json:"as_of"`
-		NotHeldUntil time.Time `json:"not_held_until"`
+		MemberKind string    `json:"member_kind"`
+		AsOf       time.Time `json:"as_of"`
 	}
 	status, err := c.get(ctx, personPath, url.Values{"person": {person}}, &answer)
 	if err != nil {
@@ -250,5 +183,5 @@ func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, e
 	if status == http.StatusNotFound {
 		return cachedPerson{}, fmt.Errorf("projectaccess: dispatch answered %d with no answer for %s", status, person)
 	}
-	return cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked, counts: counts}, nil
+	return cachedPerson{kind: answer.MemberKind, asOf: answer.AsOf, at: asked, counts: counts}, nil
 }

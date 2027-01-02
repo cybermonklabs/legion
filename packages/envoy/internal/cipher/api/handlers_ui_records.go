@@ -117,6 +117,9 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 		writeError(w, http.StatusBadRequest, "APPROVER_ACCOUNT_INPUT", "approver_issuer and approver_subject name one account, so both are given or neither is")
 		return
 	}
+	if s.refuseHeld(w, r, body.Approver) {
+		return
+	}
 	var generation any
 	if body.ApproverSessionGeneration != nil {
 		generation = *body.ApproverSessionGeneration
@@ -263,6 +266,9 @@ func (s *server) decideSignInApprove(w http.ResponseWriter, r *http.Request, rec
 	}
 	if body.Code == nil || *body.Code == "" {
 		writeError(w, http.StatusBadRequest, "CODE_REQUIRED", "code is required to decide a box-approve request")
+		return
+	}
+	if s.refuseHeld(w, r, body.Approver) {
 		return
 	}
 	slog.Info("decision relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver,

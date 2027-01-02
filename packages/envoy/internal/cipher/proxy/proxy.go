@@ -132,8 +132,7 @@ type Options struct {
 	// Grants is the broker's own reads, in production a *requests.Machine: the grant behind a
 	// connection, its values, the policy version and the airlock's rules.
 	Grants GrantSource
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
+	// Hold checks the person the grant acts for. A nil gate serves everyone.
 	Hold *hold.Gate
 	// CA signs the certificate of each bound host.
 	CA *Authority
@@ -830,11 +829,11 @@ const grantReadCallerEnded = "airlock proxy: the caller ended before a grant cou
 
 // holdUnreadable is the message of the line a check of the hold that decided nothing logs, with
 // the gate's own error, which no answer carries (logHoldUnread).
-const holdUnreadable = "airlock proxy: whether Dispatch holds a person could not be read"
+const holdUnreadable = "airlock proxy: cannot check the person's hold"
 
 // holdCallerEnded is the message of the line that check logs at INFO in holdUnreadable's place
 // when its caller went away first (logHoldUnread).
-const holdCallerEnded = "airlock proxy: the caller ended before whether Dispatch holds a person could be read"
+const holdCallerEnded = "airlock proxy: the caller ended before the person's hold could be checked"
 
 // logHoldUnread writes the line of a check of the hold asked on ctx that decided nothing
 // (holdRefusal, carryHold): holdUnreadable at ERROR, but for a check whose context ended with

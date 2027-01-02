@@ -21,6 +21,7 @@ import {
 } from "../nats-connection";
 import {
   brokerNatsCredential,
+  discardNatsToken,
   keepNatsCredential,
   type NatsToken,
   type NatsTokenFunctions,
@@ -209,7 +210,7 @@ function tokensOfOneRights(
     }
     const other = pathBeside(newest);
     if (other === undefined) return newest;
-    if (other.kind === "unknown") shared.drop(newest);
+    if (other.kind === "unknown") discardNatsToken(shared, newest);
     if (!hasFirstRights(newest)) tellOthers();
     onOtherPath();
     throw new OtherPathError(other);
@@ -227,10 +228,10 @@ function tokensOfOneRights(
     }
     signal.throwIfAborted();
     const held = shared.held(session);
-    if (held !== undefined) shared.drop(held);
+    if (held !== undefined) discardNatsToken(shared, held);
     let token = await trade(signal, true);
     if (!isOfTradeAfter(token.token, called)) {
-      shared.drop(token);
+      discardNatsToken(shared, token);
       token = await trade(signal, true);
     }
     signal.throwIfAborted();
@@ -258,6 +259,7 @@ function tokensOfOneRights(
         return pathBeside(token) === undefined && areStill(token) ? token : undefined;
       },
       drop,
+      discard: (token) => discardNatsToken(shared, token),
     },
     rights: () => first?.rights?.scope,
     pathChange: () => {

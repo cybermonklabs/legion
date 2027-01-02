@@ -12,33 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
-
-type standingThatPanics struct {
-	projectaccess.Keeper
-	person string
-}
-
-func (k standingThatPanics) PersonStanding(ctx context.Context, person string) (store.Standing, bool, error) {
-	if person == k.person {
-		panic("the stand-in's read of " + person + "'s standing panics")
-	}
-	return k.Keeper.PersonStanding(ctx, person)
-}
 
 var batchReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:dispatch:dispatch"}
 
 func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 	t.Parallel()
-	d := newHoldDispatch(t, nil, person, servedBob)
-	d.access.Keep(standingThatPanics{Keeper: d.store, person: person}, nil, nil)
-	f := newExchangeFixture(t, d.configure)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Exchange.Hold = hold.New(func(_ context.Context, login string) hold.Verdict {
+			if login == person {
+				panic("the stand-in's hold check panics")
+			}
+			return hold.Verdict{Kind: hold.Served, Person: login}
+		})
+	})
 	ada := f.devBoxToken(t, newKey(t), person)
 	bob := f.devBoxToken(t, newKey(t), servedBob)
-	d.standIn.SetDown(true)
-	d.pastCache()
 
 	tokens := []string{ada, bob, ada, bob}
 	results, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
@@ -49,7 +38,7 @@ func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 		got := results[i]
 		if token == bob {
 			if got.Err != nil || !got.Answer.Active || got.Answer.Held {
-				t.Errorf("bob's position %d = %+v, %v; want live and not held, from his kept standing", i, got.Answer, got.Err)
+				t.Errorf("bob's position %d = %+v, %v; want live and served", i, got.Answer, got.Err)
 			}
 			continue
 		}
@@ -60,7 +49,7 @@ func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 		}
 		cause := uncheckable.Verdict.Err
 		if status, code, _ := uncheckable.Verdict.Refusal(); status != http.StatusServiceUnavailable || code != hold.CodeUncheckable ||
-			uncheckable.Verdict.Person != person || cause == nil || !strings.Contains(cause.Error(), "panicked: the stand-in's read of "+person+"'s standing panics") {
+			uncheckable.Verdict.Person != person || cause == nil || !strings.Contains(cause.Error(), "panicked: the stand-in's hold check panics") {
 			t.Errorf("ada's position %d is refused %d %s for %q, %v; want 503 %s for %s, naming the panic", i, status, code,
 				uncheckable.Verdict.Person, cause, hold.CodeUncheckable, person)
 		}

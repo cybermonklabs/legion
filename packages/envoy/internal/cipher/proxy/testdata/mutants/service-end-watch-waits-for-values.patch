@@ -2,6 +2,7 @@
 # package: ./internal/cipher/proxy/
 # must fail: TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads
 # must fail: TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut
+# must fail: TestACarriedCallCutsWhileAnEarlierHoldCheckIsStillRunning
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
 @@ -303,10 +303,8 @@

@@ -198,10 +198,15 @@ func openFour(t *testing.T, r *rig, streams *lineStreams, who, holder string) []
 func newLossRig(t *testing.T, grants GrantSource, m *slackMachine) (*rig, *lineStreams, *metrics.Registry) {
 	t.Helper()
 	m.Projects.(*projectaccess.Client).Keep(m.Store, slog.New(slog.DiscardHandler), nil)
+	return newOpenCallsRig(t, Options{Grants: grants, Clock: m.clock})
+}
+
+func newOpenCallsRig(t *testing.T, options Options) (*rig, *lineStreams, *metrics.Registry) {
+	t.Helper()
 	registry := metrics.New()
-	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{
-		Grants: grants, Clock: m.clock, CarriedCalls: NewCarriedCalls(registry), CarriedGrants: NewCarriedGrants(registry),
-	})
+	options.CarriedCalls = NewCarriedCalls(registry)
+	options.CarriedGrants = NewCarriedGrants(registry)
+	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, options)
 	streams, sockets := &lineStreams{}, &socketStand{ended: make(chan error, 4)}
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 		return streams.serve(w, request) || sockets.Answer(w, request, seen)
@@ -211,6 +216,85 @@ func newLossRig(t *testing.T, grants GrantSource, m *slackMachine) (*rig, *lineS
 	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.37")}
 	r.dialTo[net.JoinHostPort(plainHost, "80")] = plain.Listener.Addr().String()
 	return r, streams, registry
+}
+
+// TestAHoldFromTheSourceEndsOpenAirlockCallsWithinTenSeconds exercises every carried call kind
+// while the original grant remains live.
+func TestAHoldFromTheSourceEndsOpenAirlockCallsWithinTenSeconds(t *testing.T) {
+	const bound = 10 * time.Second
+	m := newSlackMachine(t, slackName, nil, nil)
+	m.dispatch.SetMemberKind(slackPerson, projectaccess.MemberFull)
+	m.dispatch.SetMemberKind(slackInsider, projectaccess.MemberFull)
+	watchRead := make(chan struct{})
+	var observeWatch atomic.Bool
+	signalWatch := sync.OnceFunc(func() { close(watchRead) })
+	gate := hold.New(func(ctx context.Context, person string) hold.Verdict {
+		verdict := m.dispatch.HoldSource(ctx, person)
+		if observeWatch.Load() && person == slackPerson && verdict.Kind == hold.Served {
+			signalWatch()
+		}
+		return verdict
+	})
+	r, streams, registry := newOpenCallsRig(t, Options{Grants: m, Hold: gate})
+	holder, other := m.session(t, slackPerson, slackName), m.session(t, slackInsider, slackName)
+	grant, err := m.AirlockConnection(t.Context(), holder)
+	if err != nil {
+		t.Fatalf("read the grant before the hold: %v", err)
+	}
+	lost := openFour(t, r, streams, "held person", holder)
+	kept := openFour(t, r, streams, "other person", other)
+	awaitCalls(t, registry, len(lost)+len(kept))
+	carries(t, "before the hold", lost)
+	carries(t, "before the hold", kept)
+	observeWatch.Store(true)
+	testwait.Receive(t, "the watch to check the person just before the hold", watchRead)
+
+	heldAt := time.Now()
+	m.dispatch.SetHeld(slackPerson, true)
+
+	type closedCall struct {
+		what string
+		at   time.Time
+	}
+	closed := make(chan closedCall, len(lost))
+	stillOpen := make(map[string]bool, len(lost))
+	for _, call := range lost {
+		stillOpen[call.what] = true
+		go func() {
+			_ = call.rest()
+			closed <- closedCall{what: call.what, at: time.Now()}
+		}()
+	}
+	deadline := time.NewTimer(time.Until(heldAt.Add(bound)))
+	defer deadline.Stop()
+	for range lost {
+		select {
+		case end := <-closed:
+			delete(stillOpen, end.what)
+			if elapsed := end.at.Sub(heldAt); elapsed > bound {
+				t.Errorf("%s closed %s after the hold, want at most %s", end.what, elapsed, bound)
+			} else {
+				t.Logf("%s closed %s after the hold", end.what, elapsed)
+			}
+		case <-deadline.C:
+			t.Fatalf("calls still open %s after the hold: %v", bound, stillOpen)
+		}
+	}
+	awaitCalls(t, registry, len(kept))
+	for _, message := range []string{cutMessage, joinMessage, tunnelCutMessage, plainCutMessage} {
+		lines := r.logs.lines(message)
+		if len(lines) != 1 {
+			t.Errorf("%q was logged %d times, want one cut for the held person", message, len(lines))
+			continue
+		}
+		if lines[0].fields["status"] != int64(http.StatusForbidden) || lines[0].fields["reason"] != adaHeld {
+			t.Errorf("%q logged status %v and reason %q, want a hold refusal", message, lines[0].fields["status"], lines[0].fields["reason"])
+		}
+	}
+	carries(t, "after the other person's hold", kept)
+	if current, err := m.AirlockConnection(t.Context(), holder); err != nil || current.GrantID != grant.GrantID {
+		t.Errorf("read the original grant after the hold: grant %q, err %v, want %q", current.GrantID, err, grant.GrantID)
+	}
 }
 
 // countedMachine is the real machine with a count of the proxy's reads of a grant's values, and of its
@@ -1050,12 +1134,12 @@ func TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds(t *
 //
 // The controls: service-end-no-last-look, with which each refused row's request leaves;
 // service-end-last-look-after-five-seconds, with which those leave whose grant has changed; and
-// service-end-last-look-asks-the-kept-hold, with which the held person's does.
+// service-end-last-look-skips-hold, with which the held person's call leaves.
 func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 	type waiting struct {
 		r                 *rig
 		fake              *clocktest.Fake
-		dispatch          *projectaccesstest.Server
+		holds             *projectaccesstest.Server
 		password, grantID string
 		finish            func()
 		done              <-chan heldBodyAnswer
@@ -1063,12 +1147,9 @@ func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 	open := func(t *testing.T, azure bool) waiting {
 		t.Helper()
 		fake := fakeClock()
-		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
-		gate := servedGate(t, fake, dispatch, http.DefaultTransport, func(client *projectaccess.Client) {
-			client.Keep(&stalledKeeper{stalled: make(chan struct{})}, slog.New(slog.DiscardHandler), nil)
-		})
-		options := Options{Clock: fake, Watch: time.Hour, Hold: gate}
-		w := waiting{fake: fake, dispatch: dispatch, grantID: testGrantID}
+		holds := projectaccesstest.NewServer(t, nil, nil)
+		options := Options{Clock: fake, Watch: time.Hour, Hold: hold.New(holds.HoldSource)}
+		w := waiting{fake: fake, holds: holds, grantID: testGrantID}
 		var body, target, contentType string
 		if azure {
 			w.r, _ = newAzureRig(t, options)
@@ -1106,7 +1187,7 @@ func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 			further int
 		}{
 			{"its grant ended", lastLookAfter + time.Second, func(w waiting) { w.r.grants.endGrant(w.password, w.grantID) }, http.StatusProxyAuthRequired, codeGrantNotLive, 1},
-			{"its person is held", requests.CheckLife + time.Second, func(w waiting) { w.dispatch.SetHeld(holdPerson, true) }, http.StatusForbidden, hold.CodeHeld, 1},
+			{"its person is held", requests.CheckLife + time.Second, func(w waiting) { w.holds.SetHeld(holdPerson, true) }, http.StatusForbidden, hold.CodeHeld, 1},
 			{"its grant cannot be read", lastLookAfter + time.Second, func(w waiting) { w.r.grants.refuseConnection(w.password, databaseDown) }, http.StatusServiceUnavailable, codeGrantUnreadable, 1},
 			{"nothing changed", requests.CheckLife + time.Second, func(waiting) {}, http.StatusOK, "", 1},
 			{"it waited no longer than a check stands", lastLookAfter, func(waiting) {}, http.StatusOK, "", 0},

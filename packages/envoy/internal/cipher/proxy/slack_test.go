@@ -1011,6 +1011,9 @@ func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[s
 // enrollment and the key its requests are signed with.
 func enrolSession(t *testing.T, st *store.Store, operator string, projects []string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
+	if projects == nil {
+		projects = []string{}
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -391,9 +390,8 @@ func nextWatch(due, start time.Time, interval time.Duration) time.Time {
 // which watchReadBound ends, and the values are read on watch, the entry's own context, beside the
 // readings that follow.
 //
-// The hold is asked about the person the entry knows, operator, whatever becomes of the connection
-// read: a read that cannot ask Dispatch fails in the very outage in which the hold's kept answer
-// still says whether the person may be served. Where the connection read names another person, the
+// The hold is checked for the person the entry knows, operator, even if the connection read fails.
+// Where the connection read names another person, the
 // hold is asked about them too. Every grant of one enrollment acts for the enrollment's one person,
 // so a call depending on two grants is held to that person's hold by either reading.
 func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, operator string) {
@@ -609,9 +607,9 @@ func (s *Server) loseContact(call *carriedCall) {
 // connection read whose newest answer began more than lastLookAfter ago, and the question on the
 // hold where that began more than requests.CheckLife ago, since the request has waited for its body,
 // its secret's value or an answer of its service until now. A connection read made here is a reading
-// of its grant like one of the watch's, and settleCarried then decides by it. For the hold only the
-// request's own question counts, since the watch goes by an answer that Dispatch may have given
-// before a hold. The reads run under a bound of their own from ctx (grantReads).
+// of its grant like one of the watch's, and settleCarried then decides by it. The request
+// checks the person's hold again because the watch may have checked before the hold began.
+// The reads run under their own bound from ctx (grantReads).
 //
 // It answers what the request is refused with, as a new request would be, and nil for one that may
 // go on.
@@ -634,7 +632,7 @@ func (s *Server) lastLook(ctx context.Context, call *carriedCall) *readRefusal {
 		}
 	}
 	if askHold {
-		if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), operator); status != 0 {
+		if status, code, why := s.holdRefusal(reads, operator); status != 0 {
 			return &readRefusal{cut: cutCall{status, code, why}}
 		}
 	}
@@ -845,15 +843,8 @@ func carryRefusal(now time.Time, call *carriedCall) *cutCall {
 	return nil
 }
 
-// carryHold is why the hold of operator, the person that a grant of carried calls acts for, ends
-// those calls, by the gate's Verdict, and nil for no person (an unmapped pod's grant, a service's)
-// and while the gate serves them. The watch asks it at each reading (readWatched), as a request
-// does (holdRefusal) but for two things: any answer that holds the person ends the calls, a held
-// answer the broker could not keep among them (hold.HeldUnkept), since that answer still says
-// Dispatch holds them; and of the checks that decide nothing, one whose person's last not-held
-// answer has passed its deadline (hold.DeadlinePassed) ends the calls too, 503 HOLD_UNCHECKABLE in
-// fixed words, since that deadline is the bound the broker serves the person to and a call opened
-// before it must not outlive it.
+// carryHold ends carried calls for a held person. If the check is unavailable, the watch
+// logs the error and continues to check the grant.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
@@ -861,16 +852,9 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	switch v := s.hold.Decide(ctx, operator); v.Kind {
 	case hold.Served:
 		return nil
-	case hold.Held, hold.HeldUnkept:
+	case hold.Held:
 		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
-	case hold.DeadlinePassed:
-		s.logHoldUnread(ctx, operator, v.Err)
-		status, code, words := v.Refusal()
-		return &cutCall{status, code, words}
 	default:
-		// Every other check that decides nothing — Dispatch refusing the broker's own account
-		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
-		// — leaves the calls to the checks after it, logged as a read that failed is.
 		s.logHoldUnread(ctx, operator, v.Err)
 	}
 	return nil

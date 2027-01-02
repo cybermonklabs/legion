@@ -3,8 +3,8 @@
 # must fail: TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -185,6 +185,9 @@
- 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
+@@ -229,6 +229,9 @@
+ 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepMemberKind)
  		return
  	}
 +	c.mu.Lock()

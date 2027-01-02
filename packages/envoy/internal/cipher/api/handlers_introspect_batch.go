@@ -58,7 +58,7 @@ func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.Introspe
 			logged[failure.Code] = true
 			var uncheckable *oauth.HoldUncheckableError
 			if errors.As(read[i].Err, &uncheckable) {
-				slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
+				slog.Error("broker: introspect token failed: cannot check the person's hold",
 					"code", failure.Code, "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
 			} else {
 				slog.Error("broker: introspect token failed", "code", failure.Code, "error", read[i].Err)

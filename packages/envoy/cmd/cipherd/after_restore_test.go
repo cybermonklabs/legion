@@ -52,9 +52,8 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	seen := projectaccesstest.Row{Visibility: "private", Owner: privateOwner, Listed: []string{loser.person}}
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{privateProject: seen, keptProject: seen},
+	dispatch := projectaccesstest.NewReleasedServer(t, map[string]projectaccesstest.Row{privateProject: seen, keptProject: seen},
 		map[string]string{loser.person: projectaccess.MemberFull, limited.person: projectaccess.MemberFull, held.person: projectaccess.MemberFull})
-	dispatch.SetHeld(held.person, true)
 	binary, giveUp := brokerGivingUp(t)
 	start := func(databaseURL string) *brokerProcess {
 		t.Helper()
@@ -98,10 +97,19 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 	quietKey, busyKey := proofKey(t), proofKey(t)
 	_, quiet := newLiveBroker(first.Addr, quietKey).machineLoginAs(t, quietKey, apiToken, loser.person, "example-quiet-box")
 	_, busy := newLiveBroker(first.Addr, busyKey).machineLoginAs(t, busyKey, apiToken, loser.person, "example-busy-box")
-	if status, body := trade(first, held); status != http.StatusBadRequest || body["error"] != oauthwire.MembershipHeld {
-		t.Fatalf("the trade of %s, whom Dispatch holds = %d %v, want 400 %s", held.person, status, body, oauthwire.MembershipHeld)
-	}
 	stop(first)
+	legacy := connectToBroker(t, liveURL)
+	if _, err := legacy.Exec(t.Context(), `insert into person_standing (person, held, answered_at)
+		values ($1, false, now()), ($2, false, now()), ($3, true, now())`, loser.person, limited.person, held.person); err != nil {
+		t.Fatalf("seed the previous release's standing rows: %v", err)
+	}
+	if _, err := legacy.Exec(t.Context(), `insert into person_member_kind (person, member_kind, as_of)
+		values ($1, 'full', now())`, held.person); err != nil {
+		t.Fatalf("seed the previous release's member kind for the held person: %v", err)
+	}
+	if err := legacy.Close(t.Context()); err != nil {
+		t.Fatalf("close the previous release's database before copying it: %v", err)
+	}
 	if standing := keptAnswers(t, liveURL); standing != (kept{full: 3, notHeld: 2, held: 1, projects: 1, rights: 4}) {
 		t.Fatalf("the backup keeps %+v, want three full members, one of them held, an answer about the project and four tokens", standing)
 	}
@@ -157,9 +165,6 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 		if status, body := trade(broker, loser); status != http.StatusServiceUnavailable || body["access_token"] != nil {
 			t.Errorf("the trade for %s while Dispatch is away = %d %v, want 503 and no token", privateProject, status, body)
 		}
-		if status, body := trade(broker, held); status != http.StatusBadRequest || body["error"] != oauthwire.MembershipHeld {
-			t.Errorf("the trade of %s, whom the backup keeps as held = %d %v, want 400 %s", held.person, status, body, oauthwire.MembershipHeld)
-		}
 	}
 
 	if status, body := refreshed(t, newLiveBroker(restored[0].Addr, busyKey), busy); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
@@ -192,6 +197,10 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 	})
 	if status, body := box.exchange(t, machineTrade(token, boxSession, privateProject)); status != http.StatusBadRequest || body["access_token"] != nil {
 		t.Errorf("the machine login's trade for %s, which its person lost = %d %v, want 400 and no token", privateProject, status, body)
+	}
+	dispatch.SetHeld(held.person, true)
+	if status, body := trade(restored[0], held); status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("the trade for %s with a legacy hold row and answer = %d %v, want 200 and a token", held.person, status, body)
 	}
 }
 

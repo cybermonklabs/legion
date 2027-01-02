@@ -39,6 +39,8 @@ const (
 	defaultRetryWait      = 15 * time.Second
 	maxRetryWait          = 5 * time.Minute
 	liveRetryLeast        = time.Second
+	keptRetryFirst        = 15 * time.Second
+	keptRetryLast         = time.Minute
 	unregisteredLogEvery  = 30 * time.Minute
 	maxRetryAfter         = time.Minute
 	callBound             = 2 * time.Minute
@@ -80,6 +82,9 @@ type Token struct {
 	ListDiffers         string
 	authority           json.RawMessage
 	renewsAt            time.Time
+	// keptWait is set on a token that Drop kept after the hub refused it: the wait before the trade
+	// after the next one that fails.
+	keptWait time.Duration
 }
 
 // ErrNoAuthority is that the auth service answered a token without its authority, as one of a release
@@ -246,6 +251,14 @@ type Client struct {
 	armedMu ctxlock.Mutex
 	held    atomic.Pointer[Token]
 	gate    atomic.Pointer[outageGate]
+	// trades counts the trades that ended with an answer, and lastTrade holds the newest answer,
+	// under the lock. A call that waited for the lock while another call traded takes that trade's
+	// answer, so a client has one trade in flight and no call trades again right after another.
+	trades    atomic.Uint64
+	lastTrade struct {
+		token *Token
+		err   error
+	}
 }
 
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
@@ -320,15 +333,16 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 		return c.file.token(c.session, c.now)
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
+		seen := c.trades.Load()
 		if err := c.lock(ctx); err != nil {
 			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
 		}
 		defer c.unlock()
-		return c.token(ctx)
+		return c.token(ctx, seen)
 	})
 }
 
-func (c *Client) token(ctx context.Context) (*Token, error) {
+func (c *Client) token(ctx context.Context, seen uint64) (*Token, error) {
 	held := c.held.Load()
 	now := c.now()
 	if held != nil && now.Before(held.renewsAt) {
@@ -341,7 +355,7 @@ func (c *Client) token(ctx context.Context) (*Token, error) {
 		c.held.Store(nil)
 		return nil, outage
 	}
-	token, err := c.tradeHeld(ctx)
+	token, err := c.tradeHeld(ctx, seen)
 	if err == nil {
 		return token, nil
 	}
@@ -412,7 +426,34 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
+// Drop keeps a token that the hub refused while it is live, and makes it due: the next Token or Run
+// trades for another at once. A hold refuses each such trade (membership_held) until it ends, and
+// through it the client answers the kept token until its expiry, which drops it for good, and trades
+// again at most every keptRetryFirst, doubling to keptRetryLast. A hold discards no credential (R4
+// of the hold, dispatch://INFRA-4143/spec); a revoked token is replaced by the next trade, and a
+// revoked sign-in's final refusal drops the token. A token that is not the one in hand, or that Drop
+// keeps already, is left as it is.
+func (c *Client) Drop(token *Token) {
+	if token == nil || c.lock(context.Background()) != nil {
+		return
+	}
+	defer c.unlock()
+	held := c.held.Load()
+	switch {
+	case held == nil || held.AccessToken != token.AccessToken || held.keptWait > 0:
+	case !c.now().Before(held.Expiry):
+		c.held.Store(nil)
+	default:
+		kept := *held
+		kept.renewsAt, kept.keptWait = c.now(), keptRetryFirst
+		c.held.Store(&kept)
+	}
+}
+
+// Discard forgets the token in hand, so the next Token trades for another and answers that trade's
+// error rather than this token. The sign-in command discards the token at each poll while it waits
+// for the person's approval, which only a new trade reports.
+func (c *Client) Discard(token *Token) { c.drop(context.Background(), token) }
 
 func (c *Client) drop(ctx context.Context, token *Token) {
 	if token == nil {
@@ -461,13 +502,14 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	var since, logged time.Time
 	var last *Token
 	for {
+		seen := c.trades.Load()
 		if !c.waitOutage(ctx) {
 			return nil
 		}
 		if c.lock(ctx) != nil {
 			return nil
 		}
-		token, err := c.tradeAfter(ctx, last)
+		token, err := c.tradeAfter(ctx, last, seen)
 		held := c.held.Load()
 		c.unlock()
 		switch {
@@ -518,13 +560,13 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	}
 }
 
-func (c *Client) tradeAfter(ctx context.Context, last *Token) (*Token, error) {
-	if last != nil && last.PathProblem == PathTryAgain {
-		if held := c.held.Load(); held != nil && c.now().Before(held.renewsAt) {
-			return held, nil
-		}
+func (c *Client) tradeAfter(ctx context.Context, last *Token, seen uint64) (*Token, error) {
+	held := c.held.Load()
+	waits := held != nil && (held.keptWait > 0 || last != nil && last.PathProblem == PathTryAgain)
+	if waits && c.now().Before(held.renewsAt) {
+		return held, nil
 	}
-	return c.tradeHeld(ctx)
+	return c.tradeHeld(ctx, seen)
 }
 
 func (c *Client) RenewalAt(token *Token) time.Time {
@@ -594,7 +636,7 @@ func renewalBy(due, end, now time.Time) time.Time {
 
 func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
 	if held != nil && now.Before(held.Expiry) {
-		if held.PathProblem == PathTryAgain {
+		if held.PathProblem == PathTryAgain || held.keptWait > 0 {
 			return max(held.renewsAt.Sub(now), outage)
 		}
 		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
@@ -634,15 +676,40 @@ func (c *Client) logAt(ctx context.Context, level slog.Level, message string, ar
 	c.log.Log(ctx, level, message, append([]any{"broker", c.brokerURL, "identity", c.subject.Describe()}, args...)...)
 }
 
-func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
+// tradeHeld trades under the lock, unless a trade of another call ended since this call read seen,
+// the count of ended trades, before it waited for the lock. It reuses the other trade's error or
+// its token while that token is still held and live.
+func (c *Client) tradeHeld(ctx context.Context, seen uint64) (*Token, error) {
+	if c.trades.Load() != seen {
+		token := c.lastTrade.token
+		if token == nil || token == c.held.Load() && c.now().Before(token.Expiry) {
+			return token, c.lastTrade.err
+		}
+	}
 	token, err := c.trade(ctx)
+	if ctx.Err() == nil {
+		c.lastTrade.token, c.lastTrade.err = token, err
+		c.trades.Add(1)
+	}
 	switch {
 	case err == nil:
 		c.held.Store(token)
 	case IsFinalRefusal(err):
 		c.held.Store(nil)
 	case ctx.Err() == nil:
-		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+		held := c.held.Load()
+		switch {
+		case held == nil:
+		case held.keptWait > 0 && !c.now().Before(held.Expiry):
+			c.held.Store(nil)
+		case held.keptWait > 0:
+			later := *held
+			if later.renewsAt = c.now().Add(held.keptWait); later.renewsAt.After(later.Expiry) {
+				later.renewsAt = later.Expiry
+			}
+			later.keptWait = min(2*held.keptWait, keptRetryLast)
+			c.held.Store(&later)
+		case held.PathProblem == PathTryAgain:
 			later := *held
 			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
 				later.renewsAt = later.Expiry

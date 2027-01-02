@@ -1,12 +1,12 @@
 # nats-people-full-waits-for-the-store: a full member waits until their answer is stored.
 # package: ./internal/cipher/projectaccess/
-# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/shared
-# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/asked_now
-# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/fresh
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member/shared
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member/asked_now
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member/fresh
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -185,7 +185,7 @@
- 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
+@@ -229,7 +229,7 @@
+ 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepMemberKind)
  		return
  	}
 -	go func() {
