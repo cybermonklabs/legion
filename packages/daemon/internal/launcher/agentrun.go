@@ -400,6 +400,8 @@ type agentDaemon struct {
 	generation uint64
 	active     *child
 	beside     func()
+	trailers   func(conversation string)
+	trailersOf string
 }
 
 func (d *agentDaemon) session() string {
@@ -488,9 +490,14 @@ func (d *agentDaemon) Opened(orders agentrun.Orders) {
 	}
 }
 
-// Changed takes the conversation and the turn of the run. It waits for nothing: the state goes to
-// the daemon in a goroutine of its own.
+// Changed takes the conversation and the turn of the run. For a conversation that it has not seen
+// before, it first writes the file that puts the conversation into the agent's jj commits. Beyond that
+// it waits for nothing: the state goes to the daemon in a goroutine of its own.
 func (d *agentDaemon) Changed(state agentrun.State) {
+	if d.trailers != nil && state.Conversation != "" && state.Conversation != d.trailersOf {
+		d.trailersOf = state.Conversation
+		d.trailers(state.Conversation)
+	}
 	d.m.mu.Lock()
 	if state.Conversation == "" {
 		d.active.agentRun = nil
@@ -666,6 +673,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
+	env = withCommitTrailers(env, filepath.Join(roleDir, commitTrailersFile))
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
 		return agentrun.Settings{}, nil, err
@@ -928,7 +936,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			return err
 		}
 	}
-	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
+	daemon := &agentDaemon{m: m, generation: command.Generation, active: active, trailers: func(conversation string) {
+		if err := writeCommitTrailers(onRealRoot(cmp.Or(m.cfg.RolesDir, m.private), dir), env, conversation); err != nil {
+			m.logf("launcher: generation %d of role %s: its jj commits carry no trailers: %v", command.Generation, m.role, err)
+		}
+	}}
 	if warm {
 		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
 	}

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  An agent that the launcher runs over ACP, with Oh My Pi, Claude Code or Codex, puts `Omp-Session` and `Legion-Role`
+  into its commits without a plugin. The launcher names `commit-trailers.toml` in the agent's private directory last in
+  the program's `JJ_CONFIG`, after a `JJ_CONFIG` of the start or the user's own jj files, and writes it when the program
+  has opened its conversation: jj then writes both lines into each commit that it describes, reverts or duplicates, and
+  `Dispatch: <KEY>` into a commit it describes in the issue's own repository. `legion git` asks the launcher on
+  `ENVOY_LAUNCHER_SOCKET` for the session when no plugin names one, and commits without the `Omp-Session` line when the
+  launcher does not answer within 2 seconds.
+time: 2027-01-02T05:15:58Z
+custom:
+  Issue: INFRA-8609
