@@ -563,4 +563,50 @@ selection_row invalid-skips-cannot-cancel observe 1 \
 selection_row observed-foreign-case-rejected observe_foreign
 selection_row observed-foreign-case-rejected-before-check observe_foreign --check "$work/check"
 selection_row unreadable-flag-arity-refused observe_hidden
+
+fixture=$PWD/${WRAPPER_SELECTION_FIXTURE:?Bazel sets the fixture runfile}
+run_line=$'^\x16?=== RUN +'
+no_children_escape() {
+  observe 0 3 "$fixture" -test.v -test.run '^TestMine$/^left$' -gate '-test.run=^TestMine$/^right$' &&
+    ! grep -Eq "${run_line}TestMine/" "$work/select.out"
+}
+listing_keeps_real_tests() {
+  SELECTION_FIXTURE_LIST_NOISE=1 observe 0 3 "$fixture" -test.v \
+    -test.run '^(TestMine|TestOther)$' -test.run '^Test' &&
+    grep -Eq "${run_line}TestMine$" "$work/select.out" &&
+    grep -Eq "${run_line}TestOther$" "$work/select.out"
+}
+skip_only_required_cases() {
+  local outputs="$work/required-cases" label=//fixture:go_test_shard_1
+  mkdir "$outputs"
+  printf '{"//fixture:go_test":["TestOther"]}\n' >"$outputs/required.json"
+  cat >"$outputs/check" <<'SH'
+#!/usr/bin/env bash
+set -eu
+exec "$WRAPPER_REQUIRED_SCRIPT" --name fixture-check --cases "$WRAPPER_REQUIRED_DECLARATION" \
+  --judge "$WRAPPER_REQUIRED_JUDGE" -- "$@"
+SH
+  chmod +x "$outputs/check"
+  WRAPPER_REQUIRED_SCRIPT="$script_dir/required-cases-check.sh" \
+    WRAPPER_REQUIRED_DECLARATION="$outputs/required.json" WRAPPER_REQUIRED_JUDGE="$PWD/$WRAPPER_REQUIRED_CASES" \
+    XML_OUTPUT_FILE="$outputs/test.xml" GO_TEST_WRAP_TESTV=1 TEST_TARGET=$label \
+    select_outputs=$outputs select_filter='-^TestOrdinary$' observe 1 \
+    2 --shard 0 2 --check "$outputs/check" "$fixture" -test.skip '^(TestMine)$' &&
+    grep -Fq 'a test-name filter, instead of the complete assertions' "$work/select.err"
+}
+benchmark_keeps_exclusion() {
+  select_filter='-^BenchmarkListing$' observe 0 0 "$fixture" \
+    '-test.skip=^TestMine$' '-test.run=^$' '-test.bench=^BenchmarkListing$' -test.benchtime=1x &&
+    ! grep -Eq $'^\x16?BenchmarkListing' "$work/select.out"
+}
+tagged_with_empty_owned_run() {
+  observe 0 2 --tagged "$work/tagged-tests" fixture . "$fixture" -test.v -test.run= &&
+    grep -Eq "${run_line}TestMine$" "$work/select.out" &&
+    ! grep -Eq "${run_line}Test(Ordinary|Other)$" "$work/select.out"
+}
+selection_row bool-usage-name-does-not-hide-caller-filter no_children_escape
+selection_row listing-keeps-registered-test-despite-TestMain-output listing_keeps_real_tests
+selection_row skip-only-bazel-filter-refused-by-required-cases skip_only_required_cases
+selection_row merged-skip-keeps-benchmark-exclusion benchmark_keeps_exclusion
+selection_row tagged-with-empty-owned-run tagged_with_empty_owned_run
 [[ $failed_rows == 0 ]]

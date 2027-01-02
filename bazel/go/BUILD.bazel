@@ -210,10 +210,24 @@ sh_test(
     size = "small",
     srcs = ["wrapper.test.sh"],
     data = [
+        ":selection_fixture_test_inner",
+        "required-cases-check.sh",
         "wrapper.sh",
+        "//bazel/go/internal/requiredcases",
         "//bazel/go/testselect",
     ],
-    env = {"LEGION_GO_TESTSELECT": "$(rootpath //bazel/go/testselect)"},
+    env = {
+        "LEGION_GO_TESTSELECT": "$(rootpath //bazel/go/testselect)",
+        "WRAPPER_REQUIRED_CASES": "$(rootpath //bazel/go/internal/requiredcases)",
+        "WRAPPER_SELECTION_FIXTURE": "$(rootpath :selection_fixture_test_inner)",
+    },
+)
+
+go_test(
+    name = "selection_fixture_test",
+    size = "small",
+    srcs = ["testdata/selection_fixture_test.go"],
+    tags = ["manual"],
 )
 
 go_test(

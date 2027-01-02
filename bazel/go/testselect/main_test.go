@@ -32,6 +32,14 @@ func TestSelection(t *testing.T) {
 			selected: []string{"TestFirst"}, run: `^TestFirst$/^middle$/^below_`,
 		},
 		{
+			name: "finite child intersection with a prefix", owned: `^TestFirst$/^(left|right)$`, caller: `^TestFirst$/^ri`,
+			selected: []string{"TestFirst"}, run: `^TestFirst$/^right$`,
+		},
+		{
+			name: "disjoint child alternative drops out", owned: `^TestFirst$/^left$|^TestFirst$/^right$`, caller: `^TestFirst$/^left$`,
+			selected: []string{"TestFirst"}, run: `^TestFirst$/^left$`,
+		},
+		{
 			name: "incompatible child", owned: `^TestFirst$/^one_`, caller: `^TestFirst$/_last$`,
 			errorText: `cannot narrow subtest selector for TestFirst at level 2`,
 		},
@@ -68,6 +76,14 @@ func TestSelection(t *testing.T) {
 		{
 			name: "mixed depths with partially overlapping paths are refused", ownSkip: `^TestFirst$/^left$/^deep$|^TestFirst$/left`, callerSkip: `^TestOther$`,
 			errorText: "cannot combine exclusions for TestFirst at level 2",
+		},
+		{
+			name: "mixed depths with disjoint prefixes retain both exclusions", ownSkip: `^TestFirst$/^left_/^deep$|^TestFirst$/^right_`, callerSkip: `^TestOther$`,
+			selected: []string{"TestFirst", "TestWith_Space"}, skip: `^(TestOther)$|^TestFirst$/^right_|^TestFirst$/^left_/^deep$`,
+		},
+		{
+			name: "Bazel inclusion fragments form a valid expression", bazel: `^Test(First,Other)$`,
+			selected: []string{"TestFirst", "TestOther"}, run: `^(TestFirst|TestOther)$`,
 		},
 		{
 			name: "malformed skips cannot cancel", ownSkip: `[`, callerSkip: `]`, errorText: "invalid regexp for element 0 of -test.skip",
