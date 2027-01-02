@@ -909,7 +909,7 @@ func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 // whole log.
 func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
 	t.Helper()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -992,7 +992,7 @@ const askedQuestions = apitest.AskedQuestions
 // of it a sort or a hash of every ask's events would fit, and no such file would show it.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
@@ -1044,9 +1044,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	targets := slices.Sorted(maps.Keys(want))
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
 		t.Helper()
-		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
+		apitest.RunCutBulk(t, database, "write the asks of another agent", unindexedWrites([]string{"asks"},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["BUSY"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", false}}))
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
@@ -1110,6 +1111,32 @@ const askedOnEachIssue = `
 		returning id, created_at
 	)
 	insert into event_delivery_state (id, published_at) select id, created_at from written`
+
+var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue", "user_threads", "meaning_vectors_owner_repairs"}
+
+var unindexedWriteTriggers = map[string][]string{
+	"asks":     {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
+	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment"},
+	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message"},
+}
+
+// unindexedWrites runs writes, a lengthen's rows that no read is built from, between turning
+// unindexedWriteTriggers off for tables and on again, in RunCutBulk's one transaction.
+func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apitest.CutBulkStatement {
+	toggle := func(how string) []apitest.CutBulkStatement {
+		var statements []apitest.CutBulkStatement
+		for _, table := range tables {
+			var clauses []string
+			for _, trigger := range unindexedWriteTriggers[table] {
+				clauses = append(clauses, how+" trigger "+trigger)
+			}
+			statements = append(statements, apitest.CutBulkStatement{Text: "alter table " + table + " " + strings.Join(clauses, ", ")})
+		}
+		return statements
+	}
+	finishDeferredWrites := []apitest.CutBulkStatement{{Text: "set constraints all immediate"}}
+	return slices.Concat(toggle("disable"), writes, finishDeferredWrites, toggle("enable"))
+}
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut
