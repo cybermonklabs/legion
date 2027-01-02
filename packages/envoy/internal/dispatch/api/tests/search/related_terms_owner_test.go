@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,9 +54,8 @@ const (
 // step declares the rule that it weighs the words under, and no other route does.
 func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(false) {
 		if slices.Contains(route.OwnerRules, store.OwnerWeighsRelatedTerms) {
 			declared[route.Method+" "+route.Pattern] = true
 		}

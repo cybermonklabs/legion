@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -67,13 +68,15 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 
 func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	problems := 0
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	refusesWithAProblem := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && !strings.HasPrefix(route.Pattern, "/api/v2/_test/")
+	}
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, refusesWithAProblem)
+	for _, route := range testserver.ServedRoutes(served) {
+		if !refusesWithAProblem(route) {
 			continue
 		}
-		problems++
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			login := "alice"
 			if route.Undecoded {
@@ -94,14 +97,12 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 				t.Errorf("refusal = %d %s %s, want a problem describing the refusal",
 					response.Code, response.Header().Get("Content-Type"), response.Body.String())
 			}
+			visits.Add(route)
 		})
 	}
-	if problems == 0 {
-		t.Fatal("the route table has no API v2 route to exercise")
-	}
-	hooked := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	hooked := apptest.Table(true)
 	index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
-		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
+		return route.TestHook.Marked() && !testserver.MadeUp(route) && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})
 	if index < 0 {
 		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to answer a plain refusal")

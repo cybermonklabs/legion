@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}
@@ -871,6 +872,9 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 	t.Helper()
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range table.steps {
+		if step.NeverKept {
+			continue
+		}
 		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
@@ -1085,6 +1089,7 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	storetest.MakeVersionWords(t, database)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	counts := map[string]int{}
 	var broker map[string]apitest.TourBrokerEffect

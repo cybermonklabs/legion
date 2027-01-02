@@ -13,52 +13,16 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func DeclaredReads(declared []core.RouteDeclForTest) map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
-	for _, route := range declared {
-		if route.Method == http.MethodGet {
-			reads[route.Method+" "+route.Pattern] = route.Read
-		}
-	}
-	for name, route := range v2AnswersRows() {
-		reads[name] = route.Read
-	}
-	return reads
-}
-
-func Declared(name string) core.RouteDeclForTest {
-	if route, found := core.DeclaredRouteForTest(name); found {
-		return route
-	}
-	return v2AnswersRows()[name]
-}
-
-func v2AnswersRows() map[string]core.RouteDeclForTest {
-	rows := map[string]core.RouteDeclForTest{}
-	routes := append(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), MadeUpRoutes()...)
-	for route := range core.AnsweringRoutes(routes) {
-		if route.Method == http.MethodGet && route.Columns && route.Versions == core.OnlyV2ForTest && !route.AtSecondAddress() && route.Read.AsOf == core.AsOfAnswersForTest {
-			rows[route.Method+" "+route.Pattern] = core.RouteDeclForTest{
-				Method: route.Method, Pattern: route.Pattern, Caller: route.Caller, Read: route.Read, AbsentFields: route.AbsentFields,
-			}
-		}
-	}
-	return rows
-}
-
-// RowAnswersAsOf reports whether the declaration of route, or of one of its cases, answers a past
-// time.
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
 	if route.HasCases() {
 		return slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return RowAnswersAsOf(entry.Route) })
 	}
-	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == core.AsOfAnswersForTest
+	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {

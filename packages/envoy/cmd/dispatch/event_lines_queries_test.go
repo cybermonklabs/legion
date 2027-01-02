@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/linequery"
 )
 
 type queryAnswers struct {

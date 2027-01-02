@@ -8,12 +8,12 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -73,19 +73,25 @@ func walkTarget(pattern string) string {
 	})
 }
 
-const walkRepositoriesRoute = "GET /api/v2/access/projects/{key}/repositories"
+var walkRepositoriesRoutes = []string{
+	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/internal/projects/{key}/repositories",
+}
 
 var walkAccessAnswerRoutes = []string{
 	"GET /api/v1/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/membership",
+	"GET /api/internal/projects/{key}/membership",
 	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
+	"GET /api/internal/access/person",
 }
 
 // While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
 // accepted only where its settings list it, each entry a subject of its issuer: a reader's on the
 // project repositories route, an access account's (DISPATCH_ACCESS_ACCOUNTS) on the two access
-// answers at both versions, a subject both list on all five, and an unlisted subject's nowhere.
+// answers at both versions, a subject both list on all three, and an unlisted subject's nowhere. Each
+// route takes the same subjects at its internal address.
 // Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
 // the others. Sent to every other route the table mounts, test hooks and public routes included,
 // and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not
@@ -108,23 +114,27 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		TestHooks: true, Oidc: issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
+		Register:                 apptest.RegisterModules,
 	})
 	apitest.CreateTestProject(t, handler, "SEEN")
 	testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
 	reads := map[string]string{
-		walkRepositoriesRoute:                   "/api/v2/access/projects/SEEN/repositories",
-		"GET /api/v1/projects/{key}/membership": "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
-		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
-		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + apitest.AccessFull,
-		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + apitest.AccessFull,
+		"GET /api/v2/access/projects/{key}/repositories": "/api/v2/access/projects/SEEN/repositories",
+		"GET /api/internal/projects/{key}/repositories":  "/api/internal/projects/SEEN/repositories",
+		"GET /api/v1/projects/{key}/membership":          "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
+		"GET /api/v2/projects/{key}/membership":          "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
+		"GET /api/internal/projects/{key}/membership":    "/api/internal/projects/SEEN/membership?person=" + apitest.AccessFull,
+		"GET /api/v1/access/person":                      "/api/v1/access/person?person=" + apitest.AccessFull,
+		"GET /api/v2/access/person":                      "/api/v2/access/person?person=" + apitest.AccessFull,
+		"GET /api/internal/access/person":                "/api/internal/access/person?person=" + apitest.AccessFull,
 	}
 	for _, caller := range []struct {
 		name, token string
 		admitted    []string
 	}{
-		{"a reader alone", issuer.MintAs(t, apitest.ProjectRepositoryReader), []string{walkRepositoriesRoute}},
+		{"a reader alone", issuer.MintAs(t, apitest.ProjectRepositoryReader), walkRepositoriesRoutes},
 		{"an access account alone", issuer.MintAs(t, accessAccount), walkAccessAnswerRoutes},
-		{"a subject both settings list", issuer.MintAs(t, bothRoles), append([]string{walkRepositoriesRoute}, walkAccessAnswerRoutes...)},
+		{"a subject both settings list", issuer.MintAs(t, bothRoles), slices.Concat(walkRepositoriesRoutes, walkAccessAnswerRoutes)},
 		{"an unlisted subject", issuer.MintMethod(t, apitest.ServiceTokenAudience), nil},
 	} {
 		t.Run(caller.name, func(t *testing.T) {
@@ -138,16 +148,18 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				}
 			}
 			refused, admitted := 0, 0
-			table := api.ServerRoutesForTest(served)
+			visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+			table := testserver.ServedRoutes(served)
 			for _, route := range core.RoutesAndEntries(table) {
 				name := route.Method + " " + route.Pattern
 				asked := testserver.AtPublicAddress(t, table, route, walkTarget(route.Pattern), nil)
 				target := asked.Target
 				response := apitest.AgentRequest(t, handler, asked.Method, target, asked.Body, caller.token)
+				visits.Add(route)
 				code := apitest.RefusalCode(response.Body.Bytes())
 				if slices.Contains(caller.admitted, name) {
 					admitted++
-					if name == walkRepositoriesRoute && (response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name()) {
+					if slices.Contains(walkRepositoriesRoutes, name) && (response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name()) {
 						t.Errorf("%s at %s answered %d %s, want 404 PROJECT_NOT_FOUND", name, target, response.Code, response.Body.String())
 					}
 					if response.Code == http.StatusUnauthorized {
