@@ -42,6 +42,7 @@ type upgradeFacts struct {
 	PauseID                                     int64
 	PauseState                                  string
 	PauseStops, Startable                       []string
+	EndedBoot                                   string
 }
 
 type upgradeMessage struct {
@@ -62,7 +63,7 @@ type leaveRow struct {
 	name                     string
 	role                     claim.Role
 	early, busy, kept, pause bool
-	handed, taken            bool
+	handed, taken, waiting   bool
 }
 
 func TestUpgradeLeave(t *testing.T) {
@@ -77,7 +78,8 @@ func TestPauseLeave(t *testing.T) {
 		{name: "busyp", role: claim.RoleTester, busy: true, pause: true}, {name: "kept", role: claim.RoleTester, kept: true},
 		{name: "keptp", role: claim.RoleTester, kept: true, pause: true}, {name: "rolep", role: planProber, pause: true},
 		{name: "handedp", role: claim.RoleTester, handed: true, pause: true}, {name: "handedpr", role: planProber, handed: true, pause: true},
-		{name: "takenp", role: claim.RoleTester, taken: true, pause: true}, {name: "takenpr", role: planProber, taken: true, pause: true}} {
+		{name: "takenp", role: claim.RoleTester, taken: true, pause: true}, {name: "takenpr", role: planProber, taken: true, pause: true},
+		{name: "startp", role: claim.RoleTester, waiting: true, pause: true}, {name: "startpr", role: planProber, waiting: true, pause: true}} {
 		t.Run(row.name, func(t *testing.T) { leaveForTheUpgrade(t, row) })
 	}
 }
@@ -168,6 +170,18 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 			t.Fatalf("the old daemon never stood with %s", what)
 		}
 	}
+	texts := func(query string, args ...any) []string {
+		rows, err := r.st.Pool().Query(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("run %q: %v", query, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %q: %v", query, err)
+		}
+		return lines
+	}
+	var paused upgradeFacts
 	received := ""
 	release := func() {}
 	switch {
@@ -214,6 +228,32 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		c.exited.Store(true)
 		c.closeConn()
 		stands("a launch with no process and one delivered, unconfirmed message", func(waiting int, launching bool) bool { return waiting == 1 && launching })
+	case row.waiting:
+		at := r.worker(claim.RoleImplementer)
+		at.take()
+		paused = pauseForTheMove(t, r.ownerStepsRig, name, texts, func() {
+			for _, token := range slices.Sorted(maps.Keys(r.claims)) {
+				if token == at.token {
+					continue
+				}
+				if !testwait.Holds(60*time.Second, 50*time.Millisecond, func() bool { return r.d.claim(token).Locator == nil }) {
+					t.Fatalf("the pause did not stop %s in 60s: state %s", token, r.d.claim(token).State)
+				}
+				r.claims[token].exited.Store(true)
+				r.claims[token].closeConn()
+			}
+			time.Sleep(3 * time.Second)
+			if held := r.d.claim(at.token); held.State != string(supervise.StateWorking) || held.Locator == nil {
+				t.Fatalf("the pause cut the turn of %s: state %s, process %t", at.token, held.State, held.Locator != nil)
+			}
+			r.finish(at, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
+			if !testwait.Holds(60*time.Second, 50*time.Millisecond, func() bool { return r.d.claim(at.token).Locator == nil }) {
+				t.Fatalf("the pause did not stop %s after its turn in 60s: state %s", at.token, r.d.claim(at.token).State)
+			}
+			at.exited.Store(true)
+			at.closeConn()
+			fmt.Printf("OLD %s the implementer finished its turn in the pause; the start of the %s waits\n", name, role)
+		})
 	case kept:
 		r.runStep("implementer", answerPass, next)
 		prompt := c.receive()
@@ -228,19 +268,8 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		lose()
 		stands("a launch with no process and one unconfirmed message", func(waiting int, launching bool) bool { return waiting == 1 && launching })
 	}
-	texts := func(query string, args ...any) []string {
-		rows, err := r.st.Pool().Query(ctx, query, args...)
-		if err != nil {
-			t.Fatalf("run %q: %v", query, err)
-		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read %q: %v", query, err)
-		}
-		return lines
-	}
 	var pre upgradeMessage
-	if early {
+	if early || row.waiting {
 		queued := texts(`select 'outbox:' || id || ' ' || (payload->>'task') from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $1`, string(role))
 		if len(queued) == 1 {
 			pre.Where = "outbox"
@@ -251,8 +280,7 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		pre.Where = "pending"
 	}
 	fmt.Printf("OLD %s MESSAGE BEFORE ANY PAUSE %s in %s: delivered %t, confirmed %t, prompted %t\n", name, pre.ID, pre.Where, pre.Delivered, pre.Confirmed, pre.Prompted)
-	var paused upgradeFacts
-	if row.pause {
+	if row.pause && !row.waiting {
 		paused = pauseForTheMove(t, r.ownerStepsRig, name, texts)
 	}
 	if row.handed || row.taken {
@@ -301,7 +329,7 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		}
 	}
 	r.d.stop()
-	facts := upgradeFacts{Project: r.cfg.Project, Issue: r.key, Title: r.title(), Role: string(role), Token: string(c.token), Session: c.session, Number: r.number, Artifact: artifact}
+	facts := upgradeFacts{Project: r.cfg.Project, Issue: r.key, Title: r.title(), Role: string(role), Token: string(c.token), Session: c.session, Number: r.number, Artifact: artifact, EndedBoot: c.bootToken}
 	for _, worker := range live {
 		worker.mu.Lock()
 		facts.Live = append(facts.Live, liveWorker{Token: string(worker.token), Role: string(worker.role), Tree: worker.tree, Session: worker.session,
@@ -384,7 +412,7 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 	case busy && (message.Delivered || message.Prompted || len(c.prompts) != 0 || len(c.open) != 1):
 		t.Fatalf("the busy worker's message is delivered %t, prompted %t, %d prompts reached it, and it holds %d open prompts, want an unsent message beside the one open prompt of its turn",
 			message.Delivered, message.Prompted, len(c.prompts), len(c.open))
-	case !busy && !early && !message.ReachedOldWorker:
+	case !busy && !early && !row.waiting && !message.ReachedOldWorker:
 		t.Fatalf("the old worker received %q, and the claim holds %q, want the same message", received, message.ID)
 	}
 	fmt.Printf("OLD %s MESSAGE %s in %s for attempt %s: delivered %t, confirmed %t, prompted %t, received by the old worker %t\n",
@@ -425,7 +453,7 @@ func keepDatabase(t *testing.T, dsn, as string) {
 	}
 }
 
-func pauseForTheMove(t *testing.T, r *ownerStepsRig, name string, texts func(string, ...any) []string) upgradeFacts {
+func pauseForTheMove(t *testing.T, r *ownerStepsRig, name string, texts func(string, ...any) []string, during ...func()) upgradeFacts {
 	var left upgradeFacts
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "the move to the new daemon"}, true)
 	if status != http.StatusOK {
@@ -434,6 +462,9 @@ func pauseForTheMove(t *testing.T, r *ownerStepsRig, name string, texts func(str
 	fmt.Printf("OLD %s PAUSE asked: %.600s\n", name, body)
 	left.Startable = texts(`select token || ' ' || state || ' generation ' || generation || ' process ' || (locator is not null) from claims where state in ('queued', 'launching', 'registered') order by token`)
 	fmt.Printf("OLD %s CAN STILL START right after the pause: %q\n", name, left.Startable)
+	for _, step := range during {
+		step()
+	}
 	left.Drained = testwait.Holds(120*time.Second, 250*time.Millisecond, func() bool {
 		status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		if status != http.StatusOK {
