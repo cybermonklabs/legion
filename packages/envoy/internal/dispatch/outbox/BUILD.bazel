@@ -30,6 +30,9 @@ ALONE = [
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
 # keep
+COMMENT_RECORDS = ["TestMeasureCommentRecords"]
+
+# keep
 PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
 
 # The module, seed, traces and steps of each run that TestTheOutboxKeepsTheModelsPublishOrder names. Each run is a
@@ -331,6 +334,7 @@ go_test(
         "backlog_repair_test.go",
         "backlog_test.go",
         "claim_test.go",
+        "comment_record_measure_test.go",
         "controller_feed_claim_test.go",
         "controller_feed_test.go",
         "controller_feed_writes_test.go",
@@ -500,7 +504,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + COMMENT_RECORDS + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -622,6 +626,25 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_alone_test.tsv",
     deadline = 600,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_comment_records_test",
+    size = "large",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(COMMENT_RECORDS),
+        "-test.parallel=1",
+        "-test.v",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_comment_records_test.tsv",
+    deadline = 840,
     tags = [
         "cpu:16",
         "exclusive-if-local",
