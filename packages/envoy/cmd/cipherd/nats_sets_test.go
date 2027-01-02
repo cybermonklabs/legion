@@ -244,6 +244,21 @@ func TestWithoutTheSettingTheBrokerHasOneSet(t *testing.T) {
 	}
 }
 
+func (s *setsStand) onNewServersAlone() []string {
+	return []string{"BROKER_NATS_URLS=" + s.native.url()}
+}
+
+func TestTheNewServersAloneAnswerUnderTheFirstSetting(t *testing.T) {
+	t.Parallel()
+	s := newSetsStand(t)
+	s.native.start(t)
+	s.server.Stop(t)
+	s.startUntilAnswering(t, s.native.url(), s.onNewServersAlone())
+	if _, err := s.signIn(t, s.native.url(), dispatcher); err != nil {
+		t.Fatalf("%s is refused at the new servers: %v; the auth service counts %v", dispatcher, err, scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_callout_decisions_total"))
+	}
+}
+
 // dispatcher signs in on both sets with one user.
 var dispatcher = program{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"}
 

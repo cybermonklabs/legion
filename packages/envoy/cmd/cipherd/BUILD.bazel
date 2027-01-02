@@ -242,6 +242,7 @@ _NATS_SETS_LIVE_TESTS = [
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
+    "TestTheNewServersAloneAnswerUnderTheFirstSetting",
     "TestTodaysStopStopsNobodyOnTheNewServers",
     "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
