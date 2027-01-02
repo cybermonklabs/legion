@@ -102,7 +102,7 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	message    string
+	sent       sending
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
@@ -329,7 +329,7 @@ func (f *fold) userMessage(l line, saved bool) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
 		}
@@ -338,7 +338,7 @@ func (f *fold) userMessage(l line, saved bool) {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.message = u.MessageID
+		r.sent = u.sending()
 		f.writing = r
 	}
 	r.touch(l)

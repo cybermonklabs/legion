@@ -173,7 +173,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v2/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
 	apitest.AsOfUpload(t, w.handler, "/api/v1/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
 	w.Edit(t, "/api/v1/comments/"+named["the comment edited after the cut"].id, text("seawall"))
 	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+named["the comment deleted after the cut"].id, nil, "alice")
