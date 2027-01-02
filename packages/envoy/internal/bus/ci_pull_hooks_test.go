@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -28,19 +29,36 @@ var holdingNotificationReplyReads = sync.OnceFunc(func() {
 })
 
 type heldNotificationRead struct {
-	inbox   string
-	replies *notificationReplies
+	inbox string
 }
 
-func queuedWithStatus(replies *notificationReplies, want string) bool {
-	replies.mu.Lock()
-	defer replies.mu.Unlock()
-	for _, msg := range replies.queued {
-		if status, _ := pullStatus(msg); status == want {
-			return true
+func probeInbox(t *testing.T, pull *NotificationPull, inbox string) *nats.Subscription {
+	t.Helper()
+	probe, err := pull.watch.conn.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe a probe to the pull's inbox on its connection: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := pull.watch.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the probe's subscription: %v", err)
+	}
+	return probe
+}
+
+func reachedThePullsConnection(t *testing.T, pull *NotificationPull, probe *nats.Subscription, what, status string) {
+	t.Helper()
+	for {
+		msg, err := probe.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("%s did not reach the pull's connection: %v", what, err)
+		}
+		if got, _ := pullStatus(msg); got == status {
+			break
 		}
 	}
-	return false
+	if err := pull.watch.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the pull's connection after %s: %v", what, err)
+	}
 }
 
 func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerEnded(t *testing.T) {
@@ -61,9 +79,9 @@ func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerE
 	proceed := sync.OnceFunc(func() { close(goOn) })
 	t.Cleanup(proceed)
 	var once sync.Once
-	notificationReplyReadsHeld.Store(reader, func(inbox string, replies *notificationReplies) {
+	notificationReplyReadsHeld.Store(reader, func(inbox string, _ *notificationReplies) {
 		once.Do(func() {
-			reached <- heldNotificationRead{inbox: inbox, replies: replies}
+			reached <- heldNotificationRead{inbox: inbox}
 			<-goOn
 		})
 	})
@@ -81,11 +99,12 @@ func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerE
 		answers <- answer{msg, err}
 	}()
 	held := testwait.Receive(t, "the pull to reach the read of its replies", reached)
+	probe := probeInbox(t, pull, held.inbox)
 	forger := testnats.Connect(t, testnats.URL(t))
 	if err := forger.PublishMsg(&nats.Msg{Subject: held.inbox, Header: nats.Header{"Status": {pullStatusHeartbeat}, "Description": {"Idle Heartbeat"}}}); err != nil {
 		t.Fatalf("send a heartbeat to the pull's inbox: %v", err)
 	}
-	testwait.Eventually(t, "the heartbeat to be queued for the pull", func() bool { return queuedWithStatus(held.replies, pullStatusHeartbeat) })
+	reachedThePullsConnection(t, pull, probe, "the heartbeat", pullStatusHeartbeat)
 	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
 		EventID: "evt-queued-settlement", Source: "github", SourceEventID: "queued-settlement",
 		Topic: subject, DedupeKey: "github.queued-settlement", IssuedAt: 1,
@@ -94,7 +113,7 @@ func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerE
 	if err != nil {
 		t.Fatalf("publish the settlement: %v", err)
 	}
-	testwait.Eventually(t, "the settlement to be queued for the pull behind the heartbeat", func() bool { return queuedWithStatus(held.replies, "") })
+	reachedThePullsConnection(t, pull, probe, "the settlement behind the heartbeat", "")
 	cancel()
 	testwait.Quiet(t, "the answer of a notification pull whose caller ended while a delivery was queued for it", answers, time.Second,
 		"the pull waits for its worker, which the test holds at the read of its replies; no state shows that wait, and a pull that gave up on its caller's end answers at once")
@@ -121,16 +140,24 @@ var holdingEmptyNotificationReads = sync.OnceFunc(func() {
 })
 
 type heldEmptyNotificationRead struct {
-	ctx     context.Context
-	replies *notificationReplies
+	ctx context.Context
 }
+
+const emptyReadRounds = 16
 
 func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
-	const reader = "ci-wait-queued-after-empty-read"
-	const subject = "notifications.github.octo-org.octo-repo.pr.44.checks"
-	ctx := rowWait(t)
+	ctx, expires := rowWait(t), testwait.UntilGiveUp(t)
+	for round := range emptyReadRounds {
+		pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t, ctx, client, expires, round)
+	}
+}
+
+func pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T, ctx context.Context, client *Client, expires time.Time, round int) {
+	t.Helper()
+	reader := fmt.Sprintf("ci-wait-queued-after-empty-read-%d", round)
+	subject := fmt.Sprintf("notifications.github.octo-org.octo-repo.pr.%d.checks", 44+round)
 	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
 		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
 		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
@@ -140,20 +167,24 @@ func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *
 	}
 	holdingNotificationReplyReads()
 	holdingEmptyNotificationReads()
-	reached, goOn := make(chan heldEmptyNotificationRead, 1), make(chan struct{})
+	reached, goOn, inboxes := make(chan heldEmptyNotificationRead, 1), make(chan struct{}), make(chan string, 1)
 	proceed := sync.OnceFunc(func() { close(goOn) })
 	t.Cleanup(proceed)
 	var once sync.Once
-	held := func(readCtx context.Context, replies *notificationReplies) {
+	held := func(readCtx context.Context, _ *notificationReplies) {
 		once.Do(func() {
-			reached <- heldEmptyNotificationRead{ctx: readCtx, replies: replies}
+			reached <- heldEmptyNotificationRead{ctx: readCtx}
 			<-goOn
 		})
 	}
 	var registered sync.Map
-	notificationReplyReadsHeld.Store(reader, func(_ string, replies *notificationReplies) {
+	notificationReplyReadsHeld.Store(reader, func(inbox string, replies *notificationReplies) {
 		registered.Store(replies, struct{}{})
 		notificationRepliesEmptyHeld.Store(replies, held)
+		select {
+		case inboxes <- inbox:
+		default:
+		}
 	})
 	t.Cleanup(func() {
 		notificationReplyReadsHeld.Delete(reader)
@@ -169,30 +200,45 @@ func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *
 		err error
 	}
 	answers := make(chan answer, 1)
-	expires := testwait.UntilGiveUp(t)
 	go func() {
 		msg, err := pull.Next(caller, expires)
 		answers <- answer{msg, err}
 	}()
 	empty := testwait.Receive(t, "the pull to find its replies empty", reached)
+	probe := probeInbox(t, pull, testwait.Receive(t, "the inbox of the pull", inboxes))
 	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
-		EventID: "evt-settlement-after-empty-read", Source: "github", SourceEventID: "settlement-after-empty-read",
-		Topic: subject, DedupeKey: "github.settlement-after-empty-read", IssuedAt: 1,
+		EventID: fmt.Sprintf("evt-settlement-after-empty-read-%d", round), Source: "github", SourceEventID: fmt.Sprintf("settlement-after-empty-read-%d", round),
+		Topic: subject, DedupeKey: fmt.Sprintf("github.settlement-after-empty-read-%d", round), IssuedAt: 1,
 		PayloadSummary: "checks settled", Payload: `{"kind":"checks"}`, TraceID: "trace",
 	})
 	if err != nil {
 		t.Fatalf("publish the settlement: %v", err)
 	}
-	testwait.Eventually(t, "the settlement to be queued for the pull after its empty read", func() bool { return queuedWithStatus(empty.replies, "") })
+	reachedThePullsConnection(t, pull, probe, "the settlement after the pull's empty read", "")
 	cancel()
 	testwait.Receive(t, "the context of the pull's read to end", empty.ctx.Done())
 	proceed()
 	got := testwait.Receive(t, "the notification pull to answer once its read goes on", answers)
 	if got.err != nil || got.msg == nil {
-		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered %v, %v, want the delivery", got.msg, got.err)
+		t.Fatalf("round %d: a notification pull whose delivery was queued between its empty read and the end of its caller answered %v, %v, want the delivery", round, got.msg, got.err)
 	}
 	meta, err := got.msg.Metadata()
 	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
-		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
+		t.Fatalf("round %d: a notification pull whose delivery was queued between its empty read and the end of its caller answered metadata %+v (%v), want %s at stream sequence %d", round, meta, err, reader, ack.Sequence)
+	}
+	later, err := client.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: fmt.Sprintf("evt-settlement-after-the-ended-pull-%d", round), Source: "github", SourceEventID: fmt.Sprintf("settlement-after-the-ended-pull-%d", round),
+		Topic: subject, DedupeKey: fmt.Sprintf("github.settlement-after-the-ended-pull-%d", round), IssuedAt: 2,
+		PayloadSummary: "checks settled again", Payload: `{"kind":"checks"}`, TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatalf("publish the later settlement: %v", err)
+	}
+	next, err := pull.Next(ctx, expires)
+	if err != nil || next == nil {
+		t.Fatalf("the next pull of %s after the one whose caller ended answered %v, %v, want the later settlement", reader, next, err)
+	}
+	if meta, err := next.Metadata(); err != nil || meta.Consumer != reader || meta.Sequence.Stream != later.Sequence || meta.Sequence.Consumer != 2 {
+		t.Fatalf("the next pull of %s after the one whose caller ended answered metadata %+v (%v), want its second delivery, the later settlement at stream sequence %d", reader, meta, err, later.Sequence)
 	}
 }

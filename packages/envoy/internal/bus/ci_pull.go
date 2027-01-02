@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -333,9 +332,9 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
-	var sending atomic.Int32
 	reading := &definiteInbox{began: make(chan struct{})}
 	asked := context.WithValue(bounded, definiteInboxKey{}, reading)
+	var sending atomic.Int32
 	reply, answered, err := boundedReading(bounded, nil, reading, func() (*nats.Msg, error) {
 		if watch.lost() {
 			return nil, unsentBy(ErrRequestLostWithConnection)
@@ -362,21 +361,20 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 	inbox := conn.NewInbox()
 	requestCtx, unwatch := client.watchNotificationInbox(bounded, conn, inbox)
 	defer unwatch()
-	replies := &notificationReplies{added: make(chan struct{}, 1)}
-	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
+	replies := &notificationReplies{arrived: make(chan *nats.Msg, 1+pullReplyRoom), kept: func(msg *nats.Msg) bool {
 		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
-			if _, delivered := p.own.Of(msg); !delivered {
-				return
-			}
+			_, delivered := p.own.Of(msg)
+			return delivered
 		}
-		replies.add(msg)
-	})
+		return true
+	}}
+	sub, err := conn.ChanSubscribe(inbox, replies.arrived)
 	if err != nil {
 		return nil, unsentBy(err)
 	}
 	defer endReplies(sub)
 	subject := consumerAPI(op, p.name)
-	return refusedByContext(client, requestCtx, conn, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
+	reply, err := refusedByContext(client, requestCtx, conn, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
 		if !sending.CompareAndSwap(pullSendOpen, pullSendStarted) {
 			return nil, unsentBy(context.Cause(bounded))
 		}
@@ -391,33 +389,25 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 		beforeNotificationReplyReadForTest(p.name, inbox, replies)
 		return nextNotificationReply(sendCtx, replies, heartbeat)
 	})
+	return requestedDefinitely(bounded, client, &nats.Msg{Subject: subject, Data: data}, reply, err)
 }
 
 type notificationReplies struct {
-	mu     sync.Mutex
-	queued []*nats.Msg
-	added  chan struct{}
-}
-
-func (r *notificationReplies) add(msg *nats.Msg) {
-	r.mu.Lock()
-	r.queued = append(r.queued, msg)
-	r.mu.Unlock()
-	select {
-	case r.added <- struct{}{}:
-	default:
-	}
+	arrived chan *nats.Msg
+	kept    func(*nats.Msg) bool
 }
 
 func (r *notificationReplies) take() (*nats.Msg, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.queued) == 0 {
-		return nil, false
+	for {
+		select {
+		case msg := <-r.arrived:
+			if r.kept(msg) {
+				return msg, true
+			}
+		default:
+			return nil, false
+		}
 	}
-	msg := r.queued[0]
-	r.queued = r.queued[1:]
-	return msg, true
 }
 
 func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
@@ -431,7 +421,10 @@ func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
 			return nil, false
 		}
 		select {
-		case <-r.added:
+		case msg := <-r.arrived:
+			if r.kept(msg) {
+				return msg, true
+			}
 		case <-ctx.Done():
 		}
 	}

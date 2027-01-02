@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
@@ -447,7 +448,61 @@ func definiteOwner(owner *Client, conn *nats.Conn) *Client {
 	if dial, ok := dialedConns.Load(weak.Make(conn)); ok {
 		return dial.(*Client)
 	}
-	return nil
+	return ownSettingsOf(conn)
+}
+
+func ownSettingsOf(conn *nats.Conn) *Client {
+	if _, ours := conn.Opts.CustomDialer.(*severableDialer); ours {
+		return nil
+	}
+	return &Client{dialsAs: func(ctx context.Context, own nats.Option) (*nats.Conn, error) {
+		return connectAs(ctx, settingsOf(&conn.Opts), own)
+	}}
+}
+
+func settingsOf(from *nats.Options) nats.Options {
+	settings := nats.GetDefaultOptions()
+	settings.Url, settings.Servers, settings.NoRandomize, settings.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
+	settings.InProcessServer, settings.Name, settings.InboxPrefix = from.InProcessServer, from.Name, from.InboxPrefix
+	settings.Secure, settings.TLSConfig, settings.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
+	settings.TLSCertCB, settings.RootCAsCB = from.TLSCertCB, from.RootCAsCB
+	settings.Timeout, settings.Dialer, settings.CustomDialer, settings.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
+	settings.ProxyPath, settings.Compression, settings.SkipSubjectValidation = from.ProxyPath, from.Compression, from.SkipSubjectValidation
+	settings.WebSocketConnectionHeaders, settings.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
+	settings.User, settings.Password, settings.UserInfo, settings.Token, settings.TokenHandler = from.User, from.Password, from.UserInfo, from.Token, from.TokenHandler
+	settings.UserJWT, settings.Nkey, settings.SignatureCB, settings.ProxySignatureCB = from.UserJWT, from.Nkey, from.SignatureCB, from.ProxySignatureCB
+	settings.IgnoreAuthErrorAbort = from.IgnoreAuthErrorAbort
+	return settings
+}
+
+func connectAs(ctx context.Context, settings nats.Options, own nats.Option) (*nats.Conn, error) {
+	type connected struct {
+		conn *nats.Conn
+		err  error
+	}
+	result := make(chan connected, 1)
+	go func() {
+		conn, err := natsconn.Connect("", func(o *nats.Options) error {
+			*o = settings
+			if err := own(o); err != nil {
+				return err
+			}
+			o.AsyncErrorCB = hearingPublishRefusals(o.AsyncErrorCB)
+			return nil
+		})
+		result <- connected{conn: conn, err: err}
+	}()
+	select {
+	case got := <-result:
+		return got.conn, got.err
+	case <-ctx.Done():
+		go func() {
+			if got := <-result; got.conn != nil {
+				got.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func loggerOwning(conn *nats.Conn) *slog.Logger {
@@ -1200,8 +1255,11 @@ func (r *askRefusals) answerOnceHeard(ctx context.Context, nc *nats.Conn, reply,
 }
 
 func (c *Client) definiteConn(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-	if c == nil || len(c.urls) == 0 {
+	if c == nil || len(c.urls) == 0 && c.dialsAs == nil {
 		return nil, errNoDefiniteDial
+	}
+	if c.dialsAs != nil {
+		return c.dialsAs(ctx, settings)
 	}
 	return connectTrying(ctx, 1, 0, c.ownDialClock(), newCallbackLines(c.log(), c.name), c.name, c.urls, allOf(c.connectionSettings, settings), c.dialer, connectCallbacks{}, c.reconnectErrClock)
 }
