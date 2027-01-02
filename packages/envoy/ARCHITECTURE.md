@@ -6049,6 +6049,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The look forgets a name only after it has written the row.
   It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for a quarter of a second at most, and then the losses, so neither holds up the other.
   A portion is locked until its rows stand, so two processes write different rights.
+  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
   A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.

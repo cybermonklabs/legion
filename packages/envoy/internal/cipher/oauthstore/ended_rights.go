@@ -35,9 +35,14 @@ func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause st
 // yet to be cut, at most limit of them, and forgets them once write has stored the end of each in the
 // login's database. It answers how many they were. Two copies that ask at the same time get different
 // rights. Where it fails, the rights stay for the next one, also those whose end write has stored.
+// It fails too where the database hears nothing from it for two seconds, so a copy that freezes keeps its
+// rights from no other one, and write has to end in less.
 func (s *Store) HandOnEndedRights(ctx context.Context, limit int, write func(context.Context, []EndedRight) error) (int, error) {
 	var rights []EndedRight
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = '2s'`); err != nil {
+			return fmt.Errorf("limit the hold on the revoked rights: %w", err)
+		}
 		rows, err := tx.Query(ctx, `select number, kind, record, cause from ended_rights order by number desc limit $1 for update skip locked`, limit)
 		if err != nil {
 			return fmt.Errorf("read the revoked rights: %w", err)

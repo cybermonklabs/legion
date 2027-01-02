@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -56,5 +57,31 @@ func TestEachEndedRightIsHandedOnOnceAndTheNewestFirst(t *testing.T) {
 	}
 	if left := storetest.EndedRights(t, pool); len(left) != 0 {
 		t.Errorf("the rights %q are left after all were written", left)
+	}
+}
+
+func TestACopyThatFreezesKeepsNoEndedRightFromTheNext(t *testing.T) {
+	t.Parallel()
+	s, pool := newStore(t)
+	ctx := testwait.Context(t)
+	if _, err := pool.Exec(ctx, `insert into ended_rights (kind, record, cause) values ('token', 'right', 'token_revoked')`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err := s.HandOnEndedRights(ctx, 1, func(context.Context, []oauthstore.EndedRight) error {
+		testwait.Eventually(t, "the next copy to be given the right that the frozen one holds", func() bool {
+			handed, err := s.HandOnEndedRights(ctx, 1, func(context.Context, []oauthstore.EndedRight) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return handed == 1
+		})
+		return nil
+	})
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the right was handed on after %v, want it within ten seconds of its end", took)
+	}
+	if err == nil {
+		t.Error("the frozen copy forgot its right after its hold was gone")
 	}
 }
