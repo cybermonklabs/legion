@@ -83,18 +83,13 @@ for (const { decide, outcome } of [
           if (
             !response.ok() ||
             response.request().method() !== "GET" ||
-            url.pathname !== `/api/v1/issues/${issue.key}/comments` ||
+            url.pathname !== `/api/v2/issues/${issue.key}/comment-threads` ||
             url.searchParams.get("artifact") !== issue.primary_artifact_id
           ) {
             return false;
           }
-          const list: { threads?: { comment: { id: string; resolved: boolean } }[] } =
-            await response.json();
-          return (
-            list.threads?.some(
-              ({ comment }) => comment.id === suggestion.id && !comment.resolved
-            ) ?? false
-          );
+          const page: { items: { id: string; resolved: boolean }[] } = await response.json();
+          return page.items.some(({ id, resolved }) => id === suggestion.id && !resolved);
         });
         const reopened = await alice.request.post(`/api/v1/comments/${suggestion.id}/reopen`, {
           data: {},

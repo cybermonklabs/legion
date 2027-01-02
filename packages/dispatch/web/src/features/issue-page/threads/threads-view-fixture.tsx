@@ -6,7 +6,7 @@ import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import { commentThreadsAnswer, movedThreadPage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
@@ -68,19 +68,27 @@ export function releaseOneFirstPage(
 export function answerThreads(pages: PageAnswers = {}): SentReads {
   const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, unread: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+    http.get("/api/v2/issues/:key/comment-threads", ({ request }) => {
       const query = new URL(request.url).searchParams;
       if (query.get("person") === "none") {
         sent.agents += 1;
         return Response.json(
-          movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+          commentThreadsAnswer(
+            movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+          )
         );
       }
       sent.comments += 1;
       if (query.has("before")) {
-        return Response.json(commentsInBeforeBody);
+        return Response.json(
+          commentThreadsAnswer(commentsInBeforeBody as unknown as CommentThreadPage)
+        );
       }
-      return Response.json(pages.comments?.() ?? releaseOneFirstPage());
+      return Response.json(
+        commentThreadsAnswer(
+          (pages.comments?.() as CommentThreadPage | undefined) ?? releaseOneFirstPage()
+        )
+      );
     }),
     http.get("/api/v1/issues/:key/asks", () => {
       sent.asks += 1;

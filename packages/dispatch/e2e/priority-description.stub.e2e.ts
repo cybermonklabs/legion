@@ -95,7 +95,7 @@ test("the priority page's first row stays where it first stood while the descrip
   );
   const cites = [
     `/api/v1/asks/${scene.ask}`,
-    `/api/v1/comments/${scene.comment}`,
+    `/api/v2/comments/${scene.comment}`,
     `/api/v1/issues/${scene.cited}/summary`,
     `/api/v1/issues/${scene.named}/summary`,
   ];

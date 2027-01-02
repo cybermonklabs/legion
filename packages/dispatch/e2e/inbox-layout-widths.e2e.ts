@@ -684,7 +684,7 @@ test("a swipe that lands on a thread's loading rows opens the item beside it, th
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     const [beside = "", opened = ""] = await drawnIds(page);
-    const read = `/api/v1/comments/${threads.get(opened)}`;
+    const read = `/api/v2/comments/${threads.get(opened)}`;
     const held = await holdReads(page, (asked) => asked.pathname === read);
     await page.goto(`/?${new URLSearchParams({ item: opened })}`);
     const view = readingView(page);

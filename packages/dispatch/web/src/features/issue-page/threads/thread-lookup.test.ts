@@ -547,7 +547,7 @@ test("a route that loses its connection draws the failed read with Retry", async
   await reads.answer("ask", { error: ASK_404() });
   await reads.answer("comment", {
     error: new NetworkError(
-      routeUrl("/api/v1/comments/{id}", { id: ASK_ID }),
+      routeUrl("/api/v2/comments/{id}", { id: ASK_ID }),
       new TypeError("lost")
     ),
   });

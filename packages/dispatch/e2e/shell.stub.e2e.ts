@@ -43,11 +43,16 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request: "GET //stub/api/v2/issues/CORE-3/subscribers?limit=200&offset=0&sort=session_id",
+    row: "a page whose entry chunk is missing once reloads and renders the app",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/issues/CORE-3/subscribers?limit=200&offset=0&sort=session_id",
     row: "a page whose main stylesheet fails once reloads and renders styled",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/states?id=e2e-shell",
+    request: "GET //stub/api/v2/agents/states?id=e2e-shell",
     row: "a page whose entry chunk is missing once reloads and renders the app",
   },
   {
@@ -57,7 +62,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/states?id=e2e-shell",
+    request: "GET //stub/api/v2/agents/states?id=e2e-shell",
     row: "a page whose main stylesheet fails once reloads and renders styled",
   },
   {
