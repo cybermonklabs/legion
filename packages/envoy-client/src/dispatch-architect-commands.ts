@@ -7,6 +7,7 @@ import {
   type VerifiedCloseRequest,
   VerifiedCloseStateSchema,
 } from "@legion/contracts/dispatch-api-v2";
+import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import {
@@ -223,7 +224,11 @@ function requestOf(command: ArchitectCommand, flags: Flags, lists: Lists): Archi
       };
     }
     case TASK_TAKE_COMMAND:
-      return { method: "POST", path: takePath(issue, task), body: { request_id: "<new UUID>" } };
+      return {
+        method: "POST",
+        path: takePath(issue, namesById(task) ? `<key of ${task}>` : encodeURIComponent(task)),
+        body: { request_id: "<new UUID>" },
+      };
     case ISSUE_CLOSE_COMMAND:
       return {
         method: "POST",
@@ -354,11 +359,21 @@ async function registeredPlan(dispatch: DispatchClient, issue: string): Promise<
   return readAnswer(workflow, answer, `the registered plan of ${issue} is not known`).plan;
 }
 
+function namesById(task: string): boolean {
+  return STEP_TASK_PATTERN.test(task);
+}
+
+async function taskKey(dispatch: DispatchClient, issue: string, task: string): Promise<string> {
+  if (!namesById(task)) return task;
+  const plan = await registeredPlan(dispatch, issue);
+  return plan?.tasks?.find(({ id }) => id === task)?.block_id || task;
+}
+
 async function takeTask(dispatch: DispatchClient, issue: string, task: string): Promise<string> {
   const named = `the task ${task} of ${issue}`;
   const request: ArchitectRequest = {
     method: "POST",
-    path: takePath(issue, task),
+    path: takePath(issue, encodeURIComponent(await taskKey(dispatch, issue, task))),
     body: { request_id: randomUUID() },
   };
   const taken = await write(dispatch, request, taskGrant, {
@@ -430,7 +445,7 @@ function issuePath(issue: string): string {
 }
 
 function takePath(issue: string, task: string): string {
-  return `${issuePath(issue)}/tasks/${encodeURIComponent(task)}/take`;
+  return `${issuePath(issue)}/tasks/${task}/take`;
 }
 
 function firstPlanId(issue: string): string {

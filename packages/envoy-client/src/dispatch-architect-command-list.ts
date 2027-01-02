@@ -16,7 +16,7 @@ export const ARCHITECT_COMMANDS = [
     name: TASK_TAKE_COMMAND,
     sentence: "Take a ready task of another issue for your own team",
     help: () =>
-      `dispatch task take --issue <key> --task <key or slug> [--dry-run]\n\nTake a ready task of another issue for your own team. Use the task @plan for work on the plan of that issue.\nThe Legion daemon starts the task. If it cannot, it gives the task back and sends you the reason as a message.\nThe task and its result stay on that issue.\n\nOnly the current architect of a running issue can do this.\n${NEEDS}`,
+      `dispatch task take --issue <key> --task <ID or key> [--dry-run]\n\nTake a ready task of another issue for your own team. Name it by its ID in the plan of that issue, or by its key. Use the task @plan for work on the plan itself.\nThe Legion daemon starts the task. If it cannot, it gives the task back and sends you the reason as a message.\nThe task and its result stay on that issue.\n\nOnly the current architect of a running issue can do this.\n${NEEDS}`,
   },
   {
     name: ISSUE_CLOSE_COMMAND,
