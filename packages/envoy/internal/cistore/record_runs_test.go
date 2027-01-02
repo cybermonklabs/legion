@@ -1,9 +1,7 @@
 package cistore
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -12,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,9 +40,34 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 	}
 }
 
+var recordRunsKey = Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+
+func recordRunsFake() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC))
+}
+
+func openRecordRunsStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *Store {
+	t.Helper()
+	return openStore(t, conn, WithClock(stampsOn(t, fake)))
+}
+
+func readyHead(t *testing.T, s *Store) {
+	t.Helper()
+	recordAll(t, s, recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"))
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 1)
+}
+
+func waitHeadCached(t *testing.T, s *Store, done func(State) bool) {
+	t.Helper()
+	testwait.Until(t, "the store's cache to hold the record of the head wanted", func() (State, bool) {
+		st, ok := s.cachedState(recordRunsKey)
+		return st, ok && done(st)
+	})
+}
+
 func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), recordRunsKey)
 	if err != nil {
 		t.Fatalf("read the record: %v", err)
 	}
@@ -54,131 +76,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 		t.Fatalf("decode the record: %v", err)
 	}
 	return st, entry.Revision()
-}
-
-func recordRunsPut(t *testing.T, s *Store) time.Time {
-	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
-	if err != nil {
-		t.Fatalf("read the record: %v", err)
-	}
-	return entry.Created()
-}
-
-func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s := openStore(t, conn)
-	ctx := context.Background()
-	for _, seed := range []contracts.CIObservation{
-		recordRunsCheck("build", 7, "completed", "success", "2026-11-22T00:05:00Z"),
-		recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:05:00Z"),
-	} {
-		if _, err := s.Record(ctx, seed); err != nil {
-			t.Fatalf("seed %s: %v", seed.CheckName, err)
-		}
-	}
-	_, before := recordRunsStored(t, s)
-
-	stale := []contracts.CIObservation{
-		recordRunsCheck("build", 7, "queued", "", "2026-11-22T00:04:00Z"),
-		recordRunsCheck("ci-ok", 5, "queued", "", "2026-11-22T00:01:00Z"),
-	}
-	changed, err := s.recordRuns(ctx, append(stale, recordRunsCheck("lint", 11, "in_progress", "", "2026-11-22T00:06:00Z")))
-	if err != nil || !changed {
-		t.Fatalf("recordRuns = %v, %v; want the new run to change the record", changed, err)
-	}
-	st, after := recordRunsStored(t, s)
-	if after != before+1 {
-		t.Fatalf("the record's revision moved from %d to %d, want one write", before, after)
-	}
-	if got := st.Checks["build"]; got.CheckRunID != 7 || got.Status != "completed" {
-		t.Errorf("build is %+v, want run 7 completed: a queued observation replaced the same run finished", got)
-	}
-	if got := st.Checks["ci-ok"]; got.CheckRunID != 9 || got.Status != "completed" {
-		t.Errorf("ci-ok is %+v, want run 9 completed: an older run replaced a newer one", got)
-	}
-	if got := st.Checks["lint"]; got.CheckRunID != 11 || got.Status != "in_progress" {
-		t.Errorf("lint is %+v, want run 11 in_progress", got)
-	}
-
-	changed, err = s.recordRuns(ctx, stale)
-	if err != nil || changed {
-		t.Fatalf("recordRuns of runs the record's rules refuse = %v, %v; want no change", changed, err)
-	}
-	if _, again := recordRunsStored(t, s); again != after {
-		t.Fatalf("the record's revision moved from %d to %d for a batch that changed nothing", after, again)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s := openStore(t, conn)
-	ctx := context.Background()
-	if _, err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	runs := make([]contracts.CIObservation, 0, 200)
-	for i := range 200 {
-		name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
-		runs = append(runs, recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:06:00Z"))
-	}
-
-	changed, err := s.recordRuns(ctx, runs)
-	if !errors.Is(err, bus.ErrTooLarge) || changed {
-		t.Fatalf("recordRuns past the bound = %v, %v; want bus.ErrTooLarge and no change", changed, err)
-	}
-	st, _ := recordRunsStored(t, s)
-	if !st.Overflowed {
-		t.Fatalf("the record is not marked Overflowed: %+v", st)
-	}
-	if len(st.Checks) != 1 || st.Checks["seed"].CheckRunID != 1 {
-		t.Fatalf("the record holds %d checks, want the seed alone: a refused batch wrote part of itself", len(st.Checks))
-	}
-	waitCacheOverflowed(t, s)
-	pub := &recPub{}
-	runSummaryTick(s, pub, 0, logging.New("test"))
-	if pub.count() != 0 {
-		t.Fatalf("published %d settlements for a record a refused batch overflowed, want none", pub.count())
-	}
-}
-
-func waitCacheOverflowed(t *testing.T, s *Store) {
-	t.Helper()
-	key := Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-	testwait.Until(t, "the cache to hold "+key+" marked Overflowed", func() (string, bool) {
-		st, ok := s.cachedState(key)
-		if !ok {
-			return "no record of " + key, false
-		}
-		return fmt.Sprintf("overflowed %v, %d checks", st.Overflowed, len(st.Checks)), st.Overflowed
-	})
-}
-
-func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	s := openStore(t, conn)
-	other := recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:05:00Z")
-	other.SHA = "0123456789abcdef0123456789abcdef01234567"
-
-	changed, err := s.recordRuns(context.Background(), []contracts.CIObservation{
-		recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z"),
-		other,
-	})
-	if err == nil || changed {
-		t.Fatalf("recordRuns of two heads = %v, %v; want a refusal", changed, err)
-	}
-	for _, sha := range []string{recordRunsSHA, other.SHA} {
-		if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, sha)); !errors.Is(err, jetstream.ErrKeyNotFound) {
-			t.Fatalf("head %s after a refused write: %v, want no record (%v)", sha, err, jetstream.ErrKeyNotFound)
-		}
-	}
 }
 
 var (
@@ -220,8 +117,8 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := recordRunsFake()
+			s := openRecordRunsStore(t, conn, fake)
 			recordAll(t, s, recordRunsCheck("build", 100, "completed", "success", "2026-11-22T00:03:00Z"), order.first)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
@@ -304,7 +201,7 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 			if got := st.Checks["go-tests"]; got.CheckRunID != 400 || got.Conclusion != "success" || got.Concluded != (ConcludedRun{}) {
 				t.Fatalf("go-tests is %+v, want the passed re-run 400 keeping no concluded run", got)
 			}
-			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), recordRunsKey)
 			if err != nil {
 				t.Fatalf("read the record: %v", err)
 			}
@@ -515,8 +412,8 @@ func TestALaterCopyOfAnEarlierBuildsOlderResultIsNoNews(t *testing.T) {
 		{name: "the older run's first result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[0]) }},
 		{name: "the older run's later result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[2]) }},
 		{name: "a listing of the commit", take: func(r *missedRig, h head, runs []contracts.CIObservation) {
-			listing := HeadListing{Runs: []contracts.CIObservation{runs[2], runs[3]}}
-			if _, err := (&Writer{store: r.store}).RecordHeadRuns(r.t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil {
+			listing := earlierListing{Runs: []contracts.CIObservation{runs[2], runs[3]}}
+			if _, err := writeListing(r.t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil {
 				r.t.Fatal(err)
 			}
 		}},
@@ -659,8 +556,8 @@ func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := recordRunsFake()
+			s := openRecordRunsStore(t, conn, fake)
 			recordAll(t, s, row.first, row.second)
 			stored, _ := recordRunsStored(t, s)
 			if _, filed := stored.ChecksByApp["lint"][row.byApp]; filed == row.wantByAppAfterFilled {

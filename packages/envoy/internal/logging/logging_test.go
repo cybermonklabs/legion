@@ -215,7 +215,7 @@ func TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem(t *
 
 func TestNewWithHandlerWritesThroughTheGivenHandler(t *testing.T) {
 	var buf byteLog
-	logger := NewWithHandler("ci-reconcile", NewCloudHandler(&buf))
+	logger := NewWithHandler("delivery-reconcile", NewCloudHandler(&buf))
 	logger.Warn("from the wrapper", slog.String("key", "value"))
 	logger.Slog().Info("from slog", slog.String("key", "value"))
 
@@ -228,8 +228,8 @@ func TestNewWithHandlerWritesThroughTheGivenHandler(t *testing.T) {
 		if err := json.Unmarshal(lines[i], &entry); err != nil {
 			t.Fatalf("line %d is not one JSON object: %v\n%s", i, err, lines[i])
 		}
-		if entry["severity"] != want.severity || entry["message"] != want.message || entry["machine_id"] != "ci-reconcile" || entry["key"] != "value" {
-			t.Errorf("line %d: want severity=%s message=%q machine_id=ci-reconcile key=value, got %s",
+		if entry["severity"] != want.severity || entry["message"] != want.message || entry["machine_id"] != "delivery-reconcile" || entry["key"] != "value" {
+			t.Errorf("line %d: want severity=%s message=%q machine_id=delivery-reconcile key=value, got %s",
 				i, want.severity, want.message, lines[i])
 		}
 		if _, ok := entry["time"].(string); !ok {

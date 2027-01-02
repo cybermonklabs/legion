@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cirepairs"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -617,7 +618,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	stopped := startCIRepairs(ctx, client, nil, "", logger.Slog())
+	stopped := cirepairs.Start(ctx, client, nil, "", logger.Slog())
 	awaitDurable(t, client, bus.ListenerCIRepairsDurable, "the listener to create its durable for the CI repairs", func(*natsgo.ConsumerInfo) bool { return true })
 	last, want := uint64(0), map[float64]string{}
 	for _, answer := range answers {

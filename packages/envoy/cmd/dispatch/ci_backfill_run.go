@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +33,7 @@ const ciBackfillCaller = "ci_backfill"
 
 const backfillStatusPages = 10
 
-const backfillPerPage = 100
+const backfillPerPage = lanerepair.ObjectsPerPage
 
 type backfillLane struct {
 	copyBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
@@ -44,22 +43,7 @@ type backfillLane struct {
 	durable      string
 }
 
-type backfillList struct {
-	kind, member string
-	path         func(owner, name, sha string) string
-}
-
-var backfillLists = []backfillList{
-	{contracts.GithubCheckRun, "check_runs", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/commits/" + url.PathEscape(sha) + "/check-runs?filter=all"
-	}},
-	{contracts.GithubCheckSuite, "check_suites", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/commits/" + url.PathEscape(sha) + "/check-suites"
-	}},
-	{contracts.GithubWorkflowRun, "workflow_runs", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/actions/runs?head_sha=" + url.QueryEscape(sha)
-	}},
-}
+var backfillLists = []lanerepair.List{lanerepair.CheckRuns("all"), lanerepair.CheckSuites(), lanerepair.WorkflowRuns()}
 
 type ciBackfillRun struct {
 	pool     *store.Pool
@@ -458,22 +442,22 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if r.scope != backfillStatuses {
 		var startedAgain []lanerepair.Object
 		for _, list := range backfillLists {
-			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
+			err := r.github.ReadListPages(ctx, token, list.Path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
 				func(page []byte) (bool, error) {
-					objects, err := listedObjects(page, list.member)
+					objects, err := list.Objects(page)
 					if err != nil {
 						return false, err
 					}
 					for _, object := range objects {
-						if err := publish(lanerepair.Object{Kind: list.kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id}, object.body); err != nil {
-							return false, fmt.Errorf("publish %s %d: %w", list.kind, object.id, err)
+						if err := publish(lanerepair.Object{Kind: list.Kind, Repo: h.repo, HeadSHA: h.sha, ID: object.ID}, object.Body); err != nil {
+							return false, fmt.Errorf("publish %s %d: %w", list.Kind, object.ID, err)
 						}
-						startedAgain = append(startedAgain, earlierAttempts(list.kind, h, object)...)
+						startedAgain = append(startedAgain, earlierAttempts(list.Kind, h, object)...)
 					}
 					return false, nil
 				})
 			if err != nil {
-				return fail("read the "+list.member, err)
+				return fail("read the "+list.String(), err)
 			}
 		}
 		for _, object := range startedAgain {
@@ -593,15 +577,15 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 
 // GitHub's list of a commit's workflow runs leaves out each attempt before a run's newest, and its list
 // of check runs does not tell the newest attempt's from the earlier ones.
-func earlierAttempts(kind string, h backfillHead, object listedObject) []lanerepair.Object {
-	if kind != contracts.GithubWorkflowRun || object.attempt < 2 {
+func earlierAttempts(kind string, h backfillHead, object lanerepair.ListedObject) []lanerepair.Object {
+	if kind != contracts.GithubWorkflowRun || object.Attempt < 2 {
 		return nil
 	}
 	var reads []lanerepair.Object
-	for attempt := 1; attempt < object.attempt; attempt++ {
-		reads = append(reads, lanerepair.Object{Kind: kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id, Attempt: attempt})
+	for attempt := 1; attempt < object.Attempt; attempt++ {
+		reads = append(reads, lanerepair.Object{Kind: kind, Repo: h.repo, HeadSHA: h.sha, ID: object.ID, Attempt: attempt})
 	}
-	return append(reads, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: h.repo, HeadSHA: h.sha, ID: object.suite, Attempt: object.attempt})
+	return append(reads, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: h.repo, HeadSHA: h.sha, ID: object.SuiteID, Attempt: object.Attempt})
 }
 
 // A reader of cievents gives GitHub's refusal as an answer, not as an error. A 404 says that the attempt
@@ -633,41 +617,6 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, inst *backfillInstalla
 		return err
 	}
 	return r.sent(len(ids), last, epoch)
-}
-
-type listedObject struct {
-	id      int64
-	attempt int
-	suite   int64
-	body    json.RawMessage
-}
-
-func listedObjects(page []byte, member string) ([]listedObject, error) {
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(page, &answer); err != nil {
-		return nil, fmt.Errorf("decode the page: %w", err)
-	}
-	raw, held := answer[member]
-	if !held {
-		return nil, fmt.Errorf("the page holds no %s", member)
-	}
-	var bodies []json.RawMessage
-	if err := json.Unmarshal(raw, &bodies); err != nil {
-		return nil, fmt.Errorf("decode the page's %s: %w", member, err)
-	}
-	objects := make([]listedObject, 0, len(bodies))
-	for i, body := range bodies {
-		var named struct {
-			ID      int64 `json:"id"`
-			Attempt int   `json:"run_attempt"`
-			Suite   int64 `json:"check_suite_id"`
-		}
-		if err := json.Unmarshal(body, &named); err != nil || named.ID <= 0 {
-			return nil, fmt.Errorf("the page's %s holds an object %d with no id", member, i+1)
-		}
-		objects = append(objects, listedObject{id: named.ID, attempt: named.Attempt, suite: named.Suite, body: body})
-	}
-	return objects, nil
 }
 
 func (r *ciBackfillRun) awaitApplied(ctx context.Context, lastSeq uint64, lastEpoch int64) error {

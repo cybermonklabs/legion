@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -184,10 +185,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	defer client.Close()
 	c := newLoopClock()
 	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID))...)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
-	if err != nil {
-		t.Fatalf("open the reconcile's writer: %v", err)
-	}
 	const secret = "s"
 	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
@@ -219,25 +216,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	ciHead := contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}
-	var unrecorded []string
-	for _, status := range fixture.Statuses {
-		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
-			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
-			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
-			URL: status.TargetURL, Description: status.Description,
-		})
-		if !ok {
-			unrecorded = append(unrecorded, status.State)
-			continue
-		}
-		if changed, err := writer.RecordHeadEvidence(ctx, ciHead, nil, []contracts.StatusObservation{observation}); err != nil || !changed {
-			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
-		}
-	}
-	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
-	}
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName
 		if err := json.Unmarshal(run["name"], &name); err != nil {
@@ -250,6 +228,28 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		postEvent("check_run", `{"action": "completed", "check_run": `+string(checkRun)+`,
 			"sender": {"login": "ci", "type": "Bot"},
 			"repository": `+repository+`}`, fmt.Sprintf("d%d", i+1))
+	}
+	var unrecorded []string
+	for _, status := range fixture.Statuses {
+		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
+			URL: status.TargetURL, Description: status.Description,
+		})
+		if !ok {
+			unrecorded = append(unrecorded, status.State)
+			continue
+		}
+		testwait.Until(t, "the status "+observation.Context+" to land on the head's record", func() (int, bool) {
+			records, err := store.RecordStatusHeld(ctx, observation)
+			if err != nil {
+				t.Fatalf("record the status %s: %v", observation.Context, err)
+			}
+			return len(records), len(records) == 1
+		})
+	}
+	if !slices.Equal(unrecorded, wantUnrecorded) {
+		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 
 	c.settle(t, store, client.Conn, cistore.Key(head.owner, head.repo, head.number, head.sha))
@@ -299,7 +299,6 @@ const (
 type idsRig struct {
 	head   fixtureHead
 	store  *cistore.Store
-	writer *cistore.Writer
 	client *bus.Client
 	clock  *loopClock
 	post   func(checkRun string, delivery string)
@@ -315,10 +314,6 @@ func openIDsRig(t *testing.T, head fixtureHead) idsRig {
 	t.Cleanup(client.Close)
 	c := newLoopClock()
 	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(idsVerdictAppID))...)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
-	if err != nil {
-		t.Fatalf("open the reconcile's writer: %v", err)
-	}
 	const secret = "s"
 	handler := webhook.GitHubHandler(secret, "@legion", idsVerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(context.Background())
@@ -338,11 +333,18 @@ func openIDsRig(t *testing.T, head fixtureHead) idsRig {
 			t.Fatalf("handler status = %d, body=%s", rr.Code, rr.Body.String())
 		}
 	}
-	return idsRig{head: head, store: store, writer: writer, client: client, clock: c, post: post}
+	return idsRig{head: head, store: store, client: client, clock: c, post: post}
 }
 
 func (r idsRig) key() string {
 	return cistore.Key(r.head.owner, r.head.repo, r.head.number, r.head.sha)
+}
+
+func (r idsRig) earlierDispatchRead(t *testing.T, runs ...contracts.CIObservation) {
+	t.Helper()
+	if changed, err := cistore.EarlierDispatchRead(t, r.client.Conn, r.clock.fake, runs...); err != nil || !changed {
+		t.Fatalf("an earlier Dispatch's read of the head's runs: changed %v, %v", changed, err)
+	}
 }
 
 func (r idsRig) run(name string, id uint64, appID string) contracts.CIObservation {
@@ -370,20 +372,18 @@ func (r idsRig) stored(t *testing.T) cistore.State {
 	return cistore.State{}
 }
 
-func TestAWebhookOfARunDispatchAlreadyReadGivesTheSettlementTheRepositoryIDs(t *testing.T) {
+func TestAWebhookOfARunAnEarlierDispatchReadGivesTheSettlementTheRepositoryIDs(t *testing.T) {
 	t.Parallel()
 	r := openIDsRig(t, fixtureHead{owner: "example-org", repo: "example-repo", number: "46", sha: "1111111111111111111111111111111111111111"})
 	run := r.run("build", 600, contracts.GithubActionsAppID)
-	if changed, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
-		t.Fatalf("Dispatch's read of the run: changed %v, %v", changed, err)
-	}
+	r.earlierDispatchRead(t, run)
 	if st := r.stored(t); st.Webhook || st.RepositoryID != "" {
-		t.Fatalf("after Dispatch's read the record has the webhook mark %v and the repository id %q, want neither", st.Webhook, st.RepositoryID)
+		t.Fatalf("after the earlier Dispatch's read the record has the webhook mark %v and the repository id %q, want neither", st.Webhook, st.RepositoryID)
 	}
 	r.post(r.delivered(run), "d1")
 	st := r.stored(t)
 	if !st.Webhook || len(st.Checks) != 1 {
-		t.Fatalf("the webhook of the run Dispatch read left the webhook mark %v and %d checks, want the mark and the one run", st.Webhook, len(st.Checks))
+		t.Fatalf("the webhook of the run the earlier Dispatch read left the webhook mark %v and %d checks, want the mark and the one run", st.Webhook, len(st.Checks))
 	}
 	if sum := cistore.SummaryOf(st); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
 		t.Fatalf("the settlement of the record the webhook marked names the repository ids %q %q, want the webhook's %q %q",
@@ -394,9 +394,7 @@ func TestAWebhookOfARunDispatchAlreadyReadGivesTheSettlementTheRepositoryIDs(t *
 func TestARejectedVerdictRunGivesTheRecordTheRepositoryIDsOfItsDelivery(t *testing.T) {
 	t.Parallel()
 	r := openIDsRig(t, fixtureHead{owner: "example-org", repo: "example-repo", number: "47", sha: "2222222222222222222222222222222222222222"})
-	if changed, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{r.run("build", 700, contracts.GithubActionsAppID)}); err != nil || !changed {
-		t.Fatalf("Dispatch's read of the head's run: changed %v, %v", changed, err)
-	}
+	r.earlierDispatchRead(t, r.run("build", 700, contracts.GithubActionsAppID))
 	r.post(r.delivered(r.run("tester", 701, contracts.GithubActionsAppID)), "d1")
 	st := r.stored(t)
 	if len(st.DroppedRuns["7001"]) != 1 {
@@ -443,7 +441,7 @@ func publishSharedRounds(t *testing.T, name string) []*natsgo.Msg {
 	}
 	defer client.Close()
 	c := newLoopClock()
-	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID), cistore.WithVerify(false))...)
+	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID))...)
 	loopCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("fixture"))

@@ -3953,3 +3953,38 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		requireUnreadPublication(t, x.h, x.p, "GitHub not read")
 	})
 }
+
+// A line that names several commits held after one loss of CI messages gives its reason once, and none of the
+// three texts is cut. A commit held for another reason keeps its own. Control: the reason stands at each commit.
+func TestALineGivesALossOfCIMessagesOnce(t *testing.T) {
+	t.Parallel()
+	until := time.Date(2026, 12, 31, 8, 20, 0, 999, time.FixedZone("", 3600))
+	for _, row := range []struct {
+		name       string
+		open, over bool
+		want       string
+	}{
+		{"the loss ended", false, false, "CI messages were lost until 2026-12-31T07:20:00Z. Dispatch is reading this commit again from GitHub. No push is needed"},
+		{"more can be lost", true, false, "CI messages are being lost. Dispatch reads this commit again when that has ended. No push is needed"},
+		{"Dispatch stopped asking", false, true, "CI messages were lost until 2026-12-31T07:20:00Z, and GitHub gave no complete answer about this commit in 24 hours. " +
+			"A new commit or a full backfill of CI ends this"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			because := func(cause string) func(*mergewindow.PullRequest) {
+				return func(p *mergewindow.PullRequest) {
+					unreadChecks(p)
+					p.Unread, p.UnreadCauses = []string{mergewindow.UnreadChecks}, map[string]string{mergewindow.UnreadChecks: cause}
+				}
+			}
+			lost := mergewindow.LostMessagesCause(until, row.open, row.over)
+			s := window(pull(1, issueAt("ACME", 30), because(lost)), pull(2, issueAt("ACME", 20), because(lost)), pull(3, issueAt("ACME", 10), because("HTTP 502")))
+			s.Unread, s.GiveWay = "GitHub not read since 2026-12-31T07:44:00Z", true
+			head, _ := verdictOf(t, mergewindow.Evaluate(s, nil).Heads, 1)
+			want := "the required checks of #1 (" + row.want + "); the required checks of #2; the required checks of #3 (HTTP 502)."
+			if !strings.Contains(head.Summary, want) {
+				t.Errorf("the summary reads %q, want %q in it", head.Summary, want)
+			}
+		})
+	}
+}

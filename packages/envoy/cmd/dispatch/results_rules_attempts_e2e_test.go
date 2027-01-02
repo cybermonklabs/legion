@@ -502,6 +502,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	t.Run("a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads ambiguous, then passes once it lands", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, rerunHead, rerunRuns...)
 		server.github.setWorkflowRuns(rulesRepo, rerunHead, rerunSecond)
+		server.github.setEarlierAttempt(rulesRepo, rerunHead, rerunFirst)
 		issue := server.attemptsIssue(t, "A re-run whose attempt's delivery comes late", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequestAt(t, issue, rulesRepo, rerunLate, rerunHead, datedBack)
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "requested", rerunFirst)
@@ -531,6 +532,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	t.Run("a one-job suite whose attempt-2 job a workflow_job delivery placed, and whose check_suite counts one run, reads ambiguous, then passes once its late attempt-2 workflow_run lands", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, placedHead, placedRuns...)
 		server.github.setWorkflowRuns(rulesRepo, placedHead, placedSecond)
+		server.github.setEarlierAttempt(rulesRepo, placedHead, placedFirst)
 		issue := server.attemptsIssue(t, "A re-run whose job's attempt is known before its workflow run's", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequestAt(t, issue, rulesRepo, placedLate, placedHead, datedBack)
 		server.listener.postWorkflowRun(t, rulesRepo, placedHead, placedLate, "requested", placedFirst)

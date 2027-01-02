@@ -160,7 +160,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
-		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
+		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read and before the loop for re-runs lists it, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", Default: "the delivery reconcile interval", Required: "no",
 		Description: "How long one CI repair pass of a test process may take; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",

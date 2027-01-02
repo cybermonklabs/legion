@@ -2,8 +2,6 @@
 
 package cistore
 
-import "github.com/sjawhar/envoy/internal/bus"
-
 type storeTestHooks struct {
 	casHook         func(key string)
 	queueHook       func(key string)
@@ -20,13 +18,6 @@ type SummaryObserver interface {
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.testHooks.summaryObserver = observer }
-}
-
-// WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
-// returns, so every call of the writer and each watch a listing of it makes (VerifyWatch,
-// ReadWatch) goes through that handle.
-func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) WriterOption {
-	return func(o *writerOpts) { o.bucketWrap = bus.KeyValueWrapForTest(wrap) }
 }
 
 func (h *storeTestHooks) beforeSwap(key string) {
@@ -103,8 +94,6 @@ func (r scheduleReason) String() string {
 		return "stuck"
 	case reasonClaim:
 		return "claim"
-	case reasonVerify:
-		return "verify"
 	case reasonAttempt:
 		return "attempt"
 	}

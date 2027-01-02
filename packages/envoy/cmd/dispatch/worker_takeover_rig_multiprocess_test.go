@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -27,7 +26,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -142,13 +140,14 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 
 //nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
 func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
+	const watchedRepository, watchedHead = "Acme/Widgets", "abcdef1234567890abcdef1234567890abcdef12"
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
 	records := makeCIStateBucket(t, natsURL)
 	textversionstest.SeedIssue(t, database)
 	migrateSQL(t, database, `insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 7, $2, 'open', $3)`,
-		ciReconcileRepository, ciReconcileHeadSHA, textversionstest.Issue)
+		watchedRepository, watchedHead, textversionstest.Issue)
 	rig := workerTakeoverRig{t: t, database: database}
 	settler := rig.begin()
 	rig.exec(settler, `select pg_advisory_xact_lock($1, hashtext($2))`,
@@ -174,11 +173,11 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch attached and marked every issue with an open head"))
 
 	const recorded = `select ci_record_expires_at is not null from pull_request_heads where repo = $1 and number = 7`
-	if migrateRead[bool](t, database, recorded, ciReconcileRepository) {
+	if migrateRead[bool](t, database, recorded, watchedRepository) {
 		t.Fatal("the head already carries the expiry of a CI record, before one is written")
 	}
 	if _, err := records.Record(testnats.Context(t), contracts.CIObservation{
-		Owner: ciReconcileOwner, Repo: ciReconcileName, Number: "7", SHA: ciReconcileHeadSHA, CheckName: "unit", CheckRunID: 901,
+		Owner: "Acme", Repo: "Widgets", Number: "7", SHA: watchedHead, CheckName: "unit", CheckRunID: 901,
 		URL: "https://github.com/Acme/Widgets/runs/901", Status: "completed", Conclusion: "success",
 		ObservedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
@@ -187,7 +186,7 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	testwait.Eventually(t, "D to mark the issue owed in the write that keeps the expiry of the CI record", func() bool {
 		return rig.sqlBool(`select exists (select from pull_request_heads h join check_states_owed o on o.xmin = h.xmin
 			where h.repo = $1 and h.number = 7 and h.ci_record_expires_at is not null and o.issue_key = $2)`,
-			ciReconcileRepository, textversionstest.Issue)
+			watchedRepository, textversionstest.Issue)
 	})
 	if !workerHoldIs(t, database, ciRecordWatchHold, second) {
 		t.Fatal("D does not hold the CI record watch's hold after its mark")
@@ -424,7 +423,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	a.call(t, http.MethodPost, "/api/v1/issues/TAKE-3/asks",
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
-	seedCIReconcileHead(t, r.database)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /legion/v1/state", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -662,35 +660,6 @@ func (r *workerTakeoverRig) appendClose() {
 	}
 }
 
-func (r *workerTakeoverRig) requestVerify() uint64 {
-	r.t.Helper()
-	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
-	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
-		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
-	revision, err := r.ci.Put("verify."+key, []byte(value))
-	if err != nil {
-		r.t.Fatalf("request CI verification: %v", err)
-	}
-	return revision
-}
-
-func (r *workerTakeoverRig) verified(revision uint64) bool {
-	r.t.Helper()
-	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
-	entry, err := r.ci.Get(key)
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return false
-	}
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var state cirecord.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		r.t.Fatal(err)
-	}
-	return state.VerifiedRev >= revision
-}
-
 func (r *workerTakeoverRig) publishIntakes() {
 	r.t.Helper()
 	publishMergedPullRequests(r.t, r.js, "takeover", 9, 1, 0)
@@ -739,7 +708,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	key, pem := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
 	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	ci := startCIReconcileGitHub(t)
 	proxy := func(address string) *httputil.ReverseProxy {
 		target, err := url.Parse(address)
 		if err != nil {
@@ -747,7 +715,7 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		}
 		return httputil.NewSingleHostReverseProxy(target)
 	}
-	hookProxy, architectureProxy, ciProxy := proxy(webhook.URL()), proxy(architectureURL), proxy(ci.URL)
+	hookProxy, architectureProxy := proxy(webhook.URL()), proxy(architectureURL)
 	pullProxy := proxy(pulls.serve(t, "worker"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -759,8 +727,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		case rate != nil && (path == "/app" || path == "/app/installations" ||
 			path == "/installation/repositories" || path == serverCoreReadPath || path == "/rate_limit"):
 			rate.serve(w, req)
-		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
-			ciProxy.ServeHTTP(w, req)
 		case req.Method == http.MethodPost && path == "/graphql":
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -781,6 +747,5 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	t.Cleanup(server.Close)
 	env := githubAppEnv(t, server.URL)
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pem))
-	env["DISPATCH_VERDICT_APP_ID"] = ciReconcileVerdictApp
 	return env, webhook
 }

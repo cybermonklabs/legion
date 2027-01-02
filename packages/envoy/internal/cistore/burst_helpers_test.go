@@ -168,10 +168,6 @@ func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObser
 	}
 }
 
-func evidenceHead(h head) contracts.CIHead {
-	return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-}
-
 func droppedRun(h head, number string, id uint64) contracts.CIObservation {
 	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
 		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}

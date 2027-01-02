@@ -102,6 +102,7 @@ func (rig *streamRig) fill(percent int) {
 
 func (rig *streamRig) empty() {
 	rig.t.Helper()
+	rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_check_run' from ci_repair_outbox where published_at is not null`)
 	if err := rig.js.PurgeStream(lanerepair.AnswersStream); err != nil {
 		rig.t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func (rig *streamRig) empty() {
 func (rig *streamRig) stored() int {
 	rig.t.Helper()
 	var n int
-	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_repair_outbox`).Scan(&n); err != nil {
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_repair_outbox where published_at is null`).Scan(&n); err != nil {
 		rig.t.Fatal(err)
 	}
 	return n

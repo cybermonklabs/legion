@@ -63,6 +63,7 @@ const tables = [
   "ci_repair_outbox",
   "ci_repair_looks",
   "ci_repair_passes",
+  "ci_silent_commits",
   "ci_repair_turns",
   "ci_loss_recovery",
   "ci_loss_interior_scan",

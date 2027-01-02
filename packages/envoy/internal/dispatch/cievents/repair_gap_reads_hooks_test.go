@@ -16,13 +16,14 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (rig *needsRig) restart() {
 	before := rig.step
 	rig.step = NewRepairStep(rig.pool, before.Publisher, before.Waits, slog.New(slog.NewJSONHandler(rig.logs, nil)), metrics.New())
-	rig.step.Now, rig.step.ReadPace = before.Now, before.ReadPace
+	rig.step.Now, rig.step.ReadPace, rig.step.ListenerRequests = before.Now, before.ReadPace, before.ListenerRequests
 }
 
 func (rig *needsRig) deliver(sha, context string, created, at time.Time) {
@@ -35,8 +36,23 @@ func (rig *needsRig) deliver(sha, context string, created, at time.Time) {
 
 func (rig *needsRig) gap(epoch int64, to time.Time, closed bool) {
 	rig.t.Helper()
+	if rig.suitesOf == nil {
+		rig.suitesOf = noSuites
+	}
 	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, 1, 1, $2::timestamptz - interval '10 minutes', $2::timestamptz, case when $3 then $2::timestamptz end)`, epoch, to, closed)
+}
+
+func noSuites(query []byte) (status int, answer []byte) {
+	commits := map[string]any{}
+	for _, asked := range askedCommits.FindAllSubmatch(query, -1) {
+		commits["h"+string(asked[1])] = map[string]any{"checkSuites": map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}}
+	}
+	answer, err := json.Marshal(map[string]any{"data": map[string]any{"r0": commits, "rateLimit": map[string]any{"cost": 1}}})
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	return http.StatusOK, answer
 }
 
 func (rig *needsRig) intakeAt(applied, behindSince time.Time) {
@@ -88,13 +104,15 @@ func githubFailure(context string) needAnswer {
 
 // After a recorded gap of the lane, the repair asks GitHub once for each status that the gap holds at
 // an open pull request's head, by its context's name. Two of three contexts at open heads are older
-// than the gap. A status at a merge-group head and one at a closed pull request's head stay unread.
+// than the gap. A status at a merge-group head comes with a read of the whole commit, and one at a closed
+// pull request's head stays unread.
 // Nothing starts until the intake has applied a copy from after the gap's end: one from that very moment
 // is not enough, a copy from before it that is handed back and stays open changes nothing, and an open
 // gap of an older epoch stops nothing. A server error and an answer without the context are asked again, and the status stays held until GitHub
 // answers it. A new process goes on with what is left. One line says that the reads started and one that
 // they ended, each with its number of heads. A second gap asks each context again, and one line ends
-// the reads of both, also where the second holds nothing.
+// the reads of both, also where the second holds no status. The reads end once each open head was
+// compared with GitHub too.
 func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 	t.Parallel()
 	first, second := headSHA(401), headSHA(402)
@@ -119,7 +137,10 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		insertPullRequest(t, rig.pool, 404, closed, "closed")
 		rig.deliver(queued, "ci/old", testStart, mins(10))
 		rig.deliver(closed, "ci/old", testStart, mins(10))
-		rig.deliver(second, "ci/new", testStart, mins(31))
+		rig.moved(queued)
+		rig.showsCommit(queued, gitHubRun{id: 1403, suite: 403, app: testApp, attempt: 1, status: "completed", event: "merge_group"})
+		rig.showsStatuses(queued, nil)
+		rig.deliver(second, "ci/new", mins(31), mins(31))
 		rig.gap(rig.epoch-1, mins(5), false)
 		rig.gap(rig.epoch, mins(30), false)
 		rig.set(firstRead, serverError, needAnswer{status: http.StatusOK, body: statusContextAnswer("")}, githubFailure("ci/old"))
@@ -129,10 +150,14 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		rig.wantPass("while the intake is at the gap's end", mins(32), nil, nil)
 		rig.intakeAt(mins(31), mins(31))
 		started := []string{"INFO started 2"}
-		rig.wantPass("once the intake is past the gap's end", mins(33), []string{firstRead, secondRead}, started)
+		rig.wantPass("once the intake is past the gap's end", mins(33), append(threeListReads(queued), firstRead, secondRead,
+			listRead(lanerepair.Statuses(), queued, 1)), started)
 		rig.apply()
 		if !rig.heldByGap(first, "ci/old") || rig.heldByGap(second, "ci/old") {
 			t.Fatal("after an error for the first head and GitHub's status for the second, want the first held alone")
+		}
+		if rig.heldByGap(queued, "ci/old") {
+			t.Error("after the read of the merge-group head its status is still held")
 		}
 		rig.restart()
 		rig.wantPass("a new process, inside the wait", mins(38), nil, started)
@@ -150,9 +175,6 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		rig.wantPass("with nothing owed", mins(61), nil, ended)
 		rig.restart()
 		rig.wantPass("a new process after the end", mins(66), nil, ended)
-		if !rig.heldByGap(queued, "ci/old") {
-			t.Error("the merge-group head's status is no longer held")
-		}
 		var from, to time.Time
 		if err := rig.pool.QueryRow(t.Context(), `select reads_started_at, reads_ended_at from ci_event_gaps where stream_epoch = $1`,
 			rig.epoch).Scan(&from, &to); err != nil || !from.Equal(mins(33)) || !to.Equal(mins(61)) {
@@ -194,11 +216,12 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		rig.gap(rig.epoch, mins(36), true)
 		rig.wantPass("after the second gap", mins(37), both, []string{"INFO started 2", "INFO started 2"})
 		rig.apply()
-		rig.wantPass("with nothing owed", mins(42), nil, []string{"INFO started 2", "INFO started 2", "INFO ended 0"})
+		rig.wantPass("with the comparison owed alone", mins(42), nil, []string{"INFO started 2", "INFO started 2"})
+		rig.wantPass("with nothing owed", mins(47), nil, []string{"INFO started 2", "INFO started 2", "INFO ended 0"})
 		ends(t, rig, true, true)
 	})
 
-	t.Run("a second gap that holds nothing", func(t *testing.T) {
+	t.Run("a second gap that holds no status", func(t *testing.T) {
 		t.Parallel()
 		rig := open(t, first)
 		rig.gap(rig.epoch, mins(30), true)
@@ -207,8 +230,9 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		rig.apply()
 		rig.gap(rig.epoch, mins(36), true)
 		rig.deliver(first, "ci/old", mins(37), mins(37))
-		rig.wantPass("after the second gap", mins(42), nil, []string{"INFO started 1", "INFO ended 0"})
-		ends(t, rig, true, false)
+		rig.wantPass("after the second gap", mins(42), nil, []string{"INFO started 1", "INFO started 1"})
+		rig.wantPass("once the head was compared", mins(47), nil, []string{"INFO started 1", "INFO started 1", "INFO ended 0"})
+		ends(t, rig, true, true)
 	})
 }
 
@@ -265,7 +289,7 @@ func (s *lossSeed) after(minutes int) time.Time {
 
 // A status whose newer copy was lost in a gap, and whose receipt stands, is read once: by the loss
 // recovery, whether the receipts are matched to the lost range in the first pass, before it or after
-// it. The reads end only once that answer is applied, and not while a claim that GitHub answered with
+// it. The reads end only once that answer is applied and the head was compared with GitHub, and not while a claim that GitHub answered with
 // a server error stands, nor while the intake has a copy of the status still to apply. A receipt that
 // the recovery cannot read gets no read, and the last line is an ERROR. A second gap whose receipts are
 // not matched yet keeps the end back, whether it holds the status or not. Control: with the condition on
@@ -312,7 +336,8 @@ func TestAStatusLostWithItsReceiptIsReadOnceAfterAGap(t *testing.T) {
 		s.receiptsArrive()
 		s.wantPass("after the receipt", s.after(5), []string{s.read}, started)
 		s.applyWithReceipts()
-		s.wantPass("after the answer is applied", s.after(10), nil, ended)
+		s.wantPass("after the answer is applied", s.after(10), nil, started)
+		s.wantPass("once the head was compared", s.after(15), nil, ended)
 	})
 
 	t.Run("a server error first", func(t *testing.T) {
@@ -366,19 +391,17 @@ func TestAStatusLostWithItsReceiptIsReadOnceAfterAGap(t *testing.T) {
 			s.gap(s.epoch, s.after(2), true)
 			s.exec(`update ci_loss_recovery set phase = 'waiting'`)
 			s.receiptsWait()
-			want, reads := slices.Clone(started), []string{s.read}
-			if holds {
-				want = append(want, "INFO started 1")
-			} else {
-				s.deliver(s.sha, "ci/lost", s.now, s.after(3))
+			want, reads := append(slices.Clone(started), "INFO started 1"), []string{s.read}
+			if !holds {
+				s.deliver(s.sha, "ci/lost", s.after(3), s.after(3))
 				reads = nil
 			}
 			s.wantPass("the pass after the second gap", s.after(5), nil, want)
 			s.wantPass("while the receipts are not matched", s.after(10), nil, want)
 			s.receiptsArrive()
 			s.wantPass("the pass that matches them", s.after(15), nil, want)
+			s.wantPass("the reads of the second gap", s.after(20), reads, want)
 			if holds {
-				s.wantPass("the reads of the second gap", s.after(20), reads, want)
 				s.applyWithReceipts()
 			}
 			s.wantPass("after them", s.after(25), nil, append(want, "INFO ended 0"))
@@ -389,8 +412,10 @@ func TestAStatusLostWithItsReceiptIsReadOnceAfterAGap(t *testing.T) {
 // The reads after a gap end 24 hours after they started, with an ERROR that gives the number of open
 // heads still held. GitHub answers the first head's reads with a server error all that time. A pull
 // request that opens a week later at a head with an old status starts the reads again, for each held
-// status and with 24 hours of their own. They end with INFO once only a merge-group head is held,
-// which is in neither number.
+// status and with 24 hours of their own. They end with INFO once only a merge-group head is held, whose
+// status GitHub's list leaves out, and which is in neither number. That head is silent and was not compared
+// with GitHub either, and each pass reads it at most once. Control: the comparison after a gap asks again
+// about a commit that the pass asks about as a silent one.
 func TestTheReadsAfterAGapEndWithAnErrorWhereAHeadIsStillHeld(t *testing.T) {
 	t.Parallel()
 	rig := newNeedsRig(t)
@@ -401,6 +426,9 @@ func TestTheReadsAfterAGapEndWithAnErrorWhereAHeadIsStillHeld(t *testing.T) {
 	for _, sha := range []string{failing, late, queued} {
 		rig.deliver(sha, "ci/old", testStart, mins(10))
 	}
+	rig.moved(queued)
+	rig.showsCommit(queued, gitHubRun{id: 1423, suite: 423, app: testApp, attempt: 1, status: "completed", event: "merge_group"})
+	rig.set(listRead(lanerepair.Statuses(), queued, 1), slices.Repeat([]needAnswer{{status: http.StatusOK, body: `{"statuses":[]}`}}, 30)...)
 	rig.gap(rig.epoch, mins(30), true)
 	failingRead, lateRead := statusRead(failing, "ci/old"), statusRead(late, "ci/old")
 	failures := make([]needAnswer, 24)
@@ -410,14 +438,25 @@ func TestTheReadsAfterAGapEndWithAnErrorWhereAHeadIsStillHeld(t *testing.T) {
 	rig.set(failingRead, failures...)
 	const start, day = 33, 24 * 60
 	started := []string{"INFO started 1"}
+	queuedRead := listRead(lanerepair.Statuses(), queued, 1)
 	for minute := start; minute < start+day; minute += 30 {
-		rig.passAt(mins(minute), time.Minute)
+		read := rig.passAt(mins(minute), time.Minute)
+		if at := slices.Index(read, queuedRead); at >= 0 && slices.Contains(read[at+1:], queuedRead) {
+			t.Errorf("%d minutes after the start one pass read the merge-group head twice: %v", minute-start, read)
+		}
 		rig.apply()
 		if got := rig.gapLines(); !slices.Equal(got, started) {
 			t.Fatalf("%d minutes after the start the passes logged %q, want %q", minute-start, got, started)
 		}
 	}
-	if n := len(rig.reads()); n < 5 {
+	reads := map[string]int{}
+	for _, read := range rig.reads() {
+		reads[read]++
+	}
+	if n := reads[queuedRead]; n != wholeReadsPerMessage {
+		t.Errorf("a day of passes read the merge-group head %d times, want %d", n, wholeReadsPerMessage)
+	}
+	if n := reads[failingRead]; n < 5 {
 		t.Fatalf("a day of passes read the status %d times, want it asked again and again", n)
 	}
 	lines := append(started, "ERROR ended 1")

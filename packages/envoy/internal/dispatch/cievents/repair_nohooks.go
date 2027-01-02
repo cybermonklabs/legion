@@ -12,6 +12,8 @@ func (*repairHooks) aroundStored(answers []storedAnswer) []storedAnswer { return
 
 func (*repairHooks) aroundPublish(publish publishAnswers) publishAnswers { return publish }
 
+func (*repairHooks) runBeforeAnswer() {}
+
 type turnHooks struct{}
 
 func (*turnHooks) runAfterTurn() {}

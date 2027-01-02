@@ -26,7 +26,10 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 - Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
   This remains the default until `ci-lane serve`.
-  In neither mode does Dispatch poll GitHub for the CI of every open head; the [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers the listeners' requests in both.
+  In neither mode does Dispatch poll GitHub for the CI of every open head.
+  The [loop for re-runs](/legion/dispatch/server/ci-repair/#re-runs-of-only-the-failed-jobs-and-pull-requests-opened-during-a-run) reads the commits that the listener asks for, in both modes, and before the first activation too.
+  A listener of this release announces a commit's checks from its own record and ignores the setting `ENVOY_CI_VERIFY`.
+  A listener of an earlier release with the setting on waits for an answer that no Dispatch process gives, and announces nothing, so run it with the setting off.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
@@ -67,10 +70,14 @@ Each control also has an id you choose, such as `activate-<date>`, which no othe
 ```
 generation=<N> op=<activate or suspend> id="<id>" digest=<sha256> recorded_at=<RFC 3339> stream_epoch=<epoch> stream_seq=<seq>
 ci-lane: serving <legacy CI evidence, or stored CI evidence from activation N>
+ci-lane: full_backfill_ended_at=<RFC 3339, or none> comparisons_owed=<N>
 ci-lane: <state>
 ```
 
 The state is `not active` where no control is recorded, `active since generation <N>` where the latest control is an activation, and `suspended at generation <N>` where it is a suspension.
+The line before the state is about the newest generation, and a lane that was never activated has no such line.
+`full_backfill_ended_at` is when the generation's last full backfill ended.
+`comparisons_owed` is the number of open pull requests' heads that permit no merge until the repair has compared them with GitHub after a gap in the lane ([After a gap in the lane](#after-a-gap-in-the-lane)).
 `recorded_at` is the time the intake recorded for the control, and `stream_epoch` and `stream_seq` are the position of its message on the notification stream.
 
 ## suspend and activate
@@ -180,9 +187,11 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-3. Before a listener rollback, turn `ENVOY_CI_VERIFY` off at the listener where [the release order](/legion/dispatch/server/ci-reconcile/#release-order) asks for it.
+3. Before a listener rollback, set `ENVOY_CI_VERIFY` off at the listener, unless every Dispatch process already runs the release before this one: no Dispatch of this release answers a listener that waits for a verification.
 
 4. Only then turn the copies off, or roll the listener back.
+
+While the lane is suspended the backfill refuses to start, so nothing corrects such a result: keep the suspension short, and follow [Recovery](#recovery) as soon as the copies can go on again.
 
 With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
 
@@ -196,7 +205,9 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 
 3. Write your evidence record from those reads, then run `ci-lane activate --generation <N> --id <id> --evidence <file>`, with the next generation, and wait for it to exit 0.
 
-4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
+4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, as soon as it starts, which is more than 10 minutes after the activation.
+   Look first at the open pull requests, whose results people and the merge window wait for: the run's last line counts those not covered yet as `open heads still held`.
+   Where their results are still wrong after the backfill, and only then, go back to the release before ([Rolling Dispatch back](#rolling-dispatch-back)).
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until it prints `ci-backfill: complete`, which it does once it has read the head of every open pull request and the newest merged commit of each open issue in each repository.
    It then goes on with the merged pull requests and the older heads, and you need not wait for its end.
@@ -205,11 +216,9 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    The run names such a head with the open issues that need it and is complete without it, and Dispatch permits no merge by that head's checks.
    An issue that needs such a commit does not close on its `ci_check` until the commit is whole: read what `complete` counts as not whole before you serve, and use [`ci-backfill --head`](/legion/dispatch/server/ci-backfill/#reading-one-commit) for a commit that you repair by hand.
 
-5. Verify every Dispatch replica runs a release whose changelog says that the CI verify loop goes on after `ci-lane serve`.
-   An older one stops that loop, and the listeners then hold their result events.
+5. Verify every Dispatch replica runs this release.
    Before a roll back to an older release, follow [The way back](#the-way-back).
-   Update every webhook receiver to a listener release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on there.
-   Verify every webhook receiver runs the listener's suite-completeness guard with `ENVOY_CI_VERIFY` on, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
+   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and each listener of a release that still reads `ENVOY_CI_VERIFY` has it off.
    An unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
@@ -229,18 +238,48 @@ Go back from `ci-lane serve` in two steps, in this order:
 1. Run `envoy-dispatch ci-lane legacy`.
    It restores the readers of the listener's CI record, so a wrong answer from the stored evidence stops at once.
 
-2. Roll every Dispatch process back to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
-   That release holds the CI reconcile, the loop that reads the CI of open heads from GitHub on a timer, and runs it only while the legacy readers serve.
+2. Roll every Dispatch process back to the release before this one, whose CI verify loop answers the listeners in both modes.
+   A listener of this release asks for no verification and needs no answer to announce a commit, so roll it back only where you also want `ENVOY_CI_VERIFY` again, and turn the setting on only once every Dispatch process runs the release before.
+   To poll the CI of every open head again, go back further, to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
 
 Between the two steps, some answers are missing:
 
 - **Each check at a commit that had no CI message for 7 days reads unknown, also one that had passed.**
   The listener's record of a commit ends 7 days after its last write, and `ci-lane legacy` has the checks of every open pull request settled again.
-  This clears with step 2, or for one commit with a new CI run there.
+  This clears with a release that still has the CI reconcile, or for one commit with a new CI run there.
   A [CI backfill](/legion/dispatch/server/ci-backfill/) does not help, because the listener takes its answers only into a record that it still holds.
   Nor does the listener ask for a read of a commit whose record has ended.
 
 - **A result whose webhook was lost stays missing** until step 2, or until a later webhook, a listener's request or a CI backfill has its commit read.
+
+## After a gap in the lane
+
+The intake records a gap where messages left `ENVOY_CI_COPIES` before Dispatch read them.
+The repair reads the lost objects that retained receipts name.
+
+**After each gap, all merges of approved pull requests pause until their commits are compared with GitHub.**
+That is meant: the gap can have lost a failed check that nothing else shows.
+It ends by itself, after 10 to 15 minutes with a few thousand open pull requests and after up to 90 with ten times as many, and you run no command.
+
+- `ci-lane status` prints how many commits are left (`comparisons_owed`).
+
+- The merge window's check on such a commit says why it waits, names the end of the gap and says that no push is needed.
+  While the gap is still open it names no time.
+  After 24 hours without a complete answer from GitHub it says that a new commit or a full backfill of CI ends the wait.
+
+- `ci-lane serve` refuses while the gap is open or a comparison is owed.
+  Run it again once `comparisons_owed` is 0.
+
+- The repair writes `dispatch ci repair: the reads after a gap ended` at the end.
+  Where that line is an ERROR, its `heads` is the number of commits to look at first: each has its own WARN line, `dispatch ci repair: a silent commit is still held` ([CI repair](/legion/dispatch/server/ci-repair/#logs-and-metrics)).
+
+- A gap after the latest activation can lose the message of a run from before it.
+  After its comparison the check of that run reads unread (`before_activation`), and the commit is held (`head_before_activation`), until one more full [CI backfill](/legion/dispatch/server/ci-backfill/), or a push.
+
+- After the stream `ENVOY_CI_COPIES` was made again, its sequences start at 1 and older receipts say nothing about it.
+  Suspend the lane, activate it, and run a full backfill, as [Recovery](#recovery) says.
+
+- A release before this comparison does not know of it: after a rollback of Dispatch's image the merge window no longer waits for these commits.
 
 ## Before the first serve
 
@@ -248,13 +287,9 @@ Between the two steps, some answers are missing:
 The copies alone fill the CI record, and from about 31,000 commits the repair's search ends at its limit and reads no incomplete object.
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
-Before you run `ci-lane serve`, update every listener to a release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on where it is off.
-Keep it on at these listeners through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
+Before you run `ci-lane serve`, turn `ENVOY_CI_VERIFY` off at every listener of a release that still reads it, or update the listener to this release, which ignores it.
 
-Three limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of every open head:
-
-- A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
-  A new CI run at the commit brings the event.
+Two limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of every open head:
 
 - A commit of which no CI message arrived at all gets no event from the listener.
   Start a new CI run at that commit, or start the work that waits for it again by hand.
@@ -273,11 +308,11 @@ Start it as a Job ([CI backfill](/legion/dispatch/server/ci-backfill/#comparing-
 It names each result of an open pull request's head that the record holds otherwise than GitHub, each head that it could not read, and what the delivery receipts say was lost since the activation.
 Explain or repair each line before you serve.
 
-A commit status from before a recorded gap reads `status_before_lane_gap` until something newer than the gap proves it: a newer status of its context, or, at the head of an open pull request, an answer of GitHub that holds a status of the context and whose read began after the gap.
-A failed answer, an answer without the context and an older status that arrives late prove nothing.
-The repair sends that read by itself ([CI repair](/legion/dispatch/server/ci-repair/)).
-
-No repair and no backfill reads a merge group's head for that: one that `status_before_lane_gap` holds stays held until a newer status of each of those contexts is delivered, or until 30 days after its `merge_group` run was first stored.
+A commit status from before a recorded gap reads `status_before_lane_gap` until something newer than the gap proves it: a newer status of its context that GitHub made after the gap, or an answer of GitHub that holds a status of the context and whose read began after the gap.
+At a merge group's head that answer has to give the status's id, as GitHub's list of a commit's statuses does.
+A failed answer, an answer without the context, and a status that GitHub made before the gap's end and that arrives late prove nothing.
+The repair sends these reads by itself, at a merge group's head with its read of the whole commit ([CI repair](/legion/dispatch/server/ci-repair/#commits-whose-messages-stopped)).
+Such a head stays held no longer than 30 days after its `merge_group` run was first stored.
 
 ## An outage nobody planned
 

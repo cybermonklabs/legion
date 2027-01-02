@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -625,9 +624,8 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadsAtOnce) {
-		t.Errorf("bounded recovery must resume durably and send each request once, at most %d at a time: reads %v, peak %d",
-			min(budget, cievents.CIRepairReadsAtOnce), got, peak.Load())
+	if !slices.Equal(got, want) || peak.Load() != 1 {
+		t.Errorf("bounded recovery must resume durably and send each request once, one at a time: reads %v, peak %d", got, peak.Load())
 	}
 	if got := r.answers(); !slices.Equal(got, checkRunAnswers(ids...)) {
 		t.Errorf("bounded recovery must answer each lost check run once: got %v", got)

@@ -95,7 +95,6 @@ func webhookListenerProcess() process {
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
 			"ENVOY_CI_LANE":               "on",
-			"ENVOY_CI_VERIFY":             "on",
 			"ENVOY_GITHUB_WEBHOOK_SECRET": perLaunch,
 			"ENVOY_MACHINE_ID":            "gke",
 			"ENVOY_SESSION_MAX_AGE":       "2h",

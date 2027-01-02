@@ -3,6 +3,7 @@ package lanerepair
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -391,6 +392,34 @@ func TestReadInEpochRefusesAnotherEpochBeforeItsClaimAndItsRead(t *testing.T) {
 					row.epoch, current, err, sent, claims, reads, row.reads)
 			}
 		})
+	}
+}
+
+// A read's position orders its answer against the messages of the stream, and a whole commit counts as read
+// once its answers are applied. A position from the old copy of a server that sees no leader would place
+// the answer before facts that it is newer than. So the read asks GitHub nothing. Mutant: the read takes its
+// position from any answer.
+func TestAReadTakesNoPositionFromAnAnswerThatNamesNoLeader(t *testing.T) {
+	rig := newRepairRig(t, nil)
+	rig.runs[7001] = checkRunAnswer(7001)
+	rig.seed(t, 1)
+	url := testnats.ChangeAnswersOn(t, rig.publisher.Bus.Connection().ConnectedUrl(), "$JS.API.STREAM.INFO."+cievidence.CopiesStream,
+		func(_ []byte, answer map[string]any) error {
+			answer["cluster"] = map[string]any{"name": "envoy-nats"}
+			return nil
+		})
+	client, err := envoybustest.Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	rig.publisher.Bus = client
+	_, err = rig.publisher.Read(testwait.Context(t), Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}, "ci_repair")
+	rig.mu.Lock()
+	reads := len(rig.reads)
+	rig.mu.Unlock()
+	if !errors.Is(err, envoybustest.ErrNotFromLeader) || reads != 0 {
+		t.Errorf("a read on an answer that names no leader = %v after %d reads of GitHub, want %v and none", err, reads, envoybustest.ErrNotFromLeader)
 	}
 }
 

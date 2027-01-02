@@ -31,7 +31,7 @@ func TestTaskPullAttributionPreservesACheckedHeadsReadInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := LockPullRequestHead(ctx, tx, head.Repo, head.Number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {

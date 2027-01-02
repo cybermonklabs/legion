@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -88,7 +88,6 @@ const (
 	jobIssueAskRepair
 	jobGitHubReadsCopy
 	jobWebhookRedelivery
-	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
 	jobAccessLosses
@@ -193,7 +192,6 @@ var jobs = [...]struct {
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
-	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
 	jobAccessLosses:                   {"access losses", workerRole, nil, nil},
@@ -203,7 +201,7 @@ var jobs = [...]struct {
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, nil, nil},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile", "CI held reads"}, []string{"delivery-reconcile", delivery.PullReplayLease, cievents.HeldReadsLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},

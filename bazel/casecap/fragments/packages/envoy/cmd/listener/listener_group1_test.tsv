@@ -297,7 +297,6 @@
 ["TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead"]	270
 ["TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt"]	270
 ["TestBrokerTokensRefuseABusWithNoJetStream"]	270
-["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
 ["TestCheckSelfHealth_DurableProbeFailurePropagates"]	270
 ["TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay"]	270

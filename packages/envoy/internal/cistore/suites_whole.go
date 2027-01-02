@@ -94,6 +94,17 @@ func joblessWorkflows(st State, runs map[string][]*Check, verdictApp string) []s
 	return suites
 }
 
+func (s State) lacksAnAttempt(verdictApp string) bool {
+	runs := suiteRuns(s, verdictApp)
+	for id, suite := range s.Suites {
+		if suite.Status == "completed" && contracts.GithubSuiteCanHold(suite.AppID) && (verdictApp == "" || suite.AppID != verdictApp) &&
+			(completionOf(s, suite, runs[id]) != completionOwn || lacksAttempt(s, suite, runs[id])) {
+			return true
+		}
+	}
+	return len(joblessWorkflows(s, runs, verdictApp)) > 0
+}
+
 func lacksAttempt(st State, suite Suite, runs []*Check) bool {
 	n, jobs := newestAttemptOf(st, suite.ID, runs), 0
 	ended, told := readTime(attemptOf(st.SuiteFacts[suite.ID], n).EndedAt)

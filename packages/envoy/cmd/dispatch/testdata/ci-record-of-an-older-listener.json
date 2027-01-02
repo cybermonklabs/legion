@@ -1,0 +1,115 @@
+{
+  "owner": "cybermonklabs",
+  "repo": "legion",
+  "number": "214",
+  "sha": "000000d6000000d6000000d6000000d6000000d6",
+  "repository_id": "650001",
+  "checks": {
+    "build": {
+      "name": "build",
+      "check_run_id": 214000204,
+      "url": "https://github.com/cybermonklabs/legion/actions/runs/214000002/job/214000204",
+      "status": "completed",
+      "conclusion": "success",
+      "observed_at": "2026-12-30T07:59:10Z",
+      "app_id": "15368",
+      "suite_id": "214000001",
+      "started_at": "2026-12-30T07:58:20Z",
+      "completed_at": "2026-12-30T07:59:10Z"
+    },
+    "lint": {
+      "name": "lint",
+      "check_run_id": 214000102,
+      "url": "https://github.com/cybermonklabs/legion/actions/runs/214000002/job/214000102",
+      "status": "completed",
+      "conclusion": "success",
+      "observed_at": "2026-12-30T07:55:20Z",
+      "app_id": "15368",
+      "suite_id": "214000001",
+      "started_at": "2026-12-30T07:55:00Z",
+      "completed_at": "2026-12-30T07:55:20Z"
+    },
+    "unit": {
+      "name": "unit",
+      "check_run_id": 214000203,
+      "url": "https://github.com/cybermonklabs/legion/actions/runs/214000002/job/214000203",
+      "status": "completed",
+      "conclusion": "success",
+      "observed_at": "2026-12-30T07:59:00Z",
+      "app_id": "15368",
+      "suite_id": "214000001",
+      "started_at": "2026-12-30T07:58:20Z",
+      "completed_at": "2026-12-30T07:59:00Z"
+    }
+  },
+  "suites": {
+    "214000001": {
+      "id": "214000001",
+      "app_id": "15368",
+      "status": "completed",
+      "conclusion": "success",
+      "observed_at": "2026-12-30T07:59:20Z",
+      "latest_runs": 3,
+      "completed_attempt": 2
+    }
+  },
+  "last_event_at": 1798740587449,
+  "generation": 9,
+  "emitted_count": 1,
+  "settled_emitted": false,
+  "runs": {
+    "build": [
+      {
+        "name": "build",
+        "check_run_id": 214000104,
+        "url": "https://github.com/cybermonklabs/legion/actions/runs/214000002/job/214000104",
+        "status": "completed",
+        "conclusion": "failure",
+        "observed_at": "2026-12-30T07:55:40Z",
+        "app_id": "15368",
+        "suite_id": "214000001",
+        "started_at": "2026-12-30T07:55:00Z",
+        "completed_at": "2026-12-30T07:55:40Z"
+      }
+    ],
+    "unit": [
+      {
+        "name": "unit",
+        "check_run_id": 214000103,
+        "url": "https://github.com/cybermonklabs/legion/actions/runs/214000002/job/214000103",
+        "status": "completed",
+        "conclusion": "failure",
+        "observed_at": "2026-12-30T07:55:30Z",
+        "app_id": "15368",
+        "suite_id": "214000001",
+        "started_at": "2026-12-30T07:55:00Z",
+        "completed_at": "2026-12-30T07:55:30Z"
+      }
+    ]
+  },
+  "runs_whole": true,
+  "suite_facts": {
+    "214000001": {
+      "path": ".github/workflows/ci.yaml",
+      "event": "pull_request",
+      "run_id": "214000002",
+      "attempts": [
+        {
+          "number": 1,
+          "started_at": "2026-12-30T07:55:00Z"
+        },
+        {
+          "number": 2,
+          "started_at": "2026-12-30T07:58:20Z"
+        }
+      ]
+    }
+  },
+  "job_attempts": {
+    "214000203": 2,
+    "214000204": 2
+  },
+  "webhook": true,
+  "webhook_at": 1798740587449,
+  "schema": 1
+}

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -29,7 +28,7 @@ import (
 type listedRecordRead struct {
 	name string
 	own  string
-	read func(ctx context.Context, reader *Reader, writer *Writer, h head) (string, error)
+	read func(ctx context.Context, reader *Reader, store *Store, h head) (string, error)
 }
 
 func heldAs(held bool) string {
@@ -40,15 +39,12 @@ func heldAs(held bool) string {
 }
 
 var listedRecordReads = []listedRecordRead{
-	{"Reader.Head", "lint", func(ctx context.Context, reader *Reader, _ *Writer, h head) (string, error) {
+	{"Reader.Head", "lint", func(ctx context.Context, reader *Reader, _ *Store, h head) (string, error) {
 		state, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
 		return strings.Join(slices.Sorted(maps.Keys(state.Checks)), ","), err
 	}},
-	{"Writer.recordOtherSpellings", "", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), HeadListing{})
-	}},
-	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		heads, unread, err := writer.store.recordsOnLeader(ctx, writer.store.newBucketReads(), h.owner, h.repo, h.sha)
+	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, store *Store, h head) (string, error) {
+		heads, unread, err := store.recordsOnLeader(ctx, store.newBucketReads(), h.owner, h.repo, h.sha)
 		if err := cmp.Or(err, unread); err != nil {
 			return "", err
 		}
@@ -95,10 +91,10 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
 					t.Cleanup(conn.Close)
-					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+					reader, unwatched, ctx := settlerReader(t, conn), unwatchedStore(t, conn, nil), testwait.Context(t)
 
 					unread.Fail(bustest.LastRead, subject, -1)
-					if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
+					if answer, err := read.read(ctx, reader, unwatched, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
 						t.Fatalf("over a record the leader lists and does not read = %q (%v), want bus.ErrUnreadableSubject", answer, err)
 					}
 
@@ -114,7 +110,7 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					if row.two {
 						want = read.own
 					}
-					if answer, err := read.read(ctx, reader, writer, h); err != nil || answer != want {
+					if answer, err := read.read(ctx, reader, unwatched, h); err != nil || answer != want {
 						t.Fatalf("over a record gone between the listing and its read = %q (%v), want %q", answer, err, want)
 					}
 				})
@@ -138,7 +134,7 @@ func TestARecordDamagedOnTheServersDiskIsNeverMissing(t *testing.T) {
 	}
 	server.FlipStored(t, "KV_"+bus.CIStateBucket, entry.Value())
 	conn := testnats.Connect(t, url)
-	reader, writer := settlerReader(t, conn), dispatchWriter(t, conn)
+	reader, writer := settlerReader(t, conn), unwatchedStore(t, conn, nil)
 	for _, read := range listedRecordReads {
 		if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
 			t.Errorf("%s over a record that is damaged on the server's disk = %q (%v), want bus.ErrUnreadableSubject", read.name, answer, err)
@@ -165,9 +161,9 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	}
 	conn := testnats.Connect(t, unread.URL())
 	t.Cleanup(conn.Close)
-	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	reader, unwatched, ctx := settlerReader(t, conn), unwatchedStore(t, conn, nil), testwait.Context(t)
 	for _, read := range listedRecordReads {
-		if answer, err := read.read(ctx, reader, writer, h); err != nil || answer != "" {
+		if answer, err := read.read(ctx, reader, unwatched, h); err != nil || answer != "" {
 			t.Errorf("%s = %q (%v), want no record", read.name, answer, err)
 		}
 	}
@@ -202,7 +198,7 @@ func TestARecordIsReadBesideAMemberThatKnowsNoLeader(t *testing.T) {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
 	conn := testnats.Connect(t, testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket).URL())
-	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	reader, writer, ctx := settlerReader(t, conn), unwatchedStore(t, conn, nil), testwait.Context(t)
 	for _, row := range listedRecordReads {
 		t.Run(row.name, func(t *testing.T) {
 			if got, err := row.read(ctx, reader, writer, h); err != nil || got != row.own {
@@ -234,7 +230,7 @@ func TestANewRecordIsMadeWhereNoLeaderAnswersTheRead(t *testing.T) {
 			member.Answers(testnats.AnswersNever, testnats.AnswersNever)
 			store := openStore(t, testnats.Connect(t, member.URL()))
 			member.Answers(testnats.AnswersAlone, row.reads)
-			if _, err := store.updateHeld(t.Context(), h.owner, h.repo, h.number, h.sha, "", func(*State) bool { return true }); !errors.Is(err, bus.ErrNoLeaderAnswered) {
+			if _, err := store.updateWith(t.Context(), h.owner, h.repo, h.number, h.sha, &pendingMutation{heldOnly: true, done: make(chan combineOutcome, 1), mutate: func(*State) bool { return true }}); !errors.Is(err, bus.ErrNoLeaderAnswered) {
 				t.Errorf("a write onto the held record of a head that has none answers %v, want bus.ErrNoLeaderAnswered", err)
 			}
 			if err := record(store, h.check("lint", 961, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
@@ -325,7 +321,7 @@ func (kv *readsOfCopies) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 // TestTheReadsOfOneCallerShareTheSecondOfQuestions: no question reaches the leader. The tries of one job's
-// records, and the reads of one pass's writer, ask again for one second in all. Each later read takes the first
+// records, and the reads of one delivery, ask again for one second in all. Each later read takes the first
 // answer.
 func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	t.Parallel()
@@ -336,7 +332,7 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket)
 	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
 	conn := testnats.Connect(t, member.URL())
-	store, writer, ctx := openStore(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	store, ctx := openStore(t, conn), testwait.Context(t)
 	var asked atomic.Int32
 	member.Before(func() { asked.Add(1) })
 	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
@@ -345,12 +341,6 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	}
 	if got := asked.Swap(0); got > 100 {
 		t.Errorf("the %d tries of recordsOnLeader asked %d questions, want one second of them and two for each try", pendingJobsAttempts, got)
-	}
-	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}}); !errors.Is(err, bus.ErrNotFromLeader) {
-		t.Errorf("RecordHeadRuns answers %v, want bus.ErrNotFromLeader from the list of the head's other records", err)
-	}
-	if got := asked.Swap(0); got > 25+3+pendingJobsAttempts {
-		t.Errorf("a whole listing and the list of the head's other records asked %d questions, want one second of them and one for each later read", got)
 	}
 	delivery := bus.ShareLeaderAsks(ctx)
 	for i := range 3 {
@@ -361,14 +351,6 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	}
 	if got := asked.Swap(0); got > 25+3*(3+pendingJobsAttempts) {
 		t.Errorf("a delivery for three new records asked %d questions, want one second of them and one for each later read", got)
-	}
-	for read := range 5 {
-		if _, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); !errors.Is(err, bus.ErrNoLeaderAnswered) {
-			t.Errorf("ReadHeadFromLeader answers %v, want bus.ErrNoLeaderAnswered", err)
-		}
-		if got := asked.Swap(0); read > 0 && got > 2 {
-			t.Errorf("read %d of the pass asked %d questions, want the first answer taken", read+1, got)
-		}
 	}
 }
 
@@ -394,7 +376,7 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the reader: %v", err)
 	}
-	writer, ctx := dispatchWriter(t, conn), testwait.Context(t)
+	ctx := testwait.Context(t)
 	for _, row := range []struct {
 		name string
 		read func(h head) (bool, error)
@@ -402,14 +384,6 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 		{"Reader.Head with no settler's lookup", func(h head) (bool, error) {
 			_, present, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
 			return present, err
-		}},
-		{"Writer.ReadHead", func(h head) (bool, error) {
-			read, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha)
-			return read.Found, err
-		}},
-		{"Writer.ReadHeadFromLeader", func(h head) (bool, error) {
-			read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
-			return read.Found, err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -425,33 +399,6 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 				t.Fatalf("over a key the leader reads = %t (%v), want it held", held, err)
 			}
 		})
-	}
-}
-
-// TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing: a stopped record is read a second time, after
-// the identity of its stream, and the block that holds it breaks between the two reads.
-func TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing(t *testing.T) {
-	t.Parallel()
-	h := head{"example-org", "example-repo", "80", "777777777777777777777777777777777777777b"}
-	direct, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	putRecord(t, openStore(t, direct), h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
-	unread, subject := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket), testnats.KVSubject(bus.CIStateBucket, h.key())
-	conn := testnats.Connect(t, unread.URL())
-	t.Cleanup(conn.Close)
-	writer := dispatchWriter(t, conn)
-	unread.Before(func(read bustest.StoredRead) {
-		if read.Subject == subject {
-			unread.Fail(bustest.LastRead, subject, -1)
-		}
-	})
-	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); !errors.Is(err, bus.ErrUnreadableSubject) || read.Found {
-		t.Fatalf("over a stopped record that is not read again = %+v (%v), want bus.ErrUnreadableSubject", read, err)
-	}
-	unread.Before(nil)
-	unread.Heal()
-	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); err != nil || !read.Stopped {
-		t.Fatalf("over a stopped record that the leader reads = %+v (%v), want its stop", read, err)
 	}
 }
 
@@ -664,21 +611,21 @@ func TestAnUnreadableHeldRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 	}
 }
 
-func TestACASRefusesAnUnreadableRecord(t *testing.T) {
+func TestACompareAndSwapRefusesAnUnreadableRecord(t *testing.T) {
 	t.Parallel()
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	kept := openStore(t, direct)
 	h := head{"example-org", "example-repo", "104", heldCommit}
-	putRecord(t, kept, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
+	putRecord(t, kept, h, func(st *State) { st.VerifyStopped = "stopped" })
 	before := getRecord(t, kept, h.key())
 	readOnlyThroughTheLeader(t, direct)
 	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
-	writer, ctx := dispatchWriter(t, testnats.Connect(t, unread.URL())), testwait.Context(t)
+	store, ctx := unwatchedStore(t, testnats.Connect(t, unread.URL()), nil), testwait.Context(t)
 	apply := func() (bool, error) {
-		kv := writer.store.kv()
-		_, _, changed, err := writer.store.casRecord(ctx, kv, h.key(), kv.Update, func(st *State) (bool, error) {
-			st.VerifyStopped, st.VerifyStops = "", 0
+		kv := store.kv()
+		_, _, changed, err := store.casRecord(ctx, kv, h.key(), kv.Update, func(st *State) (bool, error) {
+			st.VerifyStopped = ""
 			return true, nil
 		})
 		return changed, err
@@ -698,58 +645,8 @@ func TestACASRefusesAnUnreadableRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if changed, err := apply(); changed || !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("the deleted record = changed %t (%v), want natsgo.ErrKeyNotFound", changed, err)
+		t.Fatalf("the deleted record = changed %t (%v)", changed, err)
 	}
-}
-
-func TestVerifyPlacesGoesPastARecordTheLeaderCannotRead(t *testing.T) {
-	t.Parallel()
-	direct, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	fake := verifyFake()
-	kept := openStore(t, direct)
-	holder := dispatchWriter(t, direct, WithWriterClock(stampsOn(t, fake)))
-	stream, ctx := streamOf(t, holder), testwait.Context(t)
-	var requests []contracts.CIVerifyRequest
-	for i, number := range []string{"131", "132"} {
-		h := head{"example-org", "example-repo", number, heldCommit}
-		putRecord(t, kept, h, func(*State) {})
-		request := contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, Revision: uint64(i + 1), Stream: stream}
-		requests = append(requests, request)
-	}
-	hold := func(request contracts.CIVerifyRequest) time.Time {
-		t.Helper()
-		fake.Advance(time.Minute)
-		held := time.UnixMilli(fake.Now().UnixMilli())
-		if marked, err := holder.MarkHeld(ctx, request.Head, request.Revision, stream); err != nil || !marked {
-			t.Fatalf("a hold of request %d: marked %v, %v", request.Revision, marked, err)
-		}
-		return held
-	}
-	known := []time.Time{hold(requests[0]), hold(requests[1])}
-	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
-	reader := dispatchWriter(t, testnats.Connect(t, unread.URL()), WithWriterClock(stampsOn(t, fake)))
-	require := func(what string, unreadable bool, want ...time.Time) {
-		t.Helper()
-		places, err := reader.VerifyPlaces(ctx, requests)
-		if errors.Is(err, bus.ErrUnreadableSubject) != unreadable || !unreadable && err != nil {
-			t.Fatalf("%s: error %v, want an unreadable record named: %v", what, err, unreadable)
-		}
-		for i, place := range places {
-			if !place.Held.Equal(want[i]) {
-				t.Errorf("%s: request %d stands at %v, want %v", what, i+1, place.Held, want[i])
-			}
-		}
-	}
-	require("both records read", false, known...)
-	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, Key(requests[0].Head.Owner, requests[0].Head.Repo, requests[0].Head.Number, requests[0].Head.SHA)), -1)
-	for range 2 {
-		hold(requests[0])
-		require("the first record unread", true, known[0], hold(requests[1]))
-	}
-	unread.Heal()
-	healed := []time.Time{hold(requests[0]), hold(requests[1])}
-	require("both records read again", false, healed...)
 }
 
 func TestStoredAtDistinguishesAnUnreadableKeyFromAnOldRevision(t *testing.T) {

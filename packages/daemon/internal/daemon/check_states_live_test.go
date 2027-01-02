@@ -417,4 +417,7 @@ func activateCILaneLongAgo(t *testing.T, database string) {
 		on conflict do nothing`); err != nil {
 		t.Fatalf("record the CI lane's activation in Dispatch's database: %v", err)
 	}
+	if _, err := conn.Exec(t.Context(), `select pg_notify('dispatch_ci_serving', '')`); err != nil {
+		t.Fatalf("wake Dispatch's CI polling: %v", err)
+	}
 }

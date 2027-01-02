@@ -31,7 +31,6 @@ import (
 // sources must disagree so reading the wrong source cannot pass the test.
 func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T) {
 	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
-	s.env["DISPATCH_PPROF_PORT"] = "0"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
 	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
@@ -82,19 +81,6 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 			append([]string{"ci-lane"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
-	bucket := ciStateBucket(t, s.natsURL)
-	answersRead := func(when string) {
-		t.Helper()
-		request := "read." + cirecord.Key(bootReadsOwner, bootReadsName, strconv.Itoa(pull.number), pull.head)
-		if _, err := bucket.Create(request, fmt.Appendf(nil, `{"kind":"read","owner":%q,"repo":%q,"number":"%d","sha":%q}`,
-			bootReadsOwner, bootReadsName, pull.number, pull.head)); err != nil {
-			t.Fatalf("write the listener's read request %s: %v", when, err)
-		}
-		testwait.Until(t, "the CI verify to answer the listener's read request "+when, func() (string, bool) {
-			_, err := bucket.Get(request)
-			return fmt.Sprintf("read of the request: %v", err), errors.Is(err, nats.ErrKeyNotFound)
-		})
-	}
 	wantWindow := func(passed bool) {
 		t.Helper()
 		testwait.Until(t, "the merge window to read the selected CI source", func() (string, bool) {
@@ -119,7 +105,6 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 
 	wantResults("success")
-	answersRead("before the switch")
 	wantWindow(true)
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "staged-cutover")
 	l := s.lane
@@ -141,12 +126,14 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("failure")
 	wantWindow(false)
-	answersRead("while the event-fed record serves")
-	if out, err := lane("legacy"); err != nil {
+	out, err := lane("legacy")
+	if err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}
+	if want := "ci-lane: serving legacy CI evidence\n"; !strings.HasSuffix(out, want) {
+		t.Errorf("ci-lane legacy printed %q, want it to end with %q", out, want)
+	}
 	wantResults("success")
-	answersRead("after the return to the legacy readers")
 	wantWindow(true)
 }
 

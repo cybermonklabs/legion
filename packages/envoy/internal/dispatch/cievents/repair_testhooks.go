@@ -11,6 +11,7 @@ type repairHooks struct {
 	Now               func() time.Time
 	stopBeforePublish func() bool
 	publishRefused    func() error
+	beforeEachAnswer  func()
 	stopAfterStore    func() bool
 }
 
@@ -29,17 +30,23 @@ func (h *repairHooks) aroundStored(answers []storedAnswer) []storedAnswer {
 }
 
 func (h *repairHooks) aroundPublish(publish publishAnswers) publishAnswers {
-	return func(ctx context.Context, stop *streamStop, answers []storedAnswer) ([]string, error) {
+	return func(ctx context.Context, stop *streamStop, answers []storedAnswer, mayGoOn func() bool) ([]string, error) {
 		if h.publishRefused != nil {
 			if err := h.publishRefused(); err != nil {
 				return nil, err
 			}
 		}
-		published, err := publish(ctx, stop, answers)
+		published, err := publish(ctx, stop, answers, mayGoOn)
 		if len(published) != 0 && h.stopAfterStore != nil && h.stopAfterStore() {
 			return nil, err
 		}
 		return published, err
+	}
+}
+
+func (h *repairHooks) runBeforeAnswer() {
+	if h.beforeEachAnswer != nil {
+		h.beforeEachAnswer()
 	}
 }
 

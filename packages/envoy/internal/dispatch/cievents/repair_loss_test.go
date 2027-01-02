@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -270,6 +271,164 @@ func recoverDedicatedLoss(t *testing.T, discard, pastTheRange bool) {
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
 		t.Fatalf("the lost range ended %s %q, %v; want ready", phase, reason, err)
+	}
+}
+
+// A NATS server that sees no leader answers for a stream from its own copy. That copy can lack the newest
+// messages, or belong to a stream that was deleted and made again since. The recovery never opens a range
+// again that it has ended, so a range that ends on such an answer leaves its lost runs unread for good. The
+// pass refuses the answer instead, and the first pass that the leader answers reads the lost run. In the
+// first row 72 hours have passed since the loss, and the copy lacks the one receipt that the intake has not
+// applied. In the second row it is the copy of an earlier stream. Mutants: the pass takes such an answer
+// for the receipts (the first row), or for the copies (the second).
+func TestAnAnswerThatNamesNoLeaderEndsNoLostRange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stream string
+		old          func(answer map[string]any)
+	}{
+		{"the copy lacks a receipt", cievidence.ReceiptsStream, func(answer map[string]any) {
+			state := answer["state"].(map[string]any)
+			state["messages"], state["last_seq"] = 1, 1
+		}},
+		{"the copy is of an earlier stream", cievidence.CopiesStream, func(answer map[string]any) {
+			answer["created"] = time.Now().Add(-240 * time.Hour).UTC().Format(time.RFC3339Nano)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), storetest.Open(t).Pool
+			_, url := testnats.Start(t)
+			options := func() []envoybustest.ConnectOption {
+				return envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))
+			}
+			js, err := envoybustest.TestClient(t, url, options()...).Connection().JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+				t.Fatal(err)
+			}
+			cfg := envoybustest.StreamConfig()
+			cfg.Replicas, cfg.MaxBytes = 1, 1<<20
+			if _, err := js.AddStream(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{
+				Durable: cievidence.ReceiptsDurable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var leaderless atomic.Bool
+			created := time.Now().Add(-120 * time.Hour).UTC().Format(time.RFC3339Nano)
+			for _, stream := range []string{cievidence.ReceiptsStream, cievidence.CopiesStream} {
+				url = testnats.ChangeAnswersOn(t, url, "$JS.API.STREAM.INFO."+stream, func(_ []byte, answer map[string]any) error {
+					if stream == cievidence.ReceiptsStream {
+						answer["created"] = created
+					}
+					if stream == row.stream && leaderless.Load() {
+						answer["cluster"] = map[string]any{"name": "envoy-nats"}
+						row.old(answer)
+					}
+					return nil
+				})
+			}
+			client := envoybustest.TestClient(t, url, options()...)
+			copies, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipts, err := client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 9 {
+				if _, err := js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
+				t.Fatal(err)
+			}
+			raws := []Raw{splitReceipt(t, 93, "still-present", copies.Epoch, 9, 1, receipts.Epoch), splitReceipt(t, 91, "lost", copies.Epoch, 5, 2, receipts.Epoch)}
+			for _, raw := range raws {
+				if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
+					t.Fatalf("store a receipt: %v, %v", ack, err)
+				}
+			}
+			consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			applyNext := func(raw Raw) {
+				t.Helper()
+				if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
+					t.Fatalf("apply a receipt: %+v", r)
+				}
+				batch, err := sub.Fetch(1, natsgo.Context(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				settle(t, batch, (*natsgo.Msg).AckSync)
+				exec(`insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
+					values ($1,0,$2,$3,now(),now(),$4) on conflict (durable,worker) do update set last_applied_seq = excluded.last_applied_seq`,
+					cievidence.ReceiptsDurable, receipts.Epoch, int64(raw.StreamSeq), consumer.Created)
+			}
+			exec(`insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
+				values ($1,0,$2,9,now(),now())`, envoybustest.DispatchCICopiesPosition, copies.Epoch)
+			applyCopies(t, client, pool)
+			exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
+				values ($1,5,7,9,now()-interval '74 hours',now()-interval '73 hours','ready',now()-interval '1 hour',$2)`, copies.Epoch, receipts.Epoch)
+			var reads atomic.Int32
+			app := newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repos/octo-org/octo-repo/installation":
+					fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
+				case "POST /app/installations/1/access_tokens":
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
+						time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+				case "GET /rate_limit":
+					reset := time.Now().Add(time.Hour).Unix()
+					fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+				default:
+					reads.Add(1)
+					fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
+				}
+			}, githubapp.WithRateCounter(githubrate.NewCounter()))
+			step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()},
+				DefaultWaits, nil, metrics.New())
+			applyNext(raws[0])
+			leaderless.Store(true)
+			err = step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute))
+			var phase string
+			if scanErr := pool.QueryRow(ctx, `select phase from ci_loss_recovery`).Scan(&phase); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if !errors.Is(err, envoybustest.ErrNotFromLeader) || phase != "ready" {
+				t.Errorf("the pass on an answer that names no leader = %v and leaves the range %s, want %v and ready", err, phase, envoybustest.ErrNotFromLeader)
+			}
+			leaderless.Store(false)
+			applyNext(raws[1])
+			for range 2 {
+				if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := reads.Load(); got != 1 {
+				t.Fatalf("with the leader's answers the recovery read the lost run %d times, want once", got)
+			}
+		})
 	}
 }
 

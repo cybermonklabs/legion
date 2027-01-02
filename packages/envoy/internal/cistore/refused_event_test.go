@@ -83,12 +83,12 @@ func recordRepeatedAtOnce(t *testing.T, r *missedRig, h head, runs []repeatedRun
 
 func listWhole(t *testing.T, r *missedRig, h head, runs []repeatedRun) {
 	t.Helper()
-	var listing HeadListing
+	var listing earlierListing
 	for _, run := range runs {
 		listing.Runs, listing.Suites = append(listing.Runs, run.ended), append(listing.Suites, run.suite)
 	}
 	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), before.head(), listing); err != nil || !changed {
+	if changed, err := writeListing(t.Context(), r.store, before.head(), listing); err != nil || !changed {
 		t.Fatalf("the full listing changed the record %t, %v; want it to complete the run list", changed, err)
 	}
 	whole := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
@@ -101,7 +101,7 @@ func listWhole(t *testing.T, r *missedRig, h head, runs []repeatedRun) {
 func (r *missedRig) wantReadOfRefused(h head) jetstream.KeyValueEntry {
 	r.t.Helper()
 	refused := r.wantRefused(h, 1, "without its whole run list")
-	if !refused.HoldsEverySuite() || (HeadRecord{state: refused}).LacksAnAttempt("") {
+	if !refused.HoldsEverySuite() || refused.lacksAnAttempt("") {
 		r.t.Fatal("the record lacks a suite or an attempt, which alone asks for a read")
 	}
 	r.fake.Advance(heldBound)
@@ -177,7 +177,7 @@ func TestALateOrLostStartCostsAHeadOfManyRunsNoEvent(t *testing.T) {
 				r.told("the end", last.end)
 			case read:
 				head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-				if _, err := (&Writer{store: r.store}).RecordWorkflowRuns(t.Context(), head, []contracts.SuiteEventObservation{last.end}, nil); err != nil {
+				if _, err := writeWorkflowRuns(t.Context(), r.store, head, []contracts.SuiteEventObservation{last.end}, nil); err != nil {
 					t.Fatalf("record the read of the workflow runs: %v", err)
 				}
 			}
@@ -238,7 +238,7 @@ func TestARefusedEventAsksForNoReadOnceItsRunListIsWhole(t *testing.T) {
 	r.put(h, func(st *State) { st.RunsWhole = false })
 	request := r.wantReadOfRefused(h)
 	listWhole(t, r, h, runs)
-	if err := (&Writer{store: r.store}).DoneReading(t.Context(), askedRead(contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, request)); err != nil {
+	if err := deleteReadRequest(t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, request.Revision()); err != nil {
 		t.Fatal(err)
 	}
 	r.wantRefused(h, 2, "with its run list whole and each run current")

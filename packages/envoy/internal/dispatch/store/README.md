@@ -1067,6 +1067,7 @@ Once no statement of a release reads an index, a later release can retire it, un
 A unique index can go this way only where another unique index keeps its rule, which its entry then names as its `replacement`.
 No running server, and none that can come back, may name its columns as a conflict target: once it is gone, such a write fails with SQLSTATE `42P10`.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
+An index can be retired in the release that adds its replacement where that replacement also serves each read of the release before, as an index that begins with the same columns does.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
 Find it by its partition's name and not by a pattern, because in `LIKE` an underscore matches any character, so `meaning_vectors_p_%_hnsw` matches the graph of one kind too.
@@ -1100,6 +1101,7 @@ It lists `comments_artifact_id` in the same way, which no marked build makes: it
 It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
 Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
+It lists `ci_check_runs_head` in the release that adds its replacement, `ci_check_runs_head_suite_created`, which begins with the same two columns; a rollback does not need the old index.
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.

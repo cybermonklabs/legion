@@ -63,7 +63,7 @@ func startBusyStoredPass(t *testing.T, busy int, moving ...int) *busyStoredPass 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.holder.Rollback(context.Background()) })
-	if err := LockPullRequestHead(p.ctx, p.holder, "acme/gadgets", busy); err != nil {
+	if err := lockHeadLinkReadOf(p.ctx, p.holder, "acme/gadgets", busy); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
@@ -104,7 +104,7 @@ func TestAStoredPassGoesOnWithWhatABusyPullRequestKeptFromIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := LockPullRequestHead(p.ctx, beside, "acme/gadgets", 2336); err != nil {
+	if err := lockHeadLinkReadOf(p.ctx, beside, "acme/gadgets", 2336); err != nil {
 		t.Fatalf("take the head of #2336 while the pass waits for #2335: %v", err)
 	}
 	if err := errors.Join(beside.Rollback(p.ctx), p.holder.Commit(p.ctx)); err != nil {

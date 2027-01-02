@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -128,6 +129,7 @@ func bootReadsMainStep(t *testing.T) {
 	s.markedFlow()
 	s.readResultsAndWindow()
 	s.assert()
+	s.asksAboutAnOlderHead()
 }
 
 type bootReadsServer struct {
@@ -190,12 +192,33 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	s.lane.checkSuite(bootReadsSuiteObject(bootReadsH1, bootReadsPulls[0].number, bootReadsSuiteZ, 1, "success",
 		s.base, s.base.Add(time.Minute)))
 	s.github = newBootReadsGitHub(t)
+	s.github.suitesOf = s.suitesOf
 	s.buildReruns()
 	s.owe()
 	s.seed()
 	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), files)
 	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	return s
+}
+
+func (s *bootReadsServer) suitesOf(sha string) []any {
+	rows, err := s.database.Pool.Query(context.Background(), `select check_suite_id, coalesce(app_id, 0), upper(status), upper(coalesce(conclusion, '')), updated_at from ci_check_suites
+		where head_sha = $1 and not stub`, sha)
+	if err != nil {
+		s.t.Errorf("read the suites of %s: %v", sha, err)
+		return nil
+	}
+	suites, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (any, error) {
+		var id, app int64
+		var status, conclusion string
+		var updated time.Time
+		err := row.Scan(&id, &app, &status, &conclusion, &updated)
+		return map[string]any{"databaseId": id, "status": status, "conclusion": conclusion, "updatedAt": bootReadsGitHubTime(updated), "app": map[string]any{"databaseId": app}}, err
+	})
+	if err != nil {
+		s.t.Errorf("read the suites of %s: %v", sha, err)
+	}
+	return suites
 }
 
 func bootReadsSettings(t *testing.T, apiBase, workerURL string, files []string) map[string]string {
@@ -727,9 +750,10 @@ func (s *bootReadsServer) assert() {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
-	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
-		if !s.process.loggedLine(bootReadsVerifyPassLine) {
-			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
+	t.Run("the server that serves CI from events runs no CI verify and no CI reconcile", func(t *testing.T) {
+		verifyPass := logLine("dispatch duty: leased pass ran", "lease", "ci-verify")
+		if passes := s.process.linesMatching(verifyPass); len(passes) != 0 {
+			t.Errorf("the CI verify ended %d passes, want none: %s", len(passes), passes[0].Raw)
 		}
 		var passes int
 		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
@@ -750,6 +774,8 @@ func (s *bootReadsServer) assert() {
 			case s.github.ownCheckRead(r):
 				counts["the merge-window evaluator's reads of Dispatch's own check runs"]++
 				t.Logf("the evaluator's read of Dispatch's own check runs: %s", bootReadsTarget(r))
+			case bootReadsQuestion(r):
+				counts["the repair's questions about silent commits under ci_repair_question"]++
 			case r.UserAgent == ciRepairUserAgent:
 				counts["the repair's reads under ci_repair"]++
 				t.Logf("the repair's read: %s", bootReadsTarget(r))
@@ -800,7 +826,7 @@ func (s *bootReadsServer) assert() {
 		}
 		want := 0
 		for _, r := range requests[s.secondBootFrom:] {
-			if r.UserAgent == ciRepairUserAgent && !bootReadsCredentialRead(r) && r.Path != "/rate_limit" {
+			if r.UserAgent == ciRepairUserAgent && !bootReadsCredentialRead(r) && !bootReadsQuestion(r) && r.Path != "/rate_limit" {
 				want++
 			}
 		}
@@ -808,6 +834,22 @@ func (s *bootReadsServer) assert() {
 		t.Logf("the second boot's envoy_dispatch_github_requests_total{caller=%q} with an installation's token: %v", cievents.RepairCaller, calls)
 		if calls != float64(want) {
 			t.Errorf("the server counts %v calls under %s, want the %d that the fake took from the repair", calls, cievents.RepairCaller, want)
+		}
+		for _, sha := range []string{bootReadsH1, bootReadsH2, bootReadsH3, bootReadsMergeGroupHead} {
+			for _, gap := range s.head(sha).Missing {
+				if gap.Reason != cievents.GapStatusBeforeLaneGap {
+					t.Errorf("%s still lacks %+v, which an answer about its suites can end, so the server owes a question about it", sha, gap)
+				}
+			}
+		}
+		sent := 0
+		for _, r := range s.github.counter.Requests()[s.secondBootFrom:] {
+			if bootReadsQuestion(r) {
+				sent++
+			}
+		}
+		if calls := bootReadsInstallationCalls(gitHubSamples(t, bootReadsMetrics(t, s.process)), cievents.QuestionCaller); sent != 0 || calls != 0 {
+			t.Errorf("the fake took %d questions about suites and the server counts %v, want none where no commit lacks a fact of a suite", sent, calls)
 		}
 	})
 
@@ -965,7 +1007,7 @@ func (s *bootReadsServer) assert() {
 	})
 
 	t.Run("production's merge window reads no approval check", func(t *testing.T) {
-		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
+		if n := bootReadsSuiteReads(requests); n != 0 {
 			t.Errorf("the fake took %d GraphQL reads of obsolete approval check suites", n)
 		}
 	})
@@ -992,6 +1034,37 @@ func bootReadsOnlyTestSettings(t *testing.T, process *dispatchProcess, want map[
 	if len(unwanted) > 0 || len(want) > 0 {
 		t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
 	}
+}
+
+func (s *bootReadsServer) asksAboutAnOlderHead() {
+	s.t.Run("the server asks about an open head whose suite is older than the gap", func(t *testing.T) {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug,
+				status, conclusion, latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, created_at, first_stored_at, last_message_at,
+				stream_seq, stream_epoch, delivery)
+			values (99102, $1, $2, $3, 9999, 'other-ci', 'completed', 'success', 0, true, now() - interval '50 minutes', 1, now() - interval '1 hour', now(), now(),
+				1, $4, 'older-suite')`, bootReadsRepoID, bootReadsRepo, bootReadsH2, s.lostRunEpoch); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the server's count of its questions to equal the fake's, with one question or more", func() (string, bool) {
+			sent := 0
+			for _, r := range s.github.counter.Requests()[s.secondBootFrom:] {
+				if bootReadsQuestion(r) {
+					sent++
+				}
+			}
+			calls := bootReadsInstallationCalls(gitHubSamples(t, bootReadsMetrics(t, s.process)), cievents.QuestionCaller)
+			return fmt.Sprintf("the server counts %v and the fake took %d", calls, sent), sent > 0 && calls == float64(sent)
+		})
+	})
+}
+
+func bootReadsSuiteReads(requests []githubtest.Request) (reads int) {
+	for _, r := range requests {
+		if r.Kind == githubtest.GraphQLCheckSuites && !bootReadsQuestion(r) {
+			reads++
+		}
+	}
+	return reads
 }
 
 const bootReadsMarkedReads = 5
@@ -1028,7 +1101,7 @@ func (s *bootReadsServer) requireRepairReads(t *testing.T, want map[string]int) 
 func (s *bootReadsServer) repairReads() []string {
 	var reads []string
 	for _, r := range s.github.counter.Requests() {
-		if r.UserAgent == ciRepairUserAgent && !bootReadsCredentialRead(r) && r.Path != "/rate_limit" {
+		if r.UserAgent == ciRepairUserAgent && !bootReadsCredentialRead(r) && !bootReadsQuestion(r) && r.Path != "/rate_limit" {
 			reads = append(reads, bootReadsTarget(r))
 		}
 	}

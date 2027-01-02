@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func needsLane(t *testing.T) (client *envoybustest.Client, js natsgo.JetStreamContext, copiesEpoch int64) {
+func needsLane(t *testing.T) (server *testnats.Server, client *envoybustest.Client, js natsgo.JetStreamContext, copiesEpoch int64) {
 	t.Helper()
-	_, url := testnats.Start(t)
+	server, url := testnats.Start(t)
 	client = envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
@@ -42,7 +42,7 @@ func needsLane(t *testing.T) (client *envoybustest.Client, js natsgo.JetStreamCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client, js, copies.Epoch
+	return server, client, js, copies.Epoch
 }
 
 func addAnswersDurable(t *testing.T, js natsgo.JetStreamContext) {
@@ -59,37 +59,13 @@ func ackAnswers(t *testing.T, js natsgo.JetStreamContext) {
 	ackPending(t, js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 }
 
-func fetchOpen(t *testing.T, js natsgo.JetStreamContext, stream, durable string) []*natsgo.Msg {
+func fetchOpen(t *testing.T, js natsgo.JetStreamContext, stream, durable string) (open []*natsgo.Msg) {
 	t.Helper()
-	info, err := js.ConsumerInfo(stream, durable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var open []*natsgo.Msg
-	for want := int(info.NumPending) + info.NumAckPending; len(open) < want; {
-		more, err := sub.Fetch(want-len(open), natsgo.Context(t.Context()))
-		if err != nil {
-			t.Fatalf("fetch %d messages of %s: %v after %d", want, durable, err, len(open))
-		}
-		open = append(open, more...)
-	}
+	takeOpen(t, js, stream, durable, func(msg *natsgo.Msg) { open = append(open, msg) })
 	if len(open) == 0 {
 		t.Fatalf("%s holds no open message", durable)
 	}
 	return open
-}
-
-func settle(t *testing.T, open []*natsgo.Msg, answer func(*natsgo.Msg, ...natsgo.AckOpt) error) {
-	t.Helper()
-	for _, msg := range open {
-		if err := answer(msg, natsgo.Context(t.Context())); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, after uint64) (last uint64, answers []contracts.CIRepair) {
@@ -243,11 +219,11 @@ func TestAnAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T)
 			got-first, reads, rig.storedAnswers(acme.name))
 	}
 	var rows int
-	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_repair_outbox`).Scan(&rows); err != nil {
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_repair_outbox where published_at is null`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 0 {
-		t.Errorf("after the publish %d answers stay in ci_repair_outbox, want none", rows)
+		t.Errorf("after the publish %d answers of ci_repair_outbox wait for one, want none", rows)
 	}
 	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
 		t.Errorf("the published answer, applied, settled %d receipts, want acme's one", settled)
@@ -356,9 +332,8 @@ func TestAHoldRecordedWhileAReadWaitsItsTurnRefusesIt(t *testing.T) {
 	}
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	sent := rig.github.taken()[acme.name]
-	if requests(sent) != CIRepairReadsAtOnce || rig.owed(acme.name, 0) != acme.objects-CIRepairReadsAtOnce {
+	if requests(sent) != 1 || rig.owed(acme.name, 0) != acme.objects-1 {
 		t.Errorf("with a hold recorded while a read waited its turn the pass sent %d requests (%+v) and left %d receipts owed,"+
-			" want the %d sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), CIRepairReadsAtOnce,
-			acme.objects-CIRepairReadsAtOnce)
+			" want the one sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), acme.objects-1)
 	}
 }

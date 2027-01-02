@@ -129,7 +129,7 @@ func TestAPassEndsEachKindOfReadAtItsBytes(t *testing.T) {
 			if read := rig.pass(t.Context()); len(read) != room {
 				t.Errorf("pass %d read %d objects, want the %d whose answers fit", i+1, len(read), room)
 			}
-			if waiting := rig.count(`select count(*) from ci_repair_outbox`); waiting != pass.waiting {
+			if waiting := rig.count(`select count(*) from ci_repair_outbox where published_at is null`); waiting != pass.waiting {
 				t.Errorf("after pass %d %d answers wait, want %d\n%s", i+1, waiting, pass.waiting, rig.logs)
 			}
 		}

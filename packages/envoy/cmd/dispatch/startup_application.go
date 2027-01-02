@@ -18,7 +18,7 @@ import (
 func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
-	appCfg, natsClient := startup.appCfg, startup.natsClient
+	natsClient := startup.natsClient
 	parentStatusRule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
@@ -70,7 +70,6 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.ciVerifyAvailable = natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true

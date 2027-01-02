@@ -50,7 +50,7 @@ GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accep
 
 ## Read-only tokens
 
-The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results` or `GET /api/v2/issues/{key}/checks`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and the CI verify spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead, but in legacy serving the check runs then cannot be read.
+The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results` or `GET /api/v2/issues/{key}/checks`) spend the GitHub App installation's rate limit, the one the writers' reads and the delivery reconcile spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead, but in legacy serving the check runs then cannot be read.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R charged reads costs R × 3600 / N of them an hour; GitHub charges no `304` against that budget.
 Use the measured per-poll request count when caches or issue state change it.

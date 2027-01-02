@@ -322,7 +322,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		wantLatestExpiry("the write that makes the record ready")
 		var claimed cirecord.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
-		r.row("MarkVerified's write of the claimed record", false, func() {
+		r.row("a verify answer of the release before written onto the claimed record", false, func() {
 			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
@@ -331,15 +331,9 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			logger := logging.New("verify-writer")
-			writer, err := cirecord.OpenWriter(r.conn, js, logger, cirecord.NewVerifyWatch(logger), cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-			if err != nil {
-				t.Fatal(err)
-			}
-			head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
-			if changed, err := writer.MarkVerified(r.ctx, head, 1, info.Created.UnixNano()); err != nil || !changed {
-				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
-			}
+			answered := r.state(watchedPull, watchH1)
+			answered.VerifiedRev, answered.VerifiedStream = 1, info.Created.UnixNano()
+			r.put(watchedPull, watchH1, answered)
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
 		wantLatestExpiry("the settled record's write")
@@ -350,12 +344,12 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatalf("the ready write before the give-up marked ACME-1 %d times, want none", attributed)
 			}
 			stopped := r.state(watchedPull, watchH3)
-			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
+			stopped.VerifyStopped = stopped.Hash()
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of an event the listener refused", true, func() {
 			refused := r.state(watchedPull, watchH3)
-			refused.VerifyStopped, refused.VerifyStops, refused.RefusedHash = "", 0, refused.Hash()
+			refused.VerifyStopped, refused.RefusedHash = "", refused.Hash()
 			r.put(watchedPull, watchH3, refused)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
@@ -426,18 +420,12 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			writer := r.writer("overflow-writer")
-			var runs []contracts.CIObservation
-			longName := strings.Repeat("<", 2044)
-			for i := range 60 {
-				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
-					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
-			}
-			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, envoybustest.ErrTooLarge) {
-				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
+			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+				CheckName: strings.Repeat("<", 40<<10), CheckRunID: 1000, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); !errors.Is(err, envoybustest.ErrTooLarge) {
+				t.Fatalf("write a run past the record's bound: %v, want ErrTooLarge", err)
 			}
 			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
-				t.Fatalf("the refused batch left %+v, want the settled snapshot kept and marked overflowed", st)
+				t.Fatalf("the refused run left %+v, want the settled snapshot kept and marked overflowed", st)
 			}
 		})
 		r.record(watchedPull, watchH4, "job-a", 941, "completed", "success")
@@ -499,29 +487,6 @@ func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	}
 }
 
-func (r *recordWatchRig) writer(name string) *cirecord.Writer {
-	r.t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	logger := logging.New(name)
-	writer, err := cirecord.OpenWriter(r.conn, js, logger, cirecord.NewVerifyWatch(logger), cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return writer
-}
-
-func (r *recordWatchRig) list(suite string) {
-	r.t.Helper()
-	writer := r.writer("reconcile-writer")
-	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
-	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
-		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)
-	}
-}
-
 func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -536,7 +501,6 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
 	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
 	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
-	r.row("a listing that adds a suite held as listed, with no facts and no attempt", true, func() { r.list("200") })
 
 	client.Connection().Close()
 	r.awaitAttaches(2)
@@ -591,7 +555,7 @@ func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 		t.Fatalf("read the expiry of acme/tools#%d: %v", watchedPull, err)
 	}
 	if !passed || !unread {
-		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put leaves the -infinity the CI reconcile left", passed, unread)
+		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put keeps a stored -infinity", passed, unread)
 	}
 }
 

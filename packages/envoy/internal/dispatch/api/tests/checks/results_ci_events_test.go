@@ -70,6 +70,11 @@ type ciLaneFedRig struct {
 
 func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
+	return newCILaneFedRigRecording(t, pool, func(*envoybustest.Client) webhooktest.CIRecorder { return ciLaneFedNoListenerRecord{} })
+}
+
+func newCILaneFedRigRecording(t *testing.T, pool *store.Pool, record func(*envoybustest.Client) webhooktest.CIRecorder) *ciLaneFedRig {
+	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
 	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
@@ -101,7 +106,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		_, err := publisher.JS().ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
-	route := webhooktest.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
+	route := webhooktest.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, record(publisher),
 		webhooktest.WithCICopies(true, func() int64 { return envoybustest.StreamEpoch(copyInfo.Created) }, func(context.Context) (int64, error) {
 			return envoybustest.StreamEpoch(copyInfo.Created), nil
 		}),

@@ -229,7 +229,6 @@ go_library(
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/delivery",
@@ -1317,6 +1316,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -1346,7 +1346,6 @@ go_test(
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/delivery",
@@ -1454,7 +1453,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pglisten",
@@ -1841,6 +1839,46 @@ go_tagged_test(
     local_tag = True,
     shard_count = 16,
     tag = "multiprocess",
+)
+
+# keep
+go_tagged_test(
+    name = "dispatch_ci_held_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestAHeldHeadGetsItsEventWithoutThePolling"]),
+    ],
+    data = [
+        "testdata/ci-record-of-an-older-listener.json",
+        "testdata/production-github-loops.env",
+        ":dispatch",
+        ":dispatch_test_plain",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([
+            _PLAIN_BINARY,
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+    },
+    local_tag = True,
+    tag = "e2e",
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep

@@ -29,14 +29,6 @@ Each of these `storetest` harnesses has found or made the template the tests clo
 Seven of its tests stay serial, each with its comment:
 the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
-`internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS server.
-A test that needs to advance a pass deadline of the CI verify gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field; the fake preserves `context.DeadlineExceeded`.
-The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
-Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
-Filing alone precedes verify-mode publication and is not an absence witness.
-Every test of the package runs in parallel beside the others.
-
 Under Bazel, `cmd/dispatch` splits its default untagged tests among the shards `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
 Each shard reserves two CPUs (`cpu:2`) of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.

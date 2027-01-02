@@ -208,6 +208,8 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 //     the answer back to come again later (RetryLater), before any write; one that was parked
 //     (undecodable, no handler, poison) was never applied, so the answer covers nothing.
 //
+// The cover also proves the head after each gap that ended before the read began.
+//
 // The cover is of the activation the answer names alone: a read that began before a later
 // activation covers none of it, on the same epoch too.
 func LaneStartCoverHandler() Handler {
@@ -254,6 +256,12 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 		return applied, err
 	}
 	applied.Changed = tag.RowsAffected() > 0
+	if _, err := tx.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation, proved_at)
+		select k.repo, $2, 0, $3::timestamptz from (select lower($1::text) as repo) q cross join lateral `+namesOfRepository+` k(repo)
+		where k.repo is not null order by k.repo
+		on conflict (repo, head_sha) do update set proved_at = greatest(ci_head_evidence.proved_at, excluded.proved_at)`, r.Repo, r.HeadSHA, r.ReadAt); err != nil {
+		return applied, fmt.Errorf("prove the covered commit after a gap: %w", err)
+	}
 	return applied, nil
 }
 

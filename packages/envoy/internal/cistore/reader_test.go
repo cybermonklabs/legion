@@ -19,17 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type readerRig struct {
-	t      *testing.T
-	conn   *natsgo.Conn
-	store  *cistore.Store
-	writer *cistore.Writer
+	t     *testing.T
+	conn  *natsgo.Conn
+	store *cistore.Store
 }
 
 func newReaderRig(t *testing.T) *readerRig {
@@ -38,16 +36,16 @@ func newReaderRig(t *testing.T) *readerRig {
 	conn := testnats.Connect(t, uri)
 	store := openListener(t, conn)
 	t.Cleanup(store.StopWatch)
-	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
-	return &readerRig{t: t, conn: conn, store: store, writer: writer}
+	return &readerRig{t: t, conn: conn, store: store}
 }
 
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.t.Context(), r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatalf("jetstream: %v", err)
+	}
+	reader, err := cistore.OpenReader(r.t.Context(), r.conn, js, append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -79,22 +77,29 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 	}
 }
 
-func (r *readerRig) read(runs ...contracts.CIObservation) {
+func (r *readerRig) retain(h readerHead, record map[string]any) {
 	r.t.Helper()
-	if _, err := r.writer.RecordRuns(testnats.Context(r.t), runs); err != nil {
-		r.t.Fatalf("record %d runs as a read: %v", len(runs), err)
+	record["owner"], record["repo"], record["number"], record["sha"] = h.owner, h.repo, h.number, h.sha()
+	record["last_event_at"], record["schema"] = time.Now().UnixMilli(), 1
+	value, err := json.Marshal(record)
+	if err != nil {
+		r.t.Fatalf("encode the record of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
+	r.put(h, string(value))
+}
+
+func (r *readerRig) read(run contracts.CIObservation) {
+	r.t.Helper()
+	r.retain(readerHead{run.Owner, run.Repo, run.Number}, map[string]any{"checks": map[string]any{run.CheckName: map[string]any{
+		"name": run.CheckName, "check_run_id": run.CheckRunID, "url": run.URL, "status": run.Status, "conclusion": run.Conclusion, "observed_at": run.ObservedAt,
+	}}})
 }
 
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha()}
-	if _, err := r.writer.RecordHeadEvidence(testnats.Context(r.t), head, nil, []contracts.StatusObservation{{
-		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
-		Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z",
-	}}); err != nil {
-		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
-	}
+	r.retain(h, map[string]any{"statuses": map[string]any{"ci/preview": map[string]any{
+		"context": "ci/preview", "state": "success", "created_at": "2026-12-01T09:00:00Z",
+	}}})
 }
 
 func (r *readerRig) overflow(h readerHead) {
@@ -196,7 +201,10 @@ func TestAClientReaderNamesTheMissingBucketAtMostOnceAMinute(t *testing.T) {
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	url := testnats.URL(t)
-	js := writerJS(t, testnats.Connect(t, url))
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
 	proxy := testnats.StartProxy(t, url)
 	client := bustest.Client(t, proxy.URL(), bus.WithRequestWait(time.Second), bus.WithEnvironment(testnats.SeedOnly("")))
 	fake := clocktest.New(time.Now())

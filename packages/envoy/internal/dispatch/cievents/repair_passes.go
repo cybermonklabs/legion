@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -25,14 +24,14 @@ const CIRepairPassesPerHour = 17
 // record proves incomplete, credentials and redirects included, while the pass can read a lost object.
 const NeedReadsPerPass = 40
 
-// NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries,
-// which only a commit status needs.
+// NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries: the
+// read of a commit status, and the question about the suites of silent commits.
 const NeedGraphQLReadsPerPass = 10
 
-// SilentRunReadsPerPass is how many of an installation's requests in a pass may ask about runs of a quiet
-// head that have not ended, and of which no message proves that they should have. They go only where no
-// other object that the record proves incomplete can be read.
-const SilentRunReadsPerPass = 10
+// QuestionsPerPass is how many of these queries may ask about the suites of commits whose CI messages
+// stopped, commitsPerQuestion to a query. They go where no commit status that the record proves incomplete
+// can be read.
+const QuestionsPerPass = 8
 
 // CIRepairAnswerBytesPerPass is how many bytes of answers of lost objects a pass may store for an
 // installation before it reads no more of them, each answer as its message counts in the stream. The pass
@@ -69,8 +68,6 @@ func takeShare(ctx context.Context, tx pgx.Tx, share githubsend.Share) (taken bo
 	return err == nil && len(refused) == 0, err
 }
 
-var errPassNotRecorded = errors.New("ci_repair_passes holds no row of this pass")
-
 func passRoom(sent, passesBegun int) int {
 	if passesBegun >= CIRepairPassesPerHour {
 		return 0
@@ -85,18 +82,18 @@ func (p *repairPass) begunBefore() int {
 	return p.passesBegun
 }
 
-type passPlaces struct{ requests, needs, queries, silent int }
+type passPlaces struct{ requests, needs, queries, questions int }
 
 func (p passPlaces) plus(o passPlaces) passPlaces {
-	return passPlaces{p.requests + o.requests, p.needs + o.needs, p.queries + o.queries, p.silent + o.silent}
+	return passPlaces{p.requests + o.requests, p.needs + o.needs, p.queries + o.queries, p.questions + o.questions}
 }
 
 func (p passPlaces) less(o passPlaces) passPlaces {
-	return passPlaces{p.requests - o.requests, p.needs - o.needs, p.queries - o.queries, p.silent - o.silent}
+	return passPlaces{p.requests - o.requests, p.needs - o.needs, p.queries - o.queries, p.questions - o.questions}
 }
 
 func (p passPlaces) most(o passPlaces) passPlaces {
-	return passPlaces{max(p.requests, o.requests), max(p.needs, o.needs), max(p.queries, o.queries), max(p.silent, o.silent)}
+	return passPlaces{max(p.requests, o.requests), max(p.needs, o.needs), max(p.queries, o.queries), max(p.questions, o.questions)}
 }
 
 type passCounts struct {
@@ -128,14 +125,14 @@ func (p *repairPass) countsOf(installation int64) *passCounts {
 
 func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 	p.beginOnce.Do(func() {
-		begun, at, err := s.recordPass(r.ctx)
-		p.passesBegun, p.recordedAt, p.sends = begun, at, err == nil && passRoom(0, begun) > 0
+		begun, err := s.recordPass(r.ctx)
+		p.passesBegun, p.sends = begun, err == nil && passRoom(0, begun) > 0
 		switch {
 		case err != nil && r.ctx.Err() == nil:
 			s.log().Error("dispatch ci loss recovery: record the pass before its first request; it sends none", "error", err)
 		case err == nil && !p.sends:
 			s.log().Warn("dispatch ci loss recovery: the pass sends nothing, as the most that may send have begun",
-				"passes", begun, "minutes", int(CIRepairPassWindow.Minutes()))
+				"passes", begun, "minutes", int(passShareWindow.Minutes()))
 		}
 	})
 	if !p.sends {
@@ -144,29 +141,20 @@ func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 	return p.sends
 }
 
-// recordPass counts the pass in ci_repair_passes and in github_send_allowances, and the stricter count
-// decides: a Dispatch process of the release before this one counts its passes only in ci_repair_passes.
-func (s *RepairStep) recordPass(ctx context.Context) (begun int, at time.Time, err error) {
+func (s *RepairStep) recordPass(ctx context.Context) (begun int, err error) {
 	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from ci_repair_passes
-			where started_at <= clock_timestamp() - $1::bigint * interval '1 microsecond'`, CIRepairPassWindow.Microseconds()); err != nil {
+		counted, err := countBegun(ctx, tx)
+		if begun = counted.asPasses(); err != nil || passRoom(0, begun) == 0 {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes`).Scan(&begun); err != nil || passRoom(0, begun) == 0 {
-			return err
-		}
-		if taken, err := takeShare(ctx, tx, passShare); err != nil || !taken {
-			begun = CIRepairPassesPerHour
-			return err
-		}
-		return tx.QueryRow(ctx, `insert into ci_repair_passes (started_at) values (clock_timestamp()) returning started_at`).Scan(&at)
+		return githubsend.Count(ctx, tx, counted.minute, passShare)
 	})
-	return begun, at, err
+	return begun, err
 }
 
 func (s *RepairStep) mayReadStatusesAlone(r *installationReads) bool {
 	r.counts.aloneOnce.Do(func() {
-		passes, err := s.recordStatusesAlone(r.ctx, r.pass.recordedAt, r.installation)
+		passes, err := s.recordStatusesAlone(r.ctx, r.installation)
 		r.counts.alone = err == nil && mayAskAlone(passes)
 		switch {
 		case err != nil && r.ctx.Err() == nil:
@@ -174,27 +162,17 @@ func (s *RepairStep) mayReadStatusesAlone(r *installationReads) bool {
 				"installation", r.installation, "error", err)
 		case err == nil && !r.counts.alone:
 			s.log().Warn("dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits",
-				"installation", r.installation, "passes", passes, "minutes", int(CIRepairPassWindow.Minutes()))
+				"installation", r.installation, "passes", passes, "minutes", int(passShareWindow.Minutes()))
 		}
 	})
 	return r.counts.alone
 }
 
-func (s *RepairStep) recordStatusesAlone(ctx context.Context, pass time.Time, installation int64) (passes int, err error) {
+func (s *RepairStep) recordStatusesAlone(ctx context.Context, installation int64) (passes int, err error) {
 	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes where $1 = any(statuses_alone)
-			and started_at > clock_timestamp() - $2::bigint * interval '1 microsecond'`,
-			installation, CIRepairPassWindow.Microseconds()).Scan(&passes); err != nil || !mayAskAlone(passes) {
-			return err
-		}
-		if taken, err := takeShare(ctx, tx, statusesAloneShare(installation)); err != nil || !taken {
+		taken, err := takeShare(ctx, tx, statusesAloneShare(installation))
+		if err == nil && !taken {
 			passes = passesWithStatusesAlone
-			return err
-		}
-		tag, err := tx.Exec(ctx, `update ci_repair_passes set statuses_alone = array_append(statuses_alone, $1) where started_at = $2`,
-			installation, pass)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = errPassNotRecorded
 		}
 		return err
 	})

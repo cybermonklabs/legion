@@ -1315,25 +1315,6 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		r.wantChecks("check-0", "check-2", "seed")
 	})
 
-	t.Run("Dispatch's writer, whose writes of a head end by themselves, leaves none", func(t *testing.T) {
-		t.Parallel()
-		r := newGapRig(t, 0)
-		conn, cleanup := connectNATS(t)
-		defer cleanup()
-		writer := dispatchWriter(t, conn, WithWriterClock(r.fake), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(kv.Legacy(), slowPutJS{kv.WatchHandle(), func() { r.fake.Advance(wonTry) }}, kv.Streams())
-		}))
-		ctx, leave := context.WithCancel(t.Context())
-		defer leave()
-		writer.store.testHooks.gapHook = func(string) { leave() }
-		for _, name := range []string{"check-0", "check-1"} {
-			if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{r.h.check(name, 500, "completed", "success", "2026-09-24T01:00:00Z")}); err != nil {
-				t.Fatalf("%s: %v, want it written with no wait", name, err)
-			}
-		}
-		r.wantChecks("check-0", "check-1", "seed")
-	})
-
 	t.Run("a request that ends soon waits only while it keeps the time of its own write", func(t *testing.T) {
 		t.Parallel()
 		r := newGapRig(t, wonTry)

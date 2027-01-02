@@ -16,8 +16,11 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
+- again in full after an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
+- again in full for the commits that the repair left held after a recorded lane gap: the gap's last line, `dispatch ci repair: the reads after a gap ended`, is then an ERROR.
+  The repair compares the commits with GitHub by itself after a gap ([CI lane](/legion/dispatch/server/ci-lane/#after-a-gap-in-the-lane)), so this is no routine step.
+  A full run reads a head that is still held by the gap once that comparison has ended, also where its record reads whole, so a statuses-only run before it hides no such head;
 - with `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
   This is no routine step, since the repair reads those statuses by itself ([CI repair](/legion/dispatch/server/ci-repair/)); it is for the heads that the repair left held, which its ERROR line `dispatch ci repair: the reads after a gap ended` counts.
   The run reads only the status list of each open pull request's current head whose record holds a row and is not whole.

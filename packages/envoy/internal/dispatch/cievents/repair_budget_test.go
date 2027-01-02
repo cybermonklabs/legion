@@ -183,6 +183,7 @@ type budgetGitHub struct {
 	deleted        map[string]bool
 	beforeLookup   func(repo string)
 	uncovered      func(repo string) bool
+	renamed        map[string]int64
 	appLists       int
 	failAppLists   bool
 }
@@ -199,7 +200,25 @@ func (g *budgetGitHub) coveredRepositories(w http.ResponseWriter, r *http.Reques
 	}
 	g.counts[a.name].lists++
 	a.used++
-	fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":"%s/App"}]}`, a.name)
+	listed := fmt.Sprintf(`{"full_name":"%s/App"}`, a.name)
+	for _, id := range g.renamed {
+		listed += fmt.Sprintf(`,{"id":%d,"full_name":"%s/renamed-%d"}`, id, a.name, id)
+	}
+	fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, 1+len(g.renamed), listed)
+}
+
+func (g *budgetGitHub) redirectRenamed(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	if r.Method != http.MethodGet || len(parts) < 4 || parts[0] != "repos" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id, ok := g.renamed[parts[1]+"/"+parts[2]]
+	if ok {
+		g.counts[parts[1]].redirects++
+		http.Redirect(w, r, githubtest.URL(r, fmt.Sprintf("/repositories/%d/%s", id, strings.Join(parts[3:], "/"))), http.StatusMovedPermanently)
+	}
+	return ok
 }
 
 func (g *budgetGitHub) installations(w http.ResponseWriter) {
@@ -219,7 +238,15 @@ func (g *budgetGitHub) installations(w http.ResponseWriter) {
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if g.redirectRenamed(w, r, parts) {
+		return
+	}
 	switch {
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repositories" && parts[2] == "installation":
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.counts[movedAccount].lookups++
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, g.accounts[movedAccount].id)
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		g.mu.Lock()
 		a, ok := g.accounts[strings.ToLower(parts[1])]
@@ -726,7 +753,24 @@ func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
 	ackPending(t, js, cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 }
 
-func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
+func applyCopies(t *testing.T, client *envoybustest.Client, pool *store.Pool) {
+	t.Helper()
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackCopies(t, js)
+	copies, err := client.CIConsumerInfoOn(t.Context(), cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `update ci_event_positions set last_applied_seq = $1, consumer_created = $2 where durable = $3`,
+		int64(copies.AckFloorStreamSeq), copies.Created, envoybustest.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func takeOpen(t *testing.T, js natsgo.JetStreamContext, stream, durable string, take func(*natsgo.Msg)) (last uint64) {
 	t.Helper()
 	info, err := js.ConsumerInfo(stream, durable)
 	if err != nil {
@@ -734,7 +778,7 @@ func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string
 	}
 	stored, err := js.GetLastMsg(stream, info.Config.FilterSubject)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return
+		return 0
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -743,23 +787,39 @@ func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string
 	if err != nil {
 		t.Fatal(err)
 	}
-	for delivered := info.Delivered.Stream; delivered < stored.Sequence; {
+	for again, through := info.NumAckPending, info.Delivered.Stream; again > 0 || through < stored.Sequence; {
 		msgs, err := sub.Fetch(1, natsgo.Context(t.Context()))
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err := msgs[0].AckSync(natsgo.Context(t.Context())); err != nil {
-			t.Fatal(err)
+			t.Fatalf("fetch an open message of %s: %v", durable, err)
 		}
 		meta, err := msgs[0].Metadata()
 		if err != nil {
 			t.Fatal(err)
 		}
-		delivered = meta.Sequence.Stream
+		if meta.NumDelivered > 1 {
+			again--
+		}
+		through = max(through, meta.Sequence.Stream)
+		take(msgs[0])
 	}
-	testwait.Until(t, fmt.Sprintf("the floor of %s at message %d", durable, stored.Sequence), func() (error, bool) {
+	return stored.Sequence
+}
+
+func settle(t *testing.T, open []*natsgo.Msg, answer func(*natsgo.Msg, ...natsgo.AckOpt) error) {
+	t.Helper()
+	for _, msg := range open {
+		if err := answer(msg, natsgo.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
+	t.Helper()
+	last := takeOpen(t, js, stream, durable, func(msg *natsgo.Msg) { settle(t, []*natsgo.Msg{msg}, (*natsgo.Msg).AckSync) })
+	testwait.Until(t, fmt.Sprintf("the floor of %s at message %d", durable, last), func() (error, bool) {
 		info, err := js.ConsumerInfo(stream, durable)
-		return err, err == nil && info.AckFloor.Stream >= stored.Sequence
+		return err, err == nil && info.AckFloor.Stream >= last
 	})
 }
 
@@ -1043,9 +1103,9 @@ func TestTheOwedCountOutlastsThePassAndEndsAtAStop(t *testing.T) {
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
 // Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
 // its deadline. Both windows are seen and both tokens are minted before the pass, so each request is a
-// read. The pool control: at most CIRepairReadsAtOnce of one installation are at GitHub at once. The
+// read. The pool control: at most one read of an installation is at GitHub at once. The
 // pace control, where GitHub answers at once: the transport admits an installation's requests after its
-// first CIRepairReadsAtOnce at least a pace apart, so any 10 of its reads after those, 9 paces apart at
+// first one at least a pace apart, so any 10 of its reads after those, 9 paces apart at
 // admission, span at least 8 paces from the first to the last to arrive, which leaves 1 pace for the
 // time from admission to arrival to vary by.
 func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
@@ -1075,12 +1135,12 @@ func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
 					t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
 						got.lookups, CIRepairReadsPerPass)
 				}
-				if got.mostInFlight != CIRepairReadsAtOnce {
-					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadsAtOnce)
+				if got.mostInFlight != 1 {
+					t.Errorf("pool control: %s had at most %d reads in flight, want 1", a.name, got.mostInFlight)
 				}
 				arrived := rig.github.arrived(a.name)
 				const window = 10
-				for i := CIRepairReadsAtOnce + window - 1; i < len(arrived); i++ {
+				for i := window; i < len(arrived); i++ {
 					if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
 						t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
 							i+1, span, least)
@@ -1108,8 +1168,8 @@ func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Second
 	rig.step.Run(t.Context(), time.Now().Add(2500*time.Millisecond))
 	first := rig.github.taken()["acme"].reads
-	if first < CIRepairReadsAtOnce || first > CIRepairReadsAtOnce+3 {
-		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadsAtOnce)
+	if first < 1 || first > 4 {
+		t.Errorf("the deadline-bound pass read %d objects, want the first one and the ones its pace starts in 2.5 s", first)
 	}
 	if owed := rig.owed("acme", 0); owed != acme.objects-first {
 		t.Errorf("acme owes %d receipts after the first pass, want %d: the objects it did not read", owed, acme.objects-first)
@@ -1287,7 +1347,7 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
 	acme := &budgetAccount{name: "acme", id: 101, objects: 30, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second),
-		burstAfter: 1, burstTo: line - CIRepairReadsAtOnce, holdFirst: CIRepairReadsAtOnce}
+		burstAfter: 1, burstTo: line - 1, holdFirst: 1}
 	rig := newBudgetRig(t, budgetSetup{latency: 300 * time.Millisecond}, acme)
 	rig.seen(acme)
 	rig.step.ReadPace = 20 * time.Millisecond
@@ -1296,9 +1356,9 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	rig.github.mu.Lock()
 	used := acme.used
 	rig.github.mu.Unlock()
-	if used > line || got.reads < CIRepairReadsAtOnce {
-		t.Errorf("the pass read %d objects and took acme's window to %d used, want the %d sent before the burst and at most %d used",
-			got.reads, used, CIRepairReadsAtOnce, line)
+	if used > line || got.reads < 1 {
+		t.Errorf("the pass read %d objects and took acme's window to %d used, want the one sent before the burst and at most %d used",
+			got.reads, used, line)
 	}
 	if owed := rig.owed(acme.name, 0); owed != acme.objects-got.reads {
 		t.Errorf("acme owes %d receipts after the pass, want %d: every object it did not read", owed, acme.objects-got.reads)
@@ -1809,7 +1869,7 @@ func TestASlowHoldCheckKeepsThePaceBetweenRequests(t *testing.T) {
 	if len(arrived) != acme.objects {
 		t.Fatalf("the pass read %d of acme's %d objects, want all", len(arrived), acme.objects)
 	}
-	for i := CIRepairReadsAtOnce + 1; i < len(arrived); i++ {
+	for i := 2; i < len(arrived); i++ {
 		if gap := arrived[i].Sub(arrived[i-1]); gap < rig.step.ReadPace/2 {
 			t.Errorf("reads %d and %d reached GitHub %s apart, want at least half the %s pace", i, i+1, gap, rig.step.ReadPace)
 		}

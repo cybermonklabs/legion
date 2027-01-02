@@ -69,10 +69,10 @@ func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 			store.testHooks.casHook = func(string) { writes.Add(1) }
 			var err error
 			if row.heldOnly {
-				_, err = store.updateHeld(testwait.Context(t), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
+				_, err = store.updateWith(testwait.Context(t), h.owner, h.repo, h.number, h.sha, &pendingMutation{heldOnly: true, done: make(chan combineOutcome, 1), mutate: func(st *State) bool {
 					st.JobAttempts = map[checkRunID]int{984: 2}
 					return true
-				})
+				}})
 			} else {
 				err = record(store, h.check("test", 983, "completed", "failure", "2026-12-01T09:02:00Z"))
 			}

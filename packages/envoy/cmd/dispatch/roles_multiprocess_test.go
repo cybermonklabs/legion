@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -125,7 +125,6 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -133,6 +132,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
+	{name: cievents.HeldReadsLease, otherTest: "TestAHeldSuiteIsListedOnceAndAtOnce"},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
@@ -219,7 +219,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	push := webpushtest.New(t)
 	rig := workerTakeoverRig{
-		t: t, database: database, js: js, ci: ciStateBucket(t, natsURL),
+		t: t, database: database, js: js,
 		bindingRig: &dispatchPair{database: database, natsServer: natsServer},
 		bindings:   make(map[string]durableBinding),
 		pulls:      make(map[string]durableHold),
@@ -258,7 +258,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	roleProcessID(t, c)
 	rig.outboxC = roleLogFields(t, c, "dispatch outbox: took the publisher hold")["instance"]
 
-	firstRevision := rig.requestVerify()
 	for _, row := range workerTakeovers {
 		t.Run("C/"+row.name, func(t *testing.T) {
 			rig := rig
@@ -292,9 +291,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
 				})
-				if row.name == cireconcile.VerifyLease {
-					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
-				}
 			}
 		})
 	}
@@ -316,7 +312,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	fail := webhook.Record(githubtest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	revision := rig.requestVerify()
 	rig.publishIntakes()
 	held := make(map[string]string)
 	for _, row := range workerTakeovers {
@@ -353,8 +348,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
 		}
 	}
-	if rig.verified(revision) || len(webhook.Requests()) != 0 {
-		t.Fatal("the verify or redelivery work was already done before SIGKILL")
+	if len(webhook.Requests()) != 0 {
+		t.Fatal("the redelivery work was already done before SIGKILL")
 	}
 	rig.renewInPlaceOfC(frozenAt, held)
 
@@ -399,14 +394,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
 					return slices.Equal(webhook.Requests(), []int64{fail.ID})
 				})
-			case row.name == cireconcile.VerifyLease:
-				testwait.Eventually(t, "D to answer the waiting verify request", func() bool {
-					return rig.verified(revision)
-				})
-				next := rig.requestVerify()
-				testwait.Eventually(t, "D to answer the next verify request", func() bool {
-					return rig.verified(next)
-				})
 			case row.durable != "" || row.pull != "":
 				testwait.Eventually(t, "D to acknowledge the durable's pending message", func() bool {
 					info := rig.ciCopyConsumer()
@@ -428,7 +415,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			}
 			if row.durable == "" && row.pull == "" && row.name != outboxPublisherHold {
 				want := 1
-				if row.fill == "" && row.wake == "" && row.name != cireconcile.VerifyLease && !strings.HasPrefix(row.name, "delivery-consumer-") {
+				if row.fill == "" && row.wake == "" && !strings.HasPrefix(row.name, "delivery-consumer-") {
 					want = 2
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
@@ -456,7 +443,6 @@ type workerTakeoverRig struct {
 	t              *testing.T
 	database       *store.Store
 	js             natsgo.JetStreamContext
-	ci             natsgo.KeyValue
 	bindingRig     *dispatchPair
 	bindings       map[string]durableBinding
 	pulls          map[string]durableHold
@@ -563,10 +549,6 @@ var workerAloneWork = []workerAloneRow{
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
 	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
-	{job: jobCIVerify, unitTests: []string{
-		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
-	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",

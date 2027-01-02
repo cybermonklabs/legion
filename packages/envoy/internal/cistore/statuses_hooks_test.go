@@ -112,7 +112,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return errorOf(s.Record(context.Background(), h.check("small-a", 1, "completed", "success", "2026-11-17T05:00:00Z")))
 			case 1:
-				changed, err := s.recordStatus(context.Background(), status)
+				changed, err := writeStatusRead(context.Background(), s, status)
 				statusChanged = changed
 				return err
 			default:
@@ -161,7 +161,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			case 0:
 				return recordBigCheck(s, h, first)
 			case 1:
-				statusChanged, statusErr = s.recordStatus(context.Background(), status)
+				statusChanged, statusErr = writeStatusRead(context.Background(), s, status)
 				return nil
 			default:
 				return recordBigCheck(s, h, second)

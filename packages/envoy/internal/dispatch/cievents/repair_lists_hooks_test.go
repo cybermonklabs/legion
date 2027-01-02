@@ -556,7 +556,7 @@ func (rig *needsRig) count(query string) (n int) {
 }
 
 const (
-	storedAnswers  = `select count(*) from ci_repair_outbox`
+	storedAnswers  = `select count(*) from ci_repair_outbox where published_at is null`
 	owedUnclaimed  = `select count(*) from ci_receipt_debts where raw_seq > claimed_through and raw_seq > answered_through`
 	claimedForever = `select count(*) from ci_receipt_debts where claimed_at = 'infinity'`
 )

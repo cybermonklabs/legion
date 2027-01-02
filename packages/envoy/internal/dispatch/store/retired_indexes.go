@@ -99,6 +99,14 @@ var retiredIndexes = []retiredIndex{{
 	build:                 "(login, thread_id) include (project_key)",
 }, {
 	schema:                "public",
+	table:                 "ci_check_runs",
+	name:                  "ci_check_runs_head",
+	replacement:           "ci_check_runs_head_suite_created",
+	replacementDefinition: "CREATE INDEX %I ON public.ci_check_runs USING btree (lower(repo), head_sha, check_suite_created_at)",
+	definition:            "CREATE INDEX %I ON public.ci_check_runs USING btree (lower(repo), head_sha)",
+	build:                 "(lower(repo), head_sha)",
+}, {
+	schema:                "public",
 	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",
 	replacement:           "graph_tuples_repeat_key",

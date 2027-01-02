@@ -75,8 +75,8 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	stopped.VerifyStopped = stopped.Hash()
 	retrying := stopped
 	retrying.VerifyRetryAt = d + 200
-	verifying := ready(claimed(3, d+10))
-	verifying.Claim.Verify = true
+	leftWaiting := ready(claimed(3, d))
+	leftWaiting.Claim.Verify = true
 	for _, tc := range []struct {
 		name    string
 		state   State
@@ -93,7 +93,8 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 		{"held", ready(unstamped), g + 1, reasonHeld, "held", verdictHeld},
 		{"stuck", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", Status: "in_progress"} }), last + heldAfter.Milliseconds(), reasonStuck, "stuck", verdictStuck},
 		{"claim", ready(claimed(3, d+10)), d + 10, reasonClaim, "claim", verdictWait},
-		{"verify", verifying, d + 10, reasonVerify, "verify", verdictWait},
+		{"claim an earlier listener left waiting, at its window's end", leftWaiting, d + verifyClaimWindow.Milliseconds(), reasonClaim, "claim", verdictWait},
+		{"claim an earlier listener left waiting, past its window", leftWaiting, d + verifyClaimWindow.Milliseconds() + 1, reasonAttempt, "attempt", verdictAttempt},
 		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
 	} {
 		t.Run("reason/"+tc.name, func(t *testing.T) {

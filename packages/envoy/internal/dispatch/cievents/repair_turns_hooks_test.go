@@ -374,6 +374,9 @@ func TestAPlaceNeverPassesAnObjectThatNoLoopRead(t *testing.T) {
 					t.Errorf("pass %d read %v and left the range at %d %s, want %d objects and %s\n%s", i+1, read, p.first, p.phase, pass.read, pass.phase, rig.logs)
 				}
 			}
+			if _, err := rig.pool.Exec(t.Context(), `insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_' || kind from ci_repair_outbox on conflict do nothing`); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

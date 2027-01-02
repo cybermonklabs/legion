@@ -657,6 +657,22 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		})
 	}
+	for kind, runsEnded := range map[string]bool{cievents.QuestionCaller: false, cievents.WholeCaller: true} {
+		t.Run(kind, func(t *testing.T) {
+			settle(t)
+			kinds.take()
+			repair.lookAtASilentCommit(t, natsClient, database, app, server.URL, counter, runsEnded)
+			settle(t)
+			counted := kinds.take()
+			read := counted[kind]
+			delete(counted, kind)
+			delete(counted, cievents.RepairCaller)
+			if read == 0 || len(counted) != 0 {
+				t.Errorf("the pass sent %d calls under %s and %v besides, want one or more; a pass looks up the installation and mints its token under %s before it reads anything, so only that kind may stand beside it",
+					read, kind, counted, cievents.RepairCaller)
+			}
+		})
+	}
 	for _, row := range []struct {
 		name  string
 		drive func(t *testing.T)

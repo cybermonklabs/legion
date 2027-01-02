@@ -91,6 +91,7 @@ On the two dedicated streams the intake refuses an answer that names no leader, 
 An old answer of their leader still reads as a re-created stream there, because Dispatch's NATS user may not read their messages by number to tell the two apart.
 Only the check of `ENVOY_CI_COPIES` then writes a row.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
+While copies keep coming, no check may be quiet for hours, so a pass of the [CI repair](/legion/dispatch/server/ci-repair/) also closes a row of the present stream, once the intake has applied a copy that was published after the row's `gap_to`.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

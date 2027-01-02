@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -36,16 +34,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -2288,7 +2283,6 @@ const (
 
 type ciSettlementRig struct {
 	*checkStatesIntakeRig
-	stopSummary func()
 }
 
 func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
@@ -2316,14 +2310,10 @@ func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := cirecordtest.StartSummaryLoop(ctx, r.Listener.Store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_legacy_held", "held"), logging.New("listener"))
-	var stopSummaryOnce sync.Once
-	r.stopSummary = func() {
-		stopSummaryOnce.Do(func() {
-			cancel()
-			testwait.Receive(t, "the listener's summary loop to stop", done)
-		})
-	}
-	testcleanup.Add(t, r.stopSummary)
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the listener's summary loop to stop", done)
+	})
 }
 
 func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
@@ -2528,238 +2518,19 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRunsInLegacyMode(t *testing.T) {
 	}
 }
 
-type reconcileStandIn struct {
-	mu       sync.Mutex
-	runs     map[string][]map[string]any
-	statuses map[string]int
-	holds    map[string]chan struct{}
-	arrived  map[string]chan struct{}
-	requests []string
-}
-
-func newReconcileStandIn(t *testing.T) (*reconcileStandIn, *githubapp.Client) {
-	t.Helper()
-	g := &reconcileStandIn{runs: map[string][]map[string]any{}, statuses: map[string]int{},
-		holds: map[string]chan struct{}{}, arrived: map[string]chan struct{}{}}
-	granted := map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
-	mux := http.NewServeMux()
-	encode := func(w http.ResponseWriter, value any) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(value); err != nil {
-			t.Errorf("encode the reconcile stand-in's answer: %v", err)
-		}
-	}
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-		encode(w, map[string]any{"id": 1, "app_slug": "check-states-reconcile", "permissions": granted})
-	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(map[string]any{"token": "ghs_check_states_reconcile",
-			"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339Nano), "permissions": granted}); err != nil {
-			t.Errorf("encode the reconcile stand-in's token: %v", err)
-		}
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		encode(w, map[string]any{"full_name": r.PathValue("owner") + "/" + r.PathValue("repo"), "id": 4242})
-	})
-	mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("page") != "1" {
-			encode(w, []any{})
-			return
-		}
-		encode(w, []any{map[string]any{"id": 1, "app_id": 1, "app_slug": "check-states-reconcile",
-			"account": map[string]any{"login": apitest.CiSettlementOwner}, "permissions": granted}})
-	})
-	mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
-		repositories := []any{map[string]any{"full_name": apitest.CiJobRepository}}
-		if r.URL.Query().Get("page") != "1" {
-			repositories = nil
-		}
-		encode(w, map[string]any{"total_count": len(repositories), "repositories": repositories})
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
-		sha := r.PathValue("sha")
-		g.mu.Lock()
-		runs, status, hold, arrived := g.runs[sha], g.statuses[sha], g.holds[sha], g.arrived[sha]
-		delete(g.arrived, sha)
-		g.mu.Unlock()
-		if arrived != nil {
-			close(arrived)
-		}
-		if hold != nil {
-			select {
-			case <-hold:
-			case <-r.Context().Done():
-			}
-		}
-		if status != 0 {
-			http.Error(w, fmt.Sprintf(`{"message":%q}`, http.StatusText(status)), status)
-			return
-		}
-		if page := r.URL.Query().Get("page"); page != "" && page != "1" {
-			runs = nil
-		}
-		encode(w, map[string]any{"total_count": len(runs), "check_runs": runs})
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-suites", func(w http.ResponseWriter, r *http.Request) {
-		sha := r.PathValue("sha")
-		g.mu.Lock()
-		runs := g.runs[sha]
-		g.mu.Unlock()
-		suites := []any{}
-		if page := r.URL.Query().Get("page"); page == "" || page == "1" {
-			suites = standInSuites(sha, runs)
-		}
-		encode(w, map[string]any{"total_count": len(suites), "check_suites": suites})
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		checkRuns := g.runs[r.URL.Query().Get("head_sha")]
-		g.mu.Unlock()
-		runs := []any{}
-		listed := map[any]bool{}
-		for _, run := range checkRuns {
-			suite := run["check_suite"].(map[string]any)["id"]
-			if page := r.URL.Query().Get("page"); listed[suite] || (page != "" && page != "1") {
-				continue
-			}
-			listed[suite] = true
-			runs = append(runs, map[string]any{"id": suite, "check_suite_id": suite, "event": "pull_request",
-				"path": apitest.CiWorkflowPath, "run_attempt": 1, "run_started_at": apitest.CiAttemptStartedAt})
-		}
-		encode(w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
-	})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		g.requests = append(g.requests, r.Method+" "+r.URL.Path)
-		g.mu.Unlock()
-		if _, pattern := mux.Handler(r); pattern == "" {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
-	testcleanup.Add(t, server.Close)
-	testcleanup.Add(t, g.releaseAll)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: apitest.FixtureAppPEM(t)}, server.URL)
-	if err != nil {
-		t.Fatalf("the reconcile's GitHub client: %v", err)
-	}
-	return g, client
-}
-
-func (g *reconcileStandIn) runsRead(sha string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	reads := 0
-	for _, request := range g.requests {
-		if strings.HasSuffix(request, "/commits/"+sha+"/check-runs") {
-			reads++
-		}
-	}
-	return reads
-}
-
-func (g *reconcileStandIn) concluded(sha string, id int64, conclusion string) {
-	g.Set(sha, checkRunAnswer(sha, apitest.CheckStatesJob, id, "completed", conclusion))
-}
-
-func (g *reconcileStandIn) Set(sha string, runs ...map[string]any) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.runs[sha] = runs
-	delete(g.statuses, sha)
-}
-
-func (g *reconcileStandIn) Answer(sha string, status int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.statuses[sha] = status
-}
-
-func (g *reconcileStandIn) Hold(sha string) (arrived <-chan struct{}, release func()) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	held, reached := make(chan struct{}), make(chan struct{})
-	g.holds[sha], g.arrived[sha] = held, reached
-	return reached, sync.OnceFunc(func() {
-		g.mu.Lock()
-		delete(g.holds, sha)
-		g.mu.Unlock()
-		close(held)
-	})
-}
-
-func (g *reconcileStandIn) releaseAll() {
-	g.mu.Lock()
-	holds := g.holds
-	g.holds = map[string]chan struct{}{}
-	g.mu.Unlock()
-	for _, held := range holds {
-		close(held)
-	}
-}
-
-func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[string]any {
-	completed := any(nil)
-	if status == "completed" {
-		completed = apitest.CiRunCompletedAt
-	}
-	return map[string]any{
-		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
-		"started_at": apitest.CiRunCompletedAt, "completed_at": completed,
-		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", apitest.CiJobRepository, id),
-		"app":      map[string]any{"id": 15368}, "check_suite": map[string]any{"id": id, "head_branch": "legion/work"},
-	}
-}
-
-func standInSuites(sha string, runs []map[string]any) []any {
-	var order []any
-	byID := map[any]map[string]any{}
-	for _, run := range runs {
-		id := run["check_suite"].(map[string]any)["id"]
-		suite, held := byID[id]
-		if !held {
-			app := run["app"]
-			if app == nil {
-				app = map[string]any{"id": 15368}
-			}
-			suite = map[string]any{"id": id, "head_sha": sha, "status": "completed", "conclusion": "success",
-				"app": app, "latest_check_runs_count": 0, "updated_at": apitest.CiRunCompletedAt}
-			byID[id] = suite
-			order = append(order, id)
-		}
-		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
-		switch {
-		case run["status"] != "completed":
-			suite["status"], suite["conclusion"] = "in_progress", nil
-		case suite["status"] == "completed" && run["conclusion"] != "success":
-			suite["conclusion"] = run["conclusion"]
-		}
-	}
-	suites := make([]any, 0, len(order))
-	for _, id := range order {
-		suites = append(suites, byID[id])
-	}
-	return suites
-}
-
 // TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: the settler reads each CI job's result
 // from the listener's record of the head (cistore.Reader), with Dispatch's delivery intake on the
 // record's NATS server and the server's GitHub client a stand-in that logs every request, answers
-// 500 and fails the test on any; the CI verify, where a case runs it, has a stand-in of its own.
+// 500 and fails the test on any.
 //
 //  1. The record of H1 holds the run of k3's job concluded with success before the settler's first
 //     settle, as at the deploy: that settle publishes k3 at H1 yes, from ci, with CI case success.
+//     Where two keys hold one head under the row's lower-cased name, the settle reads both (1a).
 //  4. A record that is gone, or that overflowed, reaches the settler: one key of a head expires
 //     beside another (4d), an overflowed key expires beside one that holds the success (4e), and in
 //     a process with no GitHub App key the record watch alone marks (4g). The bucket keeps its hour
 //     in each of them, so no record leaves it on its own however slow the machine, and each key
 //     expires where the row's story says, as the hour would leave it (ExpireKey).
-//  6. With verification on, a run of job B that GitHub never delivered, created after the verify
-//     read of a head that job A's webhook carries, is no read trigger of its own: k4 stays no,
-//     absent (b).
 //
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
 // settler that appends no check.state_changed.
@@ -2801,18 +2572,10 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			ciCase string
 		}{
 			{
-				name: "an unmarked status-only record beside a webhook's success under GitHub's case",
+				name: "a status-only record beside a webhook's success under GitHub's case",
 				write: func(rig *testserver.CheckStatesRig) {
-					rig.Listener.Status("acme", "widgets", 70, apitest.EachHeadH1, "lint", "success")
+					rig.Listener.StatusAlone("acme", "widgets", 70, apitest.EachHeadH1, "lint", "success")
 					rig.Listener.Webhook("Acme", "Widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-				},
-				want: apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, ciCase: "success",
-			},
-			{
-				name: "an unmarked status-only record beside an unmarked success the reconcile recovered under GitHub's case",
-				write: func(rig *testserver.CheckStatesRig) {
-					rig.Listener.Status("acme", "widgets", 70, apitest.EachHeadH1, "lint", "success")
-					rig.Listener.Unmarked("Acme", "Widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success")
 				},
 				want: apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, ciCase: "success",
 			},
@@ -2925,19 +2688,13 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if !overflowed.SettledEmitted {
 			t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 		}
-		var runs []contracts.CIObservation
-		longName := strings.Repeat("<", 2044)
-		for i := range 60 {
-			runs = append(runs, contracts.CIObservation{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName,
-				Number: "70", SHA: settledH6, CheckName: fmt.Sprintf("%s%04d", longName, i),
-				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: apitest.CiRunCompletedAt})
-		}
-		head := contracts.CIHead{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName, Number: "70", SHA: settledH6}
-		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, cirecord.HeadListing{Runs: runs}); !errors.Is(err, envoybustest.ErrTooLarge) {
-			t.Fatalf("write an oversized batch into the settled record: %v, want ErrTooLarge", err)
+		if _, err := rig.Listener.Store.Record(testwait.Context(t), contracts.CIObservation{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName,
+			Number: "70", SHA: settledH6, CheckName: strings.Repeat("<", 40<<10), CheckRunID: 1000, Status: "completed", Conclusion: "success",
+			ObservedAt: apitest.CiRunCompletedAt}); !errors.Is(err, envoybustest.ErrTooLarge) {
+			t.Fatalf("write a run past the settled record's bound: %v, want ErrTooLarge", err)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6); !st.Overflowed || !st.SettledEmitted {
-			t.Fatalf("the refused batch left %+v, want the settled snapshot kept and marked overflowed", st)
+			t.Fatalf("the refused run left %+v, want the settled snapshot kept and marked overflowed", st)
 		}
 		rig.awaitDueMark(t, rig.Issue)
 		apitest.WantEvents(t, "the overflow after the settlement", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
@@ -2966,19 +2723,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if row, _ := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, settledH6, "k3"); row.CiCase != checkkit.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H6 has ci_case %q, want %s", row.CiCase, checkkit.CiCaseNotCompletedForTest)
 		}
-	})
-	t.Run("6(b) with verification on, job B's run created after the verify read", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := jobBNeverDelivered(t, true)
-		reads := standIn.runsRead(apitest.EachHeadH1)
-		if reads == 0 {
-			t.Fatal("the verify pass read nothing of H1")
-		}
-		rig.Reconciler(t, client, nil).Verify(t.Context())
-		if after := standIn.runsRead(apitest.EachHeadH1); after != reads {
-			t.Fatalf("a verify pass after the answer read H1 %d more times, want none", after-reads)
-		}
-		wantJobBAbsent(t, rig)
 	})
 }
 
@@ -3129,343 +2873,11 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	return rig
 }
 
-func jobBNeverDelivered(t *testing.T, verify bool) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
-	t.Helper()
-	rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, apitest.CheckStatesRigOptions{CiVerify: verify})
-	standIn, client := newReconcileStandIn(t)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.ageHead(t, 70)
-	rig.startIntake(t, rig.Issue)
-	rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "")
-	rig.awaitDueMark(t, rig.Issue)
-	testserver.SettleOwed(t, rig.CheckStatesRig)
-	jobA := checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
-	jobB := checkRunAnswer(apitest.EachHeadH1, checkStatesJobB, 902, "completed", "success")
-	if verify {
-		standIn.Set(apitest.EachHeadH1, jobA)
-	} else {
-		standIn.Set(apitest.EachHeadH1, jobA, jobB)
-	}
-	rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
-	if verify {
-		verifyRead(t, rig.Reconciler(t, client, nil), standIn, apitest.EachHeadH1, 0)
-		standIn.Set(apitest.EachHeadH1, jobA, jobB)
-	}
-	rig.awaitSettlement(t, 70, 1)
-	wantCISuccess(t, "job A's late success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-	wantJobBAbsent(t, rig)
-	return rig, standIn, client
-}
-
-func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
-	t.Helper()
-	row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k4")
-	if !held || row.State != "no" || row.CiCase != "absent" {
-		t.Fatalf("k4 at H1 is published %+v (held %v), want no with CI case absent: job B's run was never recovered", row, held)
-	}
-}
-
-// TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState: with the listener's
-// verification on (ENVOY_CI_VERIFY), #70 of ACME-1 is open at H1, whose success of k3's job a verify
-// pass read, the listener settled and the settler published yes. A rerun starts in a suite of its
-// own: its workflow_run delivery lands first, and the mark the record watch leaves for the suite's
-// facts is settled with nothing to publish (suiteRequested). The rerun's first check-run webhook is
-// its terminal failure: the record stays settlement-ready, and the record watch marks ACME-1 once
-// for that write, which moves the success into the record's other runs (cistore.State.Runs) that
-// the selection reads; the listener asks Dispatch to verify the new snapshot.
-//
-//   - (a) GitHub refuses the read for good (404): the verify pass marks ACME-1 before it deletes
-//     the request, a mark beside the rerun's, and never marks the record verified, and the settle
-//     publishes k3 no for fail.
-//   - (b) GitHub answers 500 to every read, the request is then deleted unanswered, as Dispatch
-//     deletes one whose read it gives up, and the listener gives the episode up at the request's
-//     next timeout: its record holds the give-up (VerifyStopped, the snapshot's hash, with no
-//     claim) and no settlement. The record watch marks ACME-1 for that write, beside the rerun's
-//     mark, and the settle publishes k3 no for fail while GitHub still answers 500.
-//   - (c) GitHub answers the failure: the verify pass marks the record verified and the listener
-//     settles it. Neither the verify pass nor the record watch marks beyond the rerun's write, so
-//     ACME-1's two marks are the rerun's and the settlement's (eventApply.settlement), and the
-//     settle publishes k3 no for fail.
-//
-// The server's stand-in logs no request. It fails at a settler that appends no
-// check.state_changed; with the verify pass's mark of a refusal off, (a) publishes nothing.
-func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *testing.T) {
-	t.Parallel()
-	t.Run("(a) GitHub refuses the read for good", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, reconciler := verifiedYes(t)
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 902)
-		before := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
-		standIn.Answer(apitest.EachHeadH1, http.StatusNotFound)
-		reads := standIn.runsRead(apitest.EachHeadH1)
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure")
-		verifyRead(t, reconciler, standIn, apitest.EachHeadH1, reads)
-		rig.awaitDueMarks(t, rig.Issue, 2)
-		if after := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); after.VerifiedRev != before.VerifiedRev {
-			t.Fatalf("the refused verify marked the record verified (revision %d to %d), want it left", before.VerifiedRev, after.VerifiedRev)
-		}
-		apitest.WantEvents(t, "the refused rerun", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1),
-			apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-	})
-	t.Run("(b) the listener gives the episode up while GitHub answers 500", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, reconciler := verifiedYes(t)
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 902)
-		rig.stopSummary()
-		fake, passes := rig.summaryOnFakeClock(t)
-		standIn.Answer(apitest.EachHeadH1, http.StatusInternalServerError)
-		reads := standIn.runsRead(apitest.EachHeadH1)
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure")
-		passes.awaitRecord(t, fake, rig.Listener, 70, apitest.EachHeadH1)
-		writer := rig.Listener.Writer()
-		request := testwait.Until(t, "the listener's first verify request for the rerun", func() (contracts.CIVerifyRequest, bool) {
-			fake.Advance(20 * time.Millisecond)
-			requests, err := writer.VerifyRequests(testwait.Context(t))
-			if err != nil {
-				t.Fatalf("read verify requests: %v", err)
-			}
-			if len(requests) == 1 {
-				return requests[0], true
-			}
-			return contracts.CIVerifyRequest{}, false
-		})
-		verifyRead(t, reconciler, standIn, apitest.EachHeadH1, reads)
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		if marks := dueMarks(t, rig.Database); marks != 1 {
-			t.Fatalf("the rerun and a verify read that failed left %d marks, want the rerun's alone", marks)
-		}
-		if err := writer.DoneVerifying(testwait.Context(t), request); err != nil {
-			t.Fatalf("delete the unanswered verify request as Dispatch does when it gives its read up: %v", err)
-		}
-		passes.awaitRecord(t, fake, rig.Listener, 70, apitest.EachHeadH1)
-		passes.advance(t, fake, 2*time.Minute+20*time.Millisecond)
-		stopped := testwait.Until(t, "the listener giving the episode up", func() (cirecord.State, bool) {
-			fake.Advance(20 * time.Millisecond)
-			st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
-			return st, st.VerifyStops > 0
-		})
-		if stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 || stopped.SettledEmitted {
-			t.Fatalf("the listener's give-up of its deleted request left %+v, want the episode stopped once without a claim or settlement", stopped)
-		}
-		rig.awaitDueMarks(t, rig.Issue, 2)
-		apitest.WantEvents(t, "the given-up rerun", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1),
-			apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-	})
-	t.Run("(c) GitHub answers the failure", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, reconciler := verifiedYes(t)
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 902)
-		standIn.Set(apitest.EachHeadH1, checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success"),
-			checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure"))
-		reads := standIn.runsRead(apitest.EachHeadH1)
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure")
-		verifyRead(t, reconciler, standIn, apitest.EachHeadH1, reads)
-		rig.awaitSettlement(t, 70, 2)
-		rig.awaitSettled(t, 70, apitest.EachHeadH1)
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
-			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.Issue)
-		}
-		apitest.WantEvents(t, "the verified rerun", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1),
-			apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-	})
-}
-
 func (r *ciSettlementRig) suiteRequested(t *testing.T, number int, sha string, id uint64) {
 	t.Helper()
 	r.Listener.WorkflowRun(apitest.CiSettlementOwner, apitest.CiSettlementName, number, sha, id, apitest.CiWorkflowPath, "pull_request", id, 1, apitest.CiAttemptStartedAt)
 	r.awaitRecordProcessed(t, number, sha)
 	testserver.SettleOwed(t, r.CheckStatesRig)
-}
-
-func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
-	t.Parallel()
-	rig, standIn, reconciler := verifiedYes(t)
-	failed := checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure")
-	failed["app"] = nil
-	standIn.Set(apitest.EachHeadH1, checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success"), failed)
-	reads := standIn.runsRead(apitest.EachHeadH1)
-	rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure")
-	verifyRead(t, reconciler, standIn, apitest.EachHeadH1, reads)
-	st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
-	if got := st.Checks[apitest.CheckStatesJob]; got.CheckRunID != 902 || got.AppID != contracts.GithubActionsAppID {
-		t.Fatalf("the verify read left check %+v, want run 902 from App %s", got, contracts.GithubActionsAppID)
-	}
-	rig.awaitSettlement(t, 70, 2)
-	rig.awaitSettled(t, 70, apitest.EachHeadH1)
-	apitest.WantEvents(t, "the verified rerun", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1),
-		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-}
-
-func verifiedYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *cireconcile.Reconciler) {
-	t.Helper()
-	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CiVerify: true})
-	standIn, client := newReconcileStandIn(t)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.startIntake(t, rig.Issue)
-	standIn.concluded(apitest.EachHeadH1, 901, "success")
-	rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
-	reconciler := rig.Reconciler(t, client, nil)
-	verifyRead(t, reconciler, standIn, apitest.EachHeadH1, 0)
-	rig.awaitSettlement(t, 70, 1)
-	rig.awaitSettled(t, 70, apitest.EachHeadH1)
-	wantCISuccess(t, "the verified success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-	return rig, standIn, reconciler
-}
-
-func verifyRead(t *testing.T, reconciler *cireconcile.Reconciler, standIn *reconcileStandIn, sha string, reads int) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("a verify pass reading %.7s", sha), func() (int, bool) {
-		reconciler.Verify(t.Context())
-		read := standIn.runsRead(sha)
-		return read, read > reads
-	})
-}
-
-func formerHeadsRig(t *testing.T, options apitest.CheckStatesRigOptions) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
-	t.Helper()
-	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, options)
-	standIn, client := newReconcileStandIn(t)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.ageHead(t, 70)
-	rig.startIntake(t, rig.Issue)
-	standIn.concluded(apitest.EachHeadH1, 701, "success")
-	return rig, standIn, client
-}
-
-func goVerify(t *testing.T, reconciler *cireconcile.Reconciler, arrived <-chan struct{}) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			reconciler.Verify(t.Context())
-			select {
-			case <-arrived:
-				return
-			case <-t.Context().Done():
-				return
-			default:
-			}
-			if _, reached := testwait.Within(arrived, 20*time.Millisecond); reached {
-				return
-			}
-		}
-	}()
-	testcleanup.Add(t, func() { testwait.Receive(t, "the verify pass to stop", done) })
-	return done
-}
-
-func awaitClosed(t *testing.T, what string, closed <-chan struct{}) {
-	t.Helper()
-	testwait.Receive(t, what, closed)
-}
-
-func wantNoRecord(t *testing.T, rig *ciSettlementRig, number int, sha string) {
-	t.Helper()
-	if key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha); rig.Listener.Holds(key) {
-		t.Fatalf("the bucket holds a record of #%d at %.7s, want none: the read the move overtook wrote nothing", number, sha)
-	}
-}
-
-func (r *ciSettlementRig) readRequest(t *testing.T, number int, sha string) string {
-	t.Helper()
-	value, err := json.Marshal(map[string]string{"kind": "read", "owner": apitest.CiSettlementOwner, "repo": apitest.CiSettlementName,
-		"number": strconv.Itoa(number), "sha": sha})
-	if err != nil {
-		t.Fatalf("encode the read request: %v", err)
-	}
-	key := "read." + cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
-	if _, err := r.Listener.Bucket().Create(testnats.Context(t), key, value); err != nil {
-		t.Fatalf("write the read request of #%d: %v", number, err)
-	}
-	return key
-}
-
-func (g *reconcileStandIn) askedAbout(sha string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	asked := 0
-	for _, request := range g.requests {
-		if strings.Contains(request, sha) {
-			asked++
-		}
-	}
-	return asked
-}
-
-func (r *ciSettlementRig) headOf(t *testing.T, number int) string {
-	t.Helper()
-	var head string
-	if err := r.Database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads where repo = $1 and number = $2`,
-		apitest.CiJobRepository, number).Scan(&head); err != nil {
-		t.Fatalf("read the head of #%d: %v", number, err)
-	}
-	return head
-}
-
-type markedWriter struct {
-	cireconcile.Writer
-	t   *testing.T
-	rig *ciSettlementRig
-}
-
-func (w *markedWriter) marked(head contracts.CIHead, write func() (bool, error)) (bool, error) {
-	w.t.Helper()
-	before := dueMarksHeld(w.t, w.rig.Database, w.rig.Issue)
-	changed, err := write()
-	if changed && !cirecordtest.SettlementReady(w.written(head)) {
-		w.rig.awaitDueMarks(w.t, w.rig.Issue, before+1)
-	}
-	return changed, err
-}
-
-func (w *markedWriter) written(head contracts.CIHead) cirecord.State {
-	w.t.Helper()
-	number, err := strconv.Atoi(head.Number)
-	if err != nil {
-		w.t.Fatalf("read the number of the head %+v: %v", head, err)
-	}
-	return w.rig.Listener.State(head.Owner, head.Repo, number, head.SHA)
-}
-
-func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
-	return w.marked(head, func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
-}
-
-func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
-	return w.marked(head, func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, listing) })
-}
-
-type gatedWriter struct {
-	entered, release chan struct{}
-	once             sync.Once
-	letGo            func()
-}
-
-func (g *gatedWriter) Wrap(writer cireconcile.Writer) cireconcile.Writer {
-	return &gatedRecordWriter{Writer: writer, gate: g}
-}
-
-type gatedRecordWriter struct {
-	cireconcile.Writer
-	gate *gatedWriter
-}
-
-func (w *gatedRecordWriter) Hold() {
-	w.gate.once.Do(func() {
-		close(w.gate.entered)
-		<-w.gate.release
-	})
-}
-
-func (w *gatedRecordWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
-	w.Hold()
-	return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites)
-}
-
-func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
-	w.Hold()
-	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
 func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha string) {
@@ -3484,63 +2896,6 @@ func (r *ciSettlementRig) awaitRecordProcessedOf(t *testing.T, repo string, numb
 			t.Fatalf("read the record watch's deadline: %v", err)
 		}
 		return applied, applied
-	})
-}
-
-type ciSummaryPasses struct {
-	ended               atomic.Int64
-	scheduled, revision atomic.Uint64
-}
-
-func (p *ciSummaryPasses) SummaryScheduled(_ string, revision uint64, _ string) {
-	p.scheduled.Store(revision)
-}
-func (p *ciSummaryPasses) SummaryPassEnded() {
-	p.revision.Store(p.scheduled.Load())
-	p.ended.Add(1)
-}
-
-func (p *ciSummaryPasses) advance(t *testing.T, fake *clocktest.Fake, by time.Duration) {
-	t.Helper()
-	before := p.ended.Load()
-	fake.Advance(by)
-	testwait.Until(t, "the natural summary pass to finish and arm its next timer", func() (int64, bool) {
-		ended := p.ended.Load()
-		return ended, ended > before
-	})
-}
-
-func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ciSummaryPasses) {
-	t.Helper()
-	fake, passes := clocktest.New(time.Now()), &ciSummaryPasses{}
-	listener, err := cirecordtest.Open(testwait.Context(t), r.Listener.Conn, logging.New("timed-listener"),
-		cirecordtest.WithReplicas(1), cirecordtest.WithTTL(r.Listener.Ttl), cirecordtest.WithVerify(true),
-		cirecordtest.WithClock(fake), cirecordtest.WithSummaryObserver(passes))
-	if err != nil {
-		t.Fatalf("open the listener on its fake clock: %v", err)
-	}
-	testcleanup.Add(t, listener.StopWatch)
-	if err := listener.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the timed listener's cache: %v", err)
-	}
-	r.Listener.Store = listener
-	ctx, cancel := context.WithCancel(t.Context())
-	done := cirecordtest.StartSummaryLoop(ctx, listener, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
-		metrics.New().NewGauge("ci_timed_held", "held"), logging.New("timed-listener"))
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the timed listener to stop", done)
-	})
-	return fake, passes
-}
-
-func (p *ciSummaryPasses) awaitRecord(t *testing.T, fake *clocktest.Fake, ci *apitest.ListenerCIRig, number int, sha string) {
-	t.Helper()
-	revision := ci.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, number, sha)
-	testwait.Until(t, "a completed summary decision on the latest record revision", func() (uint64, bool) {
-		fake.Advance(20 * time.Millisecond)
-		seen := p.revision.Load()
-		return seen, seen >= revision
 	})
 }
 

@@ -133,11 +133,10 @@ type wholeRead struct {
 
 func (read wholeRead) write(t *testing.T, s *Store, h head) {
 	t.Helper()
-	writer := &Writer{store: s}
 	of := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-	_, flows := writer.RecordWorkflowRuns(t.Context(), of, read.flows, nil)
-	_, runs := writer.RecordHeadRuns(t.Context(), of, HeadListing{Runs: read.runs, Suites: read.suites})
-	_, suites := writer.RecordHeadEvidence(t.Context(), of, read.suites, nil)
+	_, flows := writeWorkflowRuns(t.Context(), s, of, read.flows, nil)
+	_, runs := writeListing(t.Context(), s, of, earlierListing{Runs: read.runs, Suites: read.suites})
+	_, suites := writeEvidence(t.Context(), s, read.suites, nil)
 	if err := errors.Join(flows, runs, suites); err != nil {
 		t.Fatalf("write Dispatch's read of %s: %v", h.key(), err)
 	}
@@ -195,7 +194,7 @@ func claimedHeads() []claimedHead {
 
 func claimsUnderLoss(t *testing.T) func(lost ...string) (set bool, voided string) {
 	t.Helper()
-	r := newMissedRig(t, WithVerify(true))
+	r := newMissedRig(t)
 	records := claimedHeads()
 	claims := make([]State, len(records))
 	for i, record := range records {
@@ -222,7 +221,7 @@ func claimsUnderLoss(t *testing.T) func(lost ...string) (set bool, voided string
 			r.fake.Advance(time.Minute)
 			record.reads[len(record.reads)-1].write(t, r.store, record.h)
 			claim := claims[i].Claim
-			after, held, err := r.store.ClaimStillHeld(record.h.key(), claim.Generation, claim.Hash, claim.ID, claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), 0)
+			after, held, err := r.store.ClaimStillHeld(record.h.key(), claim.Generation, claim.Hash, claim.ClaimedAt)
 			if err != nil {
 				t.Fatal(err)
 			}

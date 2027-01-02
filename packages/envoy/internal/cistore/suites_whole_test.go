@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"maps"
 	"strconv"
 	"testing"
 
@@ -169,7 +168,7 @@ func TestAReadPlacesADroppedRunInItsAttempt(t *testing.T) {
 				}
 			}
 			r.attemptEnds(h, "56001", 2, "2026-11-19T16:07:00Z")
-			if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{
+			if _, err := writeListing(t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, earlierListing{
 				Runs:    []contracts.CIObservation{placed("a", 200)},
 				Dropped: []contracts.CIObservation{placed("tester", 202)},
 				Suites:  []contracts.CIObservation{completedSuite(h, "56001", 2, "2026-11-19T16:07:00Z")},
@@ -299,7 +298,7 @@ func TestAStartAfterTheAttemptsEndShowsAnotherAttemptOnlyOnceTheJobRuns(t *testi
 				Suites:     map[string]Suite{"501": {ID: "501", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T15:03:00Z", LatestRuns: 2}},
 				SuiteFacts: map[string]SuiteFacts{"501": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:00:00Z", EndedAt: "2026-11-19T15:03:00Z"}}}},
 			}
-			if got := (HeadRecord{state: st}).LacksAnAttempt(""); got != tc.lacks {
+			if got := st.lacksAnAttempt(""); got != tc.lacks {
 				t.Fatalf("a suite holds the 2 jobs that GitHub counts, one of them %s with a start after the end of the attempt: the record lacks an attempt %t, want %t", tc.status, got, tc.lacks)
 			}
 		})
@@ -343,20 +342,19 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		with       []func(*State)
 		verdictApp string
 		rerun      bool
-		short      map[string]string
 	}{
-		{"a whole re-run", true, []func(*State){suite("1", 2, 2, 2)}, app, false, nil},
-		{"a short re-run", true, []func(*State){suite("1", 2, 1, 2)}, app, true, map[string]string{"1": "91"}},
-		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true, map[string]string{"1": "91", "2": "92"}},
-		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
-		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{"1": "91"}},
-		{"a short re-run beside a run of the verdict App whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, contracts.GithubActionsAppID, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a whole re-run whose end is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 2, 2, 2)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a suite whose run count is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 0)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, map[string]string{"1": "91"}},
-		{"a short re-run beside a running job that a newer one of its name hides", true, []func(*State){suite("1", 2, 1, 2), hidden}, app, false, map[string]string{"1": "91"}},
-		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},
+		{"a whole re-run", true, []func(*State){suite("1", 2, 2, 2)}, app, false},
+		{"a short re-run", true, []func(*State){suite("1", 2, 1, 2)}, app, true},
+		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true},
+		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false},
+		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true},
+		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false},
+		{"a short re-run beside a run of the verdict App whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, contracts.GithubActionsAppID, true},
+		{"a short re-run beside a whole re-run whose end is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 2, 2, 2)}, app, true},
+		{"a short re-run beside a suite whose run count is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 0)}, app, true},
+		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false},
+		{"a short re-run beside a running job that a newer one of its name hides", true, []func(*State){suite("1", 2, 1, 2), hidden}, app, false},
+		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -367,9 +365,6 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 			}
 			if got := cachedOf(st, 1, row.verdictApp).rerun; got != row.rerun {
 				t.Errorf("rerun %t, want %t", got, row.rerun)
-			}
-			if got := (HeadRecord{state: st}).ShortReruns(row.verdictApp); !maps.Equal(got, row.short) {
-				t.Errorf("short re-runs %v, want %v", got, row.short)
 			}
 		})
 	}

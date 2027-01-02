@@ -238,7 +238,7 @@ type Client struct {
 	repositories      *ttlCache[string, int64]
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
-	installationRepos *ttlCache[int64, []string]
+	installationRepos *ttlCache[int64, []InstallationRepository]
 }
 
 func (c *Client) callTimeout() time.Duration {
@@ -299,7 +299,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
-	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
+	c.installationRepos = newTTLCache[int64, []InstallationRepository](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
 }
 

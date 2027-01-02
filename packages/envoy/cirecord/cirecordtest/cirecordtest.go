@@ -1,8 +1,7 @@
 // Package cirecordtest is the test kit of cirecord: the listener's CI store (internal/cistore),
-// its options, its summary loop and the options of a CI record's watch (internal/kvwatch), for
-// the tests of code outside Envoy's tree that run against the CI state bucket, such as Dispatch's
-// CI results tests. It holds only aliases and forwarders, so internal/cistore stays the one place
-// the store is described and changed.
+// its options and its summary loop, for the tests of code outside Envoy's tree that run against the
+// CI state bucket, such as Dispatch's CI results tests. It holds only aliases and forwarders, so
+// internal/cistore stays the one place the store is described and changed.
 package cirecordtest
 
 import (
@@ -14,8 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -50,10 +47,6 @@ func WithClock(c clock.Clock) Option {
 	return cistore.WithClock(c)
 }
 
-func WithVerify(on bool) Option {
-	return cistore.WithVerify(on)
-}
-
 func WithMergeWindowApp(id string) Option {
 	return cistore.WithMergeWindowApp(id)
 }
@@ -68,26 +61,4 @@ func SettlementReady(st cistore.State) bool {
 
 func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce time.Duration, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	return cistore.StartSummaryLoop(ctx, store, pub, debounce, tick, held, logger)
-}
-
-// The options of a CI record's watch (cirecord.NewVerifyWatch).
-type (
-	WatchOption = kvwatch.Option
-	WatchTimer  = kvwatch.Timer
-)
-
-func WithWatchAfterFunc(after kvwatch.AfterFunc) WatchOption {
-	return kvwatch.WithAfterFunc(after)
-}
-
-func WithWatchScanIdleAfterFunc(after kvwatch.AfterFunc) WatchOption {
-	return kvwatch.WithScanIdleAfterFunc(after)
-}
-
-func WithWatchNow(now func() time.Time) WatchOption {
-	return kvwatch.WithNow(now)
-}
-
-func WithoutWatchStreamProbe() WatchOption {
-	return kvwatchtest.WithoutStreamProbe()
 }

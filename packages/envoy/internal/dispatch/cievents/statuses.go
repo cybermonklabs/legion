@@ -42,13 +42,16 @@ func init() { Register(StatusHandler()) }
 //     holds no status of the context leaves last_message_at: the release before takes that time as
 //     proof of the status against a gap.
 //   - Two times say what proves the held status against a gap of the lane (ci_status_proved_at), and
-//     neither moves back. newer_at moves only with a status newer than the held one, or with the
-//     first (a marker's row holds none): to the delivery's publish time, or to the time the
-//     answer's read began. At an equal created_at a status is newer only by its id, so where either
-//     has none it moves nothing: a delivery of the status that a GraphQL read stored is that same
-//     status. status_read_at is the time the read of an answer that holds a status of the context
-//     began. A failed answer, one with no status of the context, a marker, and a delivery of the
-//     same status or an older one move neither.
+//     neither moves back. newer_at moves with a status newer than the held one, or with the first
+//     (a marker's row holds none): to the time GitHub made a delivery's status, since a later one
+//     can be lost in the gap however late this one comes, and never past the delivery's publish
+//     time, since GitHub's clock can be ahead of ours; or to the time the answer's read began.
+//     It also moves to the time the read began where the answer gives the held status with its id,
+//     which proves it at the head of a merge group too. At an equal created_at a status is newer
+//     only by its id, so where either has none it moves nothing: a delivery of the status that a
+//     GraphQL read stored is that same status. status_read_at is the time the read of an answer
+//     that holds a status of the context began. A failed answer, one with no status of the context,
+//     a marker, and a delivery of the same status or an older one move neither.
 func StatusHandler() Handler {
 	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
 }
@@ -336,13 +339,13 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		in.observe(&next.rowFacts, !found)
 	case !carries:
 	case next.State == nil:
-		next.statusState, next.NewerAt = newest, latestOf(next.NewerAt, in.observedAt())
+		next.statusState, next.NewerAt = newest, latestOf(next.NewerAt, in.provesFrom(newest))
 		in.observe(&next.rowFacts, true)
 	default:
 		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
 		ordered := !newest.CreatedAt.Equal(*held.CreatedAt) || newest.StatusID != nil && held.StatusID != nil
-		if order == cievidence.Newer && ordered {
-			next.NewerAt = latestOf(next.NewerAt, in.observedAt())
+		if order == cievidence.Newer && ordered || order == cievidence.Equal && in.read != nil && newest.StatusID != nil {
+			next.NewerAt = latestOf(next.NewerAt, in.provesFrom(newest))
 		}
 		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
 			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
@@ -359,6 +362,13 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		}
 	}
 	return &next
+}
+
+func (in incomingStatus) provesFrom(status statusState) time.Time {
+	if in.read != nil {
+		return in.readAt
+	}
+	return *earliestOf(status.CreatedAt, in.publishedAt)
 }
 
 func (in incomingStatus) clearsMarker(facts rowFacts) bool {

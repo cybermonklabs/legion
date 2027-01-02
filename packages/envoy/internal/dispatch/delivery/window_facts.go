@@ -742,13 +742,14 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var queueWaits, checksUnread bool
 		var settlement []byte
 		var causes map[string]string
-		var requiredCheckStart *time.Time
+		var requiredCheckStart, lostUntil *time.Time
+		var stillLost, readsOver *bool
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
-			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &lostUntil, &stillLost, &readsOver, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
@@ -785,7 +786,9 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
+			if lostUntil != nil {
+				f.addCause(mergewindow.UnreadChecks, mergewindow.LostMessagesCause(*lostUntil, *stillLost, *readsOver))
+			} else if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
 			}
 		}
@@ -820,6 +823,10 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			select h.number from pull_request_heads h
 				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
 			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		), held as materialized (
+			select u.* from ci_lane_serving mode cross join lateral ci_heads_unproved($1,
+				array(select distinct o.head_sha from pull_request_heads o where lower(o.repo) = lower($1) and o.state = 'open')) u
+			where mode.serving
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
@@ -834,7 +841,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
-			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
+			c.head_sha, c.settlement, coalesce(c.unread, true), c.gap_to, c.gap_open, c.reads_over, mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
@@ -851,6 +858,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
+		left join held on held.head_sha = h.head_sha
 		left join lateral (
 			with candidate as materialized (
 				select head_sha, settlement, unread from pull_request_window_checks
@@ -859,8 +867,12 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				select head_sha, settlement, unread from pull_request_event_window_checks
 				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
 			)
-			select head_sha, settlement, unread from candidate
-			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+			select case when unread or held.head_sha is null then candidate.head_sha end as head_sha,
+				case when unread or held.head_sha is null then settlement end as settlement, unread or held.head_sha is not null as unread,
+				case when not unread then held.gap_to end as gap_to, case when not unread then held.gap_open end as gap_open,
+				case when not unread then held.reads_over end as reads_over
+			from candidate
+			where case when mode.serving then ci_window_evidence_current($1, candidate.head_sha, settlement) else true end
 		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`

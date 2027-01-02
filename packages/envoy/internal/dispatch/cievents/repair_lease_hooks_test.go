@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *budgetRig) receiveAsThePreviousRelease(guid string, raw int64) {
@@ -132,8 +131,8 @@ func TestAStoredAnswerEndsTheLeaseOfAReceiptAnOlderReleaseAddedDuringTheRead(t *
 // A rollback loses no object that this release claimed and that no published answer settles: the
 // release before never ends a claim, and it reads no range that is finished. acme's one object is
 // read and its claim kept, then the down file of the outbox's migration runs. The release before
-// then reads the object, and its answer settles the receipt. The range finishes 72 hours after the
-// loss, while the answer waits for its publish. Mutants: the down file keeps each claim; it frees
+// then reads the object, and its answer settles the receipt. The first release with this table finishes
+// a range 72 hours after the loss although an answer still waits for its publish. Mutants: the down file keeps each claim; it frees
 // only the claim of a stored answer; it leaves the range finished.
 func TestTheOutboxsDownFileLeavesAnUnpublishedAnswersObjectToTheOlderRelease(t *testing.T) {
 	t.Parallel()
@@ -155,13 +154,9 @@ func TestTheOutboxsDownFileLeavesAnUnpublishedAnswersObjectToTheOlderRelease(t *
 			rig.serverErr("70000", c.serverError)
 			rig.step.Run(ctx, time.Now().Add(reconcileInterval))
 			if c.finishing {
-				if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set observed_at = observed_at - interval '73 hours'`); err != nil {
+				if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set observed_at = observed_at - interval '73 hours', phase = 'finished'`); err != nil {
 					t.Fatal(err)
 				}
-				testwait.Eventually(t, "a pass to finish the range", func() bool {
-					rig.step.Run(ctx, time.Now().Add(reconcileInterval))
-					return rig.count(`select count(*) from ci_loss_recovery where phase <> 'finished'`) == 0
-				})
 			}
 			reads := rig.github.reads()["70000"]
 			if kept := rig.count(`select count(*) from ci_repair_outbox`); (kept == 1) == c.serverError || rig.claimOf("budget-1") == 0 {
@@ -191,34 +186,53 @@ func TestTheOutboxsDownFileLeavesAnUnpublishedAnswersObjectToTheOlderRelease(t *
 	}
 }
 
-// Publishing stored answers takes a quarter of the pass at most, asked at each page of 50, so a slow
-// broker leaves the pass its reads. 1,000 answers are stored, the broker takes a second for each page,
-// and the pass lasts 8 seconds: two or three pages go, and the pass still reads the run that is owed. The
-// control: a limit asked after 1,000 answers takes the whole pass, which then reads nothing.
+// Publishing stored answers takes a quarter of the pass at most, asked before each answer, so a slow
+// broker leaves the pass its reads. 1,000 answers are stored and the pass lasts 8 seconds. Where the broker
+// takes a second for each page of 50, two or three pages go. Where it takes 300 ms for each answer, as one
+// that acknowledges only the second try, it is still at the first page after a quarter. Either way the log
+// names each answer that went out, and the pass still reads the run that is owed. The controls: a limit
+// asked after 1,000 answers, and one asked after a page, take the whole pass, which then reads nothing.
 func TestPublishingToASlowBrokerLeavesThePassItsReads(t *testing.T) {
 	t.Parallel()
 	const stored, page = 1000, outboxAnswersPerCheck
-	rig, _, _ := newPageRig(t, 10)
-	rig.step.stopBeforePublish = func() bool { return true }
-	rig.passAt(mins(29), time.Minute)
-	rig.step.stopBeforePublish = nil
-	rig.exec(`insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch,
-			raw_stream, claimed_through)
-		select message_id || '-' || n, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_stream, claimed_through
-		from (select * from ci_repair_outbox order by message_id limit 1) o, generate_series(1, $1::int - 10) n`, stored)
-	sha, ended := headSHA(771), mins(5)
-	rig.openHead(testRepo, 2, sha)
-	rig.run(runRow{ID: 4321, Repo: testRepo, HeadSHA: sha, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
-		Conclusion: "failure", CompletedAt: &ended}, FirstDeliveryAt: &ended, LastDeliveryAt: &ended, Unresolved: true, UnresolvedAt: &ended})
-	rig.step.publishRefused = func() error {
-		time.Sleep(time.Second)
-		return nil
-	}
-	read := rig.passAt(mins(34), 8*time.Second)
-	if left := rig.count(storedAnswers); left > stored-page || left < stored-3*page {
-		t.Errorf("the pass left %d of %d stored answers, want one to three pages of %d published", left, stored, page)
-	}
-	if len(read) == 0 {
-		t.Errorf("the pass sent no read after it published\n%s", rig.logs)
+	for _, tc := range []struct {
+		name                 string
+		eachPage, eachAnswer time.Duration
+		least, most          int
+	}{
+		{"a second for each page", time.Second, 0, page, 3 * page},
+		{"300 ms for each answer", 0, 300 * time.Millisecond, 1, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _, _ := newPageRig(t, 10)
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.passAt(mins(29), time.Minute)
+			rig.step.stopBeforePublish = nil
+			rig.exec(`insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch,
+					raw_stream, claimed_through)
+				select message_id || '-' || n, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_stream, claimed_through
+				from (select * from ci_repair_outbox order by message_id limit 1) o, generate_series(1, $1::int - 10) n`, stored)
+			sha, ended := headSHA(771), mins(5)
+			rig.openHead(testRepo, 2, sha)
+			rig.run(runRow{ID: 4321, Repo: testRepo, HeadSHA: sha, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
+				Conclusion: "failure", CompletedAt: &ended}, FirstDeliveryAt: &ended, LastDeliveryAt: &ended, Unresolved: true, UnresolvedAt: &ended})
+			rig.step.publishRefused = func() error {
+				time.Sleep(tc.eachPage)
+				return nil
+			}
+			rig.step.beforeEachAnswer = func() { time.Sleep(tc.eachAnswer) }
+			read := rig.passAt(mins(34), 8*time.Second)
+			went := stored - rig.count(storedAnswers)
+			if went < tc.least || went > tc.most {
+				t.Errorf("the pass published %d of %d stored answers, want %d to %d", went, stored, tc.least, tc.most)
+			}
+			if named := strings.Count(rig.logs.String(), `"msg":"dispatch ci loss recovery: published a stored answer"`); named != went {
+				t.Errorf("the log names %d published answers, want the %d that went out", named, went)
+			}
+			if len(read) == 0 {
+				t.Errorf("the pass sent no read after it published\n%s", rig.logs)
+			}
+		})
 	}
 }

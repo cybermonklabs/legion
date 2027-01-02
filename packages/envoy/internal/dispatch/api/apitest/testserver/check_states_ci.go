@@ -4,50 +4,11 @@ package testserver
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-func (r *CheckStatesRig) Reconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
-	t.Helper()
-	js, err := r.Listener.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	logger := logging.New("reconcile")
-	requests := cirecord.NewVerifyWatch(logger)
-	testcleanup.Add(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
-	return &cireconcile.Reconciler{
-		Pool: r.Database.Pool, GitHub: client,
-		Open: func() (cireconcile.Writer, error) {
-			writer, err := cirecord.OpenWriter(r.Listener.Conn, js, logger, requests, cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-			if err != nil {
-				return nil, err
-			}
-			if wrap != nil {
-				return wrap(writer), nil
-			}
-			return writer, nil
-		},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-}
 
 func (r *CheckStatesRig) StoredExpiry(t *testing.T, number int) time.Time {
 	t.Helper()

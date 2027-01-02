@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cirepairs",
+    srcs = ["cirepairs.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cirepairs",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleframe",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "cirepairs_test",
+    size = "small",  # keep
+    srcs = [
+        "cirepairs_test.go",
+        "control_test.go",
+        "fold_test.go",
+        "main_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":cirepairs"],
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

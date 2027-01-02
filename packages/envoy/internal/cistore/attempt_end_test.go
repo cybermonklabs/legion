@@ -27,12 +27,12 @@ func (r *missedRig) runEnds(h head, suite, run string, n int, ended string) {
 func (r *missedRig) readAttemptEnd(h head, suite, ended string) {
 	r.t.Helper()
 	st := getState(r.t, r.store, h.owner, h.repo, h.number, h.sha)
-	if !(HeadRecord{state: st}).LacksAnAttempt("") {
+	if !st.lacksAnAttempt("") {
 		return
 	}
 	run := contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
 		Path: ".github/workflows/ci.yaml", RunID: "48668129" + suite, Attempt: newestAttempt(st, suite), RunEndedAt: ended}
-	if _, err := (&Writer{store: r.store}).RecordWorkflowRuns(r.t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, []contracts.SuiteEventObservation{run}, nil); err != nil {
+	if _, err := writeWorkflowRuns(r.t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, []contracts.SuiteEventObservation{run}, nil); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -360,8 +360,8 @@ func TestARunThatAWorkflowPostedBelongsToNoAttempt(t *testing.T) {
 		r.wantSettled(h, 1, RunCounts{Passed: 1}, "a finished rerun")
 		posted, listed := postedReport(h, "report", 301, suite, "failure", "08:30"), concludedRun(h, "test", 201, suite, "success", "05:10", "07:00")
 		r.record(posted)
-		if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			HeadListing{Runs: []contracts.CIObservation{listed, posted}, Suites: []contracts.CIObservation{completedSuite(h, suite, 2, second)}}); err != nil {
+		if _, err := writeListing(t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			earlierListing{Runs: []contracts.CIObservation{listed, posted}, Suites: []contracts.CIObservation{completedSuite(h, suite, 2, second)}}); err != nil {
 			t.Fatal(err)
 		}
 		r.wantSettled(h, 2, RunCounts{Passed: 1, Failed: 1}, "a run posted into the finished suite and a read that counts it")

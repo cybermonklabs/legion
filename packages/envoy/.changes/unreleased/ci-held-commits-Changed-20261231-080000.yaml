@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch's CI repair reads each commit that the CI record or the webhook listener holds open until it is
+  whole, or a log line names it.
+  It asks GitHub about the commits whose CI messages stopped, 50 to a query, and reads such a commit whole
+  once its runs have ended.
+  After a gap in the CI lane, merges of approved pull requests pause until their
+  commits were compared with GitHub. The merge window's check on such a commit says so. `envoy-dispatch
+  ci-lane status` prints how many are left, and `ci-lane serve` refuses until none is.
+  Migrations `20270102045601_ci_check_runs_other_apps` and `20270102045602_ci_check_runs_head_suite_created`
+  build two indexes, in the background where `ci_check_runs` is large. The second replaces
+  `ci_check_runs_head`, which Dispatch then drops by itself.
+  Migration `20270102045600_ci_held_heads` adds the table `ci_silent_commits`, and columns to
+  `ci_head_evidence` and `ci_repair_outbox`.
+  New metric: `dispatch_ci_held_commits{state}`, the commits that are held open, by what they wait for.
+  `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}` has new values of `read`.
+  New lines that start `dispatch ci repair:`. WARN: `a silent commit is still held`, `GitHub refused to show
+  an owed object` and `the search for silent commits ran out of time, so the pass judges none`. INFO:
+  `silent commits`.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: ci-held-commits

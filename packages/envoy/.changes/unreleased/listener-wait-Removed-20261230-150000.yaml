@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Envoy listener no longer waits for Dispatch to read a head on GitHub before it announces that head's checks. It announces a head from its own record: every check has ended and every check suite is whole. The setting `ENVOY_CI_VERIFY` is gone. A listener that still has it, with any value, logs one warning at its start and ignores it, so remove it from the deployment. The listener writes no `verify.*` key to the CI bucket, and it ignores those that an earlier release left there. It still writes a `read.*` key for a head that it holds. It no longer logs `checks verify gave up`, `checks verify still unanswered` or `checks verify request unanswered`, so remove each alert on these lines. Its line `checks settlement published` has no `verify_request` field, and `listener CI settlement guard on` has no `verify_via_dispatch` field.
+  A head whose wait an earlier release gave up stays silent until the retry time stored with it, or until its CI changes. While listeners of both releases run, this release leaves a claim that an earlier one waits on for four minutes, and then announces the head itself. Before you roll a listener back to an earlier release, make sure that the setting is off or absent: with it on, that release waits for an answer that no Dispatch process gives.
+time: 2026-12-30T15:00:00.000000000Z
+custom:
+  Issue: listener-wait

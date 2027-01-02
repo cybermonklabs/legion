@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func workflowRunsFixture(t *testing.T, name string, count int) []apitest.CiWorkflowRun {
@@ -380,7 +379,6 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 	t.Parallel()
 	github := newLegacyEachHeadGitHub()
 	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/entries": true}, github)
-	writer := github.record.Writer()
 	testserver.IssueInRepository(t, handler, "RESOA", "acme/widgets", "One answer")
 	testserver.IssueInRepository(t, handler, "RESOE", "acme/entries", "One answer under workflows entries")
 	storeOneAnswerMap(t, database)
@@ -395,8 +393,8 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
 			apitest.WriteHead(t, database, row.repo, number, head, "open", key)
 			github.Set(row.repo, head, row.runs...)
-			if _, err := writer.RecordRuns(testnats.Context(t), apitest.ListenerCIObservations(row.repo, number, head, row.runs)); err != nil {
-				t.Fatalf("record %s#%d's check runs: %v", row.repo, number, err)
+			for _, observation := range apitest.ListenerCIObservations(row.repo, number, head, row.runs) {
+				github.record.RecordRun(observation)
 			}
 			if !row.alone {
 				apitest.DeliverListenerCISuites(t, github.record, row.repo, number, head, row.runs, row.workflows...)

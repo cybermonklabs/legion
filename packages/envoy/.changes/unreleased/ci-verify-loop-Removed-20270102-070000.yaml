@@ -1,0 +1,22 @@
+kind: Removed
+body: |-
+  Dispatch no longer runs the CI verify loop, in either CI serving mode, and no process of it writes to
+  the webhook listener's CI record any more. The CI repair answers the listener's read requests in its
+  place, as the entry on `ci-held-reads` says, and it does so after `envoy-dispatch ci-lane legacy` too.
+  A listener with `ENVOY_CI_VERIFY=on` of a release that still reads the setting waits for an answer that
+  no Dispatch process gives, and announces no commit. What operators do: set it off on every such
+  listener before this release deploys. To go back to the release before, run `ci-lane legacy`, deploy
+  that release, and only then set `ENVOY_CI_VERIFY=on` again on each such listener. The lease `ci-verify`
+  is gone and `ci-held-reads` takes its place, so the numbers of database connections stay as they were.
+  A commit that stopped being its pull request's head while its CI ran, and became the head again, now
+  gets its event. A new commit of a pull request from a fork still gets none.
+  The `ci-verification` route stays for the release before. Where another entry of this release says that
+  the CI verify loop stays or goes on, or to keep `ENVOY_CI_VERIFY` on, it holds only for builds before
+  this change. This release cannot make a listener's run list whole again that an earlier release left
+  incomplete: a commit with such a list gets its event with every run in full, and gets none where that
+  event passes 983,040 bytes, which takes about 1,940 check runs at one commit. The CI repair still
+  reads such a commit at GitHub, so Dispatch's own record has its results. The list ends with the
+  listener's record of the commit, 7 days after its last write.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: ci-verify-loop

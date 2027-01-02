@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -622,7 +623,7 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback(ctx)
-	if err := delivery.LockPullRequestHead(ctx, writer, renamed, number); err != nil {
+	if err := store.LockAdvisory(ctx, writer, store.PullRequestHeadLockOf(renamed, number)); err != nil {
 		t.Fatal(err)
 	}
 	apitest.WantStatus(t, "refuse confirmation while the renamed head is locked",

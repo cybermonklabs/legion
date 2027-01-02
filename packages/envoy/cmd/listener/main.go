@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cirepairs"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -745,6 +746,7 @@ func main() {
 	records := newCensusRecords(logger, lines.LifetimeID(), lines.LifetimeStart(), instance, listenerCensusProcessRecordInterval())
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	warnIgnoredEnv(logger, "ENVOY_CI_VERIFY", "the listener announces a head's checks from its own record, with no answer from Dispatch")
 	streamsOperatorMade := slog.Any("streams_operator_made", nil)
 	if value, set := os.LookupEnv("ENVOY_STREAMS_OPERATOR_MADE"); set {
 		streamsOperatorMade = slog.String("streams_operator_made", value)
@@ -1030,11 +1032,7 @@ func main() {
 	}
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
-		verify, verifyErr := ciVerifySetting(os.Getenv(ciVerifyEnv))
-		if verifyErr != nil {
-			fatalListener(verifyErr)
-		}
-		logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
+		logger.Info("listener CI settlement guard on")
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
 			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head", slog.String("app_id", mergeWindowApp))
@@ -1050,7 +1048,7 @@ func main() {
 		ciStore = openStartStore(client, logger, grantName(edge), "CI store", []string{bus.CIStateBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*cistore.Store, error) {
 			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
 				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
-					cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
+					cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
 					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
 			})
 		})
@@ -1596,7 +1594,7 @@ func main() {
 		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
 	}
 	if ciStore != nil {
-		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
+		kvLoopsDone = append(kvLoopsDone, cirepairs.Start(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
 	kvLoopsDone = append(kvLoopsDone, startSweep(passesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),

@@ -21,10 +21,9 @@ import (
 
 const stuckAfter = 2 * time.Minute
 
-// CIRepairNeedsReadLimit is the statement_timeout of each statement of a pass that reads
-// ci_repair_needs or compares the commits with the looks at them, and of the one before them that ends
-// gaps. After each of these statements the pass has lost objects to read, so at the limit it goes on
-// without the answer.
+// CIRepairNeedsReadLimit is the statement_timeout of each statement of a pass that searches for needs, and of
+// the one before them that ends gaps. The search's cost grows with the record, and after each of these
+// statements the pass has lost objects to read, so at the limit it goes on without the answer.
 const CIRepairNeedsReadLimit = 20 * time.Second
 
 const needsReadOverrun = 5 * time.Second
@@ -34,7 +33,11 @@ const (
 	readOfAllCommits = "all_commits"
 	readOfComparison = "comparison"
 	readOfGroup      = "group"
+	readOfWaits      = "silent_waits"
 	readOfGapReads   = "gap_reads"
+	readOfReruns     = "reruns"
+	readOfOthers     = "gap_commits"
+	readOfSilent     = "silent_commits"
 )
 
 var errNeedsReadLimit = errors.New("a read of the needs reached its limit")
@@ -47,7 +50,7 @@ type needsReads struct {
 func (s *RepairStep) registerNeedsReads(registry *metrics.Registry) {
 	s.needsReads.timeouts = registry.NewCounter("envoy_dispatch_ci_repair_needs_read_timeouts_total",
 		"Statements on the owed CI objects and on the gaps that a pass of the CI repair went on without, as they reached their limit, by read")
-	for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfGapReads} {
+	for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfWaits, readOfGapReads, readOfOthers, readOfReruns, readOfSilent} {
 		s.needsReads.timeouts.Declare([2]string{"read", read})
 	}
 }
@@ -105,7 +108,7 @@ func (s *RepairStep) listNeeds(ctx context.Context, m intakeMoment, search *need
 	if !m.known {
 		return nil, nil
 	}
-	due := search.due(m, s.Waits.W)
+	due := search.due(m)
 	if !search.wholeRead {
 		return due, nil
 	}
@@ -119,6 +122,10 @@ func (s *RepairStep) listNeeds(ctx context.Context, m intakeMoment, search *need
 func (s *RepairStep) readDue(sc *accountScan, at int) (read bool) {
 	n := sc.due[at]
 	sc.due = slices.Delete(sc.due, at, at+1)
+	if n.whole != nil {
+		s.readWhole(sc, n)
+		return false
+	}
 	err := s.readNeed(sc.reads, n)
 	if err != nil && !sc.reads.deferred(err) {
 		o := n.object
@@ -148,6 +155,9 @@ func (s *RepairStep) readNeed(r *installationReads, n owed) error {
 	}
 	if listing {
 		fields.ListingResult = listingResult(read.Answers, held)
+		if n.leftToThePass && fields.ListingResult == contracts.ListingFailed {
+			return errListLeftToThePass
+		}
 	}
 	acks, err := s.Publisher.PublishRead(ctx, read, fields)
 	r.counts.needBytes.Add(bytesOf(acks))
@@ -157,6 +167,7 @@ func (s *RepairStep) readNeed(r *installationReads, n owed) error {
 		}
 		return err
 	}
+	s.nameRefused(n, read.Answers)
 	return nil
 }
 
@@ -242,4 +253,16 @@ func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string
 		}
 	}
 	return result
+}
+
+func (s *RepairStep) nameRefused(n owed, answers []lanerepair.Answer) {
+	for _, answer := range answers {
+		if refused := []int{http.StatusForbidden, http.StatusNotFound, http.StatusGone}; answer.Status == n.readStatus || !slices.Contains(refused, answer.Status) {
+			continue
+		}
+		o := n.object
+		s.log().Warn("dispatch ci repair: GitHub refused to show an owed object", "kind", o.Kind, "repo", o.Repo, "head_sha", o.HeadSHA, "object_id", o.ID,
+			"object_name", o.Name, "attempt", o.Attempt, "need", n.need, "status", answer.Status)
+		return
+	}
 }

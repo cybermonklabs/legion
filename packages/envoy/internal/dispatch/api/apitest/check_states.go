@@ -74,7 +74,6 @@ type SettlerServerOptions struct {
 
 type CheckStatesRigOptions struct {
 	DeferBlockIndexBlocks int
-	CiVerify              bool
 	NoSummaryLoop         bool
 	SeededCIProject       bool
 }

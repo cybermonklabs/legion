@@ -54,28 +54,6 @@ type ciPackedHead struct {
 	runs   []ciPackedRun
 	facts  map[string]cirecord.SuiteFacts
 	nextID uint64
-	listed *ciPackedListing
-}
-
-type ciPackedListing struct {
-	workflows []contracts.SuiteEventObservation
-	runs      cirecord.HeadListing
-}
-
-func (h *ciPackedHead) list(fill func()) {
-	h.t.Helper()
-	listed := &ciPackedListing{}
-	h.listed = listed
-	fill()
-	h.listed = nil
-	head := contracts.CIHead{Owner: ciPackedOwner, Repo: ciPackedRepo, Number: strconv.Itoa(ciPackedNumber), SHA: ciPackedSHA}
-	writer := h.rig.Writer()
-	if _, err := writer.RecordWorkflowRuns(testnats.Context(h.t), head, listed.workflows, nil); err != nil {
-		h.t.Fatalf("fold a listing of %d workflow runs: %v", len(listed.workflows), err)
-	}
-	if _, err := writer.RecordHeadRuns(testnats.Context(h.t), head, listed.runs); err != nil {
-		h.t.Fatalf("fold a listing of %d check runs: %v", len(listed.runs.Runs), err)
-	}
 }
 
 func (h *ciPackedHead) suiteEvent(suite uint64, path, event string, attempt int, started time.Time, ended string) {
@@ -83,10 +61,6 @@ func (h *ciPackedHead) suiteEvent(suite uint64, path, event string, attempt int,
 	observation := contracts.SuiteEventObservation{Owner: ciPackedOwner, Repo: ciPackedRepo, Number: strconv.Itoa(ciPackedNumber), SHA: ciPackedSHA,
 		SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path, RunID: strconv.FormatUint(9000+suite, 10),
 		Attempt: attempt, RunStartedAt: started.Format(time.RFC3339), RunEndedAt: ended}
-	if h.listed != nil {
-		h.listed.workflows = append(h.listed.workflows, observation)
-		return
-	}
 	if _, err := h.rig.Store.RecordSuiteEvent(testnats.Context(h.t), observation); err != nil {
 		h.t.Fatalf("fold attempt %d of suite %d, ended %q: %v", attempt, suite, ended, err)
 	}
@@ -125,11 +99,7 @@ func (h *ciPackedHead) observe(run ciPackedRun) {
 		CheckName: run.Name, CheckRunID: run.CheckRunID, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion,
 		ObservedAt: run.ObservedAt, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
 		AppID: run.AppID, SuiteID: run.SuiteID, RunAttempt: run.RunAttempt}
-	if h.listed != nil {
-		h.listed.runs.Runs = append(h.listed.runs.Runs, observation)
-	} else {
-		h.rig.RecordRun(observation)
-	}
+	h.rig.RecordRun(observation)
 	if i := slices.IndexFunc(h.runs, func(held ciPackedRun) bool { return held.CheckRunID == run.CheckRunID }); i >= 0 {
 		h.runs[i] = run
 		return
@@ -141,10 +111,6 @@ func (h *ciPackedHead) suiteCompleted(suite uint64, conclusion string, at time.T
 	h.t.Helper()
 	observation := apitest.CiSuiteCompleted(ciPackedOwner, ciPackedRepo, ciPackedNumber, ciPackedSHA, suite, conclusion, at.Format(time.RFC3339))
 	observation.SuiteLatestRuns = latest
-	if h.listed != nil {
-		h.listed.runs.Suites = append(h.listed.runs.Suites, observation)
-		return
-	}
 	if _, err := h.rig.Store.RecordSuite(testnats.Context(h.t), observation); err != nil {
 		h.t.Fatalf("fold check suite %d: %v", suite, err)
 	}
@@ -157,11 +123,9 @@ func ciPackedStart(base time.Time, i int) time.Time {
 func (h *ciPackedHead) withPackedDispatchHistory(dispatches int, base time.Time) {
 	h.t.Helper()
 	last := dispatches - 1
-	h.list(func() {
-		for i := range last {
-			h.dispatched(i, last, ciPackedStart(base, i))
-		}
-	})
+	for i := range last {
+		h.dispatched(i, last, ciPackedStart(base, i))
+	}
 	h.dispatched(last, last, ciPackedStart(base, last))
 	h.wantPacked()
 }
@@ -376,43 +340,33 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	h.suiteCompleted(501, "failure", base.Add(6*time.Minute), 2)
 	h.compare("after the push runs")
 
-	const dispatches, listed, lateRerun, rerunLate = 32, 24, 10, 29
-	h.list(func() {
-		for i := range listed {
-			h.dispatched(i, dispatches-1, ciPackedStart(base, i))
-		}
-	})
-	h.compare("after the listed workflow runs")
+	const dispatches, plain, lateRerun, rerunLate = 32, 24, 10, 29
+	for i := range plain {
+		h.dispatched(i, dispatches-1, ciPackedStart(base, i))
+	}
+	h.compare("after the workflow runs a plain record holds")
 	var held, all int
 	for i := range dispatches {
 		start, rerun := ciPackedStart(base, i), i%7 == 3 && i != lateRerun
-		if i < listed && !rerun {
+		if i < plain && !rerun {
 			continue
 		}
-		record := h.list
-		if i == listed {
+		if i == plain {
 			if packed, size := h.packed(); packed {
-				t.Fatalf("the listed runs alone pack the record, at %d bytes, so no single delivery takes it past its bound", size)
+				t.Fatalf("the first %d workflow runs alone pack the record, at %d bytes, so no later delivery takes it past its bound", plain, size)
 			}
-			record = func(deliver func()) { deliver() }
 		}
-		record(func() {
-			if i >= listed {
-				h.dispatched(i, dispatches-1, start)
-			}
-			if rerun {
-				h.rerunFailed(i, dispatches-1, start, start.Add(9*time.Minute))
-			}
-			if i == rerunLate {
-				h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
-			}
-		})
-		step := fmt.Sprintf("after workflow run %d", i)
-		if i < listed {
-			step = fmt.Sprintf("after the rerun of listed workflow run %d", i)
+		if i >= plain {
+			h.dispatched(i, dispatches-1, start)
 		}
-		held, all = h.compare(step)
-		if i == listed {
+		if rerun {
+			h.rerunFailed(i, dispatches-1, start, start.Add(9*time.Minute))
+		}
+		if i == rerunLate {
+			h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
+		}
+		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
+		if i == plain {
 			h.wantPacked()
 		}
 	}

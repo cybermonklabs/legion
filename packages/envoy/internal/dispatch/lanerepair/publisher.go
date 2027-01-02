@@ -82,6 +82,21 @@ func (p *Publisher) AnswersPending(ctx context.Context) (pending uint64, applied
 	return state.NumPending, state.Exists && state.NumPending == 0 && state.NumAckPending == 0, nil
 }
 
+// LeaderStreamInfo is the state of stream as its leader names it. A server that sees no leader answers from
+// its own copy, which can lack the newest messages or belong to a stream that was deleted and made again
+// since. A lost range that ended on such an answer would never start again, and a read of a whole commit
+// would count although its answers have an old position. So the answer is refused with bus.ErrNotFromLeader.
+func (p *Publisher) LeaderStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	state, err := p.Bus.CIStreamInfo(ctx, stream)
+	if err == nil && !state.FromLeader {
+		err = bus.ErrNotFromLeader
+	}
+	if err != nil {
+		return bus.NotificationStreamState{}, fmt.Errorf("read stream %s: %w", stream, err)
+	}
+	return state, nil
+}
+
 // AnswersFill is how full the stream of the answers is (AnswersStream). At its limit that stream
 // refuses every new message, webhooks included.
 func (p *Publisher) AnswersFill(ctx context.Context) (StreamFill, error) {
@@ -152,13 +167,19 @@ func (p *Publisher) reader(kind string) (Reader, error) {
 	return reader, nil
 }
 
+// BeginRead begins a read of o that takes several requests: it answers a Read of o with the copy stream's
+// boundary and the time, to be filled by the caller, and the token of o's repository.
+func (p *Publisher) BeginRead(ctx context.Context, o Object) (Read, string, error) {
+	return p.beginRead(ctx, o)
+}
+
 func (p *Publisher) beginRead(ctx context.Context, o Object) (r Read, token string, err error) {
 	owner, repo, err := o.OwnerRepo()
 	if err != nil {
 		return Read{}, "", err
 	}
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
-	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
+	stream, err := p.LeaderStreamInfo(ctx, p.CopyStream())
 	if err != nil {
 		return Read{}, "", fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}

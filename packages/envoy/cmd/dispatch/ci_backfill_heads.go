@@ -192,7 +192,11 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, scope b
 		// It runs every hour, and the events bring all of a commit that began after the activation.
 		return !covered && (!head.Known || mergedBefore || waitsForCover(head)), head, nil
 	}
-	return !covered || !head.Whole(), head, nil
+	if !covered || !head.Whole() {
+		return true, head, nil
+	}
+	owed, err = cievents.UnprovedAfterReads(ctx, pool, h.repo, h.sha)
+	return owed, head, err
 }
 
 func waitsForCover(head cievents.Head) bool {

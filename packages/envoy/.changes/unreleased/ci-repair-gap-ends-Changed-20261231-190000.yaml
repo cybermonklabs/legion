@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's CI repair closes a recorded gap in the CI deliveries at the start of a pass, once the CI intake
+  has applied a delivery that was published after the gap's end. The intake itself closes a gap only after
+  a fetch that brought nothing, which under steady deliveries may not happen for hours. Until a gap is
+  closed, the repair reads none of the commit statuses that it holds, and a loss that touches it widens it.
+  The statement that closes gaps has 20 seconds. Where it runs out of them,
+  `envoy_dispatch_ci_repair_needs_read_timeouts_total` counts it under `read="gap_ends"`. Where it fails for
+  another reason, Dispatch writes the new ERROR line `dispatch ci repair: end the gaps that the intake is
+  past`. In both cases the gaps stay open until the next pass.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: ci-repair-gap-ends

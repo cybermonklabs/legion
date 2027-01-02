@@ -320,7 +320,7 @@ func (s *RepairStep) lossOwed(ctx context.Context, p *repairPass) (work lossWork
 	}
 	var stream bus.NotificationStreamState
 	if purge {
-		stream, err = s.Publisher.Bus.CIStreamInfo(ctx, copyStream)
+		stream, err = s.Publisher.LeaderStreamInfo(ctx, copyStream)
 		if err != nil {
 			return work, err
 		}
@@ -335,11 +335,11 @@ func (s *RepairStep) lossOwed(ctx context.Context, p *repairPass) (work lossWork
 	if err != nil || len(cursors) == 0 {
 		return work, err
 	}
-	if s.streamRoom(ctx, &p.lostStop) != nil {
+	if p.outboxStop.held != nil || s.streamRoom(ctx, &p.lostStop) != nil {
 		return work, ctx.Err()
 	}
 	if stream.Epoch <= 0 {
-		stream, err = s.Publisher.Bus.CIStreamInfo(ctx, copyStream)
+		stream, err = s.Publisher.LeaderStreamInfo(ctx, copyStream)
 		if err != nil {
 			return work, err
 		}
@@ -394,6 +394,12 @@ func (s *RepairStep) scansOf(ctx context.Context, p *repairPass, work *lossWork,
 		account, _, _ := strings.Cut(strings.ToLower(n.object.Repo), "/")
 		sc := of(account)
 		sc.due = append(sc.due, n)
+	}
+	for account, commits := range p.silent.questions {
+		of(account).questions = questionsOf(commits)
+	}
+	for account, reads := range p.silent.whole {
+		of(account).owe(reads)
 	}
 	var err error
 	if work.accounts, err = s.accountsOf(ctx, work.ranges); err == nil {
@@ -530,7 +536,7 @@ update ci_loss_recovery c set after_raw = coalesce(p.raw_seq, 0), after_receipt 
 	phase = case when p.ends and not exists (select 1 from ci_receipt_debts r where ` + owedInRange + `)
 		and not exists (select 1 from ci_receipt_debts u where u.raw_stream = $7 and u.stream_epoch = c.stream_epoch
 			and u.raw_seq between c.first_seq and c.last_seq and u.claimed_through >= u.raw_seq
-			and u.claimed_through > u.answered_through and u.claimed_at is distinct from 'infinity') then 'finished' else 'ready' end
+			and u.claimed_through > u.answered_through and (u.claimed_at is distinct from 'infinity' or ` + answerStored + `)) then 'finished' else 'ready' end
 from place p where c.id = p.id and c.phase = 'ready'
 	and (c.after_raw, c.after_receipt, c.after_guid) = (p.after_raw, p.after_receipt, p.after_guid)
 returning c.id, c.first_seq, c.last_seq, c.after_raw, c.phase = 'finished'`
@@ -584,16 +590,15 @@ type receiptCoverage struct {
 }
 
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
-	b := s.Publisher.Bus
-	before, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	before, err := s.Publisher.LeaderStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
 		return receiptCoverage{}, err
 	}
-	consumer, err := b.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	consumer, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil {
 		return receiptCoverage{}, err
 	}
-	after, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	after, err := s.Publisher.LeaderStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
 		return receiptCoverage{}, err
 	}

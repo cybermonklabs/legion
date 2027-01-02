@@ -35,7 +35,7 @@ func newLateFactsRig(t *testing.T) *lateFactsRig {
 	rig := func() (*missedRig, *natsgo.Conn) {
 		conn := bustest.Connect(t, url)
 		t.Cleanup(conn.Close)
-		store, logs := openStore(t, conn, WithClock(fake), WithVerify(false)), &logtest.Buffer{}
+		store, logs := openStore(t, conn, WithClock(fake)), &logtest.Buffer{}
 		return &missedRig{fake: fake, heldRig: &heldRig{t: t, store: store, z: testSummarizer(store, heldDebounce), pub: &recPub{},
 			logs: logs, logger: logging.NewWithWriter("test", logs)}}, conn
 	}

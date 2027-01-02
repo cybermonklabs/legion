@@ -62,7 +62,7 @@ func (r *rereadRig) put(h head, generation uint64) {
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-12-30T01:00:00Z"},
 		},
 		Generation: generation,
-		Claim:      &SettlementClaim{ID: "claim-" + h.number, Generation: generation, ClaimedAt: 1},
+		Claim:      &SettlementClaim{Generation: generation, ClaimedAt: 1},
 		Schema:     recordSchema,
 	})
 	if err != nil {

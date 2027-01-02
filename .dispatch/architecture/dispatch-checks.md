@@ -26,22 +26,11 @@ depends_on:
   pi-legion: runtime
 paths:
   - packages/envoy/internal/dispatch/checkapply
-  - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
   - packages/envoy/internal/dispatch/model/checks_model.go
   - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
   - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go
-  - packages/envoy/internal/cistore/read_watch.go
-  - packages/envoy/internal/cistore/read_watch_test.go
-  - packages/envoy/internal/cistore/verify_watch.go
-  - packages/envoy/internal/cistore/verify_watch_test.go
-  - packages/envoy/internal/cistore/verify_watch_hooks_test.go
-  - packages/envoy/internal/cistore/verify_watch_listing_test.go
-  - packages/envoy/internal/cistore/verify_watch_stall_test.go
-  - packages/envoy/internal/cistore/verify_window_test.go
-  - packages/envoy/internal/cistore/marks.go
-  - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/internal/dispatch/api/checks/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/checkkit/server_results_state.go

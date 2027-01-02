@@ -55,7 +55,7 @@ import (
 //   - edit-notices: the edit-notice sweep.
 //
 // The other leased names are:
-//   - ci-verify: every CI verify pass (cireconcile.VerifyLease).
+//   - ci-held-reads: each read that the loop for re-runs makes (cievents.HeldReadsLease).
 //   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
@@ -132,7 +132,7 @@ import (
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, the reference forms drain one more, the merge window
+// hold two more, the loop for re-runs one more, the reference forms drain one more, the merge window
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the

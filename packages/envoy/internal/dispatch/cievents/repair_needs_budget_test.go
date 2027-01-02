@@ -69,6 +69,127 @@ func (rig *budgetRig) readSoFar(statuses int) passReads {
 	return got
 }
 
+func TestARenamedRepositoryIsReadBesideAnUncoveredOne(t *testing.T) {
+	t.Parallel()
+	const renamed, renamedID, first, second, need = "acme/old", 77, firstNeed, firstNeed + 1, firstNeed + 2
+	for _, row := range []struct {
+		name       string
+		owes       func(w *world, at time.Time)
+		lost, want int
+	}{
+		{"with a check run", func(w *world, at time.Time) {
+			w.unresolvedRunIn(renamed, need, at)
+			w.exec(`update ci_check_runs set repository_id = $1 where repo = $2`, renamedID, renamed)
+		}, 2, 12},
+		{"with commit statuses only", func(w *world, at time.Time) {
+			w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+				last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, $4, true, $5, $5, $5, 1, $6, 'marker')`,
+				renamed, renamedID, needsSHA, "ci/"+strconv.Itoa(need), at, testEpoch)
+			w.exec(`update ci_receipt_debts set recovery_checked = true`)
+		}, 0, 7},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: movedAccount, id: 101, objects: 2, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second),
+				placeOf: func(n int) (repo, sha string) { return []string{"acme/app", renamed}[n], headSHA(70000 + n) }}
+			rig := newBudgetRig(t, budgetSetup{}, acme)
+			rig.step.ReadPace = time.Millisecond
+			w := rig.seedNeeds(0, 0)
+			w.exec(`update ci_receipt_debts set repository_id = $1 where repo = $2`, renamedID, renamed)
+			began := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+			for i, repo := range []string{"acme/gone-1", "acme/gone-2"} {
+				w.openHead(repo, 1, needsSHA)
+				w.unresolvedRunIn(repo, int64(first+i), began.Add(time.Duration(i)*time.Second))
+			}
+			w.openHead(renamed, 1, needsSHA)
+			row.owes(w, began.Add(time.Hour))
+			rig.github.mu.Lock()
+			rig.github.uncovered = func(repo string) bool { return strings.HasPrefix(repo, "acme/gone-") }
+			rig.github.renamed = map[string]int64{renamed: renamedID}
+			rig.github.mu.Unlock()
+			rig.pass(t.Context())
+			read := rig.github.reads()
+			if lost := rig.readSoFar(0).lost; read[strconv.Itoa(need)] != 1 || lost != row.lost {
+				t.Errorf("the pass read the renamed repository's need %d times, want once, and %d lost objects, want %d\n%s", read[strconv.Itoa(need)], lost, row.lost, rig.logs)
+			}
+			if read[strconv.Itoa(first)]+read[strconv.Itoa(second)] != 0 {
+				t.Errorf("the pass read an object of an uncovered repository: %v", read)
+			}
+			if named := `"repos":"acme/gone-2","count":1`; strings.Count(rig.logs.String(), named) != 1 {
+				t.Errorf("not one line says %s\n%s", named, rig.logs)
+			}
+			sent := rig.github.taken()[acme.name]
+			if all := requests(sent) + rig.github.appLists; all != row.want {
+				t.Errorf("the pass sent %d requests (%+v and %d lists of installations), want %d", all, sent, rig.github.appLists, row.want)
+			}
+		})
+	}
+}
+
+func TestLookupsThatNameNoInstallationTakeNoPlaceOfAnotherAccount(t *testing.T) {
+	t.Parallel()
+	const gone, needs = 100, 30
+	const firstLookups = 99
+	reset := time.Now().Add(50 * time.Minute).Truncate(time.Second)
+	pass := func(t *testing.T, hold func(rig *budgetRig), accounts ...*budgetAccount) (rig *budgetRig, needsRead, lostRead int) {
+		rig = newBudgetRig(t, budgetSetup{}, accounts...)
+		rig.step.ReadPace = time.Millisecond
+		w := rig.seedNeeds(0, 0)
+		began := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		if len(accounts) > 1 {
+			for n := range gone {
+				repo := fmt.Sprintf("acme/gone-%d", n)
+				w.openHead(repo, 1, needsSHA)
+				w.unresolvedRunIn(repo, int64(firstNeed+needs+n), began.Add(time.Duration(n)*time.Second))
+			}
+		}
+		w.openHead("widgets/app", 1, needsSHA)
+		for n := range needs {
+			w.unresolvedRunIn("widgets/app", int64(firstNeed+n), began.Add(time.Hour+time.Duration(n)*time.Second))
+		}
+		hold(rig)
+		rig.pass(t.Context())
+		read := rig.github.reads()
+		for n := range needs {
+			needsRead += read[strconv.Itoa(firstNeed+n)]
+		}
+		return rig, needsRead, rig.github.taken()["widgets"].reads - needsRead
+	}
+	widgets := func() *budgetAccount {
+		return &budgetAccount{name: "widgets", id: 202, objects: 200, used: 1, reset: reset}
+	}
+	alone, needsAlone, lostAlone := pass(t, func(*budgetRig) {}, widgets())
+	if needsAlone != needs || lostAlone == 0 {
+		t.Fatalf("alone, the second account read %d needs and %d lost objects, want all %d needs and some lost objects\n%s", needsAlone, lostAlone, needs, alone.logs)
+	}
+	acme := &budgetAccount{name: "acme", id: 101, objects: 20, used: 1, reset: reset,
+		placeOf: func(n int) (repo, sha string) { return "acme/gone-0", headSHA(70000 + n) }}
+	rig, needsBeside, lostBeside := pass(t, func(rig *budgetRig) {
+		rig.github.mu.Lock()
+		defer rig.github.mu.Unlock()
+		rig.github.failAppLists = true
+		rig.github.uncovered = func(repo string) bool { return strings.HasPrefix(repo, "acme/gone-") }
+		rig.github.beforeLookup = func(repo string) {
+			const ended = `"msg":"dispatch ci repair: owed objects","account":"acme"`
+			for end := time.Now().Add(20 * time.Second); repo == "widgets/app" && !strings.Contains(rig.logs.String(), ended); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Errorf("the first account did not end its lookups in 20 s")
+					return
+				}
+			}
+		}
+	}, acme, widgets())
+	if needsBeside != needs || lostBeside != lostAlone-1 || rig.github.appLists != 1 {
+		t.Errorf("beside the first account the second read %d needs and %d lost objects, with %d requests for the App's list, want all %d needs, %d lost objects and one request\n%s",
+			needsBeside, lostBeside, rig.github.appLists, needs, lostAlone-1, rig.logs)
+	}
+	sent := rig.github.taken()["acme"]
+	t.Logf("the first account sent %d lookups", sent.lookups)
+	if sent.lookups != firstLookups {
+		t.Errorf("the first account sent %d lookups, want %d", sent.lookups, firstLookups)
+	}
+}
+
 // A repository that the App no longer covers takes no place of a need. acme owes a run in each of 45
 // such repositories, due first, and 45 in the one that the App covers. The pass asks for the
 // installation of the first repository, and names the other 44 from the App's own list. With more lost
@@ -132,85 +253,6 @@ func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 			}
 			if strings.Count(rig.logs.String(), named) != 1 {
 				t.Errorf("not one line says %s\n%s", named, rig.logs)
-			}
-		})
-	}
-}
-
-const firstSilentRun = 80000
-
-func (w *world) silentRun(id int64, at time.Time) {
-	w.t.Helper()
-	w.openHead("acme/app", int(id), headSHA(int(id)))
-	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: headSHA(int(id)), runState: runState{AppID: otherApp, AppSlug: "app", CheckSuiteID: id,
-		Status: "in_progress", StartedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at})
-}
-
-// The question about a silent run goes last. Such a run has not ended, no message proves that it should
-// have, and its head has been quiet for Waits.W. 60 of them, each at a commit of its own, are due before
-// every other need, and more lost objects are owed than a pass can read. With 45 unresolved runs owed the
-// needs' 40 requests of a pass go to these. With 20 others owed the pass sends these and then 10 for
-// silent runs. One of the 20 is silent too, and by that need it was due before its suite's completion made
-// it due by the other: it goes with the others. With nothing else owed the pass sends 10. Controls:
-// silent runs go in the order of the other needs; an object goes by the need that was due first.
-func TestAQuestionAboutASilentRunGoesLast(t *testing.T) {
-	t.Parallel()
-	const silent, both, lost = 60, firstSilentRun + 1000, 200
-	for _, row := range []struct {
-		name                             string
-		others, lost                     int
-		alsoSilent                       bool
-		wantOthers, wantSilent, wantLost int
-	}{
-		{"with 45 others", 45, lost, false, 40, 0, 60},
-		{"with 20 others, one of them silent too", 19, lost, true, 20, 10, 70},
-		{"with nothing else owed", 0, 1, false, 0, 10, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			acme := &budgetAccount{name: "acme", id: 101, objects: row.lost, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
-			rig := newBudgetRig(t, budgetSetup{}, acme)
-			rig.step.ReadPace = time.Millisecond
-			w := rig.seedNeeds(0, row.others)
-			ago := func(minutes int) time.Time {
-				return time.Now().UTC().Truncate(time.Second).Add(-time.Duration(minutes) * time.Minute)
-			}
-			for n := range silent {
-				w.silentRun(int64(firstSilentRun+n), ago(300-n))
-			}
-			if row.alsoSilent {
-				w.silentRun(both, ago(200))
-				w.doneSuite(both, headSHA(both), 1, 1, ago(150))
-			}
-			if row.lost == 1 {
-				w.exec(`update ci_receipt_debts set recovery_checked = true`)
-			}
-			rig.seen(acme)
-			var others, quiet, lost int
-			var ofSilent []string
-			for _, id := range rig.pass(t.Context()) {
-				switch number, _ := strconv.Atoi(id); {
-				case number >= firstNeed || number == both:
-					others++
-				case number >= firstSilentRun:
-					quiet++
-					ofSilent = append(ofSilent, id)
-				default:
-					lost++
-				}
-			}
-			if others != row.wantOthers || quiet != row.wantSilent || lost != row.wantLost {
-				t.Errorf("the pass read %d other needs, %d silent runs and %d lost objects, want %d, %d and %d\n%s",
-					others, quiet, lost, row.wantOthers, row.wantSilent, row.wantLost, rig.logs)
-			}
-			for n, id := range ofSilent {
-				if id != strconv.Itoa(firstSilentRun+n) {
-					t.Errorf("the pass read the silent runs %v, want those that were due first", ofSilent)
-					break
-				}
-			}
-			if row.alsoSilent && rig.github.reads()[strconv.Itoa(both)] != 1 {
-				t.Errorf("the run that is due by two needs was not read")
 			}
 		})
 	}

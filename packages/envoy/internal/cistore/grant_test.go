@@ -102,6 +102,16 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	}
 }
 
+func heldLines(logs *logtest.Buffer) []string {
+	var lines []string
+	for _, line := range strings.Split(logs.Lines("checks held a head"), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 func TestAHeldWriteUnderTheWebhookListenersGrantReachesTheRecordOfItsCommit(t *testing.T) {
 	t.Parallel()
 	s := openUnderListenerGrant(t, "cistore-held-grant")

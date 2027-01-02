@@ -431,78 +431,6 @@ func TestQueuedCreatesWaitForUnreadPendingAttempts(t *testing.T) {
 	}
 }
 
-func TestHeadEvidenceWaitsForUnreadPendingAttemptsOnlyOnCreation(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		oversized bool
-	}{
-		{"fitting evidence", false},
-		{"evidence group past record bound", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			conn, cleanup := connectNATS(t)
-			t.Cleanup(cleanup)
-			leader := openStore(t, conn)
-			h := missedHead(62)
-			healthy := h
-			healthy.number = "123"
-			if _, err := leader.Record(testwait.Context(t), pendingRun(healthy, "build", 7201)); err != nil {
-				t.Fatal(err)
-			}
-			if err := leader.notePending(testwait.Context(t), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 7202, Attempt: 2}); err != nil {
-				t.Fatal(err)
-			}
-			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
-			writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
-			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
-			status := h.status("ci/review", "success", "2026-12-01T00:05:00Z")
-			statuses := []contracts.StatusObservation{status}
-			if tc.oversized {
-				tooBig := h.status("ci/large", "failure", status.CreatedAt)
-				tooBig.Description = strings.Repeat("x", maxRecordBytes)
-				statuses = append(statuses, tooBig)
-			}
-			writes := 0
-			writer.store.testHooks.casHook = func(key string) {
-				if key == h.key() {
-					writes++
-				}
-			}
-			changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, statuses)
-			writer.store.testHooks.casHook = nil
-			if changed || !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrTooLarge) {
-				t.Errorf("new evidence beside unread attempts = changed %v (%v), want no change and only the unread error", changed, err)
-			}
-			if writes != 0 {
-				t.Errorf("the unread pending attempt allowed %d record-mutation attempts", writes)
-			}
-			if _, err := leader.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
-				t.Fatalf("the refused evidence created a record: %v", err)
-			}
-			healthyStatus := healthy.status(status.Context, status.State, status.CreatedAt)
-			if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(healthy), nil, []contracts.StatusObservation{healthyStatus}); !changed || err != nil {
-				t.Fatalf("existing sibling evidence = changed %v (%v), want the healthy write", changed, err)
-			}
-			if st := leaderStoredRecord(t, leader, healthy.key()).state; st.Statuses[status.Context].State != "success" || len(st.Checks) != 1 {
-				t.Fatalf("the healthy sibling lost evidence: %+v", st)
-			}
-			unread.Heal()
-			if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, statuses); !changed || err != nil {
-				t.Fatal(changed, err)
-			}
-			st := leaderStoredRecord(t, leader, h.key()).state
-			if st.JobAttempts[7202] != 2 || st.Statuses[status.Context].State != "success" || st.Overflowed {
-				t.Fatalf("the healed evidence has attempts %v, fitting status %+v and overflowed %t; want attempt 2 and the successful status without overflow", st.JobAttempts, st.Statuses[status.Context], st.Overflowed)
-			}
-			if _, held := st.Statuses["ci/large"]; held {
-				t.Fatal("the healed evidence kept the oversized status")
-			}
-		})
-	}
-}
-
 func TestUnreadPendingJobsAreNotMissingOrReplaced(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -1055,10 +983,10 @@ func TestARecordWhoseCreateIsNeverAnsweredTakesInItsPendingAttempts(t *testing.T
 			_, err := s.Record(ctx, pendingRun(h, "b", 6902))
 			return err
 		}},
-		{"a read's suites and statuses", func(ctx context.Context, s *Store) error {
-			_, err := (&Writer{store: s}).RecordHeadEvidence(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-				[]contracts.CIObservation{{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "61001", AppID: contracts.GithubActionsAppID,
-					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T16:05:00Z", SuiteLatestRuns: 1}}, nil)
+		{"a webhook's suite", func(ctx context.Context, s *Store) error {
+			_, err := s.RecordSuite(ctx,
+				contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "61001", AppID: contracts.GithubActionsAppID,
+					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T16:05:00Z", SuiteLatestRuns: 1})
 			return err
 		}},
 	} {

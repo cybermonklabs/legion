@@ -26,7 +26,7 @@ type missedRig struct {
 func newMissedRig(t *testing.T, options ...Option) *missedRig {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
-	return &missedRig{heldRig: newHeldRig(t, append([]Option{WithClock(fake), WithVerify(false)}, options...)...), fake: fake}
+	return &missedRig{heldRig: newHeldRig(t, append([]Option{WithClock(fake)}, options...)...), fake: fake}
 }
 
 func actionsRun(h head, name string, id uint64, suite, started, ended string) contracts.CIObservation {
@@ -300,7 +300,7 @@ func saveEmittedEnvelope(t *testing.T, env contracts.Envelope) {
 // store holds, make such a head whole, and a head with no record takes none of them. A listing's
 // answer that gives the window's or the bot's displaced run its App, where an earlier answer gave
 // it none, takes that run's suite, which no writer records, out of the head's suites. Each row runs
-// the summarizer's own pass with verify off on a fake clock.
+// the summarizer's own pass on a fake clock.
 func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	t.Parallel()
 	t.Run("a a suite completed short of a run, then the listing's answers", func(t *testing.T) {
@@ -705,7 +705,7 @@ func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
-			r := &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerify(false), WithVerdictApp(tc.verdict)), fake: fake}
+			r := &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerdictApp(tc.verdict)), fake: fake}
 			h := missedHead(tc.seed)
 			for _, suite := range tc.started {
 				r.attempt(h, suite, 1, "2026-11-19T15:39:00Z")

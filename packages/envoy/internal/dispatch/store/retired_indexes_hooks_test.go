@@ -72,7 +72,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withReplacedIndexes(retiredGraph)
-		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part", "public.graph_tuples_repeat_key"}
+		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part", "public.ci_check_runs_head_suite_created", "public.graph_tuples_repeat_key"}
 		checkReplacedIndexes := func(wantReplaced bool) {
 			t.Helper()
 			for _, name := range withReplacedIndexes() {
@@ -135,6 +135,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 			allBut("public.comments_artifact_id"), []string{"public.comments_artifact_id"}},
 		{"marks of a thread", "user_threads", "public.user_threads_login_thread_project", "user_threads_login_thread_part", "public.comments_artifact_id", "public.comments_artifact_created", "thread_id",
 			allBut("public.user_threads_login_thread_project"), []string{"public.user_threads_login_thread_project"}},
+		{"check runs of a commit", "ci_check_runs", "public.ci_check_runs_head", "ci_check_runs_head_suite_created", "public.comments_artifact_id", "public.comments_artifact_created", "head_sha",
+			allBut("public.ci_check_runs_head"), []string{"public.ci_check_runs_head"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
@@ -245,7 +247,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 // On a database whose graph_tuples is above the bound, the migrations record the small repeat key as
 // owed. The retirement then drops neither older key, and graph_tuples still refuses a repeated claim.
 // Once the job has built the small key, the retirement drops both, and the small key refuses it. It
-// drops comments_artifact_id then too, whose replacement the same job builds. The way back drops the
+// drops comments_artifact_id and ci_check_runs_head then too, whose replacements the same job builds. The way back drops the
 // small key only once both older keys stand again.
 func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	t.Parallel()
@@ -294,7 +296,7 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Contains(built, publicIndexes("graph_tuples_repeat_key")[0]) {
 		t.Fatalf("BuildOwedIndexes answered %q, %v; want graph_tuples_repeat_key among them", built, err)
 	}
-	want := slices.Concat([]string{"public.comments_artifact_id"}, repeatKeyIndexes)
+	want := slices.Concat([]string{"public.comments_artifact_id", "public.ci_check_runs_head"}, repeatKeyIndexes)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build is done answered %q, %v; want %q", dropped, err, want)
 	}

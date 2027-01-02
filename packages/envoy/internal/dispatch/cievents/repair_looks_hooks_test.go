@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -36,7 +37,7 @@ type looksRig struct {
 
 func newLooksRig(t *testing.T) *looksRig {
 	t.Helper()
-	rig := &looksRig{world: newWorld(t), logs: &logtest.Buffer{}, now: mins(1440)}
+	rig := &looksRig{world: newWorld(t), logs: &logtest.Buffer{}, now: mins(0)}
 	rig.step = rig.process()
 	return rig
 }
@@ -183,12 +184,6 @@ func (h *history) message() Message {
 			"check_suite": newTestSuite(suite, sha, 1+h.rand.IntN(3), h.now).object(t)})), h.take())
 	case 5, 6:
 		a := newTestAttempt(workflow, attempt, suite, sha, h.now)
-		switch h.rand.IntN(4) {
-		case 0:
-			a.event, a.branch = "merge_group", "gh-readonly-queue/main/pr-1"
-		case 1:
-			a.event, a.branch = "push", "main"
-		}
 		if h.rand.IntN(2) == 0 {
 			a.status, a.conclusion = "in_progress", nil
 		}
@@ -242,17 +237,18 @@ func (h *history) receipt() {
 }
 
 // A look by older rules counts as none where nothing else asks for a new one. So after a change of the rules a
-// pass with time for three groups reads the present head of an open pull request, one quiet commit, and the
-// commit that has a new message. Control: a look by older rules counts as a changed one, so by the times of the
-// looks the commit with the new message comes last.
+// pass with time for three groups reads the present head of an open pull request, the quiet commit that moved
+// last, and the commit that has a new message. Controls: each old look keeps its place by its time, so the pass
+// reads the three quiet commits; the time of a look that counts as none stays in the order; a changed commit
+// with a look by older rules counts as new.
 func TestAfterAChangeOfTheRulesWhatChangedGoesFirst(t *testing.T) {
 	t.Parallel()
 	rig := newLooksRig(t)
 	open, changed := headSHA(2004), headSHA(2005)
 	rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, merged_at)
 		select $1, g, lpad(to_hex(167772160 + g), 40, '0'), case g when 2004 then 'open' else 'merged' end, now() from generate_series(2001, 2005) g`, testRepo)
-	rig.exec(`insert into ci_head_evidence (repo, head_sha, generation)
-		select $1, lpad(to_hex(167772160 + g), 40, '0'), 1 from generate_series(2001, 2003) g`, testRepo)
+	rig.exec(`insert into ci_head_evidence (repo, head_sha, generation, moved_at)
+		select $1, lpad(to_hex(167772160 + g), 40, '0'), 1, now() - (2010 - g) * interval '1 hour' from generate_series(2001, 2003) g`, testRepo)
 	rig.openRun(1, 2, changed, testApp, mins(-10))
 	rig.exec(`update ci_check_runs set repository_id = $1`, testRepoID)
 	rig.step.searchNeeds(t.Context(), rig.moment())
@@ -269,7 +265,7 @@ func TestAfterAChangeOfTheRulesWhatChangedGoesFirst(t *testing.T) {
 	for _, c := range commits {
 		order = append(order, c.ref.SHA)
 	}
-	if want := []string{open, headSHA(2001), changed, headSHA(2002), headSHA(2003)}; !slices.Equal(order, want) {
+	if want := []string{open, headSHA(2003), changed, headSHA(2002), headSHA(2001)}; !slices.Equal(order, want) {
 		t.Errorf("the order is %v, want %v", order, want)
 	}
 	looks := 0
@@ -280,7 +276,7 @@ func TestAfterAChangeOfTheRulesWhatChangedGoesFirst(t *testing.T) {
 		return rig.now
 	}
 	search := rig.step.searchNeeds(t.Context(), rig.moment())
-	if quiet := map[HeadRef]bool{{Repo: testRepo, SHA: headSHA(2002)}: true, {Repo: testRepo, SHA: headSHA(2003)}: true}; !maps.Equal(search.left, quiet) {
+	if quiet := map[HeadRef]bool{{Repo: testRepo, SHA: headSHA(2001)}: true, {Repo: testRepo, SHA: headSHA(2002)}: true}; !maps.Equal(search.left, quiet) {
 		t.Errorf("after three groups %v are left, want %v", search.left, quiet)
 	}
 	if !slices.ContainsFunc(search.rows, func(n needRow) bool { return n.object.HeadSHA == changed && n.need == 1 }) {
@@ -289,9 +285,9 @@ func TestAfterAChangeOfTheRulesWhatChangedGoesFirst(t *testing.T) {
 }
 
 // A pass asks the view about the commits that it did not look at, that changed since, or that had a need, and
-// finds what the whole view holds, whatever happens in between: at the heads of pull requests, of the merge
-// queue's groups and of pushes to the default branch. Controls, for the pull request that closes and the one
-// that opens: the look does not keep whether need 9, or whether the needs 1 to 8, applied to its commit.
+// finds what the whole view holds, whatever happens in between. Controls: the scope of the pass before; the
+// generation of the repository's name alone; a commit without a generation left out; a found need taken from
+// what is due; a kind of CI message that raises no generation.
 func TestTheSearchFindsWhatTheWholeViewFinds(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(6) {
@@ -327,56 +323,6 @@ func TestTheSearchFindsWhatTheWholeViewFinds(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the pull request that left the commit behind closes", func(t *testing.T) {
-		t.Parallel()
-		rig := newLooksRig(t)
-		left := headSHA(2001)
-		rig.openHead(testRepo, 1, headSHA(2002))
-		rig.formerHead(testRepo, 1, left)
-		rig.openHead(testRepo, 2, left)
-		rig.openRun(1, 2, left, testApp, mins(-60))
-		if needs := rig.passFindsWhatTheViewHolds("while an open pull request has left the commit behind"); slices.Contains(needs, silentRun) {
-			t.Fatalf("the view holds the needs %v, want none of a silent run", needs)
-		}
-		rig.exec(`update pull_request_heads set state = 'closed' where number = 1`)
-		if needs := rig.passFindsWhatTheViewHolds("after that pull request closed"); !slices.Contains(needs, silentRun) {
-			t.Errorf("the view holds the needs %v, want the silent run", needs)
-		}
-	})
-	t.Run("a commit of the merge queue becomes the head of a pull request", func(t *testing.T) {
-		t.Parallel()
-		rig := newLooksRig(t)
-		sha := headSHA(2001)
-		attempt := newTestAttempt(100, 1, 2, sha, rig.now)
-		attempt.event, attempt.branch = "merge_group", "gh-readonly-queue/main/pr-1"
-		rig.intake(deliveryOf(t, contracts.GithubWorkflowRun, mustJSON(t, map[string]any{"action": "completed", "workflow_run": attempt.object(t),
-			"repository": map[string]any{"id": testRepoID, "full_name": testRepo, "name": strings.Split(testRepo, "/")[1], "default_branch": "main"}}), rig.take()))
-		rig.intake(newTestSuite(2, sha, 3, rig.now).delivery(t, rig.take()))
-		if needs := rig.passFindsWhatTheViewHolds("while only the merge queue has the commit"); len(needs) != 0 {
-			t.Fatalf("the view holds the needs %v, want none", needs)
-		}
-		rig.openHead(testRepo, 1, sha)
-		if needs := rig.passFindsWhatTheViewHolds("after a pull request opened at it"); !slices.Contains(needs, 3) {
-			t.Errorf("the view holds the needs %v, want the runs that the suite lacks", needs)
-		}
-		if !strings.Contains(rig.logs.String(), `"owing":1,`) {
-			t.Errorf("no pass says that one commit owes:\n%s", rig.logs)
-		}
-	})
-	t.Run("a commit that owes stays though its workflow started long ago", func(t *testing.T) {
-		t.Parallel()
-		rig := newLooksRig(t)
-		sha := headSHA(2001)
-		attempt := newTestAttempt(100, 1, 2, sha, rig.now)
-		attempt.event, attempt.branch, attempt.status, attempt.conclusion = "push", "main", "in_progress", nil
-		rig.intake(deliveryOf(t, contracts.GithubWorkflowRun, mustJSON(t, map[string]any{"action": "in_progress", "workflow_run": attempt.object(t),
-			"repository": map[string]any{"id": testRepoID, "full_name": testRepo, "name": strings.Split(testRepo, "/")[1], "default_branch": "main"}}), rig.take()))
-		rig.passFindsWhatTheViewHolds("when the workflow started")
-		rig.exec(`update ci_workflow_runs set first_stored_at = now() - interval '20 days'`)
-		if needs := rig.passFindsWhatTheViewHolds("20 days later"); !slices.Contains(needs, silentRun) {
-			t.Errorf("the view holds the needs %v, want the silent attempt", needs)
-		}
-	})
 	t.Run("a function that the view reaches through another one changes", func(t *testing.T) {
 		t.Parallel()
 		rig := newLooksRig(t)
@@ -415,14 +361,65 @@ func TestTheSearchFindsWhatTheWholeViewFinds(t *testing.T) {
 			t.Errorf("the rules read %d and %d by the search_path of the session, want one number", rules[0], rules[1])
 		}
 	})
+	t.Run("a commit of the merge queue becomes the head of a pull request", func(t *testing.T) {
+		t.Parallel()
+		rig := newLooksRig(t)
+		sha := headSHA(2001)
+		attempt := newTestAttempt(100, 1, 2, sha, rig.now)
+		attempt.event, attempt.branch = "merge_group", "gh-readonly-queue/main/pr-1"
+		rig.intake(deliveryOf(t, contracts.GithubWorkflowRun, mustJSON(t, map[string]any{"action": "completed", "workflow_run": attempt.object(t),
+			"repository": map[string]any{"id": testRepoID, "full_name": testRepo, "name": strings.Split(testRepo, "/")[1], "default_branch": "main"}}), rig.take()))
+		rig.intake(newTestSuite(2, sha, 3, rig.now).delivery(t, rig.take()))
+		if needs := rig.passFindsWhatTheViewHolds("while only the merge queue has the commit"); len(needs) != 0 {
+			t.Fatalf("the view holds the needs %v, want none", needs)
+		}
+		rig.openHead(testRepo, 1, sha)
+		if needs := rig.passFindsWhatTheViewHolds("after a pull request opened at it"); !slices.Contains(needs, 3) {
+			t.Errorf("the view holds the needs %v, want the runs that the suite lacks", needs)
+		}
+		if !strings.Contains(rig.logs.String(), `"owing":1,`) {
+			t.Errorf("no pass says that one commit owes:\n%s", rig.logs)
+		}
+	})
+	t.Run("the completion of a suite is the first message under a new name", func(t *testing.T) {
+		t.Parallel()
+		rig := newLooksRig(t)
+		sha := headSHA(2001)
+		number := func(repo string) (id *int64) {
+			t.Helper()
+			if err := rig.pool.QueryRow(t.Context(), `select ci_evidence_repository_id($1)`, repo).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		rig.openHead(testRepo, 2001, sha)
+		rig.openRun(1, 2, sha, testApp, mins(-10))
+		rig.passFindsWhatTheViewHolds("before the repository is renamed")
+		if id := number(renamedRepo); id != nil {
+			t.Fatalf("a name without a check run and without a suite has the number %d, want none", *id)
+		}
+		rig.intake(deliveryOf(t, contracts.GithubCheckSuite, mustJSON(t, map[string]any{"action": "completed", "check_suite": newTestSuite(2, sha, 1, rig.now).object(t),
+			"repository": map[string]any{"id": testRepoID, "full_name": renamedRepo, "name": strings.Split(renamedRepo, "/")[1], "default_branch": "main"}}), rig.take()))
+		if id := number(renamedRepo); id == nil || *id != testRepoID {
+			t.Errorf("the new name has the number %v, want that of the suite", id)
+		}
+		_, commits, err := rig.step.commitsToLook(t.Context())
+		if err != nil || len(commits) != 1 || commits[0].ref != (HeadRef{Repo: testRepo, SHA: sha}) {
+			t.Errorf("%+v need a look (%v), want the commit under the name that its pull request has", commits, err)
+		}
+		rig.now = rig.now.Add(10 * time.Minute)
+		if needs := rig.passFindsWhatTheViewHolds("after the suite's end"); !slices.Contains(needs, 1) {
+			t.Errorf("the view holds the needs %v, want the run that is open after its suite's end", needs)
+		}
+	})
 	t.Run("new and changed commits share the time", func(t *testing.T) {
 		t.Parallel()
 		rig := newLooksRig(t)
 		rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, merged_at)
 			select $1, g, lpad(to_hex(167772160 + g), 40, '0'), case when g % 4 = 0 then 'open' else 'merged' end, now() from generate_series(1, 4000) g`, testRepo)
-		rig.exec(`insert into ci_head_evidence (repo, head_sha, generation) select $1, lpad(to_hex(167772160 + g), 40, '0'), 2 from generate_series(1, 4000) g`, testRepo)
-		rig.exec(`insert into ci_repair_looks (repo, head_sha, generation, repository_id, rules, owes, quiet, askable, looked_at)
-			select $1, lpad(to_hex(167772160 + g), 40, '0'), 1, 0, 0, false, true, true, now() - g * interval '1 second' from generate_series(2001, 4000) g`, testRepo)
+		rig.exec(`insert into ci_head_evidence (repo, head_sha, generation, moved_at) select $1, lpad(to_hex(167772160 + g), 40, '0'), 2, now() - g * interval '1 second' from generate_series(1, 4000) g`, testRepo)
+		rig.exec(`insert into ci_repair_looks (repo, head_sha, generation, repository_id, rules, owes, looked_at)
+			select $1, lpad(to_hex(167772160 + g), 40, '0'), 1, 0, 0, false, now() - g * interval '1 second' from generate_series(2001, 4000) g`, testRepo)
 		_, commits, err := rig.step.commitsToLook(t.Context())
 		if err != nil || len(commits) != 4000 {
 			t.Fatalf("%d commits need a look, want 4000; %v", len(commits), err)
@@ -439,7 +436,7 @@ func TestTheSearchFindsWhatTheWholeViewFinds(t *testing.T) {
 			t.Errorf("the first two groups hold %d new commits and the next two %d, want 1000 and 0", first, second)
 		}
 		if first := commits[0]; !first.open || first.ref.SHA != headSHA(4) || slices.ContainsFunc(commits[:500], func(c commitToLook) bool { return !c.open }) {
-			t.Errorf("the first commit is %+v, want an open head, and 499 other open heads behind it", first)
+			t.Errorf("the first commit is %+v, want the open head that moved last, and 499 other open heads behind it", first)
 		}
 		if first := commits[1000]; first.ref.SHA != headSHA(4000) {
 			t.Errorf("the first changed commit is %+v, want the one looked at longest ago", first)
@@ -449,6 +446,64 @@ func TestTheSearchFindsWhatTheWholeViewFinds(t *testing.T) {
 			t.Errorf("with time for one group %d commits are left, want 3500", len(search.left))
 		}
 	})
+	const view = `alter view ci_repair_needs set (security_invoker = on)`
+	for _, row := range []struct {
+		name, read, statement, lock string
+		asks                        bool
+	}{
+		{"the read for all commits hangs", readOfAllCommits, `n.need in ` + needsReadWhole, view, true},
+		{"the comparison hangs", readOfComparison, `left join ci_repair_looks l on`, `lock table ci_repair_looks in access exclusive mode`, true},
+		{"the read of a group hangs", readOfGroup, `ci_window_evidence_stamp(a.repo, a.head_sha) stamp`, view, true},
+		{"the read of what silent commits wait for hangs", readOfWaits, `n.gave_up_at > $7`, view, false},
+		{"the read of what a gap holds hangs", readOfGapReads, `started as (`, view, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSilentRig(t)
+			rig.keepLooks = true
+			sha, ended := rig.head(2001), rig.head(2002)
+			rig.loseCopies(1)
+			rig.goesOn(2001, sha, "", mins(0))
+			rig.ended(2002, ended, "", mins(29))
+			rig.exec(`insert into pull_request_heads (repo, number, head_sha, state) values ($1, 2003, $2, 'open')`, testRepo, headSHA(2003))
+			rig.receipt(1, headSHA(2003), contracts.GithubCheckRun, 99, "", 0)
+			rig.exec(`update ci_receipt_debts set claimed_through = raw_seq, lease_through = raw_seq, claimed_at = now() - interval '2 hours', answer_after = now() - interval '2 hours'`)
+			rig.storedAnswer("stored-1", headSHA(2003))
+			var release func()
+			rig.step.Pool = storetest.Traced(t, rig.pool, &aroundStatement{text: row.statement, before: func() { release = rig.lock(row.lock) }, after: func() { release() }}, nil)
+			rig.step.needsReads.limits = map[string]time.Duration{row.read: 500 * time.Millisecond}
+			read := rig.passAt(mins(30), time.Minute)
+			text := string(rig.metrics.Text("envoy_dispatch_ci_repair_needs_read_timeouts_total"))
+			for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfWaits, readOfGapReads, readOfReruns} {
+				want := 0
+				if read == row.read {
+					want = 1
+				}
+				if line := fmt.Sprintf("envoy_dispatch_ci_repair_needs_read_timeouts_total{read=%q} %d\n", read, want); !strings.Contains(text, line) {
+					t.Errorf("the counter reads\n%s\nwant %s", text, line)
+				}
+			}
+			if got := warnings(rig.logs, "ran out of time"); got != 1 {
+				t.Errorf("%d lines name a limit, want 1\n%s", got, rig.logs)
+			}
+			if lines := rig.logs.Lines(`"level":"ERROR"`); lines != "" {
+				t.Errorf("the pass logged a failure:\n%s", lines)
+			}
+			if !slices.Contains(read, runRead(99)) {
+				t.Errorf("the pass reads %v, want the object of the receipt whose claim lapsed", read)
+			}
+			if asked := slices.Concat(rig.questions...); slices.Contains(asked, sha) != row.asks {
+				t.Errorf("the pass asks about %v; is the silent commit to be among them? %t\n%s", asked, row.asks, rig.logs)
+			}
+			var stored int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from ci_repair_outbox where message_id = 'stored-1' and published_at is null`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != 0 {
+				t.Errorf("the stored answer still waits\n%s", rig.logs)
+			}
+		})
+	}
 }
 
 func (w *world) lock(statement string) (release func()) {
@@ -509,8 +564,8 @@ func TestAGiveUpCountsUntilItsCommitIsReadAgain(t *testing.T) {
 		first, second = headSHA(2001), headSHA(2002)
 		rig.openHead(testRepo, 2001, first)
 		rig.openHead(testRepo, 2002, second)
-		rig.givesUp(1, first, rig.now.Add(-time.Hour))
-		rig.givesUp(2, second, rig.now.Add(-time.Hour))
+		rig.givesUp(1, first, mins(-60))
+		rig.givesUp(2, second, mins(-60))
 		return first, second
 	}
 	row("a group left over", func(t *testing.T, rig *looksRig, pass func(int, int64)) {
@@ -538,7 +593,7 @@ func TestAGiveUpCountsUntilItsCommitIsReadAgain(t *testing.T) {
 	row("another process reads the commit without its need", func(t *testing.T, rig *looksRig, pass func(int, int64)) {
 		first, _ := two(rig)
 		pass(2, 2)
-		rig.intake(runDelivery(t, 1, 10, first, "job 1", rig.now.Add(-27*time.Hour), rig.now.Add(-25*time.Hour), rig.take()))
+		rig.intake(runDelivery(t, 1, 10, first, "job 1", mins(-1600), mins(-1500), rig.take()))
 		rig.process().searchNeeds(t.Context(), rig.moment())
 		pass(2, 1)
 	})
@@ -547,8 +602,8 @@ func TestAGiveUpCountsUntilItsCommitIsReadAgain(t *testing.T) {
 			sha, key := headSHA(int(2001+n)), fmt.Sprintf("GVUP-%d", 2001+n)
 			rig.issue(key)
 			rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, $2, $3, 'open', $4)`, testRepo, 2001+n, sha, key)
-			rig.givesUp(10+n, sha, rig.now.Add(-3*24*time.Hour))
-			rig.givesUp(20+n, sha, rig.now.Add(-time.Hour))
+			rig.givesUp(10+n, sha, mins(-3*1440))
+			rig.givesUp(20+n, sha, mins(-60))
 		}
 		before := rig.owed("GVUP-2001") + rig.owed("GVUP-2002")
 		rig.step.commitsPerLook, rig.step.looksLast = 1, time.Nanosecond
@@ -561,27 +616,11 @@ func TestAGiveUpCountsUntilItsCommitIsReadAgain(t *testing.T) {
 	})
 }
 
-func warnings(logs *logtest.Buffer, message string) int {
-	return strings.Count(logs.String(), message)
-}
-
-type aroundStatement struct {
-	text          string
-	before, after func()
-}
-
-type inStatement struct{}
-
-func (a *aroundStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, a.text) {
-		return ctx
-	}
-	a.before()
-	return context.WithValue(ctx, inStatement{}, true)
-}
-
-func (a *aroundStatement) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ctx.Value(inStatement{}) != nil {
-		a.after()
-	}
+func (rig *needsRig) storedAnswer(id, sha string) {
+	rig.t.Helper()
+	in := contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: testRepo, ObjectID: 98, Need: "1", HeadSHA: sha, Reason: contracts.RepairOverdue,
+		BoundaryEpoch: rig.epoch, ReadAt: mins(15), Status: http.StatusNotFound, Phase: contracts.RepairPhaseObject}
+	rig.exec(`insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_stream, claimed_through, stored_at)
+		values ($1, $2, $3, $4, $5, $6, 98, '', 0, $7, $8, 1, $9)`, id, contracts.GithubCIRepairEnvelope(in).Topic, mustJSON(rig.t, in), testRepo, sha,
+		contracts.GithubCheckRun, rig.epoch, cievidence.CopiesStream, mins(15))
 }

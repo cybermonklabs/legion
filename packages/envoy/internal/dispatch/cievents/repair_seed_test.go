@@ -201,7 +201,7 @@ func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
 	step, m := w.step(), intakeMoment{now: cutoff, cutoff: cutoff, answersThrough: cutoff, known: true}
 	var reads []string
-	for _, n := range choose(w.searched(step, m).due(m, step.Waits.W)) {
+	for _, n := range choose(w.searched(step, m).due(m)) {
 		reads = append(reads, n.String())
 	}
 	return reads

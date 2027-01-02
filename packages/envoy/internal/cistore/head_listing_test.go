@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type headKeysCaller struct {
-	name string
-	call func() error
-}
-
 func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -35,17 +30,13 @@ func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 	return reader
 }
 
-func headKeysCallers(t *testing.T, conn *natsgo.Conn, h head) []headKeysCaller {
+func headRead(t *testing.T, conn *natsgo.Conn, h head) func() error {
 	t.Helper()
-	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
-	callers := make([]headKeysCaller, 0, len(listedRecordReads))
-	for _, read := range listedRecordReads {
-		callers = append(callers, headKeysCaller{read.name, func() error {
-			_, err := read.read(ctx, reader, writer, h)
-			return err
-		}})
+	reader, ctx := settlerReader(t, conn), testwait.Context(t)
+	return func() error {
+		_, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+		return err
 	}
-	return callers
 }
 
 func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
@@ -59,15 +50,13 @@ func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
 			t.Fatalf("record %s: %v", spelling.key(), err)
 		}
 	}
-	callers := headKeysCallers(t, conn, h)
+	read := headRead(t, conn, h)
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
-	for _, caller := range callers {
-		if err := caller.call(); err != nil {
-			t.Fatalf("%s: %v", caller.name, err)
-		}
-		if made := creates.Take(t); len(made) != 0 {
-			t.Errorf("%s made %d consumers %+v, want none", caller.name, len(made), made)
-		}
+	if err := read(); err != nil {
+		t.Fatalf("Reader.Head: %v", err)
+	}
+	if made := creates.Take(t); len(made) != 0 {
+		t.Errorf("Reader.Head made %d consumers %+v, want none", len(made), made)
 	}
 }
 
@@ -106,8 +95,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			store, conn := row.gone(t)
-			reader, writer := settlerReader(t, conn), dispatchWriter(t, conn)
-			ctx := testwait.Context(t)
+			reader, ctx := settlerReader(t, conn), testwait.Context(t)
 			if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || held {
 				t.Fatalf("Reader.Head = %+v, held %t (%v), want no record", state, held, err)
 			}
@@ -124,9 +112,6 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
-			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), HeadListing{}); err != nil {
-				t.Fatalf("recordOtherSpellings of %s beside the marker of %s: %v", other.key(), h.key(), err)
-			}
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
 				t.Fatalf("record %s: %v", other.key(), err)
 			}
@@ -137,7 +122,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 	}
 }
 
-func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
+func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfItsRead(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "73", "7777777777777777777777777777777777777773"}
 	t.Run("refused", func(t *testing.T) {
@@ -149,12 +134,10 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 		}
 		t.Cleanup(client.Close)
 		ciBucketOn(t, client.Connection())
-		callers := headKeysCallers(t, client.Connection(), h)
+		read := headRead(t, client.Connection(), h)
 		grant.Grant(t, "_INBOX.>", "$JS.API.INFO")
-		for _, caller := range callers {
-			if err := caller.call(); !errors.Is(err, bus.ErrPublishDenied) {
-				t.Errorf("%s over a listing the grant refuses = %v, want bus.ErrPublishDenied", caller.name, err)
-			}
+		if err := read(); !errors.Is(err, bus.ErrPublishDenied) {
+			t.Errorf("Reader.Head over a listing the grant refuses = %v, want bus.ErrPublishDenied", err)
 		}
 	})
 	t.Run("cut", func(t *testing.T) {
@@ -162,11 +145,10 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 		if err := record(r.store, h.check("build", 904, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", h.key(), err)
 		}
-		for _, caller := range headKeysCallers(t, r.conn, h) {
-			requireLost(t, caller.name+" over a listing the drop cut", r.lose(t, ciStreamRead, caller.call))
-			if err := caller.call(); err != nil {
-				t.Errorf("%s made again once the connection was back: %v", caller.name, err)
-			}
+		read := headRead(t, r.conn, h)
+		requireLost(t, "Reader.Head over a listing the drop cut", r.lose(t, ciStreamRead, read))
+		if err := read(); err != nil {
+			t.Errorf("Reader.Head made again once the connection was back: %v", err)
 		}
 	})
 	t.Run("a listed key's read cut", func(t *testing.T) {
@@ -176,13 +158,11 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 				t.Fatalf("record %s: %v", spelling.key(), err)
 			}
 		}
-		for _, caller := range headKeysCallers(t, r.conn, h) {
-			requireLost(t, caller.name+" over a listed key whose read the drop cut", r.lose(t, ciLeaderRead, caller.call))
-		}
+		requireLost(t, "Reader.Head over a listed key whose read the drop cut", r.lose(t, ciLeaderRead, headRead(t, r.conn, h)))
 	})
 }
 
-func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
+func TestAReadListingAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -190,12 +170,12 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	var asked []contracts.CIHead
 	for _, number := range []string{"83", "81", "82"} {
 		request := State{Owner: "example-org", Repo: "example-repo", Number: number, SHA: "7777777777777777777777777777777777777781"}.head()
-		if written, err := store.requestRead(t.Context(), request); err != nil || !written {
-			t.Fatalf("write the read request of #%s: %t (%v)", number, written, err)
+		if _, _, err := store.requestRead(t.Context(), request, 0); err != nil {
+			t.Fatalf("write the read request of #%s: %v", number, err)
 		}
 		asked = append(asked, request)
 	}
-	requests, err := dispatchWriter(t, conn).ReadRequests(testwait.Context(t))
+	requests, err := newReadLister(t, conn, nil).list(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("list the read requests: %v", err)
 	}
@@ -204,13 +184,10 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 		listed = append(listed, request.Head)
 	}
 	if !slices.Equal(listed, asked) {
-		t.Fatalf("ReadRequests answered %+v, want %+v, the oldest first", listed, asked)
+		t.Fatalf("the listing answered %+v, want %+v, the oldest first", listed, asked)
 	}
 }
 
-// TestAWatchThatEndsBeforeAKeyHidesNoRecordAndNoReadRequest: the first watch that a read makes
-// delivers its end marker before the key the bucket holds, as a watch does that is made while a write
-// replaces a message (TestARecordRewrittenWithoutPauseIsNeverReadAsMissing). Reader.Head makes none.
 func TestAWatchThatEndsBeforeAKeyHidesNoRecordAndNoReadRequest(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -220,27 +197,25 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordAndNoReadRequest(t *testing.T) {
 	if err := record(store, h.check("build", 905, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
-	asked := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-	if _, err := store.requestRead(t.Context(), asked); err != nil {
-		t.Fatalf("write the read request: %v", err)
-	}
-	writer := dispatchWriter(t, conn)
-	base := writer.store.kv()
-	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
-	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+	asked := askRead(t, store, h)
+	var watches *kvwatchtest.EarlyWatches
+	requests := newReadLister(t, conn, func(kv bus.KeyValue) bus.KeyValue {
+		watches = &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle()}
+		return bus.NewKeyValue(kv.Legacy(), watches, kv.Streams())
+	})
 	ctx := testwait.Context(t)
 
 	reader := settlerReader(t, conn)
-	reader.bucket = bus.NewKeyValue(base.Legacy(), watches, base.Streams())
+	reader.bucket = requests.kv
 	watches.End(0)
 	if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || !held || state.Checks["build"].CheckRunID != 905 {
 		t.Errorf("Reader.Head = %+v, held %t (%v), want the record of %s", state, held, err, h.key())
 	}
 	watches.End(0)
-	if requests, err := writer.ReadRequests(ctx); err != nil || len(requests) != 1 || requests[0].Head != asked {
-		t.Errorf("ReadRequests = %+v (%v), want the request of %s", requests, err, h.key())
+	if read, err := requests.list(ctx); err != nil || !sameReads(read, []contracts.CIReadRequest{asked}) {
+		t.Errorf("the listing = %+v (%v), want the request of %s", read, err, h.key())
 	}
 	if watches.Made() == 0 {
-		t.Error("ReadRequests made no watch, so none ended early")
+		t.Error("the listing made no watch, so none ended early")
 	}
 }

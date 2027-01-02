@@ -61,6 +61,7 @@ func (h *staleHolds) admitted(limit installationLimit) {
 type installationReads struct {
 	turnHooks
 
+	uninstalled   []string
 	account       string
 	installation  int64
 	window        githubrate.Window
@@ -79,7 +80,7 @@ type installationReads struct {
 	unnamed       passPlaces
 	drawn         [2]int
 	needs         bool
-	silent        bool
+	question      bool
 	lostOwed      bool
 	counts        *passCounts
 	last          time.Time
@@ -163,7 +164,7 @@ func (r *installationReads) taken() needMoment {
 	r.pass.mu.Lock()
 	defer r.pass.mu.Unlock()
 	places := r.placesTaken()
-	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, silentNeeds: places.silent}
+	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, questions: places.questions}
 	if r.counts != nil {
 		taken.published, taken.most = int(r.counts.needBytes.Load()), r.mostNeedBytes
 	}
@@ -338,8 +339,9 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 	}
 	place := passPlaces{requests: 1}
 	if r.needs {
-		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries, silent: r.silent,
-			silentNeeds: before.silent, lostOwed: r.lostOwed, graphQL: limit.resource == githubrate.GraphQL}
+		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries,
+			question: r.question && limit.resource == githubrate.GraphQL, questions: before.questions, lostOwed: r.lostOwed,
+			graphQL: limit.resource == githubrate.GraphQL}
 		if needRoom(need) == 0 {
 			return nil, res, errPassSpent
 		}
@@ -347,8 +349,8 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 		if need.graphQL {
 			place.queries = 1
 		}
-		if need.silent {
-			place.silent = 1
+		if need.question {
+			place.questions = 1
 		}
 	}
 	if guarded {
@@ -416,6 +418,15 @@ func (r *installationReads) giveBack(before passPlaces, ofNoInstallation bool) {
 	r.unnamed, r.pass.unnamed = r.unnamed.less(back), r.pass.unnamed.less(back)
 }
 
+func (r *installationReads) keepToItself(before passPlaces) {
+	r.pass.mu.Lock()
+	defer r.pass.mu.Unlock()
+	if r.counts == nil {
+		taken := r.own.less(before)
+		r.unnamed, r.pass.unnamed = r.unnamed.less(taken), r.pass.unnamed.less(taken)
+	}
+}
+
 func (r *installationReads) guards(attempt githubapp.RequestAttempt) bool {
 	return attempt.Installation != 0 && r.admit != nil &&
 		(attempt.Resource == githubrate.Core || attempt.Resource == githubrate.GraphQL)
@@ -478,13 +489,13 @@ type repairPass struct {
 	counts   map[int64]*passCounts
 	turns    map[int64]*installationTurns
 	due      []owed
+	silent   *silentWork
 
-	lostStop, needsStop streamStop
+	lostStop, needsStop, outboxStop streamStop
 
 	beginOnce   sync.Once
 	passesBegun int
 	sends       bool
-	recordedAt  time.Time
 }
 
 type passQuota struct {
@@ -495,9 +506,9 @@ type passQuota struct {
 
 func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{},
-		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{},
+		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{}, silent: &silentWork{},
 		lostStop:  streamStop{reads: "lost", percent: CIRepairStreamCeiling},
-		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}}
+		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}, outboxStop: streamStop{reads: "lost_stored"}}
 }
 
 func (p *repairPass) quota(id int64, read func() (quotaReading, error)) (quotaReading, error) {

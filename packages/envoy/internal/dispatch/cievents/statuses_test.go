@@ -171,9 +171,11 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 // A status context that nothing newer than the greatest gap_to of the recorded lane gaps proves
 // reads as an incomplete read at an open pull request's current head and at a merge-group head (a
 // merge_group workflow run stored in the last 30 days), and not at a former head, a merged head, or
-// a head whose merge-group run is older than 30 days. A newer status delivered after the gap ends
-// it at both, and an answer that holds a status of the context, from a read begun after the gap,
-// at the open head alone; no message of another context does. No other message ends it: each
+// a head whose merge-group run is older than 30 days. A newer status that GitHub made after the
+// gap ends it at both, and so does an answer of a read begun after the gap that holds the status
+// with its id; one that holds a status with no id ends it at the open head alone; no message of
+// another context does. The first status of a context that arrives after the gap is held too where GitHub made
+// it before the gap's end. No other message ends it: each
 // subtest names one, sees the context stay held, then ends the hold, which a read begun before the
 // gap that arrives last does not bring back. Mutants: the gap rule removed; the rule kept to open
 // pull requests' current heads (the merge-group head's context is not touched); the greatest gap_to
@@ -213,9 +215,13 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 
 	seq.next = 300
 	for i, name := range []string{"open current", "merge group"} {
-		applyEach(t, pool, testStatus{heads[name], "ci/x", "success", int64(500 + i), stamp(20), botA}.delivery(t, seq.take()))
+		applyEach(t, pool, testStatus{heads[name], "ci/x", "success", int64(500 + i), stamp(210), botA}.delivery(t, seq.take()))
 		if gap, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/x"); ok {
 			t.Errorf("%s head: ci/x after a newer status is still touched by %+v", name, gap)
+		}
+		applyEach(t, pool, testStatus{heads[name], "ci/late", "success", int64(520 + i), stamp(190), botA}.delivery(t, seq.take()))
+		if gap, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/late"); !ok || gap.Reason != GapStatusBeforeLaneGap {
+			t.Errorf("%s head: the first status of ci/late came after the gap and GitHub made it before the gap's end: touched %t by %+v, want it held", name, ok, gap)
 		}
 	}
 
@@ -236,6 +242,10 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	}
 	newer := func(s testStatus) testStatus {
 		s.id, s.created = s.id+1, s.created.Add(time.Second)
+		return s
+	}
+	ahead := func(s testStatus) testStatus {
+		s.created = stamp(325)
 		return s
 	}
 	for i, c := range []struct {
@@ -285,7 +295,32 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 		{
 			name: "an answer with the same status and no id at a merge-group head", head: "merge group", before: deliver, afterSeq: 320, proofSeq: 331,
 			after: answerWithNoID,
-			proof: func(t *testing.T, s testStatus, seq uint64) Message { return newer(s).delivery(t, seq) },
+			proof: func(t *testing.T, s testStatus, seq uint64) Message {
+				s.id, s.created = s.id+1, stamp(201)
+				return s.delivery(t, seq)
+			},
+		},
+		{
+			name: "a newer status that GitHub made before the gap's end, at a merge-group head", head: "merge group", before: deliver, afterSeq: 320, proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return newer(s).delivery(t, seq) },
+			proof: func(t *testing.T, s testStatus, seq uint64) Message { return answer(330)(t, newer(s), seq) },
+		},
+		{
+			name: "a newer status that GitHub made before the gap's end", head: "open current", before: deliver, afterSeq: 320, proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return newer(s).delivery(t, seq) },
+			proof: func(t *testing.T, s testStatus, seq uint64) Message { return answerWithNoID(t, newer(s), seq) },
+		},
+		{
+			name: "a status delivered before the gap that GitHub's clock puts after it", head: "open current", afterSeq: 320, proofSeq: 331,
+			before: func(t *testing.T, s testStatus, seq uint64) Message { return ahead(s).delivery(t, seq) },
+			after:  func(t *testing.T, s testStatus, seq uint64) Message { return ahead(s).delivery(t, seq) },
+			proof:  func(t *testing.T, s testStatus, seq uint64) Message { return answer(330)(t, ahead(s), seq) },
+		},
+		{
+			name: "a status delivered before the gap that GitHub's clock puts after it, at a merge-group head", head: "merge group", afterSeq: 320, proofSeq: 331,
+			before: func(t *testing.T, s testStatus, seq uint64) Message { return ahead(s).delivery(t, seq) },
+			after:  func(t *testing.T, s testStatus, seq uint64) Message { return ahead(s).delivery(t, seq) },
+			proof:  func(t *testing.T, s testStatus, seq uint64) Message { return answer(330)(t, ahead(s), seq) },
 		},
 		{
 			name: "an answer with a newer status, whose read began before the gap, at a merge-group head", head: "merge group", before: deliver,

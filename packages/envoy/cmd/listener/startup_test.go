@@ -1226,20 +1226,11 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	}
 }
 
-func TestAListenerSettlesWholeSuitesWithoutVerificationOnlyWithVerifyOff(t *testing.T) {
+func TestAListenerWithTheOldVerifySettingAnnouncesAndWarns(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			checkSuiteSettlementWithVerify(t, mode)
-		})
-	}
-}
-
-func checkSuiteSettlementWithVerify(t *testing.T, mode string) {
-	t.Helper()
 	client := setupTestNATS(t)
-	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "ci-verify-"+mode,
-		ciLaneListenerEnv("ENVOY_CI_VERIFY="+mode, "ENVOY_CI_DEBOUNCE=200ms")...)
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "old-ci-verify",
+		ciLaneListenerEnv("ENVOY_CI_VERIFY=on", "ENVOY_CI_DEBOUNCE=200ms")...)
 	listener.waitHealthy(t)
 
 	sha := strings.Repeat("e", 40)
@@ -1250,27 +1241,8 @@ func checkSuiteSettlementWithVerify(t *testing.T, mode string) {
 		`"started_at":"2026-12-20T02:58:00Z","completed_at":"2026-12-20T03:00:00Z","head_sha":"` + sha + `",` +
 		`"check_suite":{"id":4242},"app":{"id":15368},"pull_requests":[{"number":7}]},` +
 		`"repository":{"name":"widgets","owner":{"login":"acme"}}}`)
-	requireDelivered(t, listener, "check_suite", "delivery-ci-verify-suite", suite)
-	requireDelivered(t, listener, "check_run", "delivery-ci-verify-run", run)
-
-	kv, err := client.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifyKey := "verify." + cistore.Key("acme", "widgets", "7", sha)
-	if mode == "on" {
-		testwait.Until(t, "a legacy verify request for the head", func() (natsgo.KeyValueEntry, bool) {
-			entry, err := kv.Get(verifyKey)
-			if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
-				t.Fatal(err)
-			}
-			return entry, err == nil
-		})
-		if _, found := ciSettlement(t, client); found {
-			t.Fatal("the listener published a settlement before Dispatch answered the verify request")
-		}
-		return
-	}
+	requireDelivered(t, listener, "check_suite", "delivery-old-ci-verify-suite", suite)
+	requireDelivered(t, listener, "check_run", "delivery-old-ci-verify-run", run)
 
 	settlement := testwait.Until(t, "a settlement of the head on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
 		return ciSettlement(t, client)
@@ -1287,8 +1259,18 @@ func checkSuiteSettlementWithVerify(t *testing.T, mode string) {
 		t.Fatalf("the settlement is %+v, want head %s with its one run 424242 passed\n%s", summary, sha, listener.Output.String())
 	}
 
-	if _, err := kv.Get(verifyKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("verify request with verification off: got %v, want no request", err)
+	var warnings []map[string]any
+	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["level"] != "WARN" {
+			continue
+		}
+		if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "ENVOY_CI_VERIFY is set and ignored") {
+			warnings = append(warnings, record)
+		}
+	}
+	if len(warnings) != 1 || warnings[0]["value"] != "on" {
+		t.Fatalf("the listener warned of ENVOY_CI_VERIFY=on with %v, want one WARN that names its value\n%s", warnings, listener.Output.String())
 	}
 }
 

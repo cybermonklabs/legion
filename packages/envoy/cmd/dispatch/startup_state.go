@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
@@ -141,8 +140,6 @@ type startupState struct {
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
-	ciRecordClock          clock.Clock
-	ciVerifyAvailable      bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile

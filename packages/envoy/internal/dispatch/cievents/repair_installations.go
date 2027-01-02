@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -181,9 +183,12 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 			return 0, 0, true
 		case errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
 			r.repos[repo] = repoUnreadable
+			r.uninstalled = append(r.uninstalled, repo)
 			s.log().Warn(r.unread("dispatch ci loss recovery: receipts of a repository remain unread"), "account", r.account,
 				"repo", repo, "error", err)
-			if !r.listsFailed {
+			if r.listsFailed {
+				r.keepToItself(before)
+			} else {
 				r.giveBack(before, true)
 			}
 			if r.needs && !r.coverageAsked {
@@ -213,7 +218,7 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 }
 
 func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed bool) {
-	covered, err := s.coveredRepositories(p, r)
+	uncovered, err := s.uncoveredRepositories(p, r)
 	if err != nil {
 		if !r.deferred(err) {
 			s.log().Warn("dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for",
@@ -221,15 +226,8 @@ func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed
 		}
 		return false
 	}
-	var uncovered []string
-	for _, n := range p.due {
-		owner, name, _ := strings.Cut(n.object.Repo, "/")
-		_, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
-		if !strings.EqualFold(owner, r.account) || known || r.repos[n.object.Repo] != 0 || covered[strings.ToLower(n.object.Repo)] {
-			continue
-		}
-		r.repos[n.object.Repo] = repoUnreadable
-		uncovered = append(uncovered, n.object.Repo)
+	for _, repo := range uncovered {
+		r.repos[repo] = repoUnreadable
 	}
 	if len(uncovered) != 0 {
 		s.log().Warn("dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread",
@@ -238,12 +236,44 @@ func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed
 	return true
 }
 
-func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (map[string]bool, error) {
+const repositoriesNotCovered = `select repo from unnest($1::text[]) as missing(repo)
+	where (coalesce(ci_evidence_repository_id(repo), (
+		select repository_id from ci_commit_statuses s where lower(s.repo) = lower(missing.repo) and repository_id <> 0
+		order by lower(s.repo), head_sha limit 1)) = any($2::bigint[])) is not true`
+
+func (s *RepairStep) uncoveredRepositories(p *repairPass, r *installationReads) ([]string, error) {
+	covered, err := s.coveredRepositories(p, r)
+	if err != nil {
+		return nil, err
+	}
+	names, ids := map[string]bool{}, make([]int64, len(covered))
+	for i, repository := range covered {
+		names[strings.ToLower(repository.FullName)], ids[i] = true, repository.ID
+	}
+	var missing []string
+	for _, n := range p.due {
+		repo := n.object.Repo
+		owner, name, _ := strings.Cut(repo, "/")
+		_, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
+		if strings.EqualFold(owner, r.account) && !known && r.repos[repo] == 0 && !names[strings.ToLower(repo)] && !slices.Contains(missing, repo) {
+			missing = append(missing, repo)
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	uncovered, err := collect(r.ctx, s.Pool, repositoriesNotCovered, func(repo *string) []any { return []any{repo} }, missing, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored ids of %d repositories: %w", len(missing), err)
+	}
+	return uncovered, nil
+}
+
+func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (covered []githubapp.InstallationRepository, err error) {
 	installations, err := s.Publisher.GitHub.ListInstallations(r.ctx)
 	if err != nil {
 		return nil, err
 	}
-	covered := map[string]bool{}
 	for _, installation := range installations {
 		if !installation.Live() || !strings.EqualFold(installation.AccountLogin, r.account) {
 			continue
@@ -251,13 +281,11 @@ func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (m
 		if r.installation == 0 {
 			s.settle(p, r, installation.ID)
 		}
-		repositories, err := s.Publisher.GitHub.ListInstallationRepositoriesByID(r.ctx, installation.ID)
+		repositories, err := s.Publisher.GitHub.InstallationRepositories(r.ctx, installation.ID)
 		if err != nil {
 			return nil, err
 		}
-		for _, repository := range repositories {
-			covered[strings.ToLower(repository)] = true
-		}
+		covered = append(covered, repositories...)
 	}
 	return covered, nil
 }

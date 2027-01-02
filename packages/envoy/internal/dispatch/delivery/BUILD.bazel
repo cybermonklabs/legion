@@ -428,6 +428,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_first_review_test.go",
+        "window_gap_proof_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_repair_test.go",

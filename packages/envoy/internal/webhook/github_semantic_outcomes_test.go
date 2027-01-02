@@ -49,12 +49,9 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer, err := cistore.OpenWriter(conn, js, logging.New("semantic-writer"), cistore.NewVerifyWatch(logging.New("semantic-writer")))
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.CIStateBucket)
 	if err != nil {
 		t.Fatal(err)
-	}
-	head := func(number string) contracts.CIHead {
-		return contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}
 	}
 	read := func(number string) cistore.State {
 		t.Helper()
@@ -160,13 +157,17 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	post("workflow_run", body, "stored", "published", 2, runTopic("42"), runTopic("43"))
 	run["run_attempt"], run["run_started_at"] = 3, "2026-12-10T23:31:56Z"
 	post("workflow_run", body, "stored", "published", 2, runTopic("42"), runTopic("43"))
-	observation := contracts.GithubSuiteEventObservations("workflow_run", body)[0]
-	observation.Number = "44"
-	if changed, err := writer.RecordWorkflowRuns(ctx, head("44"), []contracts.SuiteEventObservation{observation}, nil); err != nil || !changed {
-		t.Fatalf("seed unmarked suite facts: changed=%t error=%v", changed, err)
+	unmarked, err := json.Marshal(cistore.State{Owner: owner, Repo: repo, Number: "44", SHA: sha, SuiteFacts: map[string]cistore.SuiteFacts{suiteID: {
+		Path: ".github/workflows/ci.yml", Event: "pull_request", RunID: "3001", Attempts: []cistore.Attempt{{Number: 3, StartedAt: "2026-12-10T23:31:56Z"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(cistore.Key(owner, repo, "44", sha), unmarked); err != nil {
+		t.Fatalf("seed unmarked suite facts: %v", err)
 	}
 	if read("44").Webhook {
-		t.Fatal("read-seeded PR44 is already webhook-marked")
+		t.Fatal("the seeded PR44 is already webhook-marked")
 	}
 	run["pull_requests"] = []any{map[string]any{"number": 44}}
 	post("workflow_run", body, "stored", "published", 1, runTopic("44"))
@@ -225,10 +226,6 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	post("workflow_job", job, "ignored", "ignored", 0)
 	post("workflow_job", job, "ignored", "ignored", 0)
 	pendingKey := "example-org.example-repo.jobs." + strings.Repeat("9", 40)
-	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.CIStateBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
 	pending, err := kv.Get(pendingKey)
 	if err != nil {
 		t.Fatalf("pending-only job delivery persisted no staging entry: %v", err)

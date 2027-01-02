@@ -25,6 +25,8 @@ var unsafeWithReason = map[string]string{
 	"session_addressed_visible(text,jsonb)":                                                 "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
 	"dispatch_session_hidden(text,jsonb)":                                                   "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
 	"document_version_words(text)":                                                          "it calls search_vector(text,text), which is not parallel safe",
+	"ci_heads_unproved(text,text[])":                                                        "it calls ci_evidence_repository_id(text), which is not parallel safe",
+	"ci_head_unproved(text,text)":                                                           "it calls ci_heads_unproved(text,text[]), which is not parallel safe",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])":                          "it takes ordered key share locks and advisory locks",
 	"search_texts_copied(text,text,timestamp with time zone,text,vector,bigint)":            "its own statement runs with parallel workers, which PostgreSQL starts for no statement inside a worker",
 	"merge_bot_record_first_readiness(text,uuid,uuid,timestamp with time zone,jsonb,jsonb)": "it inserts and updates rows of merge_bot_first_readiness",

@@ -15,7 +15,6 @@ go_library(
         "testdata/access-tokens-216.json",
         "testdata/app-closed-event.json",
         "testdata/app-comment.json",
-        "testdata/check-suites-recorded.json",
         "testdata/closed-pull-request.json",
         "testdata/comments-page.json",
         "testdata/compare-ahead.json",

@@ -204,7 +204,7 @@ func (o *reportOrder) delivered(run contracts.CIObservation) {
 
 func (o *reportOrder) listed(answer []contracts.CIObservation) {
 	o.t.Helper()
-	var listing HeadListing
+	var listing earlierListing
 	var workflowRuns []contracts.SuiteEventObservation
 	var suites []string
 	brought := map[uint64]storedResult{}
@@ -219,10 +219,10 @@ func (o *reportOrder) listed(answer []contracts.CIObservation) {
 		}
 	}
 	at := contracts.CIHead{Owner: o.h.owner, Repo: o.h.repo, Number: o.h.number, SHA: o.h.sha}
-	writer := &Writer{store: o.r.store}
-	_, err := writer.RecordWorkflowRuns(o.t.Context(), at, workflowRuns, suites)
+	writer := o.r.store
+	_, err := writeWorkflowRuns(o.t.Context(), writer, at, workflowRuns, suites)
 	o.must(err)
-	_, err = writer.RecordHeadRuns(o.t.Context(), at, listing)
+	_, err = writeListing(o.t.Context(), writer, at, listing)
 	o.must(err)
 	maps.DeleteFunc(o.stored, func(id uint64, _ storedResult) bool { return o.deleted[id] })
 	for id, result := range brought {
@@ -295,7 +295,7 @@ func (o *reportOrder) claim() bool {
 		return false
 	}
 	o.pending = func(pub Publisher) {
-		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt)
 	}
 	return true
 }
@@ -635,7 +635,7 @@ func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 					if !tc.unlisted {
 						listing = append(listing, steps[last])
 					}
-					s.wholeListing(HeadListing{Runs: listing})(&st)
+					foldListing(s, earlierListing{Runs: listing})(&st)
 					sum := SummaryOf(st)
 					for range reads {
 						if again := SummaryOf(st); !reflect.DeepEqual(again, sum) {

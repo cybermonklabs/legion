@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+_EVEN_PARTS = anchored(["TestEachHeldCommitOfTheEvenPartsIsReadUntilNeitherSideHoldsIt"])
+
+go_test(
+    name = "heldhistories_test",
+    size = "small",
+    timeout = "short",  # keep
+    srcs = [
+        "held_histories_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.parallel=4",
+        "-test.skip=" + _EVEN_PARTS,
+    ],  # keep
+    deadline = 60,  # keep
+    race = "off",  # keep: on two processors the histories take longer with race than a small test may
+    services = ["postgres_dispatch"],  # keep
+    shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord/cirecordtest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/cirepairs",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/lanerepair",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
+        "//packages/envoy/webhooktest",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test_part(
+    name = "heldhistories_even_parts_test",
+    of = "heldhistories_test",
+    args = [
+        "-test.parallel=4",
+        "-test.run=" + _EVEN_PARTS,
+    ],
+    shared = True,
+)

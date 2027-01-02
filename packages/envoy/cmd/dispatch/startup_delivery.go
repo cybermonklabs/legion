@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -17,8 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+const readRequestsEnd = 5 * time.Second
 
 func (state *startupState) startDelivery() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
@@ -53,11 +59,27 @@ func (state *startupState) startDelivery() {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
 		}
+		endRequests, runHeld := func() {}, func() {}
 		if repair != nil {
+			requests := cistore.NewRequestReader(state.natsClient, logging.NewWithHandler("ci-repair", slog.Default().Handler()))
+			repair.ListenerRequests = requests.Requests
+			repair.VerdictAppID = boot.VerdictAppID
+			endRequests = func() {
+				end, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRequestsEnd)
+				defer cancel()
+				requests.End(end)
+			}
 			reconcile.WithCIRepair(repair)
+			runHeld = func() {
+				repair.RunHeld(ctx, leases.jobs[jobDeliveryReconcile], requests.Wake())
+			}
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {
+			defer endRequests()
+			var held sync.WaitGroup
+			defer held.Wait()
+			held.Go(runHeld)
 			boot.beforeDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile])
 			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
 		})

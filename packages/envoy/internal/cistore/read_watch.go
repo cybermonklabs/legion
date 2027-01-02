@@ -40,6 +40,7 @@ type ReadWatch struct {
 	repairing    *readRepair
 	repairErr    error
 	newestUnread bool
+	wake         chan struct{}
 	now          func() time.Time
 }
 
@@ -64,6 +65,7 @@ func NewReadWatch(logger *logging.Logger) *ReadWatch {
 	return &ReadWatch{
 		logger:   logger,
 		done:     make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 		requests: kvwatch.NewCopy(kvwatch.Rows[contracts.CIReadRequest]{Decode: decodeReadRequest}),
 	}
 }
@@ -322,6 +324,11 @@ func (c readCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	_ = c.v.requests.Delivered(entry)
 	if _, kept := c.v.requests.Get(entry.Key); !kept {
 		c.v.requests.Forget(entry.Key)
+	} else {
+		select {
+		case c.v.wake <- struct{}{}:
+		default:
+		}
 	}
 	c.v.advance(entry.Revision)
 }

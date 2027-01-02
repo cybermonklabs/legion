@@ -3,6 +3,7 @@
 package cievents
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -44,29 +46,38 @@ type needsRig struct {
 	*world
 	step    *RepairStep
 	github  *githubtest.Counter
+	server  *testnats.Server
 	js      natsgo.JetStreamContext
 	epoch   int64
 	logs    *logtest.Buffer
 	metrics *metrics.Registry
 	applied uint64
 
-	mu      sync.Mutex
-	now     time.Time
-	answers map[string][]needAnswer
-	asked   []string
-	used    int
-	during  func(key string)
+	mu          sync.Mutex
+	now         time.Time
+	answers     map[string][]needAnswer
+	asked       []string
+	used        int
+	graphQLUsed int
+	limitsFail  bool
+	during      func(key string)
+	suitesOf    func(query []byte) (status int, answer []byte)
+	keepLooks   bool
 }
+
+const ownApp = 4242
+
+const secondInstallationsRepo = "second-org/second-repo"
 
 func newNeedsRig(t *testing.T) *needsRig {
 	t.Helper()
-	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}, used: 1}
-	client, js, epoch := needsLane(t)
-	rig.js, rig.epoch = js, epoch
+	rig := &needsRig{world: newWorld(t), logs: &logtest.Buffer{}, metrics: metrics.New(), answers: map[string][]needAnswer{}, used: 1, graphQLUsed: 1}
+	server, client, js, epoch := needsLane(t)
+	rig.server, rig.js, rig.epoch = server, js, epoch
 	rig.position(0, time.Now(), time.Now())
 	rig.github = githubtest.NewCounter(t, githubtest.Spec{Handle: rig.serve})
 	_, key := githubtest.Key(t)
-	app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, rig.github.URL(),
+	app, err := githubapp.New(&auth.AppConfig{ID: ownApp, ClientID: "Iv1.cievents", PEM: key}, rig.github.URL(),
 		githubapp.WithHTTPClient(rig.github.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(githubrate.NewCounter()),
 		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
@@ -93,23 +104,51 @@ func (rig *needsRig) set(key string, answers ...needAnswer) {
 func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 	switch {
+	case strings.HasSuffix(key, "/installation") && strings.Contains(key, "/repos/"+uninstalledRepo+"/"):
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		return
 	case strings.HasSuffix(key, "/installation"):
-		fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
+		id := 1
+		if strings.Contains(key, "/repos/"+secondInstallationsRepo+"/") {
+			id = 2
+		}
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, id)
 		return
 	case strings.HasSuffix(key, "/access_tokens"):
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return
+	case key == "GET /app/installations":
+		fmt.Fprint(w, `[]`)
+		return
 	case key == "GET /rate_limit":
+		rig.mu.Lock()
+		used, fail := rig.graphQLUsed, rig.limitsFail
+		rig.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		reset := time.Now().Add(time.Hour).Unix()
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`,
-			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, reset)
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":12500,"used":%d,"remaining":%d,"reset":%d}}}`,
+			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, used, 12500-used, reset)
 		return
 	case r.URL.Path == "/graphql":
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			rig.t.Errorf("read a GraphQL query: %v", err)
+		}
+		if bytes.Contains(body, []byte("checkSuites")) {
+			if rig.suitesOf == nil {
+				rig.t.Errorf("a pass asks about the suites of commits: %s", body)
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			status, answer := rig.suitesOf(body)
+			w.WriteHeader(status)
+			_, _ = w.Write(answer)
+			return
 		}
 		asked := askedStatuses(rig.t, body)
 		if asked[0].path[0] != "repository" {
@@ -170,6 +209,9 @@ func (rig *needsRig) passAt(at time.Time, lasts time.Duration) (read []string) {
 	rig.now = at
 	before := len(rig.asked)
 	rig.mu.Unlock()
+	if !rig.keepLooks {
+		rig.exec(`delete from ci_repair_looks`)
+	}
 	rig.step.Run(rig.t.Context(), time.Now().Add(lasts))
 	return rig.reads()[before:]
 }
@@ -227,9 +269,7 @@ func (w *world) rerunSuite(suite int64, sha string, latest int, first, second []
 // status marker by its name at the full commit. Each request counts under ci_repair. The pass reads
 // nothing of a resolved run, of a re-run suite whose newest attempt is whole, of a running suite, or
 // of a head with no evidence, and lists no commit's checks or statuses. The answers reach the
-// record, and the next pass reads nothing more. No head has been quiet for ten minutes at the pass, so
-// the quiet head's fallback reads for none of the five starts. Mutants: one of the five starts is off;
-// the head's check runs are listed; every held run is read; a suite's runs count over every attempt.
+// record, and the next pass reads nothing more. Mutants: one of the five starts is off; the head's check runs are listed; every held run is read; a suite's runs count over every attempt.
 func TestThePassReadsEachNeedOnceAndCountsItUnderCIRepair(t *testing.T) {
 	t.Parallel()
 	rig := newNeedsRig(t)
@@ -455,7 +495,7 @@ func TestAListingThatIsNotPublishedCountsAsFailedOnce(t *testing.T) {
 	}
 }
 
-// Two objects at quiet heads give up. The gauge counts both from the pass that finds them, and each
+// Two objects that stay open after their suites completed give up. The gauge counts both from the pass that finds them, and each
 // has one log line in the process's passes.
 func TestAPassReportsEachGiveUpOnce(t *testing.T) {
 	t.Parallel()
@@ -463,7 +503,9 @@ func TestAPassReportsEachGiveUpOnce(t *testing.T) {
 	for n := range 2 {
 		sha := headSHA(351 + n)
 		rig.openHead(testRepo, 351+n, sha)
-		rig.openRun(int64(1+n), int64(151+n), sha, otherApp, mins(0))
+		rig.openRun(int64(1+n), int64(151+n), sha, otherApp, mins(-1))
+		rig.suite(suiteSeed{id: int64(151 + n), app: otherApp, sha: sha, status: "completed", conclusion: "success", latest: 1, updatedAt: mins(0),
+			firstStored: mins(0), firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
 		rig.readRun(int64(1+n), mins(1430), 200)
 	}
 	for _, minute := range []int{1435, 1441, 1446} {
@@ -518,11 +560,14 @@ func (rig *needsRig) holds(when, query string, want int) {
 	}
 }
 
-func (rig *needsRig) quietRunGivenUp(n int, at time.Time) {
+func (rig *needsRig) runGivenUp(n int, at time.Time) {
 	rig.t.Helper()
 	sha := headSHA(n)
 	rig.openHead(testRepo, n, sha)
-	rig.openRun(int64(n), int64(n), sha, otherApp, at.Add(-24*time.Hour))
+	completed := at.Add(-24 * time.Hour)
+	rig.openRun(int64(n), int64(n), sha, otherApp, completed.Add(-time.Minute))
+	rig.suite(suiteSeed{id: int64(n), app: otherApp, sha: sha, status: "completed", conclusion: "success", latest: 1, updatedAt: completed,
+		firstStored: completed, firstDelivery: &completed, lastDeliv: &completed})
 	rig.readRun(int64(n), at.Add(-10*time.Minute), 200)
 }
 
@@ -537,8 +582,8 @@ func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
 	}
 }
 
-// Each read of a pass that has a limit hangs in turn on a lock: the view's own, for the read of all commits and
-// for the rules, or for one group of commits alone; the looks', for the comparison; and one that refuses writes
+// Each read of a pass that has a limit hangs in turn on a lock: the view's own, for the read of all commits,
+// for the rules and for the judgement of the silent commits, or for one group of commits alone; the looks', for the comparison; and one that refuses writes
 // to the gaps, for their end and for the note of a gap's reads. The same pass publishes the stored answer and
 // reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool closed no
 // connection for it. One WARN and the counter name the read. The gauge of the objects that gave up keeps its
@@ -567,7 +612,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 		gaveUp, gaveUpLog int
 		marked            int
 	}{
-		{name: "the read for all commits and the rules", slow: []string{readOfAllCommits, readOfComparison}, lock: viewLock,
+		{name: "the read for all commits and the rules", slow: []string{readOfAllCommits, readOfComparison, readOfSilent}, lock: viewLock,
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 1},
 		{name: "the comparison of the commits with the looks", slow: []string{readOfComparison}, lock: looksLock,
 			reads: []string{lost, held}, left: []string{unsettled}, gaveUp: 1, marked: 1},
@@ -579,7 +624,8 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStreamRig(t, 0, 0)
-			rig.quietRunGivenUp(3001, mins(1440))
+			rig.keepLooks = true
+			rig.runGivenUp(3001, mins(1440))
 			rig.loseCopies(2)
 			rig.receipt(1, headSHA(7600), contracts.GithubCheckRun, 1, "", 0)
 			rig.set(runRead(1), rig.answer(1, headSHA(7600)))
@@ -595,9 +641,10 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			rig.unsettledRun(1001, 2000, rig.openedHead, rig.at(-60))
 			rig.set(unsettled, rig.answer(1001, rig.openedHead))
 			rig.deliver(rig.openedHead, "ci/old", testStart, rig.at(-120))
+			rig.suitesOf = func([]byte) (int, []byte) { return http.StatusBadGateway, []byte(`{"message":"Server Error"}`) }
 			rig.gap(rig.epoch, rig.at(-30), true)
 			rig.set(held, githubFailure("ci/old"))
-			rig.quietRunGivenUp(3002, rig.at(-10))
+			rig.runGivenUp(3002, rig.at(-10))
 			rig.exec(`insert into ci_head_evidence (repo, head_sha, generation) values ($1, $2, 1)`, testRepo, rig.openedHead)
 
 			failures, closed := rig.logs.Lines(`"level":"ERROR"`), rig.closedConnections()
@@ -651,7 +698,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			}
 			rig.wantGaveUp("after the next pass", 2, 1)
 			rig.holds("after the next pass", marked, 1)
-			for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfGapReads} {
+			for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfWaits, readOfGapReads, readOfReruns, readOfSilent} {
 				rig.wantTimeouts(read, slices.Contains(row.slow, read))
 			}
 		})

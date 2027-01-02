@@ -38,16 +38,13 @@ attestation, from their infrastructure and Kubernetes reads, of every GitHub web
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
 serve switches the readers to the stored CI evidence, once the full backfill of generation N has
 read the head of every open pull request and the newest merged commit of each open issue.
-Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
-loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
-repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
-Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
-modes. Before a roll back to an older release, run legacy.
+Before serve, verify every Dispatch replica supports this command, and every listener has the
+suite-completeness guard, a running repair reader, and ENVOY_CI_VERIFY off or a release that
+ignores it: no Dispatch of this release answers a listener that waits for a verification.
 legacy restores the legacy readers without suspending copying or intake. It is the first of two steps
-back. Until the second, each check at a commit that had no CI message for 7 days reads unknown,
-because this release does not poll GitHub for the CI of every open head. The second step is to roll
-every Dispatch process back to the release before the one that removed the CI reconcile. For one
-commit, a new CI run there helps too.
+back. Until the second, a result whose event was lost can stay wrong until a later event, a listener's
+request or a CI backfill has its commit read. The second step is to roll every Dispatch process back to
+the release before this one.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.
@@ -187,12 +184,19 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		fmt.Fprintf(errOut, "ci-lane status: read ci_lane_controls: %v\n", err)
 		return 1
 	}
-	stored, err := cievents.Serving(ctx, database.Pool)
+	lane, err := cievents.ReadLaneState(ctx, database.Pool)
 	if err != nil {
-		fmt.Fprintf(errOut, "ci-lane status: read which evidence serves: %v\n", err)
+		fmt.Fprintf(errOut, "ci-lane status: read what the lane serves and still owes: %v\n", err)
 		return 1
 	}
-	writeServing(out, stored, newest)
+	writeServing(out, lane.Serving, newest)
+	if newest != 0 {
+		backfill := "none"
+		if lane.BackfillEnded != nil {
+			backfill = lane.BackfillEnded.UTC().Format(time.RFC3339Nano)
+		}
+		fmt.Fprintf(out, "ci-lane: full_backfill_ended_at=%s comparisons_owed=%d\n", backfill, lane.ComparisonsOwed)
+	}
 	fmt.Fprintf(out, "ci-lane: %s\n", state)
 	return 0
 }

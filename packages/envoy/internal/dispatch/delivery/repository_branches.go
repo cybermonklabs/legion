@@ -202,7 +202,7 @@ const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-b
 // LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
 // request's head shares and the write of the repository's default branch holds alone, to tx's end.
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
-// locks takes this lock first, and before LockPullRequestHead's.
+// locks takes this lock first, and before a pull request head's own (store.PullRequestHeadLockOf).
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
 	names := make([]string, len(repositories))
 	for index, repository := range repositories {

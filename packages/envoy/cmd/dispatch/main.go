@@ -103,10 +103,9 @@ func runDispatch(startup *startupState) {
 	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
 		closeTogether(closePrivateProjects, startup.closeRooms)
 	})
-	stopGitHubLoops := startup.startGitHubLoops()
+	startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		startup.stopping.wait(jobs[jobCIVerify].name, stopGitHubLoops)
 		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
 	}()
 	startup.startDelivery()

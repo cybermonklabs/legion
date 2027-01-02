@@ -113,14 +113,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		buf, written, err := s.sealChanged(key, &st, rev != 0, before)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
-			if b.fitHeadEvidence {
-				now := s.clock.Now()
-				end, _ := ctx.Deadline()
-				cutoff := now.Add(end.Sub(now) / 2)
-				bounded, err = s.atHeadEvidenceBounds(ctx, cutoff, key, stored, rev != 0, b)
-			} else {
-				bounded, err = s.atBounds(key, stored, rev != 0, b, err, true)
-			}
+			bounded, err = s.atBounds(key, stored, rev != 0, b, err)
 			if err != nil {
 				return err
 			}
@@ -322,26 +315,19 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool
 	return moved, read, after
 }
 
-type evidenceRefusal struct {
-	message string
-	item    slog.Attr
-	err     error
-}
-
 type boundWrite struct {
-	buf              []byte
-	state            *sealedState // the state buf encodes, where the path that sealed buf reports it
-	refused          error
-	evidenceRefusals []evidenceRefusal
-	refusedStatuses  []string
-	refusedNotes     []string
-	refusedFor       error
-	dropped          int
-	droppedFor       error
+	buf             []byte
+	state           *sealedState // the state buf encodes, where the path that sealed buf reports it
+	refused         error
+	refusedStatuses []string
+	refusedNotes    []string
+	refusedFor      error
+	dropped         int
+	droppedFor      error
 }
 
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.evidenceRefusals) == 0 && len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
+	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -349,9 +335,6 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 		slog.String("repo", head.Repo),
 		slog.String("number", head.Number),
 		slog.String("sha", head.SHA),
-	}
-	for _, refusal := range w.evidenceRefusals {
-		logger.Warn(refusal.message, append(attrs, refusal.item, slog.String("error", refusal.err.Error()))...)
 	}
 	for _, name := range w.refusedStatuses {
 		logger.Warn("ci record refused a commit status past its bound",
@@ -367,7 +350,7 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error, markOverflow bool) (boundWrite, error) {
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
 	bounded := boundWrite{refusedStatuses: b.statuses(), refusedNotes: b.notes(), refusedFor: refused}
 	fit := func(drop bool) ([]byte, error) {
 		st, err := stored()
@@ -415,9 +398,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		refused = err
 	}
 	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
-	if markOverflow {
-		bounded.buf, err = encodeOverflowed(&st)
-	}
+	bounded.buf, err = encodeOverflowed(&st)
 	return bounded, err
 }
 

@@ -10,28 +10,24 @@ import (
 
 type cachedRecord struct {
 	contracts.CIHead
-	Revision         uint64
-	stored           int64
-	Generation       uint64
-	LastEventAt      int64
-	SettledEmitted   bool
-	Overflowed       bool
-	Schema           int
-	Claim            *SettlementClaim
-	VerifiedRev      uint64
-	VerifyRetryAt    int64
-	VerifyHeldRev    uint64
-	VerifyHeldStream int64
-	VerifyHeldAt     int64
-	ready            bool
-	waiting          bool
-	rerun            bool
-	stopped          bool
-	refused          bool
-	owesMembership   bool
-	owesFacts        bool
-	owesResult       bool
-	snapshot         [sha256.Size]byte
+	Revision       uint64
+	stored         int64
+	Generation     uint64
+	LastEventAt    int64
+	SettledEmitted bool
+	Overflowed     bool
+	Schema         int
+	Claim          *SettlementClaim
+	VerifyRetryAt  int64
+	ready          bool
+	waiting        bool
+	rerun          bool
+	stopped        bool
+	refused        bool
+	owesMembership bool
+	owesFacts      bool
+	owesResult     bool
+	snapshot       [sha256.Size]byte
 }
 
 // runsRead is what a record's row and its evidence both read of its runs.
@@ -57,28 +53,24 @@ func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cached
 	ready := readyWithRuns(st, runs)
 	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
-		CIHead:           st.head(),
-		Revision:         revision,
-		Generation:       st.Generation,
-		LastEventAt:      st.LastEventAt,
-		SettledEmitted:   st.SettledEmitted,
-		Overflowed:       st.Overflowed,
-		Schema:           st.Schema,
-		Claim:            st.Claim,
-		VerifiedRev:      st.VerifiedRev,
-		VerifyRetryAt:    st.VerifyRetryAt,
-		VerifyHeldRev:    st.VerifyHeldRev,
-		VerifyHeldStream: st.VerifyHeldStream,
-		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            ready && len(gaps) == 0 && !refused,
-		waiting:          waitsWithRuns(st, runs) && st.Webhook,
-		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
-		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		refused:          refused,
-		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
-		owesFacts:        refused && !st.Overflowed && (!st.holdsEveryRun() || !st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
-		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
-		snapshot:         snapshot,
+		CIHead:         st.head(),
+		Revision:       revision,
+		Generation:     st.Generation,
+		LastEventAt:    st.LastEventAt,
+		SettledEmitted: st.SettledEmitted,
+		Overflowed:     st.Overflowed,
+		Schema:         st.Schema,
+		Claim:          st.Claim,
+		VerifyRetryAt:  st.VerifyRetryAt,
+		ready:          ready && len(gaps) == 0 && !refused,
+		waiting:        waitsWithRuns(st, runs) && st.Webhook,
+		rerun:          ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
+		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		refused:        refused,
+		owesMembership: !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
+		owesFacts:      refused && !st.Overflowed && (!st.holdsEveryRun() || !st.HoldsEverySuite() || st.lacksAnAttempt(verdictApp)),
+		owesResult:     st.Webhook && !st.Overflowed && lacksAResult(runs),
+		snapshot:       snapshot,
 	}
 }
 

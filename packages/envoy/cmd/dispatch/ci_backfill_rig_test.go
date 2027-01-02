@@ -175,7 +175,14 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		if askedCommit.MatchString(request.query) {
+			g.writeSuiteStates(w, request.query)
+			return
+		}
 		g.writeRollups(w, request.query)
+	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%[1]d,"used":1,"remaining":%[2]d,"reset":%[3]d},"graphql":{"limit":%[1]d,"used":1,"remaining":%[2]d,"reset":%[3]d}}}`,
+			inst.limit, inst.limit-1, request.at.Add(time.Hour).Unix())
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
@@ -237,6 +244,32 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+var askedCommit = regexp.MustCompile(`(h\d+):object\(oid:\$(\w+)\)\{\.\.\. on Commit\{checkSuites\(`)
+
+func (g *backfillGitHub) writeSuiteStates(w http.ResponseWriter, body string) {
+	var request struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		g.t.Errorf("decode a GraphQL query: %v", err)
+	}
+	asked := askedCommit.FindAllStringSubmatch(request.Query, -1)
+	commits := map[string]any{}
+	for _, commit := range asked {
+		nodes := []any{}
+		if head := g.heads[request.Variables[commit[2]]]; head != nil {
+			for _, suite := range head.suites {
+				nodes = append(nodes, map[string]any{"databaseId": suite["id"], "status": strings.ToUpper(suite["status"].(string)),
+					"conclusion": strings.ToUpper(suite["conclusion"].(string)), "updatedAt": suite["updated_at"],
+					"app": map[string]any{"databaseId": suite["app"].(map[string]any)["id"]}})
+			}
+		}
+		commits[commit[1]] = map[string]any{"checkSuites": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"r0": commits, "rateLimit": map[string]any{"cost": 1}}})
 }
 
 func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation, request backfillRequest) {
@@ -694,6 +727,20 @@ func (r *backfillRig) failParked(delivery string) {
 
 func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created time.Time, login string, senderID int64) {
 	r.t.Helper()
+	delivery, seq, err := r.publishStatus(sha, name, state, id, created, login, senderID)
+	if err != nil {
+		r.t.Fatalf("publish the status %d on %s: %v", id, cievidence.CopiesStream, err)
+	}
+	r.awaitCIAck(cievidence.CopiesStream, envoybustest.DispatchCIDurable, seq)
+	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
+		r.failParked(delivery)
+		var applied bool
+		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from applied_deliveries where delivery_id = $1)`, delivery).Scan(&applied)
+		return applied, err == nil && applied
+	})
+}
+
+func (r *backfillRig) publishStatus(sha, name, state string, id int64, created time.Time, login string, senderID int64) (delivery string, seq uint64, err error) {
 	raw, err := json.Marshal(map[string]any{
 		"id": id, "sha": sha, "name": backfillRepo, "context": name, "state": state, "description": "", "target_url": "",
 		"created_at": githubTime(created), "updated_at": githubTime(created), "branches": []any{},
@@ -701,33 +748,30 @@ func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created t
 		"sender":     map[string]any{"login": login, "id": senderID},
 	})
 	if err != nil {
-		r.t.Fatal(err)
+		return "", 0, err
 	}
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
-		r.t.Fatal(err)
+		return "", 0, err
 	}
-	delivery := fmt.Sprintf("step-status-%d", id)
+	delivery = fmt.Sprintf("step-status-%d", id)
 	item, copied := contracts.GithubCICopy(contracts.GithubEnvelopeInput{Event: "status", Delivery: delivery, Body: body, EventID: delivery, TraceID: delivery}, raw)
 	if !copied {
-		r.t.Fatalf("the status %d has no copy on the CI lane", id)
+		return "", 0, fmt.Errorf("the status %d has no copy on the CI lane", id)
 	}
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	data, err := json.Marshal(item)
 	if err != nil {
-		r.t.Fatal(err)
+		return "", 0, err
 	}
 	ack, err := r.js.PublishMsg(&nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.MsgIdHdr: []string{item.DedupeKey}}})
-	if err != nil || ack.Stream != cievidence.CopiesStream {
-		r.t.Fatalf("publish the status %d on %s: ack=%+v, err=%v", id, cievidence.CopiesStream, ack, err)
+	if err != nil {
+		return "", 0, err
 	}
-	r.awaitCIAck(cievidence.CopiesStream, envoybustest.DispatchCIDurable, ack.Sequence)
-	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
-		r.failParked(delivery)
-		var applied bool
-		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from applied_deliveries where delivery_id = $1)`, delivery).Scan(&applied)
-		return applied, err == nil && applied
-	})
+	if ack.Stream != cievidence.CopiesStream {
+		return "", 0, fmt.Errorf("the stream %s took it", ack.Stream)
+	}
+	return delivery, ack.Sequence, nil
 }
 
 func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {

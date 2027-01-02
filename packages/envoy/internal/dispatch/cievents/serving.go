@@ -68,6 +68,9 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		case !backed:
 			return fmt.Errorf("%w: activation %d has no completed full backfill", ErrServingRefused, generation)
 		}
+		if err := comparisonRefusal(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if serving != event {
 		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = $2 where generation = $1`, current, event); err != nil {
@@ -81,4 +84,20 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func comparisonRefusal(ctx context.Context, tx pgx.Tx) error {
+	var gapOpen bool
+	var owed int64
+	if err := tx.QueryRow(ctx, `select `+gapCanGrow+`, `+comparisonsOwed).Scan(&gapOpen, &owed); err != nil {
+		return fmt.Errorf("UNKNOWN: read what a lane gap still owes: %w", err)
+	}
+	switch {
+	case gapOpen:
+		return fmt.Errorf("%w: a gap in the lane is still open. Retry after the CI intake has passed it", ErrServingRefused)
+	case owed > 0:
+		return fmt.Errorf("%w: %d heads of open pull requests still wait for their comparison with GitHub after a gap in the lane. "+
+			"The repair compares them by itself, each within 24 hours: ci-lane status shows how many are left", ErrServingRefused, owed)
+	}
+	return nil
 }

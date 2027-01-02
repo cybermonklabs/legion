@@ -94,8 +94,9 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 		t.Parallel()
 		rig, acme := owing(t)
 		rig.seen(acme)
-		if _, err := rig.pool.Exec(t.Context(), `insert into ci_repair_passes (started_at)
-			select clock_timestamp() - n * interval '1 minute' from generate_series(1, $1::integer) n`, CIRepairPassesPerHour); err != nil {
+		if _, err := rig.pool.Exec(t.Context(), `insert into github_send_allowances (share, minute, used)
+			select $1, date_trunc('minute', clock_timestamp()) - n * interval '1 minute', 1 from generate_series(1, $2::bigint) n`,
+			passShare.Key, passShare.Limit); err != nil {
 			t.Fatal(err)
 		}
 		rig.pass(t.Context())
@@ -244,6 +245,8 @@ func (rig *needsRig) applyWithReceipts() {
 			rig.t.Fatal(err)
 		}
 	}
+	rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_' || kind from ci_repair_outbox
+		where published_at is not null on conflict do nothing`)
 }
 
 func (w *world) unsettledRun(id, suite int64, sha string, at time.Time) {
@@ -403,13 +406,17 @@ func TestAReceiptThatTheRecoveryNeverReadsHoldsNoNeedBack(t *testing.T) {
 // Waits.W has passed since the read began and the intake has taken every answer of that time. Another run
 // of the head is unresolved. The second pass reads nothing: while the answer is in the table of the stored
 // answers, which that pass publishes itself; while the intake has not fetched it; while a fetched answer
-// is not acknowledged, delivered twice or not; while the hub has lost the durable that held it; and inside
-// Waits.W. With all answers acknowledged the next pass reads the unresolved run, though the row still names
-// the last answer as open, as the intake leaves it. Mutants: the pass decides after it published the stored
-// answers, or the table does not count (the first row); the intake's place does not count (the second to
-// the fifth); an answer that is delivered and not acknowledged counts as taken (the third and fourth); a
-// durable that is gone counts as empty (the fifth); Waits.W does not count (the last); an open answer in the
-// row holds the needs without a backlog (every row with a third pass).
+// is not acknowledged; while the hub has lost the durable that held it; while an answer is acknowledged
+// and not applied; and inside Waits.W. In the last row the second pass publishes the answer, more than
+// Waits.W after the read began, and a pass that runs while the intake holds that answer reads nothing
+// either. With all answers applied the next pass reads the unresolved run, though the intake's place still
+// names the last answer as open, as the intake leaves it. The release before deleted each answer from the
+// table once it was published: only the first row, the fifth and the last keep one there. Mutants: the
+// pass decides after it published the stored answers, or the table does not count (the first row); the
+// intake's place does not count (the second to the fourth); an answer that is delivered and not
+// acknowledged counts as taken (the third); a durable that is gone counts as empty (the fourth); an answer
+// leaves the table once it is published (the fifth and the last); Waits.W does not count (the sixth); an
+// open answer in the intake's place holds the needs without a backlog (every row with a third pass).
 func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 	t.Parallel()
 	const wait = 10
@@ -419,15 +426,18 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 		taken         bool
 		second        int
 		fetched, open int
-		delivered     int
+		delivered     bool
 		durableLost   bool
+		stored        bool
+		late          bool
 	}{
 		{name: "in the table of the stored answers", refused: true, second: wait + 5, fetched: wait + 4},
 		{name: "not fetched", second: wait + 5, fetched: -1},
-		{name: "fetched and open", second: wait + 5, fetched: wait + 4, open: 1, delivered: 1},
-		{name: "handed back and fetched again", second: wait + 5, fetched: wait + 4, open: 1, delivered: 2},
+		{name: "fetched and open", second: wait + 5, fetched: wait + 4, open: 1, delivered: true},
 		{name: "open in a durable that is gone", second: wait + 5, fetched: wait + 4, open: 1, durableLost: true},
+		{name: "acknowledged and not applied", stored: true, taken: true, second: wait + 5, fetched: wait + 4},
 		{name: "inside the wait", taken: true, second: wait - 5, fetched: wait - 6},
+		{name: "published after the wait and open", refused: true, late: true, second: wait + 5, fetched: wait + 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -458,6 +468,9 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 			}
 			pass("the recovery's pass", 0, runRead(2))
 			rig.step.publishRefused = nil
+			if !row.refused && !row.stored {
+				rig.exec(`delete from ci_repair_outbox`)
+			}
 			if row.taken {
 				ackAnswers(t, rig.js)
 			}
@@ -467,8 +480,7 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 			}
 			loop(row.fetched, open)
 			var delivered []*natsgo.Msg
-			for range row.delivered {
-				settle(t, delivered, (*natsgo.Msg).Nak)
+			if row.delivered {
 				delivered = fetchOpen(t, rig.js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 			}
 			if row.durableLost {
@@ -480,8 +492,14 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 			if row.durableLost {
 				return
 			}
+			if row.late {
+				delivered = fetchOpen(t, rig.js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+				loop(row.second+1, new(at(row.second)))
+				pass("the pass while the intake holds the late answer", row.second+2)
+			}
 			settle(t, delivered, (*natsgo.Msg).AckSync)
 			ackAnswers(t, rig.js)
+			rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_check_run' from ci_repair_outbox`)
 			loop(row.fetched, new(at(1)))
 			pass("the pass after it", wait+10, runRead(1))
 		})

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -21,7 +20,6 @@ import (
 const (
 	noPollingRepository = "acme/widgets"
 	noPollingHead       = "1234567890abcdef1234567890abcdef12345678"
-	requestedHead       = "fedcba0987654321fedcba0987654321fedcba09"
 )
 
 func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
@@ -37,10 +35,6 @@ func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	value := fmt.Sprintf(`{"kind":"verify","owner":"acme","repo":"widgets","number":"8","sha":%q,"generation":1}`, requestedHead)
-	if _, err := ciStateBucket(t, natsURL).Put("verify."+cirecord.Key("acme", "widgets", "8", requestedHead), []byte(value)); err != nil {
-		t.Fatalf("store the listener's verify request of #8: %v", err)
-	}
 
 	github := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		answer := func(status int, payload any) {
@@ -72,21 +66,16 @@ func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
 	process.waitHealthy(t)
 
 	ciJobs := slices.DeleteFunc(process.startedJobs(t), func(job string) bool { return !strings.Contains(job, "CI") })
-	slices.Sort(ciJobs)
-	if want := []string{jobs[jobCIIntake].name, jobs[jobCIVerify].name}; !slices.Equal(ciJobs, want) {
+	if want := []string{jobs[jobCIIntake].name}; !slices.Equal(ciJobs, want) {
 		t.Errorf("Dispatch started the CI loops %q, want %q", ciJobs, want)
 	}
-
-	ofTheRequest := func(read githubtest.Request) bool {
-		return read.Kind != githubtest.Other && strings.Contains(read.Path+"?"+read.Query, requestedHead)
-	}
-	testwait.Until(t, "Dispatch to read the CI of the head that the listener's request names", func() (string, bool) {
-		return github.Summary(), slices.ContainsFunc(github.Requests(), ofTheRequest)
+	reconcileRan := logLine("dispatch duty: leased pass ran", "lease", "delivery-reconcile")
+	testwait.Until(t, "the delivery reconcile to run 8 passes, a span longer than the old verify loop's 5 s", func() (fmt.Stringer, bool) {
+		return process.Output, len(process.linesMatching(reconcileRan)) >= 8
 	})
-	process.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "delivery-reconcile"))
 	for _, read := range github.Requests() {
-		if read.Kind != githubtest.Other && !ofTheRequest(read) {
-			t.Errorf("Dispatch read CI that no request names: %s %s?%s (%s)", read.Method, read.Path, read.Query, read.Kind)
+		if read.Kind != githubtest.Other {
+			t.Errorf("Dispatch read CI of its own: %s %s?%s (%s)", read.Method, read.Path, read.Query, read.Kind)
 		}
 	}
 

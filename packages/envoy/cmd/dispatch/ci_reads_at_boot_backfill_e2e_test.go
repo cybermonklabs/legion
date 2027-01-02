@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,8 +38,6 @@ const (
 	bootReadsBackfillSecondActivation = ciBackfillWait + 15*time.Second
 )
 
-var bootReadsVerifyPassLine = logLine("dispatch duty: leased pass ran", "lease", cireconcile.VerifyLease)
-
 func bootReadsBackfillTestSettings() map[string]string {
 	return map[string]string{
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s",
@@ -49,7 +46,7 @@ func bootReadsBackfillTestSettings() map[string]string {
 }
 
 type bootReadsBackfillTimes struct {
-	before, preActivation, activation, window, early time.Time
+	before, preActivation, activation, window, early, afterFirstGap time.Time
 }
 
 type bootReadsBackfillHead struct {
@@ -130,7 +127,7 @@ func bootReadsBackfillHeads(at bootReadsBackfillTimes) []bootReadsBackfillHead {
 	b6.record = whole(b6.runs, suite, workflowRun, bootReadsStatusBody(b6.sha, "ci/b6", "success", 86501, at.window, trusted))
 	b6.statusPages = [][]map[string]any{{listed(86502, "ci/b6", "failure", at.window.Add(20*time.Second)), listed(86501, "ci/b6", "success", at.window)}}
 
-	heads[6].statusPages = [][]map[string]any{{listed(87502, "ci/b7", "failure", at.window.Add(20*time.Second)), listed(87501, "ci/b7", "success", at.window)}}
+	heads[6].statusPages = [][]map[string]any{{listed(87502, "ci/b7", "failure", at.afterFirstGap.Add(time.Second)), listed(87501, "ci/b7", "success", at.afterFirstGap)}}
 
 	b8, b9 := &heads[7], &heads[8]
 	b8.record = statusAlone(bootReadsStatusBody(b8.sha, "ci/b8", "success", 88501, at.before, trusted))
@@ -512,6 +509,9 @@ func bootReadsBackfillStep(t *testing.T) {
 	}
 	lane.awaitApplied(lane.last)
 	gap("first")
+	at.afterFirstGap = time.Now().UTC().Truncate(time.Second).Add(time.Second)
+	heads = bootReadsBackfillHeads(at)
+	github.set(heads)
 	lane.awaitApplied(lane.status(bootReadsStatusBody(b(6).sha, "ci/b6-early", "success", 86511, at.before, bootReadsTrustedSender())))
 	logGaps("before either run", heads...)
 	switch {
@@ -578,7 +578,7 @@ func bootReadsBackfillStep(t *testing.T) {
 
 	b7 := b(7)
 	lane.publishWhole(b7.runs, b7.suites[0], b7.workflowRuns[0])
-	lane.awaitApplied(lane.status(bootReadsStatusBody(b7.sha, "ci/b7", "success", 87501, at.window, bootReadsTrustedSender())))
+	lane.awaitApplied(lane.status(bootReadsStatusBody(b7.sha, "ci/b7", "success", 87501, at.afterFirstGap, bootReadsTrustedSender())))
 	if !record(b7).Whole() {
 		t.Fatalf("B7 before the second gap has gaps %+v, want whole", record(b7).Missing)
 	}
@@ -614,7 +614,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	})
 	t.Run("after the full run B7's context reads as the newer status GitHub's list holds", func(t *testing.T) {
 		status := statusOf(b7, "ci/b7")
-		if incompleteBy(b7, "ci/b7", cievents.GapStatusBeforeLaneGap) || status.ID != 87502 || status.State != "failure" || !status.CreatedAt.Equal(at.window.Add(20*time.Second)) {
+		if incompleteBy(b7, "ci/b7", cievents.GapStatusBeforeLaneGap) || status.ID != 87502 || status.State != "failure" || !status.CreatedAt.Equal(at.afterFirstGap.Add(time.Second)) {
 			t.Errorf("B7 holds ci/b7 as %+v with gaps %+v, want the failure 87502 and no incomplete read", status, record(b7).Missing)
 		}
 	})
@@ -656,7 +656,7 @@ func bootReadsBackfillStep(t *testing.T) {
 
 	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneSuspend, 2, "boot-reads-backfill-rollback")
 	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 3, "boot-reads-backfill-roll-forward")
-	passes := newBootReadsBackfillPasses(t, database.Pool, process)
+	passes := newBootReadsBackfillPasses(t, database.Pool)
 	t.Run("after the second activation B6's third context reads as an incomplete read by the rule for a status made before the latest activation", func(t *testing.T) {
 		logGaps("after the second activation", b(6))
 		if !incompleteBy(b(6), "ci/b6-late", cievents.GapBeforeActivation) {
@@ -716,15 +716,13 @@ func bootReadsMoveLaneControl(t *testing.T, pool *store.Pool, generation int64, 
 }
 
 type bootReadsBackfillPasses struct {
-	pool          *store.Pool
-	process       *dispatchProcess
-	from          time.Time
-	verifications int
+	pool *store.Pool
+	from time.Time
 }
 
-func newBootReadsBackfillPasses(t *testing.T, pool *store.Pool, process *dispatchProcess) *bootReadsBackfillPasses {
+func newBootReadsBackfillPasses(t *testing.T, pool *store.Pool) *bootReadsBackfillPasses {
 	t.Helper()
-	p := &bootReadsBackfillPasses{pool: pool, process: process, verifications: len(process.linesMatching(bootReadsVerifyPassLine))}
+	p := &bootReadsBackfillPasses{pool: pool}
 	if err := pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&p.from); err != nil {
 		t.Fatalf("read the database's clock after the second activation: %v", err)
 	}
@@ -732,7 +730,7 @@ func newBootReadsBackfillPasses(t *testing.T, pool *store.Pool, process *dispatc
 }
 
 func (p *bootReadsBackfillPasses) ended(ctx context.Context) (map[string]int, error) {
-	ended := map[string]int{cireconcile.VerifyLease: max(0, len(p.process.linesMatching(bootReadsVerifyPassLine))-p.verifications-1)}
+	ended := map[string]int{}
 	for _, lease := range []string{"delivery-reconcile", "merge-window-reconcile"} {
 		var passes int
 		if err := p.pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1 and boundary > $2`, lease, p.from).Scan(&passes); err != nil {

@@ -39,22 +39,13 @@ func (rig *budgetRig) place() storedPlace {
 
 func (rig *budgetRig) passesBegun() int {
 	rig.t.Helper()
-	var n int
-	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_repair_passes`).Scan(&n); err != nil {
-		rig.t.Fatal(err)
-	}
-	return n
+	return rig.usesOf(passShare)
 }
 
 func (rig *budgetRig) oldestPassBegan(ago time.Duration) {
 	rig.t.Helper()
 	ctx := rig.t.Context()
 	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update ci_repair_passes
-			set started_at = clock_timestamp() - $1::bigint * interval '1 microsecond'
-			where started_at = (select min(started_at) from ci_repair_passes)`, ago.Microseconds()); err != nil {
-			return err
-		}
 		var oldest, now time.Time
 		if err := tx.QueryRow(ctx, `select min(minute), date_trunc('minute', clock_timestamp()) from github_send_allowances where share = $1`,
 			passShare.Key).Scan(&oldest, &now); err != nil {
@@ -191,7 +182,7 @@ func TestAPassThatCannotRecordItsStartSendsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rename("ci_repair_passes", "ci_repair_passes_away")
+	rename("github_send_allowances", "github_send_allowances_away")
 	rig.pass(t.Context())
 	if got := rig.github.taken()[acme.name]; got != (budgetCounts{}) || rig.owed(acme.name, 0) != acme.objects || rig.place().raw != 0 {
 		t.Errorf("with no table to record the pass in, it sent %+v, owes %d of %d and left the place at %+v, want nothing sent and all owed",
@@ -200,7 +191,7 @@ func TestAPassThatCannotRecordItsStartSendsNothing(t *testing.T) {
 	if rig.logs.Lines("record the pass before its first request; it sends none") == "" {
 		t.Error("the pass that could not record its start logged no error")
 	}
-	rename("ci_repair_passes_away", "ci_repair_passes")
+	rename("github_send_allowances_away", "github_send_allowances")
 	rig.pass(t.Context())
 	if got := rig.github.taken()[acme.name]; requests(got) != CIRepairReadsPerPass {
 		t.Errorf("with the table back the pass sent %d requests (%+v), want %d", requests(got), got, CIRepairReadsPerPass)
@@ -307,10 +298,10 @@ func TestATokenForTheReadingOfTheCountsTakesPlaces(t *testing.T) {
 	}
 }
 
-// Passes count in two tables while two releases of Dispatch serve side by side: an older process writes
-// ci_repair_passes alone. With 17 passes in either table alone the next pass sends nothing, and it adds
-// no use to the other. With 4 passes in either table alone that read statuses one by one, the next pass
-// asks for several and, once that fails, for none alone. A pass that sends is counted in both tables.
+// Each pass counts in github_send_allowances, where a process of the release before counts its passes too. With
+// 17 passes there the next one sends nothing. With 4 passes there that read statuses one by one, the next pass
+// asks for several and, once that fails, for none alone. What stands in ci_repair_passes alone holds no pass back,
+// and no pass writes there.
 func TestAPassCountsForTheOldAndTheNewProcess(t *testing.T) {
 	t.Parallel()
 	const installation = 101
@@ -340,13 +331,12 @@ func TestAPassCountsForTheOldAndTheNewProcess(t *testing.T) {
 		together, alone            int
 		old, passes, statusesAlone int
 	}{
-		{name: "no pass before", before: old(0), together: 1, alone: CIRepairReadsPerPass - 1, old: 1, passes: 1, statusesAlone: 1},
-		{name: "17 passes of an older process", before: old(CIRepairPassesPerHour), old: CIRepairPassesPerHour},
+		{name: "no pass before", before: old(0), together: 1, alone: CIRepairReadsPerPass - 1, passes: 1, statusesAlone: 1},
+		{name: "17 passes in the old table alone", before: old(CIRepairPassesPerHour, installation),
+			together: 1, alone: CIRepairReadsPerPass - 1, old: CIRepairPassesPerHour, passes: 1, statusesAlone: 1},
 		{name: "17 passes in the shared table", before: shared(passShare), passes: CIRepairPassesPerHour},
-		{name: "4 passes of an older process with statuses alone", before: old(passesWithStatusesAlone, installation),
-			together: 1, old: passesWithStatusesAlone + 1, passes: 1},
 		{name: "4 passes in the shared table with statuses alone", before: shared(statusesAloneShare(installation)),
-			together: 1, old: 1, passes: 1, statusesAlone: passesWithStatusesAlone},
+			together: 1, passes: 1, statusesAlone: passesWithStatusesAlone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,8 +355,12 @@ func TestAPassCountsForTheOldAndTheNewProcess(t *testing.T) {
 			if together != row.together || alone != row.alone {
 				t.Errorf("the pass sent %d queries for several statuses and %d for one, want %d and %d", together, alone, row.together, row.alone)
 			}
-			if got := rig.passesBegun(); got != row.old {
-				t.Errorf("ci_repair_passes holds %d passes, want %d", got, row.old)
+			var inOldTable int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from ci_repair_passes`).Scan(&inOldTable); err != nil {
+				t.Fatal(err)
+			}
+			if inOldTable != row.old {
+				t.Errorf("ci_repair_passes holds %d passes, want the %d from before", inOldTable, row.old)
 			}
 			if got := rig.usesOf(passShare); got != row.passes {
 				t.Errorf("github_send_allowances holds %d passes, want %d", got, row.passes)
@@ -640,7 +634,7 @@ func limitStopsOnlyItsOwnReads(t *testing.T, stopped string, stop func(*budgetRi
 // receipt left is finished, and GraphQL is at 55%. A pass learns that at the first range, so it asks
 // for the second one's receipts without the statuses and gets none. Two passes leave both ranges
 // ready, each with its place before its first status. Control: once GraphQL has room a pass reads the
-// ten, and the next pass finishes both ranges.
+// ten, and once the intake applied their answers the next pass finishes both ranges.
 func TestARangeOfAFullLimitIsNotFinished(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, statuses: 10, used: 100, graphQLUsed: gitHubGraphQLCeiling,
@@ -669,6 +663,9 @@ func TestARangeOfAFullLimitIsNotFinished(t *testing.T) {
 	rig.step.ReadPace = time.Millisecond
 	if read := rig.pass(t.Context()); len(read) != acme.statuses {
 		t.Fatalf("once GraphQL had room the pass read %v, want all %d", read, acme.statuses)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_' || kind from ci_repair_outbox on conflict do nothing`); err != nil {
+		t.Fatal(err)
 	}
 	rig.pass(t.Context())
 	if at := places(); at[0].phase != "finished" || at[1].phase != "finished" {

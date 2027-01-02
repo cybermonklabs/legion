@@ -53,13 +53,13 @@ type ListenerCIRig struct {
 	Ttl    time.Duration
 }
 
-func NewListenerCIRig(t *testing.T, opts ...cirecordtest.Option) *ListenerCIRig {
+func NewListenerCIRig(t *testing.T) *ListenerCIRig {
 	t.Helper()
 	const ttl = time.Hour
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	store, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(ttl), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}, opts...)...)
+	store, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(ttl), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -232,59 +232,15 @@ func (r *ListenerCIRig) Expire(owner, repo string, number int, sha string) {
 
 var CiSettlementOwner, CiSettlementName, _ = strings.Cut(CiJobRepository, "/")
 
-func (r *ListenerCIRig) Writer() *cirecord.Writer {
+func (r *ListenerCIRig) StatusAlone(owner, repo string, number int, sha, context, state string) {
 	r.T.Helper()
-	js, err := r.Conn.JetStream(testnats.MaxWait(r.T))
+	record, err := json.Marshal(cirecord.State{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		Checks: map[string]cirecord.Check{}, Suites: map[string]cirecord.Suite{}, RunsWhole: true,
+		Statuses: map[string]cirecord.Status{context: {Context: context, State: state, CreatedAt: CiRunCompletedAt, URL: "https://example.test/status"}}})
 	if err != nil {
-		r.T.Fatalf("jetstream: %v", err)
+		r.T.Fatalf("encode the status of %s/%s#%d: %v", owner, repo, number, err)
 	}
-	logger := logging.New("reconcile")
-	requests := cirecord.NewVerifyWatch(logger)
-	testcleanup.Add(r.T, func() { requests.End(testwait.Context(r.T)) })
-	writer, err := cirecord.OpenWriter(r.Conn, js, logger, requests, cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.T, clock.Real())))
-	if err != nil {
-		r.T.Fatalf("open the reconcile's writer: %v", err)
-	}
-	return writer
-}
-
-func (r *ListenerCIRig) Unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
-	r.T.Helper()
-	observed := ""
-	if status == "completed" {
-		observed = CiRunCompletedAt
-	}
-	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
-	suite := strconv.FormatUint(id, 10)
-	writer := r.Writer()
-	if _, err := writer.RecordHeadRuns(testnats.Context(r.T), head, cirecord.HeadListing{Runs: []contracts.CIObservation{{Owner: owner, Repo: repo,
-		Number: head.Number, SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
-		Status: status, Conclusion: conclusion, ObservedAt: observed, CompletedAt: observed,
-		AppID: contracts.GithubActionsAppID, SuiteID: suite}}}); err != nil {
-		r.T.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
-	}
-	if _, err := writer.RecordWorkflowRuns(testnats.Context(r.T), head, []contracts.SuiteEventObservation{{Owner: owner, Repo: repo,
-		Number: head.Number, SHA: sha, SuiteID: suite, Event: "pull_request", Path: CiWorkflowPath, RunID: suite, Attempt: 1,
-		RunStartedAt: CiAttemptStartedAt}}, []string{suite}); err != nil {
-		r.T.Fatalf("write the unmarked record's suite of %s/%s#%d: %v", owner, repo, number, err)
-	}
-	if status == "completed" {
-		observation := CiSuiteCompleted(owner, repo, number, sha, id, conclusion, observed)
-		if _, err := writer.RecordHeadEvidence(testnats.Context(r.T), head, []contracts.CIObservation{observation}, nil); err != nil {
-			r.T.Fatalf("write the unmarked record's check suite of %s/%s#%d: %v", owner, repo, number, err)
-		}
-	}
-}
-
-func (r *ListenerCIRig) Status(owner, repo string, number int, sha, context, state string) {
-	r.T.Helper()
-	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
-	if _, err := r.Writer().RecordHeadEvidence(testnats.Context(r.T), head, nil, []contracts.StatusObservation{{
-		Owner: owner, Repo: repo, Number: head.Number, SHA: sha,
-		Context: context, State: state, CreatedAt: CiRunCompletedAt, URL: "https://example.test/status",
-	}}); err != nil {
-		r.T.Fatalf("write the status of %s/%s#%d: %v", owner, repo, number, err)
-	}
+	r.Put(owner, repo, number, sha, string(record))
 }
 
 func (r *ListenerCIRig) State(owner, repo string, number int, sha string) cirecord.State {
@@ -323,15 +279,4 @@ func (r *ListenerCIRig) Holds(key string) bool {
 		r.T.Fatalf("read %s: %v", key, err)
 	}
 	return true
-}
-
-func (r *ListenerCIRig) StatusAlone(owner, repo string, number int, sha, context, state string) {
-	r.T.Helper()
-	record, err := json.Marshal(cirecord.State{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
-		Checks: map[string]cirecord.Check{}, Suites: map[string]cirecord.Suite{}, RunsWhole: true,
-		Statuses: map[string]cirecord.Status{context: {Context: context, State: state, CreatedAt: CiRunCompletedAt, URL: "https://example.test/status"}}})
-	if err != nil {
-		r.T.Fatalf("encode the status of %s/%s#%d: %v", owner, repo, number, err)
-	}
-	r.Put(owner, repo, number, sha, string(record))
 }

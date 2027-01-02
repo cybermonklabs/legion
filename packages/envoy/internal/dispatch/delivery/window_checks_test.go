@@ -472,6 +472,7 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, 101, 101, $2, $3, $3)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	w.compared()
 	if _, gap := w.head().Touched(windowStatusName); !gap {
 		t.Fatal("purge fixture did not invalidate the canonical status")
 	}
@@ -496,7 +497,7 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	}
 	w.project(w.view())
 	w.requireDecision("failed answer after the gap", false, false)
-	w.status(w.sha, 102, "success", w.at.Add(time.Minute))
+	w.status(w.sha, 102, "success", w.at.Add(162*time.Second))
 	w.project(w.view())
 	w.requireDecision("status stored after the gap", true, false)
 	w.rejectProjection(stale)
@@ -504,8 +505,8 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 }
 
 // A view made before a gap was recorded stays current (ci_window_evidence_current) only where each
-// status of its head is newer than the gap or, at an open head, was read after it, also where the
-// view knew an earlier gap. The gap's end is before each case's last message, as when the intake's
+// status of its head was made by GitHub after the gap, was read after it with its id or, at an open
+// head, was read after it at all, also where the view knew an earlier gap. The gap's end is before each case's last message, as when the intake's
 // watch finds a gap late. A row with no proved time is one that the release before stored, with a
 // view of its own. Mutants: a status's last message of any kind proves it; a status with no proved
 // time is left out.
@@ -518,7 +519,9 @@ func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 			w.repair(sha, seq-1, seq, readAt, afterGap.Add(time.Second), status, statuses...)
 		}
 		same := windowStatusEntry("success", 5000, created)
-		newer := func(sha string, seq uint64) { w.deliver(seq, afterGap, windowStatusBody(sha, "success", 6000, w.at)) }
+		newer := func(sha string, seq uint64) {
+			w.deliver(seq, afterGap, windowStatusBody(sha, "success", 6000, afterGap))
+		}
 		cases := []struct {
 			name                      string
 			open, first, noTime, want bool
@@ -547,10 +550,16 @@ func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 			{name: "an answer of a read begun after the gap", open: true, want: true, after: func(sha string, seq uint64) {
 				read(sha, seq, afterGap, 200, same)
 			}},
-			{name: "a newer status at a merge-group head", want: true, after: newer},
+			{name: "a newer status at a merge-group head, which GitHub made before the gap's end", after: func(sha string, seq uint64) {
+				w.deliver(seq, afterGap, windowStatusBody(sha, "success", 6000, w.at))
+			}},
+			{name: "a newer status at a merge-group head, which GitHub made after the gap", want: true, after: newer},
+			{name: "an answer with the same status and its id at a merge-group head", want: true, after: func(sha string, seq uint64) {
+				read(sha, seq, afterGap, 200, same)
+			}},
 		}
 		if earlierGap {
-			w.gap(1, w.at)
+			w.gap(1, created.Add(-time.Second))
 		}
 		views := make([]cievents.WindowChecks, len(cases))
 		for i, c := range cases {
@@ -589,9 +598,11 @@ func TestEventWindowTakesAViewThatHoldsAStatusWithNoProvedTime(t *testing.T) {
 	w.status(w.sha, 100, "success", w.at)
 	w.exec(`update ci_commit_statuses set newer_at = null, status_read_at = null`)
 	w.gap(101, w.at.Add(time.Second))
+	w.compared()
 	w.project(w.view())
 	w.requireDecision("a view that holds the status", false, false)
 	w.gap(102, w.at.Add(2*time.Second))
+	w.compared()
 	w.requireDecision("the same view after a later gap", false, false)
 }
 
@@ -745,6 +756,11 @@ func (w *eventWindowTest) gap(seq int64, to time.Time) {
 	w.t.Helper()
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, $2, $2, $3, $4, $4)`, w.epoch, seq, to.Add(-time.Second), to)
+}
+
+func (w *eventWindowTest) compared() {
+	w.t.Helper()
+	w.exec(`update ci_head_evidence set proved_at = (select max(gap_to) from ci_event_gaps) + interval '1 second'`)
 }
 
 func (w *eventWindowTest) deliver(seq uint64, published time.Time, body map[string]any) {

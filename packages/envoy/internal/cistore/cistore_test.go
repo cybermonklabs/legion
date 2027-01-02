@@ -833,6 +833,51 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 	}
 }
 
+func TestALateCompletionCannotClearTheNextHoldersClaim(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	h := head{"example-org", "example-repo", "43", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	if err := record(s, h.check("build", 901, "completed", "success", "2026-09-07T03:00:00Z")); err != nil {
+		t.Fatalf("record the check: %v", err)
+	}
+	claim := func() State {
+		t.Helper()
+		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+		claimed, ok, err := s.ClaimSettlement(h.key(), st.Hash(), st.Generation, fake.Now().UnixMilli(), 0)
+		if err != nil || !ok {
+			t.Fatalf("claim the head = %v, %v; want it claimed", ok, err)
+		}
+		return claimed
+	}
+	first := claim()
+	fake.Advance(time.Minute)
+	if reclaimed, err := s.ReclaimSettlement(h.key(), first.Claim.Generation, fake.Now().UnixMilli()); err != nil || !reclaimed {
+		t.Fatalf("reclaim the first claim = %v, %v; want it reclaimed", reclaimed, err)
+	}
+	second := claim()
+	if second.Hash() != first.Hash() || second.Claim.Generation == first.Claim.Generation {
+		t.Fatalf("the second claim is %+v beside the first %+v, want the same snapshot under a later generation", second.Claim, first.Claim)
+	}
+
+	if released, err := s.ReleaseClaim(h.key(), first.Claim.Generation, first.Claim.ClaimedAt); err != nil || released {
+		t.Errorf("the first holder's late release = %v, %v; want false, nil", released, err)
+	}
+	if marked, err := s.MarkSettled(h.key(), first); err != nil || marked {
+		t.Errorf("the first holder's late mark = %v, %v; want false, nil", marked, err)
+	}
+	unclaimed := second
+	unclaimed.Claim = nil
+	if marked, err := s.MarkSettled(h.key(), unclaimed); err != nil || marked {
+		t.Errorf("a mark that names no claim = %v, %v; want false, nil", marked, err)
+	}
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Claim == nil || *st.Claim != *second.Claim || st.SettledEmitted || st.EmittedCount != 0 {
+		t.Fatalf("the late completions left claim %+v, settled %t and %d emissions; want the second holder's claim %+v alone", st.Claim, st.SettledEmitted, st.EmittedCount, second.Claim)
+	}
+}
+
 func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -854,7 +899,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	if err != nil || !ok {
 		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
 		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
 	}

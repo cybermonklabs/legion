@@ -87,7 +87,7 @@ ci_event_held duty | the deliveries whose effect one handler still has in hand |
 ci_event_parked duty | the events that a reader of GitHub's events could not apply, set aside with the reason
 ci_event_positions duty | how far each reader of GitHub's events is in Envoy's stream
 ci_event_projections duty | for each kind of GitHub event, the newest version of its handlers that has run
-ci_head_evidence duty | a number for each commit that rises with each new report of CI about it
+ci_head_evidence duty | for each commit a number that rises with each new report of CI about it, and when it last rose; when GitHub last confirmed that the record knows each suite of the commit; and, since the newest gap in Envoy's stream, when GitHub was asked about the commit and when it was read whole
 ci_lane_controls event | each switching on and off of the tables that CI events fill
 ci_lane_covers duty | the commits whose CI was read whole after the tables that CI events fill were switched on
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
@@ -99,6 +99,7 @@ ci_repair_looks duty | at which state of a commit's CI record, and under which r
 ci_repair_outbox delivery | GitHub's answers that the repair of CI has read and still has to send to Envoy | nearest delivery_owed_envelopes: it keeps events that came in and could not be stored, and these go out
 ci_repair_passes duty | when each pass of the CI repair that may send to GitHub began, in the last 65 minutes, and for which installations it read statuses one by one | until one release after INFRA-7179 moved it into github_send_allowances, then INFRA-7179 deletes it | into github_send_allowances | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 ci_repair_turns duty | for each installation of the app, which kind of CI read has the next turn when requests are short | nearest merge_window_reconcile_attempts: it holds when a repository had its turn, not which kind of read comes next
+ci_silent_commits duty | each commit whose CI has gone quiet without an end, when GitHub was asked about it and how often it was read whole | nearest ci_repair_looks: a look can be made again from the record, and the questions and reads that this row counts cannot
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
 comment_acceptances judgement | that a session took a comment, so that no second one takes it | until a unique index on comment_deliveries says it, then INFRA-10505 deletes it | into comment_deliveries | nearest comment_deliveries: that index is not built yet

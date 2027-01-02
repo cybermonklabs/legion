@@ -141,9 +141,6 @@
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
-["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
-["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
-["TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline"]	120
 ["TestDispatchHandlerLivezAnswersWithoutDependencies"]	120
 ["TestDispatchHandlerReportsDisabledNATS"]	120
 ["TestDispatchHandlerReportsDisconnectedNATS"]	120
@@ -379,7 +376,6 @@
 ["TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors"]	120
 ["TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff"]	120
 ["TestVersionsSubcommandExitCodes"]	120
-["TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline"]	120
 ["TestWindowWithNoRepositoryPostsNothing"]	120
 ["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]	120
 ["TestWriteRebuildRefsReport"]	120

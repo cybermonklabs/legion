@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -403,7 +402,7 @@ func TestAnOverflowMarkerFitsARecordAlreadyAtItsExactBound(t *testing.T) {
 			h := head{"example-org", "example-repo", strconv.Itoa(226 + i), heldCommit}
 			st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: row.whole,
 				Checks: map[string]Check{"test": {CheckRunID: 1, Status: "completed", Conclusion: "success"}},
-				Claim:  &SettlementClaim{ID: "claim", Generation: 1, Verify: true}, VerifiedRev: 2, SettledHash: "snapshot"}
+				Claim:  &SettlementClaim{Generation: 1, Verify: true}, VerifiedRev: 2, SettledHash: "snapshot"}
 			if row.history {
 				st.Runs = map[string][]Check{"test": {{CheckRunID: 3, Status: "completed", Conclusion: "success"}}}
 				st.JobAttempts = map[checkRunID]int{3: 2}
@@ -421,9 +420,8 @@ func TestAnOverflowMarkerFitsARecordAlreadyAtItsExactBound(t *testing.T) {
 				t.Fatalf("fixture size = %d, error = %v, want exactly %d bytes", len(raw), err, maxRecordBytes)
 			}
 			if row.unbounded {
-				st.Claim = &SettlementClaim{ID: id.New(), Hash: strings.Repeat("0", 64), Generation: 1, ClaimedAt: s.clock.Now().UnixMilli(), Verify: true}
-				st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = 9, s.clock.Now().UnixNano(), s.clock.Now().UnixMilli()
-				st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt, st.SettledRunsHash = strings.Repeat("1", 64), 2, s.clock.Now().UnixMilli(), "runs"
+				st.Claim = &SettlementClaim{Hash: strings.Repeat("0", 64), Generation: 1, ClaimedAt: s.clock.Now().UnixMilli(), Verify: true}
+				st.VerifyStopped, st.VerifyRetryAt, st.SettledRunsHash = strings.Repeat("1", 64), s.clock.Now().UnixMilli(), "runs"
 				st.Generation, st.EmittedCount, st.SettledEmitted = 7, 3, true
 				st.LastEventAt, st.Webhook, st.WebhookAt = s.clock.Now().UnixMilli(), true, s.clock.Now().Add(-time.Minute).UnixMilli()
 				st.RepositoryID, st.RepositoryNodeID = "1146927990", strings.Repeat("n", maxOverflowedBytes)
@@ -481,11 +479,6 @@ func TestATrimmedRecordAtItsBoundIsMarkedOverflowedWithinIt(t *testing.T) {
 		write func(r *missedRig, h head) error
 	}{
 		{"a delivery", func(r *missedRig, h head) error { return record(r.store, appRun(h, "deploy", 2, "success")) }},
-		{"a hold", func(r *missedRig, h head) error {
-			writer := &Writer{store: r.store, requests: newVerifyWatch(r.t)}
-			_, err := writer.MarkHeld(r.t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, 1, streamOf(r.t, writer))
-			return err
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(4980+i)
@@ -690,7 +683,7 @@ func TestAPackedRecordReportsEachRunAsAPlainOneDoes(t *testing.T) {
 
 			conn, cleanup := connectNATS(t)
 			t.Cleanup(cleanup)
-			r.store = openStore(t, conn, WithClock(r.fake), WithVerify(false))
+			r.store = openStore(t, conn, WithClock(r.fake))
 			late := replaced
 			late.Status, late.Conclusion, late.CompletedAt, late.ObservedAt = "in_progress", "", "", "2026-11-19T15:01:00Z"
 			r.record(late)
@@ -836,12 +829,12 @@ func TestARecordThatLostItsRunsSettlesNothingUntilAListing(t *testing.T) {
 			wantStoredPacked(t, r.store, h, false)
 			wantMissing("small enough to be plain again,")
 
-			listing := HeadListing{Runs: []contracts.CIObservation{later}}
+			listing := earlierListing{Runs: []contracts.CIObservation{later}}
 			for i := range workflowRuns {
 				runs, _, suite := packSuite(h, i)
 				listing.Runs, listing.Suites = append(listing.Runs, runs...), append(listing.Suites, suite)
 			}
-			if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), st.head(), listing); err != nil {
+			if _, err := writeListing(t.Context(), r.store, st.head(), listing); err != nil {
 				t.Fatalf("list the head: %v", err)
 			}
 			r.record(appRun(h, "last", 901, "success"))
@@ -903,7 +896,7 @@ func TestALargeHeadsRecordFitsPackedAndComesBackWhole(t *testing.T) {
 	at := func(seconds int) string { return began.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339) }
 	want := State{Owner: "example-org", Repo: "example-repo", Number: "223", SHA: heldCommit, RunsWhole: true, Webhook: true,
 		LastEventAt: began.UnixMilli(), Generation: 9, VerifiedRev: 7, VerifiedStream: 3, SettledHash: "snapshot",
-		Claim:  &SettlementClaim{ID: "claim", Generation: 9, Verify: true},
+		Claim:  &SettlementClaim{Generation: 9, Verify: true},
 		Checks: map[string]Check{}, Runs: map[string][]Check{}, Suites: map[string]Suite{}, SuiteFacts: map[string]SuiteFacts{},
 		JobAttempts: map[checkRunID]int{}, DroppedRuns: map[string][]checkRunID{}}
 	run, suite, workflowRun := uint64(162_000_000_000), 141_900_000_000, 52_474_000_000
@@ -1006,7 +999,7 @@ func TestAWriteAfterAPackedRecordWithAnInvalidByteDecodesTheStoredRecord(t *test
 		}
 	}
 	replaced, current := unit(2_000_000, "https://example-host/checks/\xff", packAt(50, 1)), unit(2_000_001, "https://example-host/checks/unit", packAt(50, 2))
-	if _, err := s.recordRuns(t.Context(), []contracts.CIObservation{replaced, current}); err != nil {
+	if _, err := writeRead(t.Context(), s, []contracts.CIObservation{replaced, current}); err != nil {
 		t.Fatalf("record two runs of one check: %v", err)
 	}
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(h.owner, h.repo, h.number, h.sha))
@@ -1154,8 +1147,8 @@ func TestABuildThatCannotReadAPackedListSettlesNothing(t *testing.T) {
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.RunsWhole || st.Checks["later"].CheckRunID != 900 {
 		t.Fatalf("this build reads the record whole %t with run %d of the later check, want it incomplete with run 900", st.RunsWhole, st.Checks["later"].CheckRunID)
 	}
-	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-		HeadListing{Runs: append(runs[:1:1], runs[len(runs)-1], later)}); err != nil {
+	if _, err := writeListing(t.Context(), r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+		earlierListing{Runs: append(runs[:1:1], runs[len(runs)-1], later)}); err != nil {
 		t.Fatalf("list the head: %v", err)
 	}
 	if st := asEarlierBuild(); !st.RunsWhole || !SettlementReady(st) || len(st.Runs["deploy"]) != 1 {
@@ -1237,41 +1230,12 @@ func TestAMarkOfASettlementKeepsAPackedRecordWithinItsBound(t *testing.T) {
 		}
 	})
 
-	t.Run("a hold of a claimed head is refused, and its claim released", func(t *testing.T) {
-		r, h := newMissedRig(t, WithVerify(true)), head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-		hash := strings.Repeat("0", 64)
-		before := full(t, r, h, 20+claimLen(t, SettlementClaim{ID: id.New(), Hash: hash, Generation: 100, ClaimedAt: r.fake.Now().UnixMilli(), Verify: true}))
-		awaitRowAtStored(t, r.store, h)
-		r.pass(r.fake.Now().UnixMilli())
-		r.fake.Advance(2 * heldDebounce)
-		r.pass(r.fake.Now().UnixMilli())
-		requested := asked(t, r.z)
-		writer := &Writer{store: r.store, requests: newVerifyWatch(t)}
-		if marked, err := writer.MarkHeld(t.Context(), before.head(), requested, streamOf(t, writer)); marked || !errors.Is(err, contracts.ErrCIRecordBound) {
-			t.Fatalf("the hold answered %t, %v, want it refused at the record's bound", marked, err)
-		}
-		wantRefused(t, r, h, before)
-		if _, err := writer.MarkHeld(t.Context(), before.head(), requested, streamOf(t, writer)); err != nil && !errors.Is(err, contracts.ErrCIRecordBound) {
-			t.Fatalf("a second hold answered %v", err)
-		}
-		wantRefused(t, r, h, before)
-		awaitRowAtStored(t, r.store, h)
-		r.pass(r.fake.Now().UnixMilli())
-		if _, waits := waiting(r.z); waits || r.pub.count() != 0 {
-			t.Fatalf("the loop still waits for an answer %t and published %d settlements, want neither", waits, r.pub.count())
-		}
-		if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Claim != nil || !st.Overflowed {
-			t.Fatalf("the record holds the claim %+v and is overflowed %t, want the claim released on an overflowed record", st.Claim, st.Overflowed)
-		}
-	})
-
 	for i, tc := range []struct {
-		name                        string
-		claimed, stopped, delivered bool
+		name               string
+		claimed, delivered bool
 	}{
 		{name: "this listener reclaims", claimed: true},
 		{name: "an earlier listener reclaimed"},
-		{name: "this listener gives up on", stopped: true},
 		{name: "an earlier listener reclaimed and a delivery grows", delivered: true},
 	} {
 		t.Run("a record with nothing to drop that "+tc.name+" is marked overflowed", func(t *testing.T) {
@@ -1295,8 +1259,6 @@ func TestAMarkOfASettlementKeepsAPackedRecordWithinItsBound(t *testing.T) {
 				switch at := r.fake.Now().Add(-time.Hour).UnixMilli(); {
 				case tc.claimed:
 					st.Claim = &SettlementClaim{Hash: strings.Repeat("0", 64), Generation: 999, ClaimedAt: at}
-				case tc.stopped:
-					st.Claim = &SettlementClaim{ID: id.New(), Hash: st.Hash(), Generation: 999, ClaimedAt: at, Verify: true}
 				default:
 					st.Generation = 1000
 				}
@@ -1305,14 +1267,6 @@ func TestAMarkOfASettlementKeepsAPackedRecordWithinItsBound(t *testing.T) {
 			of := before.head()
 			if !SettlementReady(before) {
 				t.Fatal("the record is not ready to settle, so nothing claims it")
-			}
-			if tc.stopped {
-				claim, now := before.Claim, r.fake.Now().UnixMilli()
-				st, stopped, err := r.store.stopVerify(h.key(), 999, claim.Hash, claim.ID, claim.ClaimedAt, now)
-				if err != nil || !stopped || st.VerifyRetryAt <= now || recordLen(t, r.store, h) <= maxRecordBytes {
-					t.Fatalf("the listener gave up %t, %v, to try again at %d, now %d, on a record of %d bytes; want a later time and a record past its bound", stopped, err, st.VerifyRetryAt, now, recordLen(t, r.store, h))
-				}
-				r.fake.Advance(time.Duration(st.VerifyRetryAt-now) * time.Millisecond)
 			}
 			if tc.claimed {
 				got, st := r.settle(h), getState(t, r.store, h.owner, h.repo, h.number, h.sha)
@@ -1354,7 +1308,7 @@ func TestAMarkOfASettlementKeepsAPackedRecordWithinItsBound(t *testing.T) {
 		if size := recordLen(t, r.store, h); size <= maxRecordBytes+claimLen(t, claim) {
 			t.Fatalf("the record is %d bytes, want it past its bound without the claim too", size)
 		}
-		if released, err := r.store.ReleaseClaim(h.key(), claim.Generation, claim.ID, claim.ClaimedAt); err != nil || !released {
+		if released, err := r.store.ReleaseClaim(h.key(), claim.Generation, claim.ClaimedAt); err != nil || !released {
 			t.Fatalf("the release answered %t, %v, want the claim released", released, err)
 		}
 	})

@@ -307,3 +307,13 @@ func (c endpointCall) unavailable(reason string, err error) endpointCall {
 		Reason: reason, Error: c.failure, RetryAfterMs: listenerwire.DispatchRetryAfterMs,
 	})
 }
+
+func onOffSetting(name, value string) (bool, error) {
+	switch value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s=%q: the setting is on or off", name, value)
+}

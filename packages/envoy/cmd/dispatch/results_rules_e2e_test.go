@@ -68,7 +68,7 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeases = []string{
-	"ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 var rulesInstallations = map[string]int64{
@@ -90,7 +90,8 @@ type rulesGitHub struct {
 
 	failedRuns, failedWorkflowRuns map[string]int
 
-	workflowRuns map[string][]rulesWorkflowRun
+	workflowRuns    map[string][]rulesWorkflowRun
+	earlierAttempts map[string]map[string]any
 
 	requests []string
 
@@ -100,7 +101,7 @@ type rulesGitHub struct {
 func newRulesGitHub(t *testing.T) *rulesGitHub {
 	return &rulesGitHub{
 		t: t, branches: map[string]map[string]string{}, files: map[string]*string{}, runs: map[string][]map[string]any{},
-		failedRuns: map[string]int{}, failedWorkflowRuns: map[string]int{}, workflowRuns: map[string][]rulesWorkflowRun{},
+		failedRuns: map[string]int{}, failedWorkflowRuns: map[string]int{}, workflowRuns: map[string][]rulesWorkflowRun{}, earlierAttempts: map[string]map[string]any{},
 	}
 }
 
@@ -146,6 +147,12 @@ func (g *rulesGitHub) failRuns(repo, head string, status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.failedRuns[rulesHead(repo, head)] = status
+}
+
+func (g *rulesGitHub) setEarlierAttempt(repo, head string, run rulesWorkflowRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.earlierAttempts[fmt.Sprintf("%s/actions/runs/%d/attempts/%d", repo, run.ID, run.RunAttempt)] = run.listed(repo, head)
 }
 
 func (g *rulesGitHub) setWorkflowRuns(repo, head string, runs ...rulesWorkflowRun) {
@@ -305,6 +312,9 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && target == "/app":
 		_, _ = io.WriteString(w, `{"id":4242,"slug":"results-rules"}`)
 		return
+	case r.Method == http.MethodGet && target == "/rate_limit":
+		bootReadsWrite(w, http.StatusOK, bootReadsRateLimit(5000))
+		return
 	case r.Method == http.MethodPost && target == "/graphql":
 		g.serveRollups(w, r)
 		return
@@ -343,6 +353,8 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		})
 	case rest == "/actions/runs" && r.URL.Query().Get("head_sha") != "":
 		g.serveWorkflowRuns(w, r, repo, r.URL.Query().Get("head_sha"))
+	case g.earlierAttempts[repo+rest] != nil:
+		_ = json.NewEncoder(w).Encode(g.earlierAttempts[repo+rest])
 	case len(branches) == 0:
 		githubtest.Unexpected(g.t, w, r)
 	case refAsked && branches[refBranch] != "":
@@ -543,6 +555,7 @@ type rulesServer struct {
 	listener  *rulesListener
 	natsURL   string
 	publisher *envoybustest.Client
+	leases    *pgx.Conn
 
 	env      map[string]string
 	bun, cli string

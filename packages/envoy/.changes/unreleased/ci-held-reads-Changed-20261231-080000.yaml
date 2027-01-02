@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  A commit of which only the failed jobs ran again gets its `checks` event within a minute of its last
+  message. GitHub gives the jobs that it keeps new ids and sends no message for them, so without a read
+  such a commit waits for the CI repair's next pass that begins 2 minutes after the re-run ended. A loop
+  in the `worker` role now lists the runs of such a suite 10 seconds after the commit's last message. It
+  also reads a commit whole, once after each new message, where the webhook listener asks for a read and
+  Dispatch's own record lacks nothing. So a pull request opened in the middle of a run gets its event
+  about 10 minutes after the run's last message, when the listener asks. The loop sends GitHub at most 40 requests in any 5 minutes and 300 in
+  any 65, for all App installations together, counts them in `github_send_allowances` before it
+  sends them, and stops at 55% of a limit as a pass does. The passes count them, so the repair still sends at most
+  1,700 requests an hour for one installation. What finds no room, fails, or needs more than 20 requests
+  waits for the next pass. The loop and the passes answer the listener while `ci-lane serve` is on and
+  after `ci-lane legacy`, and the loop does before the first `ci-lane activate` too. It holds the lease
+  `ci-held-reads`.
+  No process of this release writes or reads `ci_repair_passes`; the table stays for the release before.
+  A process of that release does not see the loop's requests, so beside one, or after a rollback, the
+  repair can send an installation up to 300 requests more in that hour. The two warnings about the most
+  passes now say `minutes: 66`.
+  A commit status that a whole read lists with its id, in an answer that began after a gap in the CI
+  lane, is proven for that gap at every commit.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: ci-held-reads

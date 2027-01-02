@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The help of `envoy-dispatch ci-lane` and the CI lane runbook ask for `ENVOY_CI_VERIFY` off only on a listener of a release that still reads the setting. An Envoy listener of this release never waits for Dispatch to read a head on GitHub, and ignores the setting. To have that wait again after a rollback of Dispatch, first roll each listener back to its release before.
+time: 2026-12-30T19:00:00.000000000Z
+custom:
+  Issue: ci-lane-listener-wait
