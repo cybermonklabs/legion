@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -242,9 +242,7 @@
+ 		w.above == nil || w.above.Entry.Kind != route.EntryList || w.above.Entry.Change != mark.Change {
+ 		return nil
+ 	}
+-	entry := inForce(*w.above, w.at)
+-	entry.Topics = nil
+-	return []route.ListEntry{*entry}
++	return nil
+ }
+ 
+ func (w *walk) readKnown(ctx context.Context) error {

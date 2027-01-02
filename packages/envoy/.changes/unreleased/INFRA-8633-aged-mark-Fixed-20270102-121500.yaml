@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session whose oldest owed message has ended still gets the direct mail behind it. Where the list
+  that counted there had ended too, fan-out copied nothing up to the session's next list. Now it copies
+  what goes to the session by its name. Mail on topics from in between still doesn't come, because
+  nobody can say which topics the session followed then, and the session is told that some may be missing.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-8633

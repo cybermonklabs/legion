@@ -237,7 +237,7 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 	}{
 		{"a mark's list counts from the mark's own position", func(*native.FanoutBehind) {}, []string{"session-a: [] from 50, first 60"}},
 		{"a lost mark's list does not", func(m *native.FanoutBehind) { m.ListLogID = former }, nil},
-		{"nor one that counts from a later number", func(m *native.FanoutBehind) { m.ListCountFrom = 60 }, nil},
+		{"one that counts from a later number brings no topics before it", func(m *native.FanoutBehind) { m.ListCountFrom = 60 }, []string{"session-a: [] from 52, first 60"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			mark := mark
