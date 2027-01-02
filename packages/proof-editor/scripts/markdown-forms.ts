@@ -1,0 +1,96 @@
+import { pick, random } from "./markdown-texts.js";
+
+type Next = () => number;
+
+const word = (next: Next): string => pick(next, ["a", "b", "x y", "word", "Done!", "é", "1"]);
+const marked = (next: Next): string =>
+  pick(next, ["**b**", "*b*", "`b`", "[b](/u)", "![b](/u)", "~~b~~"]);
+
+export const markdownForms: Record<string, (next: Next) => string> = {
+  "escape before a space and a mark": (next) =>
+    `${pick(next, ["\\# a", "a \\`b\\`", "a \\<b>", "a \\[b](c)", "a \\~~b~~", "a \\&copy;", "\\- a", "1\\. a"])} ${marked(next)}${pick(next, ["", " c"])}`,
+  "escape in a cell before a space and a mark": (next) =>
+    `| ${word(next)} \\| ${marked(next)} |\n| - |`,
+  "space at the end of a paragraph": (next) => `${word(next)}&#32;`,
+  "definition that nothing uses": (next) =>
+    `${pick(next, ["", "a\n\n", "- a\n\n  "])}[x]: ${word(next)[0]}`,
+  "definition beside a list item": (next) => `[a]\n- ${word(next)}\n  - [a]: /u`,
+  "carriage return": (next) => `${word(next)}${pick(next, ["\r", "&#13;", "\r\n"])}${word(next)}`,
+  "carriage return in code": () => "```\na\rb\n```",
+  "HTML over two lines": (next) => `a <!-- b\n${" ".repeat(1 + Math.floor(next() * 7))}c --> d`,
+  "spaced item that opens with a block": (next) =>
+    `- ${pick(next, ["> a", "| a |\n  | - |", "```\n  a\n  ```", ":::callout{}\n  a\n  :::", "[^1]: a"])}\n\n  ${word(next)}`,
+  "empty typed block": (next) => `${pick(next, ["- ", "> ", "1. "])}:::callout{}`,
+  "footnote with its body below": (next) => `- [^a]:\n      ${word(next)}`,
+  "space at the edge of a mark": (next) =>
+    pick(next, ["**a <b> b**", "[a <https://u.test> b](u)", "*a ![x](y) b*", "[<t> ](u)"]),
+  "list on the line of a footnote": (next) =>
+    `- ${word(next)}\n  [^a]: - ${pick(next, ["b", "```\n        b\n        ```", "> b"])}`,
+  "list before a block in a quote": (next) =>
+    pick(next, [">-\n>+", ">-\n>> ", ">:::callout{}\n>*\n>~~", "> ---\n> 3) a\n> - b"]),
+  "backslash beside a mark": (next) =>
+    `\\\\${pick(next, ["a", "b", "1"])}${pick(next, ["*_*", "_*_", "**_**"])}`,
+  "colons in code in a typed block": (next) =>
+    `::::callout{}\n\`\`\`\n:::\n\`\`\`\n${word(next)}\n::::`,
+  "footnote name with a space": (next) => `${word(next)} [^n&#32;o]\n\n[^n&#32;o]: ${word(next)}`,
+  "byte order mark": (next) => `&#xFEFF;${word(next)}`,
+  "checkbox before a comment and a heading": (next) =>
+    `1. a\n1) [${pick(next, ["x", " "])}] <!-- -->\n   # h`,
+  "spaces alone in code in a footnote": () => "[^f]:\n       ```\n     ",
+  "pipes above a table in an item": () => "- ] a   | b |\n--- | - |\n  | ------- | - |",
+  "line break in inline code": (next) => `a \`b\n${pick(next, ["-", "#", "1.", ">", "+"])}-c\` d`,
+  "checkbox below its bullet": (next) => pick(next, ["-\n\t[x] w", "*\n   [ ] a", "- [\n] a"]),
+  "dash after a definition": (next) => `[x]: u\n-${pick(next, ["", " ", "\n"])}`,
+  "nested empty bullets": (next) => `-\n  -\n${pick(next, ["    -", "    - a", "    *"])}`,
+  "heading with a comment over two lines": () => "a <!-- b\nc -->\n===",
+  "three backticks in a code span": () => '"`  para\nInternal ``a ` b"',
+  "definition that a link uses": (next) => `see [a] ${word(next)}\n\n[a]: /u`,
+  "bold on a space": (next) => `${word(next)}**&#32;**${word(next)}`,
+  "tab in a checkbox": (next) =>
+    `${pick(next, ["", "", "1. a\n   ", "1. a\n\n   ", "- a\n  ", "[^f]: "])}${pick(next, ["-", "1.", "1."])}${" ".repeat(1 + Math.floor(next() * 4))}[${pick(next, ["\t", "\t", "x\t", "\tx"])}] ${word(next)}`,
+  "definition after an empty item": (next) =>
+    `${pick(next, ["- ", "- a\n  - b\n  ", ""])}${pick(next, ["-", "*", "- "])}${pick(next, ["\n", "\n\n"])}${pick(next, ["", "  "])}[a]: /u\n\nsee [a]`,
+  "backticks in code over two lines": (next) => {
+    const run = () => "`".repeat(1 + Math.floor(next() * 4));
+    const fence = run();
+    const indent = pick(next, ["", "  ", "    "]);
+    return `${pick(next, ["", '"', "x ", "- [x] "])}${fence}${pick(next, [`a ${run()}\n${indent}`, `a\n${indent}${run()}b`, `a ${run()} b\n${indent}${run()} c\n- `])}${fence}${pick(next, ["", " y"])}`;
+  },
+  "line break in code in a quote": (next) =>
+    `> \`m\n>${" ".repeat(1 + Math.floor(next() * 6))}${pick(next, [":x{a}", "# {b}", ":::", "+", "- b"])}\``,
+  "footnote in a footnote in an item": (next) =>
+    `- a\n  - [^x]: [^y]: ${word(next)}\n\n        ${word(next)}`,
+  "empty headings of a table in an item": (next) =>
+    `- ${pick(next, ["", "a\n  "])}|  |  |\n  | - | - |\n  | ${word(next)} | ${word(next)} |`,
+  "footnote name over two lines": (next) =>
+    `${pick(next, ["", "| ", "- "])}a [^b\n${pick(next, ["|-", "- c", "c"])}] |\n\n[^b\n${pick(next, ["|-", "c"])}]: d`,
+  "blank character in the brackets of a link": (next) =>
+    `[${pick(next, ["\f", "\v", "\t", "\u00a0", "\n"])}][x]\n\n[x]: /u`,
+  "definition over two lines": (next) =>
+    `${pick(next, ["", "a\n\n"])}[x]:${pick(next, ["", " ", "  ", "\t"])}\n${pick(next, ["", " ", "  "])}/u`,
+  "emoji beside a mark": (next) =>
+    `${pick(next, ["🎉", "✅", "𠀀", ""])}**${pick(next, ["Done!", '"Launch"', "(a)"])}**${pick(next, ["🎉", "𠀀"])}`,
+};
+
+const names = Object.keys(markdownForms);
+
+export function formOf(index: number): string {
+  return names[index % names.length];
+}
+
+export function formDocument(form: string, seed: number): string {
+  const next = random(seed);
+  const own = markdownForms[form](next);
+  const around = next();
+  if (around < 0.6) return `${own}\n`;
+  if (around < 0.8) return `${word(next)}\n\n${own}\n\n${word(next)}\n`;
+  const [first, other] = pick(next, [
+    ["> ", "> "],
+    ["- ", "  "],
+    ["1. ", "   "],
+  ]);
+  return `${own
+    .split("\n")
+    .map((line, index) => (index === 0 ? first : other) + line)
+    .join("\n")}\n`;
+}
