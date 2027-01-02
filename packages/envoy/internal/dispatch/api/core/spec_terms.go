@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,14 +54,14 @@ func lockSpecTerms(ctx context.Context, tx pgx.Tx, root string) error {
 type approvedSpec struct {
 	names       []approvedName
 	definitions [][]approvedTerm
-	unread      []specFormUnread
+	unread      []displaymodel.SpecFormUnread
 }
 
 type approvedName struct{ artifactID, name string }
 
 type approvedTerm struct {
 	artifactID string
-	specFormTerm
+	displaymodel.SpecFormTerm
 }
 
 func (a approvedSpec) systemNames(skip map[string]bool) []string {
@@ -73,20 +74,20 @@ func (a approvedSpec) systemNames(skip map[string]bool) []string {
 	return names
 }
 
-func (a approvedSpec) refusingDefinitions(skip map[string]bool) []specFormUnread {
-	var refusing []specFormUnread
+func (a approvedSpec) refusingDefinitions(skip map[string]bool) []displaymodel.SpecFormUnread {
+	var refusing []displaymodel.SpecFormUnread
 	for _, each := range a.unread {
-		if !skip[each.ArtifactID] && !each.orders {
+		if !skip[each.ArtifactID] && !each.Orders {
 			refusing = append(refusing, each)
 		}
 	}
 	return refusing
 }
 
-func (a approvedSpec) read() SpecFormList {
-	read := SpecFormList{Terms: make([]specFormTerm, len(a.definitions)), Unread: slices.Clip(a.unread)}
+func (a approvedSpec) read() displaymodel.SpecFormList {
+	read := displaymodel.SpecFormList{Terms: make([]displaymodel.SpecFormTerm, len(a.definitions)), Unread: slices.Clip(a.unread)}
 	for index, definitions := range a.definitions {
-		read.Terms[index] = definitions[0].specFormTerm
+		read.Terms[index] = definitions[0].SpecFormTerm
 	}
 	return read
 }
@@ -155,7 +156,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 		return approvedSpec{}, fmt.Errorf("read the approved documents under %s: %w", root, err)
 	}
 	var (
-		approved  = approvedSpec{unread: []specFormUnread{}}
+		approved  = approvedSpec{unread: []displaymodel.SpecFormUnread{}}
 		documents []approvedSpecDocument
 	)
 	for _, each := range approvedVersions {
@@ -245,7 +246,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 		definitions := make([]approvedTerm, len(held))
 		for index, d := range held {
 			document := documents[d.document]
-			definitions[index] = approvedTerm{artifactID: document.id, specFormTerm: specFormTerm{
+			definitions[index] = approvedTerm{artifactID: document.id, SpecFormTerm: displaymodel.SpecFormTerm{
 				Term: d.term.Name, Definition: d.term.Definition, Document: document.name, Version: document.version, Issue: document.issue,
 			}}
 		}
@@ -257,7 +258,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 	return ordered
 }
 
-func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
+func unreadApproved(document approvedSpecDocument, version int, err error, older bool) displaymodel.SpecFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
 		append([]any{"artifact", document.id, "issue", document.issue, "version", version, "older", older}, apirefusal.LogFields(err)...)...)
 	cause := err.Error()
@@ -268,9 +269,9 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	if older {
 		line = specform.UnreadOlderLine(document.name, version, document.issue)
 	}
-	return specFormUnread{
+	return displaymodel.SpecFormUnread{
 		Document: document.name, ArtifactID: document.id, Issue: document.issue, Version: version,
-		Line: line, cause: cause, orders: older,
+		Line: line, Cause: cause, Orders: older,
 	}
 }
 
@@ -328,7 +329,7 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
+func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []displaymodel.SpecFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil
@@ -337,7 +338,7 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 		ids     = make([]string, 0, len(contested))
 		numbers = make([]int, 0, len(contested))
 		moved   []string
-		unread  []specFormUnread
+		unread  []displaymodel.SpecFormUnread
 	)
 	byID := make(map[string]approvedSpecDocument, len(contested))
 	queued := make(map[string]bool, len(contested))

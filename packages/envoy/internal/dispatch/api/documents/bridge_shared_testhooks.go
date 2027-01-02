@@ -2,11 +2,13 @@
 
 package documents
 
+import "github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
 
-type SpecFormReadForTest = specFormRead
+type SpecFormReadForTest = displaymodel.SpecFormRead
 
 const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 
