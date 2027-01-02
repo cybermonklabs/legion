@@ -991,7 +991,8 @@ def replayed_changes(base, merge, paths, unknown=True):
 
     A changed path needs it when the base's or the merge's closure holds it (closure_changes). A failure
     to compute either closure, at any step, leaves it unknown, and the result is unknown: True, so the
-    template replay runs, in the plan job; None in ci's wait (run_wait)."""
+    template replay runs, in the plan job, and in ci's wait on a re-merge on a newer base, whose closure no
+    run listed; None in ci's wait on the event's merge commit, which the run's plan job listed (run_wait)."""
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
@@ -1367,8 +1368,8 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     # the event's merge commit, it takes the run's plan for that job (ran_jobs): a cause outside the merge,
     # such as Go's module proxy, fails no pull request whose run skipped the job. A re-run of ci after the
     # base moved tests another merge (ci-merge.py), whose closure no run listed: an unknown closure of that
-    # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step names another merge than the
-    # one ci tests (plan_step; Tester19718's Low of round 3).
+    # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step has another name than the one
+    # that plans the merge ci tests (parse_workflow's plan_step, planned; Tester19718's Low of round 3).
     tested = env["TESTED_SHA"]
     migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None if tested == env.get("GITHUB_SHA") else True)
     if not reasons:

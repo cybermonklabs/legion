@@ -49,7 +49,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci's wait reads the merge that this step plans from its name (ci-daemon-rollback.py plan_step).
+      # ci's wait compares this step's name with the one that plans the merge it tests (ci-daemon-rollback.py
+      # parse_workflow's plan_step).
       - name: Choose the checks that merge ${{ github.sha }} needs
         id: plan
         run: python3 -I .github/scripts/ci-daemon-rollback.py plan "$(git rev-parse HEAD^1)" "$GITHUB_SHA"

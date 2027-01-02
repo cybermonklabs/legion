@@ -45,7 +45,7 @@ The `plan` job must pass, along with `static check`, `replay from the published 
 A merge that changes no migration and no part of the check, but changes a file in the Go dependency closure of the packages that `replay of this merge's tests` builds, a file those tests read when they run, or a `.gitattributes` that applies to such a file, needs `plan` and that job alone.
 So does any other merge whose closure the plan cannot list: a step before `go` fails, or `go list` fails or runs past its time limit.
 When `ci` itself cannot list the closure of the pull request's merge commit, it needs `replay of this merge's tests` only if the run ran it: the run's `plan` listed that merge's closure, and skips that job only when it found no change.
-The name of the `plan` step `Choose the checks that merge <commit> needs` tells `ci` which merge commit the run planned; when it names another commit, `ci` needs that job.
+`ci` compares the name of the run's `plan` step with `Choose the checks that merge <commit> needs` for the merge commit that `ci` tests; when the name is different, for example because the step names another commit or no commit, `ci` needs that job.
 A re-run of `ci` that tests the head merged into a newer base needs that job when it cannot list the closure.
 `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
 On any other pull request `ci` waits for nothing.
