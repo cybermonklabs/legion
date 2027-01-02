@@ -537,7 +537,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		MsgID:             bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)),
 		Timeout:           roleForwardAckTimeout,
 		LaterCopy:         item.KeptAt != nil,
-		KeptAnswerForward: f.handoverNotice,
+		KeptAnswerForward: nil,
 	})
 	refusal, stored := refusedAtOnce(f.busAnswer)
 	if refusal != nil {
