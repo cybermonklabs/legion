@@ -1148,7 +1148,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 55,  # keep
+    shards = 41,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
