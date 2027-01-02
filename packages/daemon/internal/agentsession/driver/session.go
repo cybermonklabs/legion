@@ -302,6 +302,7 @@ func (s *session) resume() error {
 			return err
 		}
 	}
+	s.answerLostSkip()
 	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
 		return s.closeChildren()

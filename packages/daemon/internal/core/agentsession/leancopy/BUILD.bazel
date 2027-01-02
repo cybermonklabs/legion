@@ -26,6 +26,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "compact_inputs_test.go",
+        "compact_kept_test.go",
         "compact_pairs_test.go",
         "compact_unseen_test.go",
         "copy_test.go",

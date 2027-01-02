@@ -49,7 +49,11 @@
 // executor holds no record of or the driver did not list, CallModel of a model step whose reply is
 // not in, EndTurn, Compact (while its boundary still splits no call, covers no unanswered input
 // of the open model call and passes no event the model has not read, as Compaction says),
-// EndSession and PublishChildEnd.
+// EndSession and PublishChildEnd. A CompactSkipped changes no state, so a replay that skips a
+// compact_requested again keeps no trace of it: when the state owes no Compact after Recovered and
+// the log holds a compact_requested with no outcome after it (a checkpoint other than the open
+// one, a compaction_failed or a session_ended), the driver writes CompactSkipped{nothing_to_compact}
+// once, whose record answers that request and every one before it.
 //
 // Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it

@@ -13,6 +13,7 @@ go_library(
         "lease.go",
         "memory.go",
         "model.go",
+        "owed.go",
         "panic.go",
         "session.go",
         "size.go",
@@ -174,6 +175,7 @@ go_test(
     srcs = [
         "callids_test.go",
         "cancel_scope_test.go",
+        "compact_recovery_test.go",
         "compaction_parts_test.go",
         "compaction_property_test.go",
         "compaction_test.go",
