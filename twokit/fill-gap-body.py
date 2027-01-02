@@ -1,8 +1,8 @@
-"""usage: fill-gap-body.py <kit dir> <head of labels, faults and live runs> <their log prefix> <head of the cases> <their log prefix> <head of the pull request> <out>"""
+"""usage: fill-gap-body.py <kit dir> <head of the labels> <their log prefix> <head of faults, live runs and cases> <their log prefix> <log prefix of the repeated cases> <head of the pull request> <out>"""
 import re, sys
-kit, ran, late, cases_ran, early, head, out = sys.argv[1:8]
+kit, ran, late, cases_ran, early, again, head, out = sys.argv[1:9]
 def log(name):
-    return open(f"{kit}/{early if name.startswith(('cases', 'busy')) else late}-{name}.log", errors="replace").read()
+    return open(f"{kit}/{late if name == 'labels' else early}-{name}.log", errors="replace").read()
 def run(text): return re.search(r"run (2027\d{4}T\d{6}Z-[0-9a-f]+-[0-9a-f]+)", text).group(1)
 labels = log("labels")
 passed = len(re.findall(r"^//\S+ +(?:\(cached\) )?PASSED", labels, re.M)); red = re.findall(r"^(//\S+) +(?:FAILED|TIMEOUT|NO STATUS)", labels, re.M)
@@ -12,7 +12,8 @@ faults = log("faults")
 words = re.findall(r"^FAULT \S+ (\S+)", faults, re.M)
 assert words and set(words) == {"caught"} and "FAULTS missed: 0" in faults, {w: words.count(w) for w in set(words)}
 cases = ["TestNewerComesBack", "TestBothStartTogether", "TestNewerComesBackAtOnce", "TestGapIsNotTakenBeforeTheEnd", "TestOlderGoesOnWithATopicOfItsOwn", "TestPlainRolloutWithANewTopic", "TestOlderMissesAListBetween", "TestQuietRestartAtAnOldReader", "TestACopyThatWaitsSaysWhyAndGoesOn", "TestReadServiceGoesAwayWhileATopicIsTakenOff", "TestReadServiceGoesAwayWithAQuietTopic", "TestTheTopicLeftOutIsBusyInTheOutage", "TestOneUnansweredTopicHoldsAll", "TestRollbackBeforeTheAnswer"]
-logs = {name: log(name) for name in ("cases-a", "cases-b", "cases-c", "cases-d")}
+repeated = open(f"{kit}/{again}-cases-d.log", errors="replace").read()
+logs = {"again": repeated, **{name: log(name) for name in ("cases-a", "cases-b", "cases-c", "cases-d")}}
 runs = []
 for case in cases:
     name, text = next((n, part) for n, whole in logs.items() for part in re.split(r"^(?=== \^)", whole, flags=re.M) if part.startswith(f"== ^{case}$"))
@@ -35,7 +36,7 @@ stress = log("stress")
 rounds = re.findall(r"^RESULT \d at once, round \d: (.*)", stress, re.M)
 took = [float(x) for line in rounds for x in re.findall(r"PASS: TestFollow_\w+ \(([\d.]+)s\)", line)]
 assert len(rounds) == 6 and "FAIL" not in "".join(rounds), rounds
-proof = f"""on the build cluster, at `{ran[:12]}`.
+proof = f"""on the build cluster. The Bazel targets ran at `{ran[:12]}`, all else at `{cases_ran[:12]}`, the head before `main` came in.
 
 - **Tests:** {passed} Bazel targets, run `{run(labels)}`, all pass. The live test of the command, which starts it against a real NATS, takes {live} s there.
 - **The live test under load:** it passes in each of six rounds, three of them with three copies of it at once. Its longest case takes {max(took):.0f} s of the 41 s that it has, run `{run(stress)}`.
