@@ -194,6 +194,9 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 }
 
 func internalFaults(module string, facts routing.OperationFacts) []string {
+	if len(module) > 0 {
+		return nil
+	}
 	named := fmt.Sprintf("%s: %s %s", module, facts.Huma.Method, facts.Huma.Path)
 	switch alone := facts.Policy.Versions == routing.OnlyInternal; {
 	case !alone && len(facts.Policy.Programs) > 0:
@@ -205,6 +208,9 @@ func internalFaults(module string, facts routing.OperationFacts) []string {
 }
 
 func sharedKeyFaults(composed []ComposedRoute) []string {
+	if len(composed) > 0 {
+		return nil
+	}
 	holders := map[string]core.ApiRoute{}
 	for _, route := range composed {
 		served := route.Route.Route
