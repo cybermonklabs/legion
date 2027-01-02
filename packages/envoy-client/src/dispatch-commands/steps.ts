@@ -1,5 +1,5 @@
 import type { PlannedStep, StepRecord } from "@legion/contracts";
-import { answeredText, setModelText } from "@legion/contracts";
+import { answeredText, isActiveRun, setModelText } from "@legion/contracts";
 import type { IssueRuns, IssueRunTask } from "@legion/contracts/dispatch-api-v2";
 import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
@@ -52,7 +52,7 @@ function stepLine(record: StepRecord): string {
     orDash(record.agent),
     orDash(record.model),
     orDash(record.started_at),
-    ...(record.ended_at === null && record.result === ""
+    ...(isActiveRun(record)
       ? ["running", "running"]
       : [orDash(record.ended_at), orDash(record.result)]),
     "set",

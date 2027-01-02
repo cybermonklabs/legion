@@ -213,6 +213,7 @@ const plannedTask = {
   task: "build",
 };
 const unsteppedTask = { document: null, needs: ["build"], task: "release" };
+const bareTask = { document: null, needs: null, task: "announce" };
 
 const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-1", issue),
@@ -247,6 +248,7 @@ const recording: CapturedRead[] = [
     tasks: [
       { ...plannedTask, steps: [run("run-1", "build"), run("run-2", "build")] },
       { ...unsteppedTask, steps: [] },
+      { ...bareTask, steps: [] },
       { document: null, needs: null, steps: [run("run-3", "docs")], task: "docs" },
     ],
   }),
@@ -379,7 +381,7 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v1/issues/DEMO-1/steps",
     {
       issue: "DEMO-1",
-      tasks: [plannedTask, { ...unsteppedTask, planned: [] }],
+      tasks: [plannedTask, { ...unsteppedTask, planned: [] }, { ...bareTask, planned: [] }],
       runs: [run("run-1", "build"), run("run-2", "build"), run("run-3", "docs")],
       next: null,
     },

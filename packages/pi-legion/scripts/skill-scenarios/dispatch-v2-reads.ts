@@ -879,7 +879,10 @@ function issueRuns(read: Read): Json {
   return {
     ...picked(answer, ["issue", ...read.include]),
     tasks: listed
-      .filter(({ needs, planned }) => Array.isArray(needs) || Array.isArray(planned))
+      .filter(
+        ({ needs, planned, steps }) =>
+          Array.isArray(needs) || Array.isArray(planned) || rows(steps).length === 0
+      )
       .map((task) => ({ planned: [], ...without(task, ["steps"]) })),
     runs: listed.flatMap(({ steps }) => rows(steps)),
     next: null,

@@ -1063,8 +1063,35 @@ describe("dispatch steps", () => {
       const limited = await readRuns(answer);
       const full = await readRuns({
         ...answer,
-        attestations: [],
-        holders: [],
+        attestations: [
+          {
+            issue: "LEG-1",
+            generation: 1,
+            task: "default",
+            attester: "tester",
+            place: 3,
+            repo: "acme/app",
+            pull_request: 7,
+            step: tester.id,
+            entry: 1,
+            attempt: 1,
+            source_head: HEAD_X,
+            read_head: HEAD_X,
+            verdict: "pass",
+            report: null,
+            writer: { kind: "session", id: "ses-daemon" },
+            written_at: "2026-11-16T11:10:00Z",
+          },
+        ],
+        holders: [
+          {
+            role: "tester",
+            session: "ses-tester",
+            claim: "running",
+            works_step: true,
+            recorded_at: "2026-11-16T10:00:00Z",
+          },
+        ],
         holders_revision: 3,
       });
 
@@ -1121,8 +1148,8 @@ describe("dispatch steps", () => {
       ],
     });
 
-    expect(result.text.split("\n")[1]).toStartWith(
-      "default 1 step implementer implementation attempt 1 - - 2026-11-16T09:00:00Z - stopped set - "
+    expect(result.text.split("\n")[1]).toBe(
+      "default 1 step implementer implementation attempt 1 - - 2026-11-16T09:00:00Z - stopped set - answered unknown"
     );
   });
 });
