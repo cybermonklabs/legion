@@ -13,6 +13,7 @@ document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_w
 because the race detector makes them too slow, and no other target runs their tests.
 """
 
+load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
 
@@ -28,6 +29,8 @@ _ALONE = [
     "cpu:16",
     "exclusive-if-local",
 ]
+
+_CPU16 = {"test.memory": "cpu16"}
 
 # What a test of these packages may read beside its own package's files.
 API_DATA = [
@@ -906,7 +909,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, extra_tools):
+def _declare(name, part, pattern, plain, long, capped, cpu16, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -934,15 +937,25 @@ def _declare(name, part, pattern, plain, long, capped, extra_tools):
         shared_inner = own_build,
         tags = part.tags,
         tools = part.tools + extra_tools,
+        **({"exec_properties": _CPU16} if cpu16 else {})
     )
 
-def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
+def _cpu16_parts_test_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, [], ctx.attr.missing, "parts in cpu16_parts whose test does not ask for test.memory=cpu16")
+    return unittest.end(env)
+
+_cpu16_parts_test = unittest.make(_cpu16_parts_test_impl, attrs = {"missing": attr.string_list()})
+
+def test_parts(long_parts = [], capped_parts = [], cpu16_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      cpu16_parts: the parts whose test action asks for the build service's 16-CPU runner
+        (`test.memory` `cpu16`). cpu16_parts_test fails for each of them whose test does not.
       part_tools: additional tools by part target name.
     """
     groups = _groups()
@@ -961,11 +974,18 @@ def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
             plain,
             name in long_parts,
             name in capped_parts,
+            name in cpu16_parts,
             part_tools.get(name, []),
         )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + cpu16_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
+    if cpu16_parts:
+        _cpu16_parts_test(
+            name = "cpu16_parts_test",
+            size = "small",
+            missing = [name for name in cpu16_parts if ((native.existing_rule(name) or {}).get("exec_properties") or {}).get("test.memory") != "cpu16"],
+        )

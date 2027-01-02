@@ -79,5 +79,6 @@ go_test(
 )
 
 test_parts(
+    cpu16_parts = ["norace_test"],
     long_parts = ["norace_test"],
 )

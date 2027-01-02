@@ -447,7 +447,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         case_caps = case_caps,
     )
 
-_SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
+_SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility", "exec_properties"]
 
 def shared_deadline_refusal(of, public, deadline):
     """Why a shared part of the go_test of, whose public test is public (its native.existing_rule),
@@ -470,7 +470,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     (bazel/test-inventory.sh), and the part's args differ. The part takes of's data, env,
     env_inherit, size, timeout, tags and target_compatible_with unless it gives its own, its data in
     addition to of's inner's, and of's services and images unless it names its own.
-    Its check and tools are its own: public_tests uses wrapper.sh for the check and
+    Its check, tools and exec_properties are its own: public_tests uses wrapper.sh for the check and
     with-tools.sh to set up tools and load images, after starting any services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))

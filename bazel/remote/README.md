@@ -69,7 +69,7 @@ Each capability's executor provides the following environment to tests that decl
 | `docker=1` | `requires-docker` | The test Docker's contract in `bazel/sh/defs.bzl`: the test can start its declared images and reach the daemon only through its declared route. The other routes stay closed. |
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
-| `memory=cpu16` | A test whose `exec_properties` has `"test.memory": "cpu16"`: the race-built dispatch API tests with PostgreSQL that the CPU holds back on 4 CPUs | One test at a time, with 16 CPUs and 32 GiB of its own |
+| `memory=cpu16` | A test whose `exec_properties` has `"test.memory": "cpu16"`: the race-built dispatch API tests with PostgreSQL that the CPU holds back on 4 CPUs, and the parts that `test_parts(cpu16_parts = ...)` names (`packages/envoy/internal/dispatch/api/tests/parts.bzl`) | One test at a time, with 16 CPUs and 32 GiB of its own |
 
 Each pool but the `memory=cpu16` one also lets a test trace the processes it starts with `ptrace`, as strace does; such a test needs no tag and no property.
 A test that asks for `memory=cpu16` must not trace.

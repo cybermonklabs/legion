@@ -120,5 +120,11 @@ go_test(
 )
 
 test_parts(
+    cpu16_parts = [
+        "builtin_hidden_rows_test",
+        "cut_asks_messages_test",
+        "hidden_mark_rows_test",
+        "project_items_test",
+    ],
     long_parts = ["walk_templates_test"],
 )

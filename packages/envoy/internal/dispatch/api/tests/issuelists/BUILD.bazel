@@ -106,6 +106,10 @@ test_parts(
         "alone_test",
         "cut_bounds_test",
     ],
+    cpu16_parts = [
+        "alone_test",
+        "cut_bounds_test",
+    ],
     long_parts = [
         "alone_test",
         "cut_bounds_test",
