@@ -21,10 +21,8 @@ import (
 )
 
 const (
-	deploymentLock       = `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`
-	deploymentLockShared = `select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)`
-	witnessedPlan        = "7b0f7a43-3c0c-4f0f-8c55-1f2a4e6f9a10"
-	witnessedDocument    = "0f0f3f0e-6a55-4b7e-9d0b-54a1d1f0a3c2"
+	witnessedPlan     = "7b0f7a43-3c0c-4f0f-8c55-1f2a4e6f9a10"
+	witnessedDocument = "0f0f3f0e-6a55-4b7e-9d0b-54a1d1f0a3c2"
 )
 
 type treeLock struct {
@@ -81,6 +79,11 @@ func links(issue, target string) graphWrite {
 	return statement(`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, issue, target)
 }
 
+func advances(issue string) graphWrite {
+	return statement(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('issue', $1, 'advances', 'priority', 'p-01', now(), '{"kind":"user","id":"alice"}', 0)`, issue)
+}
+
 func inSavepoint(write graphWrite) graphWrite {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return write(ctx, tx) })
@@ -110,6 +113,8 @@ func witnessDatabase(t *testing.T) *store.Store {
 			number+1, row.parent, row.status)
 	}
 	apitest.SeedExec(t, database, "a link", `insert into issue_links (issue_key, kind, target_key) values ('WIT-6', 'blocked_by', 'WIT-4')`)
+	apitest.SeedExec(t, database, "the components", `insert into issue_components (issue_key, mode, project_key) values ('WIT-7', 'explicit', 'WIT')`)
+	apitest.SeedExec(t, database, "a component", `insert into issue_component_members (issue_key, project_key, component_id) values ('WIT-7', 'WIT', 'server')`)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		return storesPlan("WIT-2", witnessedPlan, 1, workflowstore.PlanTask{ID: "work", Role: "implementer"}, workflowstore.PlanTask{ID: "check", Role: "tester"})(t.Context(), tx)
 	}); err != nil {
@@ -187,6 +192,22 @@ var witnessedWrites = []struct {
 		[]treeLock{shared("WIT-3")},
 	},
 	{
+		"a repository", "issues of WIT-2", statement(`update issues set repo = 'acme/widgets' where key = 'WIT-2'`),
+		[]treeLock{exclusive("WIT-1")},
+	},
+	{
+		"components", "issue_components of WIT-2", statement(`insert into issue_components (issue_key, mode, reason) values ('WIT-2', 'none', 'None.')`),
+		[]treeLock{exclusive("WIT-1")},
+	},
+	{
+		"a component", "issue_component_members of WIT-7", statement(`delete from issue_component_members where issue_key = 'WIT-7'`),
+		[]treeLock{exclusive("WIT-1")},
+	},
+	{
+		"advances", "priority_tuples of WIT-2", advances("WIT-2"),
+		[]treeLock{exclusive("WIT-1")},
+	},
+	{
 		"a first plan", "workflow_nodes of WIT-4", storesPlan("WIT-4", uuid.NewString(), 1, workflowstore.PlanTask{ID: "work", Role: "implementer"}),
 		[]treeLock{exclusive("WIT-3")},
 	},
@@ -206,7 +227,7 @@ func TestTheWitnessWantsTheTreesOfAWrite(t *testing.T) {
 	t.Parallel()
 	database := witnessDatabase(t)
 	hold := func(locks []treeLock) []graphWrite {
-		held := []graphWrite{statement(deploymentLockShared)}
+		var held []graphWrite
 		for _, lock := range locks {
 			held = append(held, lock.take)
 		}
@@ -217,8 +238,6 @@ func TestTheWitnessWantsTheTreesOfAWrite(t *testing.T) {
 			if err := writeUnder(t, database, write.write, hold(write.locks)...); err != nil {
 				t.Errorf("under %v: %v", write.locks, err)
 			}
-			requireWitnessed(t, writeUnder(t, database, write.write, hold(write.locks)[1:]...),
-				"dependency witness: "+write.row+" changed without dispatch-issue-dependencies-deployment")
 			for i, lock := range write.locks {
 				want := fmt.Sprintf("dependency witness: %s changed without the %s dependency-tree lock of %s", write.row, strings.Fields(lock.String())[0], lock.root)
 				requireWitnessed(t, writeUnder(t, database, write.write, hold(slices.Delete(slices.Clone(write.locks), i, i+1))...), want)
@@ -237,9 +256,9 @@ func TestTheWitnessWantsTheParentsTreeExclusiveForALinkOfANewIssue(t *testing.T)
 	t.Parallel()
 	database := witnessDatabase(t)
 	write := inOrder(inSavepoint(insertsIssue(8, "WIT-2")), links("WIT-8", "WIT-4"))
-	requireWitnessed(t, writeUnder(t, database, write, statement(deploymentLockShared), shared("WIT-1").take),
+	requireWitnessed(t, writeUnder(t, database, write, shared("WIT-1").take),
 		"dependency witness: issue_links of WIT-8 changed without the exclusive dependency-tree lock of WIT-1")
-	if err := writeUnder(t, database, write, statement(deploymentLockShared), exclusive("WIT-1").take); err != nil {
+	if err := writeUnder(t, database, write, exclusive("WIT-1").take); err != nil {
 		t.Error(err)
 	}
 }
@@ -255,6 +274,9 @@ func TestTheWitnessLeavesAWriteThatChangesNoGraphAlone(t *testing.T) {
 		{"a title", statement(`update issues set title = 'Another' where key = 'WIT-2'`)},
 		{"a move between two open statuses", statement(`update issues set status = 'in_progress' where key = 'WIT-2'`)},
 		{"the time of a close", statement(`update issues set closed_at = now() + interval '1 second' where key = 'WIT-7'`)},
+		{"the fields of an issue inserted with no parent", inOrder(insertsIssue(8, nil), advances("WIT-8"),
+			statement(`update issues set repo = 'acme/widgets' where key = 'WIT-8'`),
+			statement(`insert into issue_components (issue_key, mode, reason) values ('WIT-8', 'none', 'None.')`))},
 		{"the same parent", statement(`update issues set parent_key = 'WIT-1' where key = 'WIT-2'`)},
 		{"the text of a task", storesPlan("WIT-2", witnessedPlan, 2,
 			workflowstore.PlanTask{ID: "work", Role: "implementer", Text: "Another text."}, workflowstore.PlanTask{ID: "check", Role: "tester"})},

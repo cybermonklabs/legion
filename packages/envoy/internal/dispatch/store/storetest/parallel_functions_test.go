@@ -19,6 +19,7 @@ var unsafeOnMain string
 const asOnMain = "as on `main`"
 
 var unsafeWithReason = map[string]string{
+	"dependency_trees_hold(text[],text)":                                                    "it takes advisory locks of its transaction",
 	"document_version_words(text)":                                                          "it calls search_vector(text,text), which is not parallel safe",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])":                          "it takes ordered key share locks and advisory locks",
 	"search_texts_copied(text,text,timestamp with time zone,text,vector,bigint)":            "its own statement runs with parallel workers, which PostgreSQL starts for no statement inside a worker",

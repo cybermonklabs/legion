@@ -30,7 +30,6 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-slack-channel'), 0)`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-group-owner'), pg_catalog.hashtext($1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-issue-dependencies'), pg_catalog.hashtext($1::pg_catalog.text))`,
-		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-issue-dependencies-deployment'), 0)`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-github-snippet-cache'), 0)`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-search-items'), 0)`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('agent-artifacts:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,

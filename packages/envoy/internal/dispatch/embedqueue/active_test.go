@@ -21,7 +21,7 @@ func liveProcess(t *testing.T, database *store.Store, identity string, startedAg
 	if err := database.Pool.QueryRow(context.Background(), `
 		with registered as (
 			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{fingerprint}', 1, 1, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3)
+			values (gen_random_uuid(), '{fingerprint}', 25, 25, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3)
 			returning instance
 		), upkeep as (
 			insert into server_process_search_upkeep (instance) select instance from registered
@@ -150,7 +150,7 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 			delete from server_process_search_upkeep s using gone where s.instance = gone.instance
 		), registered as (
 			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{fingerprint}', 1, 1, $2, false, now() + make_interval(secs => $4), $3)
+			values (gen_random_uuid(), '{fingerprint}', 25, 25, $2, false, now() + make_interval(secs => $4), $3)
 			returning instance
 		)
 		insert into server_process_search_upkeep (instance) select instance from registered`,

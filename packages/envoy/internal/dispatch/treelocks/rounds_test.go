@@ -127,6 +127,7 @@ func (g graph) commit(tx pgx.Tx) {
 
 type locked struct {
 	trees *Trees
+	cost  Cost
 	err   error
 }
 
@@ -145,8 +146,8 @@ func (g graph) writer() writer {
 
 func (w writer) lock(write Write) {
 	go func() {
-		trees, err := Lock(w.t.Context(), w.tx, write)
-		w.answered <- locked{trees, err}
+		trees, cost, err := Lock(w.t.Context(), w.tx, write)
+		w.answered <- locked{trees, cost, err}
 	}()
 }
 
@@ -157,19 +158,27 @@ func (w writer) waitsBehind(holder pgx.Tx) {
 	}
 }
 
-func (w writer) trees() *Trees {
+func (w writer) holds() (*Trees, Cost) {
 	w.t.Helper()
 	got := testwait.Receive(w.t, "the write's locks", w.answered)
 	if got.err != nil {
 		w.t.Fatal(got.err)
 	}
-	return got.trees
+	return got.trees, got.cost
 }
 
 func (w writer) lockNow(write Write) *Trees {
 	w.t.Helper()
 	w.lock(write)
-	return w.trees()
+	trees, _ := w.holds()
+	return trees
+}
+
+func (w writer) requireCost(want Cost) {
+	w.t.Helper()
+	if _, cost := w.holds(); cost != want {
+		w.t.Fatalf("cost = %+v, want %+v", cost, want)
+	}
 }
 
 func (w writer) requireHeld(want map[string]string) {
@@ -211,39 +220,33 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.root(keys[:3]...)
 			g.child(keys[3], keys[1])
 			holder, w := g.holding(keys[1]), g.writer()
-			w.lock(Write{Exclusive: []string{keys[3]}, Shared: []string{keys[2], keys[0]}})
+			w.lock(Write{Named: Named{Exclusive: []string{keys[3]}, Shared: []string{keys[2], keys[0]}}})
 			w.waitsBehind(holder)
 			w.requireHeld(map[string]string{keys[0]: sharedLock})
 			g.commit(holder)
-			if trees := w.trees(); trees.Rounds != 1 || trees.Count() != 3 {
-				t.Fatalf("rounds = %d, trees = %d, want 1 and 3", trees.Rounds, trees.Count())
-			}
+			w.requireCost(Cost{Rounds: 1, Trees: 3})
 			w.requireHeld(map[string]string{keys[0]: sharedLock, keys[1]: exclusiveLock, keys[2]: sharedLock})
 		},
 		"a changed issue that moves during the wait is locked in its new tree alone": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			g.child("LEG-3", "LEG-1")
 			holder, w := g.holding("LEG-1", "LEG-2"), g.writer()
-			w.lock(Write{Exclusive: []string{"LEG-3"}})
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-3"}}})
 			w.waitsBehind(holder)
 			g.execOn(holder, moveSQL, "LEG-3", "LEG-2")
 			g.commit(holder)
-			if trees := w.trees(); trees.Rounds != 2 {
-				t.Fatalf("rounds = %d, want 2", trees.Rounds)
-			}
+			w.requireCost(Cost{Rounds: 2, Trees: 1})
 			w.requireHeld(map[string]string{"LEG-2": exclusiveLock})
 		},
 		"a read issue that moves during the wait is locked in its new tree, with no walk": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			g.child("LEG-3", "LEG-1")
 			holder, w := g.holding("LEG-1", "LEG-2"), g.writer()
-			w.lock(Write{Shared: []string{"LEG-3"}})
+			w.lock(Write{Named: Named{Shared: []string{"LEG-3"}}})
 			w.waitsBehind(holder)
 			g.execOn(holder, moveSQL, "LEG-3", "LEG-2")
 			g.commit(holder)
-			if trees := w.trees(); trees.Rounds != 2 {
-				t.Fatalf("rounds = %d, want 2", trees.Rounds)
-			}
+			w.requireCost(Cost{Rounds: 2, Trees: 1})
 			w.requireHeld(map[string]string{"LEG-2": sharedLock})
 		},
 		"a link into a new tree during the wait is found, and the next round waits in the order of the ids": func(t *testing.T, g graph) {
@@ -252,16 +255,14 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.root(keys...)
 			g.exec(blockSQL, changed, blocker)
 			holder, later, w := g.holding(blocker), g.holding(added), g.writer()
-			w.lock(Write{Exclusive: []string{changed}, Walk: walkBlockers(changed)})
+			w.lock(Write{Named: Named{Exclusive: []string{changed}}, Walk: walkBlockers(changed)})
 			w.waitsBehind(holder)
 			g.execOn(holder, blockSQL, blocker, added)
 			g.commit(holder)
 			w.waitsBehind(later)
 			w.requireHeld(nil)
 			g.commit(later)
-			if trees := w.trees(); trees.Rounds != 2 {
-				t.Fatalf("rounds = %d, want 2", trees.Rounds)
-			}
+			w.requireCost(Cost{Rounds: 2, Trees: 3})
 			w.requireHeld(map[string]string{added: sharedLock, changed: exclusiveLock, blocker: sharedLock})
 		},
 		"one tree changed and read is locked once, exclusive": func(t *testing.T, g graph) {
@@ -269,7 +270,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.child("LEG-2", "LEG-1")
 			g.child("LEG-3", "LEG-1")
 			w := g.writer()
-			w.lockNow(Write{Exclusive: []string{"LEG-2"}, Shared: []string{"LEG-1", "LEG-3"}, Walk: walkBlockers("LEG-3")})
+			w.lockNow(Write{Named: Named{Exclusive: []string{"LEG-2"}, Shared: []string{"LEG-1", "LEG-3"}}, Walk: walkBlockers("LEG-3")})
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock})
 		},
 		"two trees of one lock id are locked once, exclusive": func(t *testing.T, g graph) {
@@ -282,9 +283,8 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			}
 			g.root(one, other)
 			w := g.writer()
-			if trees := w.lockNow(Write{Exclusive: []string{one}, Shared: []string{other}}); trees.Rounds != 1 || trees.Count() != 1 {
-				t.Fatalf("rounds = %d, trees = %d, want 1 and 1", trees.Rounds, trees.Count())
-			}
+			w.lock(Write{Named: Named{Exclusive: []string{one}, Shared: []string{other}}})
+			w.requireCost(Cost{Rounds: 1, Trees: 1})
 			w.requireHeld(map[string]string{one: exclusiveLock})
 		},
 		"an issue that becomes a root is locked in its tree and by its own key": func(t *testing.T, g graph) {
@@ -293,54 +293,52 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.child("LEG-3", "LEG-1")
 			g.child("LEG-6", "LEG-5")
 			w := g.writer()
-			trees := w.lockNow(Write{NewRoots: []string{"LEG-2"}, Shared: []string{"LEG-4"}})
+			trees := w.lockNow(Write{Named: Named{NewRoots: []string{"LEG-2"}, Shared: []string{"LEG-4"}}})
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock, "LEG-2": exclusiveLock, "LEG-4": sharedLock})
 			for _, later := range []struct {
 				held    *Trees
-				write   Write
+				named   Named
 				missing []string
 				needed  int
 			}{
-				{trees, Write{NewRoots: []string{"LEG-2"}}, nil, 0},
-				{trees, Write{Exclusive: []string{"LEG-3"}}, nil, 0},
-				{trees, Write{NewRoots: []string{"LEG-3"}}, []string{"LEG-3"}, 2},
-				{trees, Write{NewRoots: []string{"LEG-6"}}, []string{"LEG-5", "LEG-6"}, 2},
-				{trees, Write{Exclusive: []string{"LEG-3", "LEG-4"}}, []string{"LEG-4"}, 2},
-				{NoTrees(w.tx), Write{Exclusive: []string{"LEG-2", "LEG-3"}}, []string{"LEG-1"}, 1},
-				{NoTrees(w.tx), Write{}, nil, 0},
+				{trees, Named{NewRoots: []string{"LEG-2"}}, nil, 2},
+				{trees, Named{Exclusive: []string{"LEG-3"}}, nil, 1},
+				{trees, Named{NewRoots: []string{"LEG-3"}}, []string{"LEG-3"}, 2},
+				{trees, Named{NewRoots: []string{"LEG-6"}}, []string{"LEG-5", "LEG-6"}, 2},
+				{trees, Named{Exclusive: []string{"LEG-3", "LEG-4"}}, []string{"LEG-4"}, 2},
+				{NoTrees(w.tx), Named{Exclusive: []string{"LEG-2", "LEG-3"}}, []string{"LEG-1"}, 1},
+				{NoTrees(w.tx), Named{}, nil, 0},
 			} {
-				if missing, needed, err := later.held.Missing(t.Context(), later.write); !slices.Equal(missing, later.missing) || needed != later.needed || err != nil {
+				if missing, needed, err := later.held.Missing(t.Context(), later.named); !slices.Equal(missing, later.missing) || needed != later.needed || err != nil {
 					t.Errorf("of the trees of %+v the write does not hold %v and needs %d, %v, want %v and %d",
-						later.write, missing, needed, err, later.missing, later.needed)
+						later.named, missing, needed, err, later.missing, later.needed)
 				}
 			}
 		},
 		"an issue that the walk reads and that leads nowhere is locked": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			w := g.writer()
-			w.lockNow(Write{Exclusive: []string{"LEG-1"}, Walk: walkBlockers("LEG-2")})
+			w.lockNow(Write{Named: Named{Exclusive: []string{"LEG-1"}}, Walk: walkBlockers("LEG-2")})
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock, "LEG-2": sharedLock})
 		},
 		"an issue that does not exist has no tree": func(t *testing.T, g graph) {
 			w := g.writer()
-			trees := w.lockNow(Write{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}, Walk: walkBlockers("LEG-3")})
-			if trees.Rounds != 1 || trees.Count() != 0 {
-				t.Fatalf("rounds = %d, trees = %d, want 1 and 0", trees.Rounds, trees.Count())
-			}
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}}, Walk: walkBlockers("LEG-3")})
+			w.requireCost(Cost{Rounds: 1})
 		},
 		"a graph that changes in each round is a conflict that leaves no tree locked": func(t *testing.T, g graph) {
 			keys := g.byLock(5)
 			g.root(keys...)
 			w := g.writer()
 			walks := 0
-			w.lock(Write{Exclusive: keys[:1], Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+			w.lock(Write{Named: Named{Exclusive: keys[:1]}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 				walks++
 				return holder.Hold(ctx, keys[max(1, walks-1):walks+1])
 			}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
 			conflict, ok := errors.AsType[*ConflictError](got.err)
-			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, keys[4:]) || conflict.Needed != 3 {
-				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 3 trees in the last and did not hold %v", got.trees, got.err, keys[4:])
+			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, keys[4:]) || got.cost != (Cost{Rounds: 3, Trees: 3}) {
+				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 3 trees in the last and did not hold %v", got.cost, got.err, keys[4:])
 			}
 			w.requireHeld(nil)
 		},
@@ -350,18 +348,18 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			keys := g.byLock(1025)
 			g.holding(keys[0])
 			w := g.writer()
-			w.lock(Write{Shared: keys})
+			w.lock(Write{Named: Named{Shared: keys}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
-			if many, ok := errors.AsType[*TooManyError](got.err); !ok || many.Trees != 1025 || many.Rounds != 1 {
-				t.Fatalf("answer = %+v, %v, want 1025 trees refused", got.trees, got.err)
+			if !errors.Is(got.err, ErrTooManyTrees) || got.cost != (Cost{Rounds: 1, Trees: 1025}) {
+				t.Fatalf("answer = %+v, %v, want 1025 trees refused", got.cost, got.err)
 			}
 			w.requireHeld(nil)
 			if err := w.tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if trees := g.writer().lockNow(Write{Shared: keys[1:]}); trees.Count() != 1024 {
-				t.Fatalf("trees = %d, want the 1024 that a write may lock", trees.Count())
-			}
+			most := g.writer()
+			most.lock(Write{Named: Named{Shared: keys[1:]}})
+			most.requireCost(Cost{Rounds: 1, Trees: 1024})
 		},
 		"a write over the limit that reads other trees at each count is a conflict that names those alone": func(t *testing.T, g graph) {
 			g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -369,15 +367,15 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			keys := g.byLock(1028)
 			w := g.writer()
 			next := 1024
-			w.lock(Write{Shared: keys[:next], Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+			w.lock(Write{Named: Named{Shared: keys[:next]}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 				next++
 				return holder.Hold(ctx, keys[next-1:next])
 			}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
 			last := slices.Sorted(slices.Values(keys[1026:]))
 			conflict, ok := errors.AsType[*ConflictError](got.err)
-			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, last) || conflict.Needed != 1025 {
-				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 1025 trees in the last and names %v", got.trees, got.err, last)
+			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, last) || got.cost != (Cost{Rounds: 3, Trees: 1025}) {
+				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 1025 trees in the last and names %v", got.cost, got.err, last)
 			}
 			w.requireHeld(nil)
 		},
@@ -389,14 +387,12 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				select 'LEG-2', 'LEG-' || n, 'blocked_by' from generate_series($1::int, $2::int) n`
 			g.exec(blockMany, 1001, 1600)
 			holder, w := g.holding("LEG-2"), g.writer()
-			w.lock(Write{Exclusive: []string{"LEG-1"}, Walk: walkBlockers("LEG-2")})
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-1"}}, Walk: walkBlockers("LEG-2")})
 			w.waitsBehind(holder)
 			g.execOn(holder, `delete from issue_links where issue_key = 'LEG-2'`)
 			g.execOn(holder, blockMany, 1601, 2200)
 			g.commit(holder)
-			if trees := w.trees(); trees.Rounds != 2 || trees.Count() != 602 {
-				t.Fatalf("rounds = %d, trees = %d, want 2 and 602", trees.Rounds, trees.Count())
-			}
+			w.requireCost(Cost{Rounds: 2, Trees: 602})
 			g.commit(w.tx)
 
 			g.child("LEG-3", "LEG-2")
@@ -409,7 +405,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				write func(read func(context.Context, pgx.Tx) ([]string, error)) Write
 			}{
 				{"that a walk reads", func(read func(context.Context, pgx.Tx) ([]string, error)) Write {
-					return Write{Exclusive: []string{"LEG-1"}, Shared: others, Walk: func(ctx context.Context, tx pgx.Tx, holder Holder) error {
+					return Write{Named: Named{Exclusive: []string{"LEG-1"}, Shared: others}, Walk: func(ctx context.Context, tx pgx.Tx, holder Holder) error {
 						issues, err := read(ctx, tx)
 						if err != nil {
 							return err
@@ -418,22 +414,21 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 					}}
 				}},
 				{"that the write names", func(read func(context.Context, pgx.Tx) ([]string, error)) Write {
-					again := func(ctx context.Context, tx pgx.Tx) (Write, error) {
+					again := func(ctx context.Context, tx pgx.Tx) (Named, error) {
 						issues, err := read(ctx, tx)
-						return Write{Exclusive: append([]string{"LEG-1"}, issues...), Shared: others}, err
+						return Named{Exclusive: append([]string{"LEG-1"}, issues...), Shared: others}, err
 					}
-					write, err := again(t.Context(), g.begin())
+					named, err := again(t.Context(), g.begin())
 					if err != nil {
 						t.Fatal(err)
 					}
-					write.Again = again
-					return write
+					return Write{Named: named, Again: again}
 				}},
 			} {
 				g.exec(moveSQL, "LEG-3", "LEG-2")
 				reads := 0
 				w := g.writer()
-				trees := w.lockNow(leaving.write(func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+				w.lock(leaving.write(func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 					rows, err := tx.Query(ctx, `select key from issues where key = 'LEG-2' or parent_key = 'LEG-2'`)
 					if err != nil {
 						return nil, err
@@ -444,32 +439,35 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 					}
 					return issues, err
 				}))
-				if trees.Rounds != 2 || trees.Count() != 1024 {
-					t.Fatalf("a child %s left its tree while the write counted: rounds = %d, trees = %d, want 2 and the 1024 that a write may lock", leaving.name, trees.Rounds, trees.Count())
+				if _, cost := w.holds(); cost != (Cost{Rounds: 2, Trees: 1024}) {
+					t.Fatalf("a child %s left its tree while the write counted: cost = %+v, want 2 rounds and the 1024 trees that a write may lock", leaving.name, cost)
 				}
 				g.commit(w.tx)
 			}
 		},
-		"the caller's lock_timeout ends the wait, and the error names the round and all its trees": func(t *testing.T, g graph) {
+		"the caller's lock_timeout ends the wait, and the cost names the round and all its trees": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			g.holding("LEG-1")
 			w := g.writer()
 			g.execOn(w.tx, `set local lock_timeout = '1ms'`)
-			w.lock(Write{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}})
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
 			if !store.ReadSQLState(got.err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("answer = %+v, %v, want 55P03", got.trees, got.err)
 			}
-			if failed, ok := errors.AsType[*FailedError](got.err); !ok || failed.Rounds != 1 || failed.Trees != 2 {
-				t.Fatalf("answer = %#v, want a failure of round 1 over 2 trees", got.err)
+			if got.cost != (Cost{Rounds: 1, Trees: 2}) {
+				t.Fatalf("cost = %+v, want round 1 over 2 trees", got.cost)
 			}
 		},
-		"a walk that fails gives its own error, and names the round and its trees once a round has counted them": func(t *testing.T, g graph) {
+		"a walk that fails gives its own error, and costs the round and its trees once a round has counted them": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			broken := errors.New("the walk broke")
-			for _, fails := range []struct{ walk, rounds, trees int }{{1, 0, 0}, {2, 1, 1}, {3, 2, 2}} {
+			for _, fails := range []struct {
+				walk int
+				cost Cost
+			}{{1, Cost{}}, {2, Cost{1, 1}}, {3, Cost{2, 2}}} {
 				w, walks := g.writer(), 0
-				w.lock(Write{Exclusive: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+				w.lock(Write{Named: Named{Exclusive: []string{"LEG-1"}}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 					switch walks++; walks {
 					case fails.walk:
 						return broken
@@ -479,12 +477,8 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 					return holder.Hold(ctx, []string{"LEG-2"})
 				}})
 				got := testwait.Receive(t, "the write's answer", w.answered)
-				failed, counted := errors.AsType[*FailedError](got.err)
-				if !errors.Is(got.err, broken) || counted != (fails.rounds != 0) {
-					t.Fatalf("walk %d broke: answer = %+v, %#v, want its error, with a count: %t", fails.walk, got.trees, got.err, fails.rounds != 0)
-				}
-				if counted && (failed.Rounds != fails.rounds || failed.Trees != fails.trees) {
-					t.Fatalf("walk %d broke: rounds = %d, trees = %d, want %d and %d", fails.walk, failed.Rounds, failed.Trees, fails.rounds, fails.trees)
+				if !errors.Is(got.err, broken) || got.cost != fails.cost {
+					t.Fatalf("walk %d broke: answer = %+v, %v, want its error and %+v", fails.walk, got.cost, got.err, fails.cost)
 				}
 				w.requireHeld(nil)
 			}
@@ -494,7 +488,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.child("LEG-3", "LEG-2")
 			g.holding("LEG-2")
 			w := g.writer()
-			trees := w.lockNow(Write{Exclusive: []string{"LEG-1"}})
+			trees := w.lockNow(Write{Named: Named{Exclusive: []string{"LEG-1"}}})
 			err := trees.Hold(t.Context(), []string{"LEG-1", "LEG-3"})
 			if err == nil || !strings.Contains(err.Error(), "LEG-3") {
 				t.Fatalf("a read outside the held trees answered %v, want an error that names LEG-3", err)
@@ -506,7 +500,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 		"a later read of an issue that the rounds looked for is a conflict, also in a held tree, and one of a new child that they did not is none": func(t *testing.T, g graph) {
 			g.root("LEG-1")
 			w := g.writer()
-			trees := w.lockNow(Write{Exclusive: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+			trees := w.lockNow(Write{Named: Named{Exclusive: []string{"LEG-1"}}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 				return holder.Hold(ctx, []string{"LEG-2", "LEG-4"})
 			}})
 			if err := trees.Hold(t.Context(), []string{"LEG-2"}); err != nil {
@@ -523,7 +517,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				if !ok || !slices.Equal(conflict.Trees, []string{tree}) {
 					t.Fatalf("a read of %s, created since the rounds, answered %v, want a conflict that names %s", late, conflict, tree)
 				}
-				if held, err := trees.Covers(t.Context(), Write{Shared: []string{late}}); held || err != nil {
+				if held, err := trees.Covers(t.Context(), Named{Shared: []string{late}}); held || err != nil {
 					t.Fatalf("the held trees cover %s, created since the rounds = %v, %v", late, held, err)
 				}
 			}
@@ -531,14 +525,15 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 		"a changed issue that appears in a held tree between the look for it and the walk is locked in the next round": func(t *testing.T, g graph) {
 			g.root("LEG-1")
 			w, walks := g.writer(), 0
-			trees := w.lockNow(Write{Exclusive: []string{"LEG-2"}, Shared: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-2"}, Shared: []string{"LEG-1"}}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 				if walks++; walks == 2 {
 					g.child("LEG-2", "LEG-1")
 				}
 				return holder.Hold(ctx, []string{"LEG-2"})
 			}})
-			if trees.Rounds != 2 {
-				t.Fatalf("rounds = %d, want 2", trees.Rounds)
+			trees, cost := w.holds()
+			if cost != (Cost{Rounds: 2, Trees: 1}) {
+				t.Fatalf("cost = %+v, want 2 rounds over 1 tree", cost)
 			}
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock})
 			if err := trees.Hold(t.Context(), []string{"LEG-2"}); err != nil {
@@ -548,13 +543,11 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 		"an issue that appears in a held tree during the wait is locked in the next round": func(t *testing.T, g graph) {
 			g.root("LEG-1")
 			holder, w := g.holding("LEG-1"), g.writer()
-			w.lock(Write{Shared: []string{"LEG-1", "LEG-2"}})
+			w.lock(Write{Named: Named{Shared: []string{"LEG-1", "LEG-2"}}})
 			w.waitsBehind(holder)
 			g.execOn(holder, childSQL, "LEG-2", "2", "LEG-1")
 			g.commit(holder)
-			if trees := w.trees(); trees.Rounds != 2 {
-				t.Fatalf("rounds = %d, want 2", trees.Rounds)
-			}
+			w.requireCost(Cost{Rounds: 2, Trees: 1})
 			w.requireHeld(map[string]string{"LEG-1": sharedLock})
 		},
 		"a parent loop is an error that names an issue of it": func(t *testing.T, g graph) {
@@ -562,34 +555,21 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.child("LEG-2", "LEG-1")
 			g.exec(moveSQL, "LEG-1", "LEG-2")
 			w := g.writer()
-			w.lock(Write{Exclusive: []string{"LEG-1"}})
+			w.lock(Write{Named: Named{Exclusive: []string{"LEG-1"}}})
 			if got := testwait.Receive(t, "the write's answer", w.answered); got.err == nil || !strings.Contains(got.err.Error(), "LEG-1") {
 				t.Fatalf("answer = %+v, %v, want an error that names LEG-1", got.trees, got.err)
 			}
 		},
-		"one tree alone takes no deployment lock": func(t *testing.T, g graph) {
+		"a tree held shared covers a read of it and no change": func(t *testing.T, g graph) {
 			g.root("LEG-1")
-			deployment := g.begin()
-			if _, err := advisorystore.LockDeploymentIssueDependencies(advisorystore.Exclusive).Exec(t.Context(), deployment); err != nil {
-				t.Fatal(err)
-			}
-			w := g.writer()
-			trees, err := Lock(t.Context(), w.tx, Write{Exclusive: []string{"LEG-1"}, TreesAlone: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.requireHeld(map[string]string{"LEG-1": exclusiveLock})
-			if held, err := trees.Covers(t.Context(), Write{Exclusive: []string{"LEG-1"}}); !held || err != nil {
-				t.Fatalf("holds LEG-1's tree = %v, %v", held, err)
-			}
-			waits := g.writer()
-			waits.lock(Write{Shared: []string{"LEG-1"}})
-			waits.waitsBehind(deployment)
-			g.commit(deployment)
-			waits.waitsBehind(w.tx)
-			g.commit(w.tx)
-			if held, err := waits.trees().Covers(t.Context(), Write{Exclusive: []string{"LEG-1"}}); held || err != nil {
-				t.Fatalf("a shared hold of LEG-1's tree reads as exclusive = %v, %v", held, err)
+			trees := g.writer().lockNow(Write{Named: Named{Shared: []string{"LEG-1"}}})
+			for _, later := range []struct {
+				named Named
+				held  bool
+			}{{Named{Shared: []string{"LEG-1"}}, true}, {Named{Exclusive: []string{"LEG-1"}}, false}} {
+				if held, err := trees.Covers(t.Context(), later.named); held != later.held || err != nil {
+					t.Errorf("the trees cover %+v = %v, %v, want %v", later.named, held, err, later.held)
+				}
 			}
 		},
 	} {

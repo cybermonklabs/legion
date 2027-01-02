@@ -30,7 +30,7 @@ import (
 func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
-		registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
+		registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SchemaVersion: 25, SigningKeys: []string{"key"}}, nil)
 		must(t, err)
 		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 		w, _ := f.worker(t)
@@ -305,7 +305,7 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	gate(t, f, true, false)
 }
 
-const oldRegister = `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'earlier', 1)`
+const oldRegister = `insert into server_processes (instance, commit, owner_lock_protocol, schema_version) values ($1, 'earlier', 1, 25)`
 
 func registerOlder(t *testing.T, f *fixture) uuid.UUID {
 	t.Helper()
@@ -373,7 +373,7 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	}
 
 	turnOn()
-	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
+	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SchemaVersion: 25, SigningKeys: []string{"key"}}, nil)
 	must(t, err)
 	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 	requireOn("(a) this build's registration", f.Pool)
@@ -382,7 +382,7 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	earlier := uuid.NewString()
 	admitEarlier := func(db executer) {
 		t.Helper()
-		exec(t, db, releaseBeforeAdmit, earlier, "release-before", "build-release-before", []string{"key"}, 1, 1, "", false,
+		exec(t, db, releaseBeforeAdmit, earlier, "release-before", "build-release-before", []string{"key"}, 25, 25, "", false,
 			store.OwnerLockProtocol, 1, processes.KeywordSpecVectors)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
@@ -400,7 +400,7 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	turnOn()
 	mine := uuid.NewString()
 	tx = begin(t, f, pgx.ReadCommitted)
-	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1, '{key}', $2)`,
+	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version) values ($1, '{key}', $2, 25)`,
 		mine, store.OwnerLockProtocol)
 	exec(t, tx, `insert into server_process_search_upkeep (instance) values ($1)`, mine)
 	requireOffUnlessSwitched("(d) this build's two rows in two statements, the process row first", tx)
