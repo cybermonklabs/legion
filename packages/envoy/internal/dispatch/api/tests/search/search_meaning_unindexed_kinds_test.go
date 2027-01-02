@@ -121,17 +121,16 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
 	} {
 		answer := searchUnindexedKinds(t, handler, row.target)
-		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
-			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
+		if answer.degraded != contracts.SearchDegradedEmbedderUnavailable || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
+			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v marked %q",
+				row.target, answer.hits, answer.degraded, row.want, contracts.SearchDegradedEmbedderUnavailable)
 		}
 		select {
 		case text := <-held.entered:
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		if record := awaitSearchRecord(t, database, row.target, answer.record); record.Shape != searchkit.SearchShapeKeywordForTest {
-			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchkit.SearchShapeKeywordForTest)
-		}
+		requireKeywordBusyRecord(t, served, database, row.target, answer.record, core.SearchOutcomeOK)
 	}
 	for _, result := range apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment&kind=document").Results {
 		if result.BlockID != nil {
