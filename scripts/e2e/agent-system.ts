@@ -119,7 +119,9 @@ function builtOver(): Record<string, string> {
 
 /** With --without-plugins, no pod has the plugins for whose tools an agent has the commands dispatch and envoy. */
 function pluginsOver(): Record<string, string> {
-  const names = values["without-plugins"] ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"] : [];
+  const names = values["without-plugins"]
+    ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"]
+    : [];
   return Object.fromEntries(names.map((name) => [`/opt/legion/${name}`, ""]));
 }
 
@@ -315,6 +317,7 @@ async function start() {
       ...cluster.env,
       PATH: `${bin}:${process.env.PATH}`,
       AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
+      AGENT_STAGING_CONTEXT: "kind-agent-system",
       AGENT_STAGING_NAMESPACE: namespace,
       AGENT_STAGING_DAEMON: daemonName,
       AGENT_STAGING_DISPATCH_HOST: dispatchName,

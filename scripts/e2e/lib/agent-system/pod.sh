@@ -54,7 +54,6 @@ while IFS=$tab read -r source path how; do
   mount --bind "/.node$source" "$path"
   [ "$how" = rw ] || mount -o remount,bind,ro "$path"
 done <"/.node$dir/mounts"
-sleep 2147483647 </dev/null >/dev/null 2>&1 &
 echo ready >"/.node$dir/ready"
 shift
 cwd=$1

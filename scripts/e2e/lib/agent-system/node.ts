@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -63,7 +64,19 @@ function childrenOf(parent: number): { pid: number; name: string }[] {
 }
 
 type State = { waiting?: Kube; running?: Kube; terminated?: Kube };
-type Held = { holder: number; env: Record<string, string>; cwd: string };
+/** The first process of a container, once it has become the container's command. */
+function commandUnder(top: number): number | undefined {
+  const [first] = childrenOf(top);
+  const users = (pid: number) => readlinkSync(`/proc/${pid}/ns/user`);
+  try {
+    return first && users(first.pid) !== users(top) ? first.pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Top is the unshare above the first process of a container. */
+type Held = { top: number; first: number; env: Record<string, string>; cwd: string };
 
 class Container {
   state: State = { waiting: { reason: "PodInitializing" } };
@@ -179,12 +192,12 @@ class Container {
       this.keep(child.stdout, "stdout"),
       this.keep(child.stderr, "stderr"),
     ]);
-    while (!existsSync(join(at, "ready")) && child.exitCode === null && !child.signalCode)
+    const begun = () => (existsSync(join(at, "ready")) ? commandUnder(child.pid) : undefined);
+    let first = begun();
+    for (; !first && child.exitCode === null && !child.signalCode; first = begun())
       await Bun.sleep(20);
     const startedAt = now();
-    const [top] = childrenOf(child.pid);
-    const holder = top && childrenOf(top.pid).find(({ name }) => name === "sleep");
-    this.held = holder && { holder: holder.pid, env, cwd };
+    if (first) this.held = { top: child.pid, first, env, cwd };
     this.first ||= Date.now();
     this.state = { running: { startedAt } };
     this.ready = !this.spec.readinessProbe;
@@ -312,9 +325,17 @@ const osSignals: Record<string, number> = {
 };
 
 /** The words that start a command in a running container. */
-export function entering({ holder, cwd }: Held, command: string[]): string[] {
+export function entering({ top, first, cwd }: Held, command: string[]): string[] {
+  const inside = [
+    "-t",
+    `${top}`,
+    "-U",
+    "--preserve-credentials",
+    "-m",
+    `--pid=/proc/${first}/ns/pid`,
+  ];
   return [
-    ...["/usr/bin/nsenter", "-t", `${holder}`, "-U", "--preserve-credentials", "-m", "-p", "--"],
+    ...["/usr/bin/nsenter", ...inside, "--"],
     ...["/usr/bin/nsenter", "-t", "1", "-U", "--preserve-credentials", "--"],
     ...["/usr/bin/env", "-C", cwd, "--", ...command],
   ];
