@@ -382,9 +382,6 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
 }
 
-// holdRemoval keeps back the write with which an unsubscribe takes left off s's interest row, and
-// ends the unsubscribe before that write is answered. land lets the write reach the bucket, and
-// returns once the bucket has answered it.
 func (c *causeCase) holdRemoval(t *testing.T, rows *testnats.UnansweredRelay, s *causeSession, left string) (land func()) {
 	t.Helper()
 	release := make(chan struct{})
