@@ -248,7 +248,7 @@ for step in "${order[@]}"; do
     fail "the step $step sends no webhook of the day at its own multiple and the run's share: $(grep '^webhooks-' "$fake/runner-starts")"
   if [ "$step" = shape ]; then
     sender_s=$(sed -nE "s/^webhooks-shape .* -duration ([0-9]+)s -meta .*/\\1/p" "$fake/runner-starts")
-    [[ $start == *" -duration 15m "*" -warmup 7200s "*" -warmup-end-file "* ]] && ((${sender_s:-0} >= 7200 + 900)) ||
+    [[ $start == *" -duration 15m -warmup 7200s "*" -warmup-end-file "* ]] && ((${sender_s:-0} >= 7200 + 900)) ||
       fail "the measured step's sender does not last for the warm-up's limit of 2 hours and the window after it: it sends for ${sender_s:-no} s beside $start"
   fi
   replay_ended=$(grep -nF -- "cat /work/logs/replay-mix-$step.rc" "$fake/kubectl.log" | tail -n 1 | cut -d: -f1)
