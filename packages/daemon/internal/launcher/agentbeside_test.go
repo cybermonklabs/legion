@@ -283,6 +283,9 @@ func TestTheFirstAnswerOfEachProgram(t *testing.T) {
 				env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
 				active.sessions = emptySessions(t)
 			}
+			if program == shimwire.AgentProgramFromFile {
+				command.Agent.File = &shimwire.LauncherProgramFile{RoleText: "ROLE_TEXT", Skills: filepath.Join(t.TempDir(), "skills")}
+			}
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
 			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {

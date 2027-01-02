@@ -400,7 +400,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	r.gave[sent] = t
 	r.sends(sent, nil, it.blocks)
 	r.mu.Unlock()
-	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
+	err = r.steerInto(session, it.blocks, sent)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)

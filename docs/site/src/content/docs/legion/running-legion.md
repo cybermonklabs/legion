@@ -1470,7 +1470,7 @@ What each part is for:
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
-  default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
+  default), `claude`, `codex` or a name of `agent_programs`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
   `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
   `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
   other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
@@ -1484,6 +1484,12 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+- **`agent_programs`** (optional) names programs of your own that speak the Agent Client Protocol (ACP), each with the path of its file:
+  `agent_programs: {helper: helper.yaml}`.
+  The file has the command that starts the program, its variables and its capabilities.
+  `worker_backends` then takes the name for a role, and `acp_roles` must name that role.
+  The daemon does not start with a wrong file, or when a role's program lacks a capability that the role needs.
+  `docs/deployment.md` in the repository shows the file.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 

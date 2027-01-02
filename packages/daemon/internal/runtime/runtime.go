@@ -850,6 +850,7 @@ type SpawnSpec struct {
 	PhaseCommits PhaseCommits
 
 	AgentProgram string
+	ProgramFile  *ProgramFile
 	CutTurn      bool
 
 	CodexFreshGeneration uint64

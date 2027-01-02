@@ -742,14 +742,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		command.Agent.Directory = dir
 	}
-	if l.spec.AgentProgram == shimwire.AgentProgramCodex && len(command.Agent.Beside) == 0 {
+	if program := l.spec.AgentProgram; (program == shimwire.AgentProgramCodex || program == shimwire.AgentProgramFromFile) && len(command.Agent.Beside) == 0 {
+		name := runtime.BackendOf(l.spec.Backend).Name
 		if _, otherImage := imageDrift(pod, r.image); otherImage {
-			return fail("bring Codex its messages", &runtime.AwaitingPodRound{
+			return fail("bring "+name+" its messages", &runtime.AwaitingPodRound{
 				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s runs an earlier worker image, which has no program of Envoy's to run beside Codex", pod.Name),
+				Reason: fmt.Sprintf("pod %s runs an earlier worker image, which has no program of Envoy's to run beside %s", pod.Name, name),
 			})
 		}
-		return fail("bring Codex its messages", errCodexMessages)
+		return fail("bring "+name+" its messages", errNoEnvoyProgram)
 	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)

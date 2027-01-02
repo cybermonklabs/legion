@@ -60,11 +60,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
   That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`), one for every program that a file of the deployment describes (`fromfile`), and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   Only the ID of a message proves that the conversation shows it.
+  A program of `fromfile` keeps no such ID: there the work or the completed end of a turn proves its message, and no message goes into a turn that runs.
+  Legion gives each conversation of such a program a UUID of its own, and the runner's connection to the program puts the program's ID in its place.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   The hello of a launcher that sends them itself says `sendsReports`, and it says `dispatchTaskStart` when its image has `dispatch task start`, by which the agent gets its task.

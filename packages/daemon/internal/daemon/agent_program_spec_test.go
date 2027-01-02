@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -84,6 +86,69 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 				t.Error("the command agent's start still carries the old task-delivery instructions")
 			}
 		})
+	}
+}
+
+func TestTheSpecOfAProgramOfAFileCarriesItsFile(t *testing.T) {
+	t.Parallel()
+	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := runtime.ProgramFile{Command: []string{"/usr/local/bin/helper", "acp"}, Launch: shimwire.LauncherProgramFile{RoleText: "HELPER_ROLE", Skills: "/skills"}}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		s := specs{stateDir: t.TempDir(), project: "s1", commandPrompts: commanded, appOwners: noAppOwners, modelKeyCommand: "cat /etc/model-key",
+			agentRole:    func(claim.Role) bool { return true },
+			backendFor:   func(claim.Role) runtime.Backend { return "helper" },
+			programFiles: map[runtime.Backend]config.AgentProgram{"helper": {ProgramFile: file}}}
+		token, err := claim.NewToken("s1", "S1-2", role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-2", Role: role})
+		if err != nil {
+			t.Fatalf("the spawn spec of the %s: %v", role, err)
+		}
+		if spec.AgentProgram != shimwire.AgentProgramFromFile || spec.ProgramFile == nil || !reflect.DeepEqual(*spec.ProgramFile, file) {
+			t.Errorf("the spec of the %s names the program %q with the file %+v, want %q with %+v", role, spec.AgentProgram, spec.ProgramFile, shimwire.AgentProgramFromFile, file)
+		}
+		if spec.Secrets[runtime.ClaudeModelKeyCommandSecret] != "cat /etc/model-key" {
+			t.Errorf("the spec of the %s has no command for the key of its model", role)
+		}
+	}
+}
+
+func TestAProgramOfAFileSetsNoVariableOfThePod(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		launch shimwire.LauncherProgramFile
+		want   string
+	}{
+		"in its environment":                        {shimwire.LauncherProgramFile{Environment: map[string]string{"GH_TOKEN": "x"}}, "GH_TOKEN"},
+		"for the text of its role":                  {shimwire.LauncherProgramFile{RoleText: "XDG_STATE_HOME"}, "XDG_STATE_HOME"},
+		"the command for the model key":             {shimwire.LauncherProgramFile{Environment: map[string]string{"LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE": "/missing"}}, "LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
+		"a variable of the worker image":            {shimwire.LauncherProgramFile{Environment: map[string]string{"HOME": "/tmp"}}, "HOME"},
+		"a name of provider_keys":                   {shimwire.LauncherProgramFile{RoleText: "HELPER_MODELS"}, "HELPER_MODELS"},
+		"from one that no role has":                 {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "$HELPER_STATE/x"}}, "$HELPER_STATE"},
+		"from one of Legion's that it does not set": {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "$PI_CODING_AGENT_DIR/x"}}, "$PI_CODING_AGENT_DIR"},
+		"from one of pod.env":                       {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_URL": "$OPERATOR_URL"}}, "$OPERATOR_URL"},
+		"from one of provider_keys":                 {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_LIST": "$HELPER_MODELS"}}, "$HELPER_MODELS"},
+		"skills below one of pod.env":               {shimwire.LauncherProgramFile{Skills: "$OPERATOR_URL/skills"}, "$OPERATOR_URL"},
+		"skills below one that no role has":         {shimwire.LauncherProgramFile{Skills: "$HELPER_STATE/skills"}, "$HELPER_STATE"},
+		"control: variables of its own": {shimwire.LauncherProgramFile{
+			Environment: map[string]string{"HELPER_ROOT": "$XDG_STATE_HOME/$$1", "HELPER_HOME": "$HOME", "HELPER_KEY_FILE": "$LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
+			RoleText:    "HELPER_ROLE", Skills: "$HELPER_ROOT/skills",
+		}, ""},
+	} {
+		_, err := checkOperatorConfig(config.Config{
+			ModelKeyCommand: "cat /etc/model-key",
+			ProviderKeys:    []config.ProviderKey{{Env: "HELPER_MODELS", Secret: "helper-models"}},
+			AgentPrograms:   map[runtime.Backend]config.AgentProgram{"helper": {File: "/etc/legion/helper.yaml", ProgramFile: runtime.ProgramFile{Launch: tc.launch}}},
+			Runtime:         config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{Pod: config.PodConfig{Env: map[string]string{"OPERATOR_URL": "http://models"}}}},
+		}, func(string) (string, bool) { return "", false })
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "/etc/legion/helper.yaml")) {
+			t.Errorf("%s: the answer is %v, want a refusal of %q with the file", name, err, tc.want)
+		}
 	}
 }
 

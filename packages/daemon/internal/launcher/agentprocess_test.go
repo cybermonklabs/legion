@@ -113,6 +113,7 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	homes := map[string]string{
 		"claude-code": "CLAUDE_CONFIG_DIR=" + filepath.Join(state, "claude"),
 		"codex":       "CODEX_HOME=" + filepath.Join(state, "codex"),
+		"from-file":   "ROLE_TEXT=" + role,
 		"oh-my-pi":    "",
 	}
 	offered := newRig(t).hello.AgentPrograms
@@ -121,9 +122,11 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	}
 	for _, name := range offered {
 		home := homes[name]
-		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
-			Program: name, Role: "tester", RoleTextFile: role,
-		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused")
+		order := &shimwire.LauncherAgentOrder{Program: name, Role: "tester", RoleTextFile: role}
+		if name == "from-file" {
+			order.File = &shimwire.LauncherProgramFile{RoleText: "ROLE_TEXT", Skills: filepath.Join(state, "skills")}
+		}
+		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: order}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused")
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue

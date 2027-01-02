@@ -442,6 +442,9 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("start the agent program: %w", err)
 	}
+	if translator, translates := r.program.(Translator); translates {
+		process = translator.Translate(process)
+	}
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 
@@ -457,11 +460,16 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
 	}
-	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+	if agent := conn.Agent(); !r.unmarked() && string(agent.Meta[legionacp.KeyMessageID]) != "true" {
 		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
 		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
 	}
 	return process, conn, exited, r.open(ctx, conn)
+}
+
+func (r *runner) unmarked() bool {
+	_, unmarked := r.program.(Unmarked)
+	return unmarked
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {

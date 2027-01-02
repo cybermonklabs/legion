@@ -108,6 +108,9 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		}
 	}
 	backend, err := LookupBackend(spec.Backend)
+	if spec.ProgramFile != nil {
+		backend, err = BackendOf(spec.Backend), nil
+	}
 	if err != nil {
 		return refuse("%v", err)
 	}

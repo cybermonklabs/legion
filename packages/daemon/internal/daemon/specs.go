@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -62,6 +63,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	programFiles            map[runtime.Backend]config.AgentProgram
 	agentRole               func(claim.Role) bool
 	agentRun                func(claim.Token, uint64) bool
 	runtime                 runtime.Runtime
@@ -117,7 +119,10 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.KeepIssueVolume = kept
 	runsProgram := s.runsAgentProgram(c, spec.Backend)
-	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram) {
+	if program, named := s.programFiles[spec.Backend]; named {
+		spec.ProgramFile = &program.ProgramFile
+	}
+	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram || spec.ProgramFile != nil) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
 		}
@@ -137,7 +142,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	if runsProgram {
-		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
+		spec.AgentProgram = runtime.BackendOf(spec.Backend).AgentProgram
 	}
 	return spec, nil
 }
@@ -175,7 +180,7 @@ func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := s.way.program != "" && s.way.program == runtime.Backends[runtime.Of(backend)].AgentProgram
+	configured := s.way.program != "" && s.way.program == runtime.BackendOf(backend).AgentProgram
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -191,8 +196,15 @@ func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompt
 	return composer, nil
 }
 
+func (s specs) lookupBackend(backend runtime.Backend) (runtime.BackendInfo, error) {
+	if _, named := s.programFiles[backend]; named {
+		return runtime.BackendOf(backend), nil
+	}
+	return runtime.LookupBackend(backend)
+}
+
 func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, error) {
-	info, err := runtime.LookupBackend(backend)
+	info, err := s.lookupBackend(backend)
 	if err != nil {
 		return "", fmt.Errorf("the %s's backend: %w", c.Role, err)
 	}

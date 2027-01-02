@@ -286,6 +286,9 @@ github_apps:
   review:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
+# agent_programs:                      # programs of your own that speak ACP, each with the path of its file:
+#   helper: helper.yaml                # the command, the variables and the capabilities of the program.
+#                                      # worker_backends gives the name to a role, which acp_roles must name.
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
 #   implementer: claude                # or merger) on omp, the default, or claude:
 #                                      # Claude Code under `legion claude-bridge`, which runs under either

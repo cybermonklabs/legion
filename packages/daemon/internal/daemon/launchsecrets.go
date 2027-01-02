@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 
@@ -75,15 +76,29 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
 		audience = broker.ExchangeAudience
 	}
+	exchange := sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)
+	if err := checkProgramFiles(cfg, names, exchange); err != nil {
+		return nil, err
+	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := slices.Clone(claim.Roles)
 	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
 	blockWork := microVM != nil && microVM.BlockWork != nil
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, exchange, blockWork); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil
+}
+
+func checkProgramFiles(cfg config.Config, launchSecrets []string, exchange sandbox.PodExchange) error {
+	for _, name := range slices.Sorted(maps.Keys(cfg.AgentPrograms)) {
+		program := cfg.AgentPrograms[name]
+		if err := sandbox.CheckProgramFile(program.Launch, providerSecretKeys(cfg.ProviderKeys), launchSecrets, exchange); err != nil {
+			return fmt.Errorf("agent_programs.%s: the file %s %w", name, program.File, err)
+		}
+	}
+	return nil
 }
 
 func environLookup(environ []string) func(string) (string, bool) {

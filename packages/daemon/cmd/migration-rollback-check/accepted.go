@@ -50,6 +50,16 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102111500,
+	path:       daemon + "/internal/store/migrations/20270102111500_agent_conversations_programs.up.sql",
+	fileSHA256: "789c785d9b7c14920387eb2d751845d1762dc2c3ae026adca779b94c880d3dc3",
+	previous: []string{"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b", "92a549c0021ce526f36df2d8d13949eaa24618f4",
+		"3dcf7b911259ab95b87217c097ade9f32ad3ad36", "8fc2950b6ac6f1d1c6c47404d0f3ef057d7fedd6", "598e68948cfce764f7852d772a52edd2a9b8fac9", "d4540a5d924ad1c8db0a9a36ae4730851eee7652"},
+	findings: []string{"ALTER TABLE sha256:3c3ebb925321bafc3133fa1cb6abaa7b9d7f5fc2c6b511a55e12ca943b196794"},
+	reason: "the statement only drops agent_conversations_harness_check, a CHECK on a text column, so it refuses no row that an earlier release writes, and it scans and rewrites no row. " +
+		"61.4.1 (8cb167e7), 61.5.0 (c6949d6b), 61.5.1 (a8446718), 61.6.0 (92a549c0), 61.6.1 (3dcf7b91), 62.0.0 (8fc2950b), 62.0.1 (598e6894) and 62.1.0 (d4540a5d) have the same agent_conversations.go and answerloop. The agenthistory of the last three differs only in which claim a token may name, not in what it does with a harness: RegisterConversation and ScanConversations write every column of theirs, and read harness as text. " +
+		"After a rollback a row with another harness stays: the mirror of these releases logs and skips it, and for a stopped agent their answer loop opens only a conversation of omp and answers any other with a fault.",
 }}
 
 type recordMatch struct {

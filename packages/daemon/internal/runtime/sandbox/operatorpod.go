@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -223,6 +225,44 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		if key := providerKeys[name]; key == sessionDSNKey {
 			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
+	}
+	return nil
+}
+
+// CheckProgramFile refuses a file of agent_programs that sets a variable which Legion, the worker image or
+// provider_keys sets in the pod, or that names a variable other than those of RoleDirectories and the command for the
+// model key. The launcher can drop or replace any other before it starts the program.
+func CheckProgramFile(file shimwire.LauncherProgramFile, providerKeys map[string]string, launchSecrets []string, exchange PodExchange) error {
+	taken := podVariables(Pod{}, launchSecrets, exchange)
+	for name := range providerKeys {
+		taken[name] = setter{who: "provider_keys names"}
+	}
+	variables := slices.Sorted(maps.Keys(file.Environment))
+	for _, name := range append(slices.Clone(variables), file.RoleText) {
+		if s, set := taken[name]; set {
+			return fmt.Errorf("sets %s, which %s", name, s.who)
+		}
+	}
+	given := append([]string{"$"}, runtime.RoleDirectories...)
+	if slices.Contains(launchSecrets, runtime.ClaudeModelKeyCommandSecret) {
+		given = append(given, runtime.ClaudeModelKeyCommandFileVariable)
+	}
+	lacks := func(value string, given []string) (missing string) {
+		os.Expand(value, func(name string) string {
+			if !slices.Contains(given, name) {
+				missing = name
+			}
+			return ""
+		})
+		return missing
+	}
+	for _, name := range variables {
+		if missing := lacks(file.Environment[name], given); missing != "" {
+			return fmt.Errorf("names $%s in %s, and a file can name only $%s", missing, name, strings.Join(given[1:], ", $"))
+		}
+	}
+	if missing := lacks(file.Skills, append(slices.Clone(given), variables...)); missing != "" {
+		return fmt.Errorf("names $%s in skills, which can name only $%s and the variables of environment", missing, strings.Join(given[1:], ", $"))
 	}
 	return nil
 }
