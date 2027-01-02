@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch serves `POST /api/v2/markdown-round-trips` as a Huma operation of the module `documents`, in place of a row of its route table. Huma now reads the request. A fault in the request itself is still a 400, and its code is now `INVALID_INPUT` where it was `INVALID_JSON` or `INVALID_QUERY`. A member named twice, a member's name in capitals, and `file` as a list of numbers were accepted and are now refused. A text that holds U+0000 keeps its `400 NUL_CHARACTER` and the header `Dispatch-Text-Refusal`.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464
