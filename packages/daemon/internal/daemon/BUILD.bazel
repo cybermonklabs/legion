@@ -306,6 +306,7 @@ go_test(
         "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/actors",
+        "//packages/daemon/internal/runtime/actors/actorstart",
         "//packages/daemon/internal/runtime/actors/substrate",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/omprules",
