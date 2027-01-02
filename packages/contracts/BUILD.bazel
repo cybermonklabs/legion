@@ -938,6 +938,15 @@ filegroup(
 
 # keep
 filegroup(
+    name = "files_fixtures_composed_workflows_readers_any",
+    srcs = glob(["fixtures/composed-workflows/readers/*"]),
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
     name = "files_fixtures_daemon_api_all",
     srcs = glob(["fixtures/daemon-api/**"]),
     visibility = [
