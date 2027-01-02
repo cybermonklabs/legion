@@ -471,7 +471,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
   test.setTimeout(120_000);
   const world = await seedReferenceWorld();
   const alice = await asUser(browser, "alice");
-  const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
+  const isAgentList = (url: URL) => url.pathname === "/api/v2/agents";
   const listed = Promise.withResolvers<void>();
   const typed = `@${ROLE_TOKEN.replace("-", " ")}`;
 
