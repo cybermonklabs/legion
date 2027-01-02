@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package verification
 
 import (
@@ -12,16 +14,6 @@ import (
 )
 
 const postedMsg = "dispatch: verification: posted the check run"
-
-func (r *writerRig) decisionRevision(number int, head string) int64 {
-	r.t.Helper()
-	var revision int64
-	if err := r.db.Pool.QueryRow(r.t.Context(), `select coalesce(max(revision), 0) from verification_decisions where number = $1 and head_sha = $2`,
-		number, head).Scan(&revision); err != nil {
-		r.t.Fatal(err)
-	}
-	return revision
-}
 
 // TestASharedHeadLogsEachPullRequestWithItsOwnRevision holds #1 of ACME-1 and #2 of ACME-2 at one
 // head, so the run carries the higher of their two revisions, #2's. Each pull request's line names
@@ -314,6 +306,54 @@ func TestAnUnreadPostIsLoggedAfterItsPullRequestCloses(t *testing.T) {
 	}
 	if writes := r.github.Posted(); len(writes) != 1 {
 		t.Fatalf("closing the pull request caused another check write, got %+v", writes)
+	}
+}
+
+func TestAnAcknowledgedUpdateIsLoggedAfterItsPullRequestCloses(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.round()
+	writes := r.github.Posted()
+	first := r.decisionRevision(1, head1)
+	if len(writes) != 1 || writes[0].ID == 0 || writes[0].Conclusion != "success" || first == 0 {
+		t.Fatalf("want the first successful create and its decision, got %+v and revision %d", writes, first)
+	}
+	id := writes[0].ID
+	want := []postedLine{
+		{Msg: postedMsg, Repository: wRepo, PR: 1, Head: head1, CheckRunID: id, Conclusion: "success", Revision: first},
+	}
+	r.reader.failCheck(issue1, 1, head1)
+	r.owe(issue1)
+	r.exec(`create function refuse_verdict_confirmation() returns trigger language plpgsql as $$
+		begin raise exception 'refused the verdict confirmation'; end $$`)
+	r.exec(`create trigger refuse_verdict_confirmation before insert on check_run_verdicts
+		for each row execute function refuse_verdict_confirmation()`)
+	r.round()
+	writes = r.github.Posted()
+	second := r.decisionRevision(1, head1)
+	if len(writes) != 2 || writes[1].Method != "PATCH" || writes[1].ID != id || writes[1].Conclusion != "failure" || second <= first {
+		t.Fatalf("want GitHub to accept a failure update to run %d, got %+v and revisions %d, %d", id, writes, first, second)
+	}
+	if n := r.count(`select count(*) from check_run_post_attempts
+		where repo = $1 and head_sha = $2 and not creates_run and unresolved and received_run_id = $3`, wRepo, head1, id); n != 1 {
+		t.Fatalf("want one unresolved update with the acknowledged run ID %d, got %d", id, n)
+	}
+	if lines := r.postedLines(); !slices.Equal(lines, want) {
+		t.Fatalf("with confirmation refused, logged %+v, want only the original success %+v", lines, want)
+	}
+
+	r.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
+	r.exec(`drop trigger refuse_verdict_confirmation on check_run_verdicts`)
+	r.clock.Advance(time.Minute)
+	r.roundOf(r.writerOf(wApp, wRepo))
+	want = append(want, postedLine{Msg: postedMsg, Repository: wRepo, PR: 1, Head: head1, CheckRunID: id, Conclusion: "failure", Revision: second})
+	if lines := r.postedLines(); !slices.Equal(lines, want) {
+		t.Fatalf("after closing the pull request, logged %+v, want the acknowledged failure after the original success %+v", lines, want)
+	}
+	if writes := r.github.Posted(); len(writes) != 2 {
+		t.Fatalf("recovering the acknowledged update caused another check write, got %+v", writes)
 	}
 }
 
