@@ -27,7 +27,7 @@ It does not announce its rate counters either, so the GitHub rate reading keeps 
 A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
 Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
-The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
+The delivery reconcile and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
 A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
 That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
@@ -229,11 +229,35 @@ The warning `dispatch delivery: a row names another repository that is no parent
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
 The reconcile checks such a row again only after a write changes it.
 
-A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
-So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
-While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
-Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
-The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
+Each architecture worker marks sources on startup and hourly using the database clock.
+It marks enabled sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
+With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
+Pushes, Refresh and saves that need a new import mark a source sooner.
+A push makes the source due at once, also during the wait after a failed read.
+A Settings save can keep a successful default-branch import when the access check confirms the imported commit, its CI checks map and dependency types are current, and the source owes no read.
+When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later.
+A later save keeps that time, so saves within those 5 minutes share one read.
+The end of GitHub App access invalidates stored authority.
+The source's next read checks current access.
+A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read.
+Adding repositories to an installation marks only the repositories named in the event.
+A source whose last read GitHub refused for the App's access is read on its grant mark alone, once that refusal is 5 minutes old, so a grant that restores access is found within minutes.
+Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed 5 minutes after the save.
+A Refresh never takes the source from a read that may still ask GitHub: it waits until that read ends or may ask GitHub nothing more, 2 minutes after its claim, and reads the branch head again unless that read looked the head up after the Refresh's mark.
+A read still writing at that time loses its claim to the Refresh and writes nothing; the Refresh's own read writes the answer.
+A read that a Refresh claims, at once or after such a wait, runs until 2 minutes after its own claim, even when the Refresh's call ends first.
+A worker claims only owed reads, and a failed import keeps its mark with a retry time: 15 minutes, then 30 minutes, then each hour.
+A push during a failed import waits for that retry time with no extra GitHub request.
+After a push that came once the import looked up the branch head, the retry starts from the branch head.
+A Refresh reads at once.
+A read that GitHub did not answer keeps the listings and blobs it got and the part it failed on, and the next read, on any worker and of any build, asks GitHub for none of them again.
+It keeps one commit's `.dispatch` listing, one architecture folder's listing and only the blobs they name.
+Of a folder with more than 1,000 entries, it keeps the entries that every build's reads can use.
+A read that a database error stopped keeps the listings and blobs it got in the same way, under its claim, so the read after the claim ends asks GitHub for none of them again.
+If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
+Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
+When GitHub does not answer the repository metadata request, the worker can still import the architecture notes and keeps the stored CI checks map.
+After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
 Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.
