@@ -66,13 +66,14 @@ func readBatched(t *testing.T, database *store.Store, recorder *storetest.Statem
 // pg_textsearch guesses and with the one that the word counts give, and holds both lists and totals to
 // every readable row scored one by one. The list ends among rows of one score, before and behind the
 // 350th. The best rows of one search stand in another readable project, so its batch must come from the
-// counts of its words: one from the projects' sizes needs a second look at the index.
+// counts of its words: one from the projects' sizes needs a second look at the index. A small project
+// reads the index of each kind, each with the batch that holds the rows of one kind.
 //
 // Then a project that the reader may not read gains more and better rows than the batch holds. The
 // reader's search sends the same statements, looks at the index again, and answers the same.
 func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	t.Parallel()
-	const homeRows, awayRows, hiddenRows = contracts.SearchTotalCap + 10, 2000, 3000
+	const homeRows, awayRows, hiddenRows, titleIndexes = contracts.SearchTotalCap + 10, 2000, 3000, 2
 	recorder := &storetest.StatementRecorder{}
 	options := serverOnLists(oneList)
 	options.Tracer = recorder
@@ -86,16 +87,19 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 		countedRows([]countedWord{{"ruby", 1200, 1200}, {"garnet", 600, 0}}, "AWAY", awayRows, draw)...))
 	searches := []string{"garnet", "quartz", "cobalt", "ruby garnet", "ruby cobalt quartz", "borealis garnet"}
 	home := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "AWAY"), Project: "HOME", WideRows: 1}
-	both := home
-	both.Project, both.Projects = "", []string{"HOME", "AWAY"}
+	both, small := home, home
+	both.Project, both.Projects, small.WideRows = "", []string{"HOME", "AWAY"}, 0
 	readers := []struct {
 		name     string
 		fields   core.SearchParametersFieldsForTest
 		projects []string
+		path     string
+		indexes  int
 	}{
-		{"one project", home, []string{"HOME"}},
-		{"two projects", both, []string{"HOME", "AWAY"}},
-		{"every project", core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}, []string{"HOME", "AWAY", "PRIV"}},
+		{"one project", home, []string{"HOME"}, pathOneWide, 1},
+		{"one small project", small, []string{"HOME"}, pathOneNarrow, len(keywordListKinds)},
+		{"two projects", both, []string{"HOME", "AWAY"}, pathOneWide, 1},
+		{"every project", core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}, []string{"HOME", "AWAY", "PRIV"}, pathOneWide, 1},
 	}
 	compare := func(step string) map[string]batchedAnswer {
 		t.Helper()
@@ -104,14 +108,14 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 			for _, text := range searches {
 				name := step + ", " + reader.name + ": " + text
 				guessed, counted := readBatched(t, database, recorder, reader.fields, text, false), readBatched(t, database, recorder, reader.fields, text, true)
-				best, matches := bestOf(t, database, text, nil, reader.projects...)
+				best, matches := bestOf(t, database, text, reader.path == pathOneNarrow, nil, reader.projects...)
 				requireSameList(t, name+", as pg_textsearch guesses", guessed.list, best)
 				requireSameList(t, name+", by the counts", counted.list, best)
-				if want := int64(min(matches, contracts.SearchTotalCap+1)); guessed.matched != want || counted.matched != want || guessed.path != pathOneWide || counted.path != pathOneWide {
-					t.Errorf("%s: the two searches took the ways %q and %q and counted %d and %d rows, want %q and %d", name, guessed.path, counted.path, guessed.matched, counted.matched, pathOneWide, want)
+				if want := int64(min(matches, contracts.SearchTotalCap+1)); guessed.matched != want || counted.matched != want || guessed.path != reader.path || counted.path != reader.path {
+					t.Errorf("%s: the two searches took the ways %q and %q and counted %d and %d rows, want %q and %d", name, guessed.path, counted.path, guessed.matched, counted.matched, reader.path, want)
 				}
-				if len(guessed.batches) != 0 || len(counted.batches) != len(counted.scans) || !slices.Equal(guessed.scans, counted.scans) || counted.scans[0] != scanToTheList {
-					t.Errorf("%s: pg_textsearch's guess made the scans %q with the batches %q, the counts %q with %q, want the same scans, first %q, and a batch for each of the counts' alone",
+				if len(guessed.batches) != 0 || len(counted.batches) != len(counted.scans) || !slices.Equal(guessed.scans, counted.scans) || reader.path == pathOneWide && counted.scans[0] != scanToTheList {
+					t.Errorf("%s: pg_textsearch's guess made the scans %q with the batches %q, the counts %q with %q, want the same scans, a wide one first %q, and a batch for each of the counts' alone",
 						name, guessed.scans, guessed.batches, counted.scans, counted.batches, scanToTheList)
 				}
 				answers[reader.name+": "+text] = counted
@@ -121,19 +125,15 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	}
 	before := compare("without hidden rows")
 	for _, reader := range readers {
-		once := readBatched(t, database, recorder, reader.fields, "quartz", false)
-		if len(once.scans) != 1 {
-			t.Fatalf("%s: quartz made the scans %q with pg_textsearch's guess, want one", reader.name, once.scans)
-		}
 		for _, text := range searches {
-			if answer := before[reader.name+": "+text]; once.passes == 0 || answer.passes != once.passes*len(answer.scans) {
-				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, as quartz with pg_textsearch's guess", reader.name, text, answer.passes, answer.scans, answer.batches, once.passes)
+			if answer, once := before[reader.name+": "+text], reader.indexes+titleIndexes; answer.passes != once*len(answer.scans) {
+				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, once at each index", reader.name, text, answer.passes, answer.scans, answer.batches, once)
 			}
 		}
 	}
 	seedKeywordRows(t, database, countedRows([]countedWord{{"ruby", hiddenRows, hiddenRows}, {"garnet", hiddenRows, hiddenRows}}, "PRIV", hiddenRows, draw))
 	after, again := compare("beside hidden rows"), 0
-	for _, reader := range readers[:2] {
+	for _, reader := range readers[:3] {
 		for _, text := range searches {
 			name := reader.name + ": " + text
 			requireSameList(t, name+", before and after the hidden rows", after[name].list, before[name].list)

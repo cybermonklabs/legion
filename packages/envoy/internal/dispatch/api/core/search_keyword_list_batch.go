@@ -64,10 +64,6 @@ func (p SearchParameters) keywordListBatch(ctx context.Context, tx pgx.Tx, engin
 	return searchKeywordListBatchFor(wanted, held), setSearchRemainingBound(ctx, tx, p, until, 0)
 }
 
-// searchKeywordListBatchFor is how many of the best rows of every readable project hold about wanted
-// rows of the search's projects. The rarest word weighs most in a score, so the best rows are first those that
-// hold it, then those of the next word. The last of held counts all readable rows, whose share the
-// best rows never need less than.
 func searchKeywordListBatchFor(wanted int, held []searchKeywordListRowsHeld) int {
 	rows, left := 0.0, float64(wanted)
 	for _, word := range held {

@@ -91,7 +91,7 @@ func countedRows(words []countedWord, project string, rows int, draw *rand.Rand)
 	return made
 }
 
-func bestOf(t *testing.T, database *store.Store, text string, gone []string, projects ...string) (best []string, matches int) {
+func bestOf(t *testing.T, database *store.Store, text string, narrow bool, gone []string, projects ...string) (best []string, matches int) {
 	t.Helper()
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 		engine, err := core.ReadSearchEngine(ctx, tx, text)
@@ -101,7 +101,7 @@ func bestOf(t *testing.T, database *store.Store, text string, gone []string, pro
 		all := slices.DeleteFunc(scoredItems(t, ctx, tx, engine, projects), func(item scoredItem) bool {
 			return slices.Contains(gone, item.kind+" "+item.id)
 		})
-		best, matches = itemNames(bestItems(all, nil, false)), len(all)
+		best, matches = itemNames(bestItems(all, nil, narrow)), len(all)
 	})
 	return best, matches
 }
@@ -154,7 +154,7 @@ func TestTheKeywordListReadsNoFurtherThanItsEndWhereAWordFillsTheTotal(t *testin
 			fields.Text = search.text
 			name := fmt.Sprintf("%s: %s", step, fields.Text)
 			answer := readCounted(t, database, recorder, keywordListSearch{fields: fields}.parameters(t, oneList))
-			best, matches := bestOf(t, database, fields.Text, gone, projects...)
+			best, matches := bestOf(t, database, fields.Text, false, gone, projects...)
 			requireSameList(t, name, answer.list, best)
 			if answer.path != pathOneWide || answer.matched != int64(min(matches, contracts.SearchTotalCap+1)) || !slices.Equal(answer.scans, search.scans) {
 				t.Errorf("%s: the search took the way %q, counted %d of %d rows and made the scans %q, want %q and %q",
