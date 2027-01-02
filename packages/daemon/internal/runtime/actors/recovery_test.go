@@ -318,6 +318,7 @@ func lastRestart(t *testing.T, rec Recovery) Restart {
 // can be confirmed, the owner's own retry reads it with no later event, and the actor starts cold on
 // its twin template with the restart recorded.
 func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -359,6 +360,7 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 // end, the kubelet's proof, which needs the recorded end since the pod object is gone, confirms the
 // stop with no later event, and the actor starts cold.
 func TestAWorkerLossRecordsThePodsEndAndTheStopIsReadAgainWithNoEvent(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -392,6 +394,7 @@ func TestAWorkerLossRecordsThePodsEndAndTheStopIsReadAgainWithNoEvent(t *testing
 // recorded. A node deletion of the recorded node's name and another UID is of another node, and
 // starts no recovery.
 func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(time.Hour) } })
 	actor := spawnTester(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -429,6 +432,7 @@ func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
 // RevertActor is held, with its lock, a node loss that names both actors' node starts the second
 // actor cold, and the first finishes once its call is answered.
 func TestARecoveryHeldOnOneActorHoldsUpNoOtherActor(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	first := spawnTester(t, g, owners)
@@ -477,6 +481,7 @@ func TestARecoveryHeldOnOneActorHoldsUpNoOtherActor(t *testing.T) {
 // At the daemon's start the sweep takes the loss of a recorded worker that its look finds gone, as
 // a watch event does, and a look that finds the worker present starts nothing.
 func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -513,6 +518,7 @@ func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testin
 // PID 1 of the recorded activation answers on the actor's link that it ended every other process.
 // While PID 1 ends none, the actor stays stopped and the owner asks again.
 func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -551,6 +557,7 @@ func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *tes
 // 30 minutes after PID 1's notice. An actor not saved by then goes to recovery and starts cold
 // once its old worker is confirmed stopped.
 func TestADrainsSuspendEndsWithTheWorkersDrainAndTheActorRecovers(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	activation := owners.recoveryOf(actor.UID).Worker.Activation
@@ -598,6 +605,7 @@ func TestADrainsSuspendEndsWithTheWorkersDrainAndTheActorRecovers(t *testing.T) 
 // A daemon that starts while a record holds a drain's suspend finishes the suspend inside the
 // drain, and after the drain's end calls no suspend and recovers the actor.
 func TestADaemonThatStartsMidDrainSuspendsInsideTheDrainAndRecoversAfterIt(t *testing.T) {
+	t.Parallel()
 	midDrain := func(t *testing.T, drainBy time.Time) (*rig, *recoveryOwners, Owner, int) {
 		g, owners, _ := newRecoveryRig(t)
 		actor := spawnTester(t, g, owners)
@@ -658,6 +666,7 @@ func untilRecovered(t *testing.T, g *rig, owners *recoveryOwners, actor Owner, f
 }
 
 func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, false)
@@ -679,6 +688,7 @@ func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.
 }
 
 func TestADeadAgentIsStartedOnlyAfterItsLauncherAnswersTheStop(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	spawnTester(t, g, owners)
 	token := g.spec(testIssue, claim.RoleTester, 2).Claim
@@ -713,6 +723,7 @@ func TestADeadAgentIsStartedOnlyAfterItsLauncherAnswersTheStop(t *testing.T) {
 }
 
 func TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: start}
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = clock.now })
@@ -752,6 +763,7 @@ func TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded(t *te
 // holds, with no start after it, and a daemon that starts again takes that first failed start
 // from the record.
 func TestTheFailedStartsAlertComesOnItsOwnAndAfterARestartFromTheRecord(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: start}
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = clock.now })
@@ -778,6 +790,7 @@ func TestTheFailedStartsAlertComesOnItsOwnAndAfterARestartFromTheRecord(t *testi
 }
 
 func TestADrainSuspendsTheActorAndResumesTheSameProcess(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	activation := owners.recoveryOf(actor.UID).Worker.Activation
@@ -809,6 +822,7 @@ func TestADrainSuspendsTheActorAndResumesTheSameProcess(t *testing.T) {
 }
 
 func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, true)
@@ -849,6 +863,7 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 // (templateReplaced), and a revert adds nothing. Control: an owner that resumes warm only after a
 // confirmed save reverts it first.
 func TestAMovedActorWhoseSaveIsNotConfirmedResumesWithNoRevert(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, false)
@@ -874,6 +889,7 @@ func TestAMovedActorWhoseSaveIsNotConfirmedResumesWithNoRevert(t *testing.T) {
 // A release leaves a running actor on its template, and the actor's next suspend moves it to the
 // released template, which its next resume boots.
 func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
@@ -909,6 +925,7 @@ func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
 // launcher nothing, and the next start stops no generation. The launcher refuses a start while a
 // generation runs, so one process of the role runs at a time.
 func TestADeadAgentIsGoneOnlyOnPIDOnesOwnExitReport(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
 	if err != nil {
@@ -963,6 +980,7 @@ func TestADeadAgentIsGoneOnlyOnPIDOnesOwnExitReport(t *testing.T) {
 // an earlier activation and starts no recovery; nor does the loss of a sleeping actor's old worker,
 // or a crash event after its save.
 func TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	actor := spawnTester(t, g, owners)
@@ -1014,6 +1032,7 @@ func countCalls(calls []string, call string) int {
 // first recovery, which differs from the template of the latest save: the owner does not point the
 // actor back at the template whose save a resume would restore.
 func TestASecondCrashWithNoSaveSinceTheFirstRecoveryKeepsItsTemplate(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	actor := spawnSaved(t, g, owners)
@@ -1048,6 +1067,7 @@ func TestASecondCrashWithNoSaveSinceTheFirstRecoveryKeepsItsTemplate(t *testing.
 // A crash of an actor that has no save starts it cold on its own template: no save of it can come
 // back.
 func TestACrashOfAnActorWithNoSaveStartsItColdOnItsOwnTemplate(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	actor := spawnTester(t, g, owners)
@@ -1076,6 +1096,7 @@ func TestACrashOfAnActorWithNoSaveStartsItColdOnItsOwnTemplate(t *testing.T) {
 // A move that Agent Substrate refuses ends with the actor suspended on its template: the owner sends
 // no RevertActor, owes no restart, and raises the actor-move-refused alert.
 func TestARefusedMoveLeavesTheActorSuspendedAndRevertsNothing(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, true)
@@ -1107,6 +1128,7 @@ func TestARefusedMoveLeavesTheActorSuspendedAndRevertsNothing(t *testing.T) {
 // it finds the role gone, so the supervisor starts it again, and the new start names the new boot.
 // A warm resume keeps the boot, so the probe of the same role finds it only not connected.
 func TestAColdStartEndsTheRolesOfTheEarlierBootAndAWarmResumeKeepsThem(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
 	if err != nil {
@@ -1162,6 +1184,7 @@ func TestAColdStartEndsTheRolesOfTheEarlierBootAndAWarmResumeKeepsThem(t *testin
 // A warm resume marks the actor's save unconfirmed in the write that records the resume, before its
 // call, and keeps the actor's boot.
 func TestAWarmResumeMarksTheSaveUnconfirmedBeforeItsCall(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	boot := owners.recoveryOf(actor.UID).Worker.Boot
@@ -1199,6 +1222,7 @@ func TestAWarmResumeMarksTheSaveUnconfirmedBeforeItsCall(t *testing.T) {
 // The owner adopts no role over a launcher link of another activation than the one its record
 // holds: it resumes the actor and waits for the link of the recorded activation.
 func TestTheOwnerAdoptsNothingOverALinkOfAnotherActivation(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	g.rolesConnected(actor.UID)
@@ -1233,6 +1257,7 @@ func TestTheOwnerAdoptsNothingOverALinkOfAnotherActivation(t *testing.T) {
 // recorded activation proves that the activation runs and ends the recovery with no lifecycle call.
 // A hello of another activation does not.
 func TestAHelloOfTheRecordedActivationEndsTheRecoveryOfAClosedLink(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.LinkGrace = 100 * time.Millisecond })
 	actor := spawnTester(t, g, owners)
 	recorded := owners.recoveryOf(actor.UID)
@@ -1266,6 +1291,7 @@ func TestAHelloOfTheRecordedActivationEndsTheRecoveryOfAClosedLink(t *testing.T)
 // The owner records an agent's restart only once it sent the launcher's start, with the start's
 // request ID, and records each request once.
 func TestAnAgentRestartIsRecordedOnlyAtASentStartAndOncePerRequest(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	owners.put(actor.UID, Sleep{Transition: newTransition("recover", CauseCrashed, actor.UID, time.Now()), Phase: PhaseConfirming}, func(*Recovery) {})
@@ -1306,6 +1332,7 @@ func TestAnAgentRestartIsRecordedOnlyAtASentStartAndOncePerRequest(t *testing.T)
 // only PID 1 on the actor's link can prove the stop. Once it ends every process of its activation, the
 // actor starts cold.
 func TestARefusedColdResumeWaitsForPIDOneOfTheAttemptedActivation(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	actor := spawnSaved(t, g, owners)
@@ -1360,6 +1387,7 @@ func TestARefusedColdResumeWaitsForPIDOneOfTheAttemptedActivation(t *testing.T) 
 // cold start goes on to the twin template. Control: the owner's revert without the uid guard is
 // refused, and the owner stays in its revert.
 func TestARevertThatFinishedBeforeARestartIsSentAgainAndTheColdStartGoesOn(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnSaved(t, g, owners)
 	owners.put(actor.UID, Sleep{Transition: newTransition("cold", CauseCrashed, actor.UID, time.Now()), Phase: PhaseReverting}, func(*Recovery) {})
