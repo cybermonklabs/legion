@@ -20,3 +20,14 @@ index d5ff0ff56a7..8571a8d4880 100644
 +		}
  		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
  		if producer == nil {
+diff --git a/packages/envoy/internal/dispatch/api/delivery/zz_planted.go b/packages/envoy/internal/dispatch/api/delivery/zz_planted.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/delivery/zz_planted.go
+@@ -0,0 +1,6 @@
++package delivery
++
++func plantedUnreachable() int {
++	return 1
++	return 2
++}
