@@ -301,21 +301,16 @@ func checkBroadcast(a arguments) []issue {
 
 func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	if len(a.texts("topics")) == 0 {
-		self, err := c.ops.ViewSelf(ctx)
-		if err != nil {
+		if _, err := c.ops.ViewSelf(ctx); err != nil {
 			return nil, err
 		}
-		return subscribed{interestRow: rowOf(self.Socket)}, nil
+		return subscribeAnswer(agentsocket.SubscribeAnswer{}), nil
 	}
 	result, err := c.ops.Follow(ctx, a.texts("topics"))
 	if err != nil {
 		return nil, err
 	}
-	answer := result.Answer
-	if answer.RegistrationError != "" {
-		return registrationFailed{Added: list(answer.Added), RegistrationError: answer.RegistrationError}, nil
-	}
-	return subscribed{interestRow: rowOf(result.Session, answer.Added...), Warnings: answer.Warnings, Refused: answer.Refused}, nil
+	return subscribeAnswer(result.Answer), nil
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -323,13 +318,13 @@ func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 		if _, err := c.ops.ViewSelf(ctx); err != nil {
 			return nil, err
 		}
-		return unsubscribed{Removed: []string{}, Kept: []string{}}, nil
+		return unsubscribeAnswer(agentsocket.UnsubscribeAnswer{}), nil
 	}
 	result, err := c.ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: a.texts("topics"), All: !a.has("topics")})
 	if err != nil {
 		return nil, err
 	}
-	return unsubscribed{Removed: list(result.Answer.Removed), Kept: list(result.Answer.Kept), RegistrationError: result.Answer.RegistrationError}, nil
+	return unsubscribeAnswer(result.Answer), nil
 }
 
 func callList(ctx context.Context, c *caller, _ arguments) (any, error) {

@@ -1,5 +1,5 @@
 {
-  "source": "spec v96 spec.md R17 row P10, line 466, and line 442",
+  "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?}, the socket's answer; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
   "cases": [
     {
       "name": "a kept list",
@@ -43,7 +43,7 @@
         ]
       },
       "want": {
-        "source": "spec v96 spec.md R17 row P10, line 466: {removed, kept, registrationError?} with the socket's kept; line 442 keeps removed and registrationError",
+        "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
         "result": {
           "removed": [
             "notifications.team.example"
@@ -102,7 +102,7 @@
         ]
       },
       "want": {
-        "source": "spec v96 spec.md R17 row P10, line 466: {removed, kept, registrationError?} with the socket's kept; line 442 keeps removed and registrationError",
+        "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
         "result": {
           "removed": [
             "notifications.team.example"
@@ -111,7 +111,7 @@
             "notifications.agent.${A}",
             "notifications.role.example-lead"
           ],
-          "registrationError": "not connected to Envoy: this holds from the next connection"
+          "registration_error": "not connected to Envoy: this holds from the next connection"
         },
         "requests": {
           "socket POST /unsubscribe": 1,

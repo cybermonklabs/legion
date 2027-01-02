@@ -20,21 +20,21 @@ func scriptListenerWrites(r *envoyopstest.Rig) {
 	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`})
 }
 
-func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
+// The expected results are the socket's answers (agentsocket.SubscribeAnswer and UnsubscribeAnswer),
+// the shapes of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/
+// follow-answers.ts:8-21 at fc89d94ba358), which ruling 111m makes rows P1 and P10 of spec v109 R17.
+func TestSubscribeGivesTheSocketsAnswerWithEveryArray(t *testing.T) {
 	infraAll := `{"topic":"notifications.team.infra.all","source":"both"}`
+	refused := `{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":["w1"]}`
+	failed := `{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[],"registration_error":"not connected to Envoy: this holds from the next connection"}`
 	for _, tc := range []struct{ name, followed, answer, want string }{
-		{"refused and warned", infraAll,
-			`{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":["w1"]}`,
-			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"],"warnings":["w1"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
-		{"a followed topic refused", infraAll + `,{"topic":"notifications.github.acme.private.pr.7","source":"live"}`,
-			`{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":[]}`,
-			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.github.acme.private.pr.7","notifications.team.example"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
-		{"all added", infraAll,
-			added,
-			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"]}`},
-		{"registration failed", infraAll,
-			`{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[],"registration_error":"not connected to Envoy: this holds from the next connection"}`,
-			`{"added":["notifications.team.example"],"registrationError":"not connected to Envoy: this holds from the next connection"}`},
+		{"refused and warned", infraAll, refused, refused},
+		{"a followed topic refused", infraAll + `,{"topic":"notifications.github.acme.private.pr.7","source":"live"}`, refused, refused},
+		{"all added", infraAll, added, added},
+		{"registration failed", infraAll, failed, failed},
+		{"arrays the socket leaves out or sends as null", infraAll,
+			`{"added":["notifications.team.example"],"already":null}`,
+			`{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[`+tc.followed+`],"refused":[]`))
@@ -48,6 +48,9 @@ func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
 				t.Fatalf("%d subscribe writes, want one", len(writes))
 			}
 			sameJSON(t, "subscribe body", string(writes[0].Body), `{"topics":["notifications.team.example","notifications.github.acme.private.pr.7"]}`)
+			if reads := r.SocketRequests("/session"); len(reads) != 2 {
+				t.Errorf("%d GET /session, want 2: the first read and the read again before the write (R10, ruling 111k)", len(reads))
+			}
 			if contacts := r.Listener.Requests(); len(contacts) != 0 {
 				t.Errorf("a socket subscribe made listener requests: %v", contacts)
 			}
@@ -55,21 +58,37 @@ func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
 	}
 }
 
+func TestSubscribeWithNoTopicsReadsTheSessionAndGivesFourEmptyArrays(t *testing.T) {
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.infra.all","source":"both"}],"refused":[]`))
+	got := succeed(t, open(t, r), "envoy_subscribe", map[string]any{"topics": []any{}})
+	if want := `{"added":[],"already":[],"refused":[],"warnings":[]}`; got != want {
+		t.Errorf("result = %s, want %s", got, want)
+	}
+	if reads, writes := len(r.SocketRequests("/session")), len(r.SocketRequests("/subscribe")); reads != 1 || writes != 0 {
+		t.Errorf("%d GET /session and %d POST /subscribe, want the one identity read and no write", reads, writes)
+	}
+}
+
 func TestUnsubscribeGivesWhatTheSocketKept(t *testing.T) {
+	kept := `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `"]}`
+	failed := `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `"],"registration_error":"not connected to Envoy: this holds from the next connection"}`
 	for _, tc := range []struct {
-		name string
-		args map[string]any
-		sent []string
+		name         string
+		args         map[string]any
+		sent         []string
+		answer, want string
 	}{
-		{"every topic", map[string]any{}, nil},
-		{"named topics", map[string]any{"topics": []any{"notifications.team.example"}}, []string{"notifications.team.example"}},
+		{"every topic", map[string]any{}, nil, kept, kept},
+		{"named topics", map[string]any{"topics": []any{"notifications.team.example"}}, []string{"notifications.team.example"}, kept, kept},
+		{"a failed registration", map[string]any{"topics": []any{"notifications.team.example"}}, []string{"notifications.team.example"}, failed, failed},
+		{"arrays the socket leaves out", map[string]any{"topics": []any{"notifications.team.example"}}, []string{"notifications.team.example"}, `{}`, `{"removed":[],"kept":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-			r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `"]}`})
+			r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: tc.answer})
 			got := succeed(t, open(t, r), "envoy_unsubscribe", tc.args)
-			if want := `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `"]}`; got != want {
-				t.Errorf("result = %s, want %s", got, want)
+			if got != tc.want {
+				t.Errorf("result = %s, want %s", got, tc.want)
 			}
 			writes := r.SocketRequests("/unsubscribe")
 			if len(writes) != 1 {

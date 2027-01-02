@@ -228,40 +228,29 @@ type interestRow struct {
 	Topics    []string `json:"topics"`
 }
 
-func rowOf(session *agentsocket.Session, extra ...string) interestRow {
+func rowOf(session *agentsocket.Session) interestRow {
 	row := interestRow{Topics: []string{}}
-	var topics []string
-	if session != nil {
-		row.SessionID, row.MachineID, row.Dir = session.Session, session.MachineID, session.Dir
-		for _, t := range session.Topics {
-			topics = append(topics, t.Topic)
-		}
+	if session == nil {
+		return row
 	}
+	row.SessionID, row.MachineID, row.Dir = session.Session, session.MachineID, session.Dir
 	seen := map[string]bool{}
-	for _, t := range append(topics, extra...) {
-		if !seen[t] {
-			seen[t] = true
-			row.Topics = append(row.Topics, t)
+	for _, t := range session.Topics {
+		if !seen[t.Topic] {
+			seen[t.Topic] = true
+			row.Topics = append(row.Topics, t.Topic)
 		}
 	}
 	return row
 }
 
-type subscribed struct {
-	interestRow
-	Warnings []string                   `json:"warnings,omitempty"`
-	Refused  []agentsocket.TopicRefusal `json:"refused,omitempty"`
+func subscribeAnswer(a agentsocket.SubscribeAnswer) agentsocket.SubscribeAnswer {
+	return agentsocket.SubscribeAnswer{Added: list(a.Added), Already: list(a.Already), Refused: list(a.Refused),
+		Warnings: list(a.Warnings), RegistrationError: a.RegistrationError}
 }
 
-type registrationFailed struct {
-	Added             []string `json:"added"`
-	RegistrationError string   `json:"registrationError"`
-}
-
-type unsubscribed struct {
-	Removed           []string `json:"removed"`
-	Kept              []string `json:"kept"`
-	RegistrationError string   `json:"registrationError,omitempty"`
+func unsubscribeAnswer(a agentsocket.UnsubscribeAnswer) agentsocket.UnsubscribeAnswer {
+	return agentsocket.UnsubscribeAnswer{Removed: list(a.Removed), Kept: list(a.Kept), RegistrationError: a.RegistrationError}
 }
 
 type listed struct {

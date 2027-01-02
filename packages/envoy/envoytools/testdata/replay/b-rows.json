@@ -67,12 +67,18 @@
    },
    "name": "B-envoy_subscribe-a1 with a socket",
    "want": {
-    "source": "B-envoy_subscribe-a1: taken: result as A-P1a; 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  : ",
+    "source": "B-envoy_subscribe-a1: taken: result as A-P1a, the socket's answer {added, already, refused, warnings} (ruling 111m, spec v109 R17 P1; follow-answers.ts:8-14 at fc89d94ba358); 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  : ",
     "kind": "result",
     "requests": {
      "listener": 0,
      "socket POST /subscribe": 1,
      "socket GET /session": 2
+    },
+    "result": {
+     "added": [],
+     "already": [],
+     "refused": [],
+     "warnings": []
     }
    }
   },
@@ -383,14 +389,20 @@
    },
    "name": "B-envoy_subscribe-e1 with a socket",
    "want": {
-    "source": "B-envoy_subscribe-e1: taken: result as A-P1a; 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  , as class (a) of this tool: ",
+    "source": "B-envoy_subscribe-e1: taken: result as A-P1a, the socket's answer {added, already, refused, warnings} (ruling 111m, spec v109 R17 P1; follow-answers.ts:8-14 at fc89d94ba358); 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  , as class (a) of this tool: ",
     "kind": "result",
     "requests": {
      "listener": 0,
      "socket POST /subscribe": 1,
      "socket GET /session": 2
     },
-    "absent_from_bodies": "capture_unknown_member"
+    "absent_from_bodies": "capture_unknown_member",
+    "result": {
+     "added": [],
+     "already": [],
+     "refused": [],
+     "warnings": []
+    }
    }
   },
   {
@@ -5123,7 +5135,7 @@
    },
    "name": "B-envoy_subscribe-empty1",
    "want": {
-    "source": "B-envoy_subscribe-empty1: taken: 0 socket writes, 1 socket `GET /session` and 0 listener requests; the result is the P1 row (the members of A-P1a) from that read, with the topics unchanged. NC-8 answer (`r5/rulings-nc.md` item 4): \"`envoy_subscribe` sends the socket nothing, and gives the P1 result from one `GET /session`\"; \"Each case counts 0 socket writes\". : a tool result, not an error; ",
+    "source": "B-envoy_subscribe-empty1: taken: 0 socket writes, 1 socket `GET /session` and 0 listener requests; the result is four empty arrays, {added: [], already: [], refused: [], warnings: []}, after that read (ruling 111m, spec v109 R17 P1: empty topics gives four empty arrays after the first read). NC-8 answer (`r5/rulings-nc.md` item 4): \"`envoy_subscribe` sends the socket nothing, and gives the P1 result from one `GET /session`\"; \"Each case counts 0 socket writes\". : a tool result, not an error; ",
     "kind": "result",
     "requests": {
      "listener": 0,
@@ -5131,12 +5143,10 @@
      "socket GET /session": 1
     },
     "result": {
-     "session_id": "${A}",
-     "machine_id": "capture-machine",
-     "dir": "/capture/project-dir",
-     "topics": [
-      "notifications.team.capture-valid"
-     ]
+     "added": [],
+     "already": [],
+     "refused": [],
+     "warnings": []
     }
    }
   },

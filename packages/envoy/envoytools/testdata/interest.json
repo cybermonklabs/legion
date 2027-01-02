@@ -1,9 +1,9 @@
 {
-  "source": "spec v96 spec.md R17 rows P1, P2 and P4 (lines 448, 450 and 454) with lines 434, 438 and 442, and R42 (lines 896 and 902); today's results from /work/infra-3469/envoy-mcp-server/today-captures/ 01-subscribe.json, 02-list.json and 03-role-set.json",
+  "source": "spec v96 spec.md R17 rows P1, P2 and P4 (lines 448, 450 and 454) with lines 434, 438 and 442, and R42 (lines 896 and 902); today's results from /work/infra-3469/envoy-mcp-server/today-captures/ 01-subscribe.json, 02-list.json and 03-role-set.json; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131) for the envoy_subscribe cases",
   "cases": [
     {
       "name": "envoy_subscribe: two topics and one warning",
-      "source": "capture 01-subscribe.json [0] and [2] (today's result: the interest record's members, stopped dropped, with the warnings of the registration answer); spec v96 spec.md R17 row P1, line 448",
+      "source": "capture 01-subscribe.json [0] and [2] give the socket's answer with the warning; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
       "socket": {
         "routes": {
           "GET /session": [
@@ -70,16 +70,14 @@
         ]
       },
       "want": {
-        "source": "spec v96 spec.md R17 row P1, line 448: from the socket's answer and one GET /session; R42, line 896: no updated_at and no extra listener request",
+        "source": "spec v109 R17 row P1 (ruling 111m): {added, already, refused, warnings, registration_error?}, the socket's answer, after the two GET /session of R10 (ruling 111k); R42: no updated_at, no stopped and no listener request",
         "result": {
-          "session_id": "${A}",
-          "machine_id": "pod-3f",
-          "dir": "/work/src/legion",
-          "topics": [
-            "notifications.agent.${A}",
+          "added": [
             "notifications.team.capture-one",
             "notifications.team.capture-two"
           ],
+          "already": [],
+          "refused": [],
           "warnings": [
             "notifications.team.capture-two is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
           ]
@@ -97,7 +95,7 @@
     },
     {
       "name": "envoy_subscribe: a partial refusal beside a warning",
-      "source": "spec v96 spec.md R17 line 438: in P1, refused is present only when Envoy refuses some topics, apart from warnings; capture 01-subscribe.json [1] gives the warning fixture-warning-with-no-space",
+      "source": "spec v109 R17 row P1 (ruling 111m): refused holds each refused topic with its reason, apart from warnings; capture 01-subscribe.json [1] gives the warning fixture-warning-with-no-space; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
       "socket": {
         "routes": {
           "GET /session": [
@@ -166,23 +164,20 @@
         ]
       },
       "want": {
-        "source": "spec v96 spec.md R17 row P1, line 448, and line 438",
+        "source": "spec v109 R17 row P1 (ruling 111m): the socket's answer, refused and warnings each as the socket gives them",
         "result": {
-          "session_id": "${A}",
-          "machine_id": "pod-3f",
-          "dir": "/work/src/legion",
-          "topics": [
-            "notifications.agent.${A}",
+          "added": [
             "notifications.team.capture-one"
           ],
-          "warnings": [
-            "fixture-warning-with-no-space"
-          ],
+          "already": [],
           "refused": [
             {
               "topic": "notifications.github.acme.private.pr.7",
               "reason": "repository_not_in_project"
             }
+          ],
+          "warnings": [
+            "fixture-warning-with-no-space"
           ]
         },
         "requests": {
@@ -193,7 +188,7 @@
     },
     {
       "name": "envoy_subscribe: a failed registration",
-      "source": "spec v96 spec.md R17 line 442 and R42 line 902: a failed registration gives {added, registrationError} with no updated_at; capture 01-subscribe.json [3] gives today's form",
+      "source": "spec v109 R17 row P1 (ruling 111m): a failed registration keeps the P1 shape and adds registration_error; R42: no updated_at; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
       "socket": {
         "routes": {
           "GET /session": [
@@ -255,12 +250,15 @@
         ]
       },
       "want": {
-        "source": "spec v96 spec.md R17 line 442 and R42 line 902",
+        "source": "spec v109 R17 row P1 (ruling 111m) and R42: {added, already, refused, warnings, registration_error} as the socket gives them, with no updated_at",
         "result": {
           "added": [
             "notifications.team.capture-five"
           ],
-          "registrationError": "not connected to Envoy: this holds from the next connection"
+          "already": [],
+          "refused": [],
+          "warnings": [],
+          "registration_error": "not connected to Envoy: this holds from the next connection"
         },
         "absent": [
           "updated_at"
