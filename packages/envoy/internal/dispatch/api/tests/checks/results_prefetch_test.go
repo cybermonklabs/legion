@@ -434,6 +434,7 @@ func TestAnAnswerThatOneMergeHoldsAnotherDecidesTheComparisonsAfterIt(t *testing
 		checks          string
 		merges          []int
 		holds           map[string][]string
+		stored          [][2]int
 		builds, results []at
 		compares        int
 		answers         []string
@@ -456,6 +457,16 @@ func TestAnAnswerThatOneMergeHoldsAnotherDecidesTheComparisonsAfterIt(t *testing
 			compares: 6,
 			answers:  []string{"first yes", "second yes", "third yes"},
 		},
+		{
+			name:     "a merge that a stored answer rules out still rules out the one it holds",
+			checks:   check("first", "default_branch") + "\n" + check("second", "after_merge"),
+			merges:   []int{5, 6, 7},
+			holds:    map[string][]string{merge(5): {merge(6), merge(7)}, merge(6): {merge(7)}},
+			stored:   [][2]int{{5, 6}},
+			results:  []at{{check: "first", commit: merge(6)}, {check: "second", commit: merge(6)}},
+			compares: 3,
+			answers:  []string{"first yes", "second no no_result"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -473,6 +484,11 @@ func TestAnAnswerThatOneMergeHoldsAnotherDecidesTheComparisonsAfterIt(t *testing
 			pair.each(func(stack *parityStack) {
 				for _, number := range row.merges {
 					apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityRepo, number, fmt.Sprintf("%040x", 0xe0000000+number), issue, "main", merge(number))
+				}
+				for _, held := range row.stored {
+					apitest.SeedExec(t, stack.rig.Database, "store that one merge holds another",
+						`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, true, now())`,
+						parityRepo, merge(held[0]), merge(held[1]))
 				}
 				for _, build := range row.builds {
 					apitest.PostDeploy(t, stack.rig.Handler, map[string]any{

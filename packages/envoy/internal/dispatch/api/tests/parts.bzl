@@ -167,7 +167,6 @@ _PARTS = {
         "branch_discovery",
         "carried_results",
         "defined_terms",
-        "former_heads",
         "gate_answers",
         "listener_results",
         "open_head_states",

@@ -236,7 +236,11 @@ var mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
 
 var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(6, "") + "\n" + mergedPullRequestOfQuery
 
-func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest) ([]MergedPullRequest, error) {
+// WithoutContainedMerges is pulls without each whose merge commit another one's holds: as commit_holds
+// says, or as learned says, which answers from what the request itself was told, since a request that
+// may only read stores none of that. Both are asked about all of pulls, because a merge that goes
+// still rules out those it holds.
+func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest, learned func(commit, merge string) bool) ([]MergedPullRequest, error) {
 	if len(pulls) < 2 {
 		return pulls, nil
 	}
@@ -257,6 +261,11 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 				and commit_sha = any($2) and merge_sha = any($2)
 		)`, repo, commits).Scan(&contained); err != nil {
 		return nil, err
+	}
+	for _, merge := range commits {
+		if slices.ContainsFunc(commits, func(commit string) bool { return commit != merge && learned(commit, merge) }) {
+			contained = append(contained, merge)
+		}
 	}
 	return slices.DeleteFunc(pulls, func(pull MergedPullRequest) bool {
 		return slices.Contains(contained, pull.MergeCommitSHA)
