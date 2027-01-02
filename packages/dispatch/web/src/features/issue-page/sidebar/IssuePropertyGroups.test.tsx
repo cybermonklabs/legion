@@ -5794,7 +5794,7 @@ test("Review says why the primary document was sent back, after its chip", async
 
   try {
     const review = await screen.findByTestId("issue-review");
-    expect(within(review).getByText("Changes requested")).not.toBeNull();
+    expect(await within(review).findByText("Changes requested")).not.toBeNull();
     await waitFor(() =>
       expect(
         review.querySelector('[data-approval-step-reason="spec"]')?.textContent,
