@@ -39,11 +39,19 @@ func MarkCarryBase(t testing.TB, database *store.Store, repo string, number int,
 
 // CarryRanges serves only the synthetic repositories and ranges declared by a fixture.
 type CarryRanges struct {
-	Worker    *conflicts.Client
-	WorkerURL string
-	mu        sync.RWMutex
-	repos     map[int64]string
-	ranges    map[carryRange]bool
+	Worker             *conflicts.Client
+	WorkerURL          string
+	mu                 sync.RWMutex
+	repos              map[int64]string
+	ranges             map[carryRange]bool
+	omitBaseMergesOnly bool
+}
+
+// OmitBaseMergesOnly answers as a conflict worker built before base_merges_only was added.
+func (f *CarryRanges) OmitBaseMergesOnly() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.omitBaseMergesOnly = true
 }
 
 type carryRange struct {
@@ -88,10 +96,23 @@ func (f *CarryRanges) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	carry, destination := req.Pairs[0], req.Pairs[1]
 	f.mu.RLock()
 	allowed := f.ranges[carryRange{req.Repo, carry.From, carry.To}]
+	legacy := f.omitBaseMergesOnly
 	f.mu.RUnlock()
 	if !allowed || req.FetchToken != carryContentsToken(TestRepositoryIDOf(req.Repo)) ||
 		req.Base != carryBase || destination != (conflicts.ForwardMergePair{From: carry.To, To: carryBase}) {
 		http.Error(w, "the fixture does not confirm this range", http.StatusNotFound)
+		return
+	}
+	if legacy {
+		type answer struct {
+			Pair             conflicts.ForwardMergePair `json:"pair"`
+			ForwardMergeOnly bool                       `json:"forward_merge_only"`
+			ConflictMerges   []string                   `json:"conflict_merges"`
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]answer{"answers": {
+			{Pair: carry, ForwardMergeOnly: true, ConflictMerges: []string{}},
+			{Pair: destination, ConflictMerges: []string{}},
+		}})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{
