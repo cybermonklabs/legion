@@ -28,12 +28,12 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		outside   = "outside the schema"
 	)
 	type judged struct {
-		name, text, without, otherWithout string
-		version, links                    string
-		mapped                            map[string]string
-		parent                            string
-		absent                            apicode.Code
-		saysAbsent                        []string
+		name, block, text, without, otherWithout string
+		version, links                           string
+		mapped                                   map[string]string
+		parent                                   string
+		absent                                   apicode.Code
+		saysAbsent                               []string
 	}
 	type damage func(t *testing.T, f *testserver.ParentApprovalFixture, issue, id string, document judged)
 	seed := func(what, query string) damage {
@@ -98,6 +98,9 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 			code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
 		{name: "a block of the other kind has no id", of: "child", make: stored(func(document judged) string { return document.text + "\n" + document.otherWithout }),
 			code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
+		{name: "a callout before its block has the block's id", of: "child", make: stored(func(document judged) string {
+			return apitest.BoundCallout(document.block) + "\n" + document.text
+		}), code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
 		{name: "its version comes from a newer build", of: "child", make: newer, code: apicode.DocNewerContent, says: []string{"version 1", later}},
 		{name: "its approved version is outside the schema", of: "approved child", make: deep, code: apicode.DocSchema, says: []string{"version 1", outside, askPerson}},
 		{name: "two blocks of its approved version have one id", of: "approved child", make: twice, code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", askPerson}},
@@ -113,10 +116,10 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 			requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
 			check := f.Check("carried", apitest.ParentApprovalReadCheck)
 			requirementWithout, checkWithout := strings.Replace(requirement, "#read-title", "", 1), strings.Replace(check, "#carried ", "", 1)
-			broken := judged{"spec.md", requirement, requirementWithout, checkWithout, "spec_version", "divides", map[string]string{"read-title": f.ParentRequirementRef()},
+			broken := judged{"spec.md", "read-title", requirement, requirementWithout, checkWithout, "spec_version", "divides", map[string]string{"read-title": f.ParentRequirementRef()},
 				f.Parent.PrimaryArtifactID, apicode.ArtifactNotFound,
 				[]string{"has no spec document to review", "Write spec.md and review it first, or leave out spec_version."}}
-			beside := judged{"verification.md", check, checkWithout, requirementWithout, "verification_version", "carries", map[string]string{"carried": f.ParentCheckRef()},
+			beside := judged{"verification.md", "carried", check, checkWithout, requirementWithout, "verification_version", "carries", map[string]string{"carried": f.ParentCheckRef()},
 				f.ParentVerification, apicode.NoVerificationDocument,
 				[]string{"has no Verification document to review", "Write verification.md and review it first, or leave out verification_version."}}
 			if kind == "Verification" {

@@ -232,7 +232,7 @@ func (input *ParentApprovalInput) ValidateJSONBody([]byte) error {
 	return nil
 }
 
-// TransformSchema states which members need another, which no tag says.
+// TransformSchema states that an approval names a version, and that links need the version they belong to.
 func (ParentApprovalInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.AnyOf = []*huma.Schema{{Required: []string{"spec_version"}}, {Required: []string{"verification_version"}}}
 	schema.DependentRequired = map[string][]string{"divides": {"spec_version"}, "carries": {"verification_version"}}
