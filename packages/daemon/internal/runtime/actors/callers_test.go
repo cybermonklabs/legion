@@ -2,6 +2,7 @@ package actors
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -45,7 +46,8 @@ func reserveBound(t *testing.T, owners *fakeOwners, kind OwnerKind, key, name, u
 
 // The callers of an actor daemon's caller record are the actors of its live owner records that hold
 // their UID: an issue's actor with its issue, the controller's with none. A record whose create got
-// no UID yet, one whose delete the daemon means, and a closed one name no caller.
+// no UID yet, one whose delete the daemon means, and a closed one name no caller. When the records
+// cannot be read, Callers lists no caller, so the writer writes no list it could not see.
 func TestTheActorsWhoseRecordsHoldTheirUIDAreTheCallers(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -76,6 +78,13 @@ func TestTheActorsWhoseRecordsHoldTheirUIDAreTheCallers(t *testing.T) {
 	}
 	if got := callerLines(t, g.r); !slices.Equal(got, want) {
 		t.Errorf("Callers =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+
+	g.owners.mu.Lock()
+	g.owners.fail["List"] = context.DeadlineExceeded
+	g.owners.mu.Unlock()
+	if callers, err := g.r.Callers(g.ctx); !errors.Is(err, context.DeadlineExceeded) || callers != nil {
+		t.Errorf("Callers with the owner records unread = %v, %v; want no caller and the read's error", callers, err)
 	}
 }
 
@@ -119,11 +128,11 @@ func TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem(t *te
 	}
 
 	g.r.WatchCallers(nil)
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err != nil {
+	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if again := g.owner(testIssue); again.UID == "" || again.UID == owner.UID {
-		t.Fatalf("the second spawn's record holds UID %q, want a new actor's", again.UID)
+	if other := g.owner(otherIssue); other.UID == "" {
+		t.Fatalf("the spawn of %s left its record with no UID", otherIssue)
 	}
 	if got := snapshots(); len(got) != 3 {
 		t.Errorf("after WatchCallers(nil) a spawn still woke the caller record: %q", got)

@@ -167,6 +167,9 @@ func (f *fakeOwners) Live(ctx context.Context, kind OwnerKind, key string) (Owne
 func (f *fakeOwners) List(ctx context.Context) ([]Owner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail["List"]; err != nil {
+		return nil, err
+	}
 	var live []Owner
 	for _, row := range f.rows {
 		if !row.closed {

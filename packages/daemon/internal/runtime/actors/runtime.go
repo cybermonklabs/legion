@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
@@ -146,8 +147,9 @@ type Runtime struct {
 	log            *slog.Logger
 	now            func() time.Time
 
-	launchers *launcherconn.Launchers
-	links     *launcherconn.Links
+	launchers   *launcherconn.Launchers
+	links       *launcherconn.Links
+	callersWake atomic.Pointer[func()]
 
 	keys sync.Map // owner key -> *sync.Mutex: one spawn, stop of an actor or cleanup at a time
 	// activations holds, by actor UID, a chan struct{} of one slot: one resume at a time sent again for the

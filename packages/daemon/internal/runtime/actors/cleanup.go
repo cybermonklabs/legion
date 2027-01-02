@@ -98,6 +98,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return fmt.Errorf("record the delete of actor %s, which never ran: %w", bound.Name, err)
 		}
 		owner = marked
+		r.wakeCallers()
 	case !owner.Deleting():
 		if err := r.deleteChecks(ctx, owner, reason); err != nil {
 			return err
@@ -111,6 +112,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return fmt.Errorf("record the delete of actor %s: %w", owner.Name, err)
 		}
 		owner = marked
+		r.wakeCallers()
 	case r.readable(owner):
 		if err := r.holds(ctx, owner, owner.DeleteReason == DeleteCleanup); err != nil {
 			return err
@@ -124,6 +126,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	if _, err := r.owners.MarkDeleted(ctx, owner.UID, owner.DeleteReason); err != nil {
 		return fmt.Errorf("record actor %s deleted: %w", owner.Name, err)
 	}
+	r.wakeCallers()
 	r.mu.Lock()
 	delete(r.repos, owner.Key)
 	delete(r.known, owner.Key)
