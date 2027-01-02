@@ -40,7 +40,7 @@ const reviewCleanupTask = "\n\n**Neutral cleanup: permission to push.** Read `re
 	"If either command refuses, report the refusal without forcing it. " +
 	"Use the same procedure if an empty commit is needed for the pull request to carry the pushed head. " +
 	"Compare GitHub's `headRefOid` with the pushed bookmark. If GitHub still names the old head, wait to submit. " +
-	"Review or hand off the new head only after Legion records it."
+	"After you push, tell the architect the new head. Review or hand off the new head only once a brief names it."
 
 func namingReviewHead(task, head, other string) string {
 	switch {
