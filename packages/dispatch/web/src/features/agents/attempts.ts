@@ -1,5 +1,5 @@
 import type { CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
-import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { sendNeverTried, type WriteReceipt } from "@legion/contracts/dispatch-api-constants";
 import type { AgentComment } from "../../api/read-shapes";
 
 import {
@@ -69,6 +69,7 @@ type StoredAttempt = Pick<
   readonly session_id: string | null;
   readonly target?: string;
   readonly withdrawn_at?: string | null;
+  readonly write_receipt?: WriteReceipt | null;
 };
 
 export function deliveryAttempts(
@@ -96,6 +97,7 @@ export function deliveryAttempts(
       target: attempt.target ?? target,
       targetName: sessionId === "" ? targetName : { sessionId, storedTitle: undefined },
       withdrawnAt: attempt.withdrawn_at,
+      writeReceipt: attempt.write_receipt,
     };
   });
 }

@@ -352,7 +352,12 @@ func texts(t *testing.T, copies []native.RoleMailCopy) []string {
 
 func (r *rig) chainOf(session string) []string {
 	r.t.Helper()
-	ask := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: session}
+	return r.linked(native.RoleChainKindChain, session)
+}
+
+func (r *rig) linked(kind, session string) []string {
+	r.t.Helper()
+	ask := native.RoleChainRequest{Kind: kind, Session: session}
 	request, err := native.EncodeRoleChainRequest(ask)
 	if err != nil {
 		r.t.Fatal(err)
@@ -373,7 +378,8 @@ func (r *rig) chainOf(session string) []string {
 	}
 	var named []string
 	for _, row := range got.Rows {
-		named = append(named, row.Predecessor)
+		_, other := row.Ends(kind)
+		named = append(named, other)
 	}
 	return named
 }
@@ -468,6 +474,9 @@ func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	if got := r.chainOf("ses_d"); !slices.Equal(got, []string{"ses_a"}) {
 		t.Errorf("after it won one role and lost another, its chain names %q", got)
 	}
+	if got := r.linked(native.RoleChainKindReplacedBy, "ses_a"); !slices.Equal(got, []string{"ses_b", "ses_c", "ses_d"}) {
+		t.Errorf("after two sessions took a role of the first one each, %q came after it", got)
+	}
 	r.clock.Pass(30*24*time.Hour - time.Minute)
 	r.pass()
 	if got := r.chainOf("ses_c"); len(got) != 2 {
@@ -476,6 +485,9 @@ func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	r.clock.Pass(2 * time.Minute)
 	if got := r.chainOf("ses_c"); len(got) != 0 {
 		t.Errorf("after 30 days the chain names %q", got)
+	}
+	if got := r.linked(native.RoleChainKindReplacedBy, "ses_a"); len(got) != 0 {
+		t.Errorf("after 30 days %q came after the first session", got)
 	}
 }
 

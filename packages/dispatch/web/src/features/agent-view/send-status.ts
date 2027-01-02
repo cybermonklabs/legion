@@ -9,7 +9,7 @@ import {
   deferredForRole,
   deferredForRoleWindowMs,
   deliveryMode,
-  notWrittenText,
+  turnConfirmed,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
@@ -180,9 +180,9 @@ export function sendStatusMarks(
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
-  if (latest.write_receipt === "written") return {};
-  if (latest.write_receipt === "not_written") {
-    return { sendAgainBody: source.body, sendStatus: notWrittenText };
+  const confirmed = turnConfirmed(latest.write_receipt);
+  if (confirmed !== undefined) {
+    return confirmed ? {} : { sendAgainBody: source.body, sendStatus: words };
   }
   if (reportsSaved) return {};
   if (listed === false) {
