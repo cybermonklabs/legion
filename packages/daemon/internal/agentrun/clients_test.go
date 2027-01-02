@@ -333,6 +333,13 @@ func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T)
 			{"task_id": "b2", "task_type": "local_bash", "description": "Of a subagent", "parent_task_id": "a1"},
 			{"task_id": "b3", "task_type": "local_bash", "description": "From before the start"},
 			{"task_id": "m1", "task_type": "monitor_mcp", "description": "Watch", "ambient": true},
+			{"task_id": "b4", "task_type": "local_bash", "description": "Sleep"},
+			{"task_id": "b5", "task_type": "local_bash", "description": "Fail"},
+			{"task_id": "a1", "task_type": "local_agent", "description": "Wait for a command"},
+			{"task_id": "a2", "task_type": "local_agent", "description": "Look"},
+			{"task_id": "a3", "task_type": "local_agent", "description": "Look again"},
+			{"task_id": "a4", "task_type": "local_agent", "description": "Break"},
+			{"task_id": "w1", "task_type": "local_workflow", "description": "Check all"},
 		}})
 		for _, ended := range []map[string]any{
 			{"task_id": "b1", "tool_use_id": "toolu_1", "summary": `Background command "Add" completed (exit code 0)`},
@@ -340,12 +347,28 @@ func TestTheClientsHearWhatClaudeCodeSaysOfTheEndOfABackgroundTask(t *testing.T)
 			{"task_id": "b3", "tool_use_id": "toolu_3", "summary": "A command was lost", "reason": "worker_restart"},
 			{"task_id": "m1", "tool_use_id": "toolu_4", "summary": "A watcher ended", "ambient": true},
 			{"task_id": "f1", "tool_use_id": "toolu_5", "summary": "A command that the agent waited for ended"},
+			{"task_id": "b4", "tool_use_id": "toolu_6", "summary": "Sleep", "status": "stopped"},
+			{"task_id": "b5", "tool_use_id": "toolu_7", "summary": `Background command "Fail" failed with exit code 3`, "status": "failed"},
+			{"task_id": "a1", "tool_use_id": "toolu_8", "summary": "I started it.", "summary_is_report": true},
+			{"task_id": "a2", "tool_use_id": "toolu_9", "summary": "E42", "summary_is_report": true},
+			{"task_id": "a3", "tool_use_id": "toolu_10", "summary": "Look again", "status": "stopped"},
+			{"task_id": "a4", "tool_use_id": "toolu_11", "summary": "Break", "status": "failed"},
+			{"task_id": "w1", "tool_use_id": "toolu_12", "summary": "All is well."},
 		} {
 			message := map[string]any{"type": "system", "subtype": "task_notification", "status": "completed", "output_file": "/tmp/o", "uuid": "u"}
 			maps.Copy(message, ended)
 			r.agent.Raw(message)
 		}
-		v.wants(`the task of toolu_1 ended: Background command "Add" completed (exit code 0)`)
+		v.wants(
+			`the task of toolu_1 ended: Background command "Add" completed (exit code 0)`,
+			`the task of toolu_6 ended: Background command "Sleep" was stopped`,
+			`the task of toolu_7 ended: Background command "Fail" failed with exit code 3`,
+			`the task of toolu_8 ended: Agent "Wait for a command" is waiting on its own background work`,
+			`the task of toolu_9 ended: Agent "Look" finished`,
+			`the task of toolu_10 ended: Agent "Look again" was stopped`,
+			`the task of toolu_11 ended: Agent "Break" failed`,
+			`the task of toolu_12 ended: Background task "Check all" finished`,
+		)
 	})
 }
 

@@ -25,6 +25,14 @@ const (
 	longestTimeout = float64(24 * time.Hour / time.Millisecond)
 )
 
+type listed struct {
+	ID          string `json:"task_id"`
+	Description string `json:"description"`
+	Parent      string `json:"parent_task_id"`
+	Ambient     any    `json:"ambient"`
+	Type        string `json:"task_type"`
+}
+
 type turn struct {
 	model  string
 	cost   float64
@@ -160,9 +168,10 @@ func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
 // A list of the background tasks names all that run, so it takes the place of the one before. Each task in it
 // counts for Busy and for Background unless it says that it is ambient; a list with no array of tasks changes nothing
 // there, so that a broken one can only hold the actor, never free it. The end of a task that is not ambient, and that
-// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy). What Claude Code says of
-// that end goes to the clients when a list named the task, which no list does for a task that a tool call waited for,
-// and when the task is not one of a subagent.
+// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy). The clients hear of that
+// end when the last list named the task, which no list does for a task that a tool call waited for, and when the task
+// is not one of a subagent. A command that ended by itself has Claude Code's summary. The summary of a subagent is its
+// report, and that of a task that was stopped is its description, so those ends are told from the list and the status.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -170,13 +179,6 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	var raw struct {
 		Session acp.SessionId   `json:"sessionId"`
 		Message json.RawMessage `json:"message"`
-	}
-	type listed struct {
-		ID          string `json:"task_id"`
-		Description string `json:"description"`
-		Parent      string `json:"parent_task_id"`
-		Ambient     any    `json:"ambient"`
-		Type        string `json:"task_type"`
 	}
 	var message struct {
 		Type    string `json:"type"`
@@ -240,9 +242,8 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			return agentrun.Signal{}
 		}
 		before := c.jobs
-		c.jobs, c.subagents, c.nested = nil, false, map[string]bool{}
+		c.jobs, c.subagents, c.listed = nil, false, named.Tasks
 		for _, task := range named.Tasks {
-			c.nested[task.ID] = task.Parent != ""
 			c.subagents = c.subagents || task.Type == "local_agent"
 			if task.Ambient == true || slices.ContainsFunc(named.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
@@ -292,21 +293,51 @@ func (c *Claude) taskEnd(session acp.SessionId, message json.RawMessage) json.Ra
 	var ended struct {
 		Task    string `json:"task_id"`
 		Call    string `json:"tool_use_id"`
+		Status  string `json:"status"`
 		Summary string `json:"summary"`
 	}
-	err := json.Unmarshal(message, &ended)
-	nested, listed := c.nested[ended.Task]
-	if err != nil || !listed || nested || ended.Call == "" || ended.Summary == "" {
+	if json.Unmarshal(message, &ended) != nil || ended.Call == "" {
+		return nil
+	}
+	at := slices.IndexFunc(c.listed, func(task listed) bool { return task.ID == ended.Task })
+	if at < 0 || c.listed[at].Parent != "" {
+		return nil
+	}
+	waits := slices.ContainsFunc(c.listed, func(task listed) bool { return task.Parent == ended.Task && task.Ambient != true })
+	said := c.listed[at].end(ended.Status, ended.Summary, waits)
+	if said == "" {
 		return nil
 	}
 	update, err := json.Marshal(map[string]any{"sessionId": session, "update": map[string]any{
 		"sessionUpdate": "tool_call_update", "toolCallId": ended.Call,
-		"_meta": map[string]any{legionacp.KeyTaskEnded: ended.Summary},
+		"_meta": map[string]any{legionacp.KeyTaskEnded: said},
 	}})
 	if err != nil {
 		return nil
 	}
 	return update
+}
+
+func (l listed) end(status, summary string, waits bool) string {
+	what := "Background task"
+	switch l.Type {
+	case "local_bash":
+		what = "Background command"
+	case "local_agent":
+		what = "Agent"
+	}
+	what += ` "` + l.Description + `" `
+	switch {
+	case status == "stopped":
+		return what + "was stopped"
+	case l.Type == "local_bash":
+		return summary
+	case status == "failed":
+		return what + "failed"
+	case waits:
+		return what + "is waiting on its own background work"
+	}
+	return what + "finished"
 }
 
 // Ending reads how a turn ended. The adapter answers end_turn also when Claude Code died, so a turn

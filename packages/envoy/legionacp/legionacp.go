@@ -76,7 +76,7 @@ const (
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
 	// KeyTaskEnded is on a tool_call_update that the launcher of Claude Code adds when a background task ends.
-	// It holds what Claude Code says of the end, and the update names the tool call that started the task.
+	// It holds how the task ended, in one line of text, and the update names the tool call that started the task.
 	KeyTaskEnded = Namespace + "/taskEnded"
 )
 

@@ -77,7 +77,7 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
-	nested   map[string]bool
+	listed   []listed
 	mode     string
 	model    string
 	jobs     []agentrun.Job
@@ -186,7 +186,7 @@ func (c *Claude) Command() agentrun.Command {
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	c.mu.Lock()
-	c.tasks, c.taskEnded = 0, false
+	c.tasks, c.taskEnded, c.listed = 0, false, nil
 	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
