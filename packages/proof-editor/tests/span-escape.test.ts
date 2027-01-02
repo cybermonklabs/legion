@@ -154,6 +154,10 @@ function cutAtSpan(markdown: string, mark: SpanMark) {
   return { before, inside, after };
 }
 
+function bytesInside(row: SpanCase, control: string): string {
+  return row.marked.endsWith("\t") ? row.marked : controlInside(row, control);
+}
+
 function controlInside(row: SpanCase, control: string): string {
   const first = row.reading.findIndex((run) => run.marked);
   const start = row.reading
@@ -191,11 +195,6 @@ function controlInside(row: SpanCase, control: string): string {
   const bytes = control.slice(from, at);
   const backslashes = bytes.length - bytes.replace(/\\+$/, "").length;
   return backslashes % 2 === 1 ? `${bytes}\\` : bytes;
-}
-
-function whitespaceMovedBeforeSpan(row: SpanCase): string | undefined {
-  const [first] = row.reading;
-  return row.before === "" && !first.marked && first.text.trim() === "" ? first.text : undefined;
 }
 
 function shapeParagraph(shape: Shape, mark?: SpanMark): DocumentJSON {
@@ -236,7 +235,7 @@ test("each case, shape and context reads back under a span as its unmarked contr
 });
 
 for (const row of [...fixture.cases, ...fixture.contexts]) {
-  test(`headless ${row.name}: exact bytes, the control's bytes inside the span, main's outside it where recorded, and read-back under all six marks`, () => {
+  test(`headless ${row.name}: exact bytes, the control's bytes inside the span but for a last tab, main's outside it where recorded, and read-back under all six marks`, () => {
     const control = engine.serializeMarkdown(
       documentFromJSON(engine.schema, document(paragraph(row)))
     );
@@ -257,7 +256,7 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
       );
       expect(written, `${row.name}/${mark.mark}`).toBe(marked.markdown);
       const cut = cutAtSpan(written, mark);
-      expect(cut.inside, `${row.name}/${mark.mark}`).toBe(controlInside(row, control));
+      expect(cut.inside, `${row.name}/${mark.mark}`).toBe(bytesInside(row, control));
       if (marked.main !== undefined) {
         const atMain = cutAtSpan(marked.main, mark);
         expect([cut.before, cut.after], `${row.name}/${mark.mark}`).toEqual([
@@ -310,29 +309,18 @@ for (const shape of fixture.shapes) {
   });
 }
 
-test("live: each input under each mark keeps its escapes and reads back literally or as the same full-address link", async () => {
+test("live: each input under each mark has headless's bytes and reads back literally or as the same full-address link", async () => {
   await withMarksEditor(
     "",
     ({ handle }) => {
       for (const row of [...fixture.cases, ...fixture.contexts]) {
-        handle.setDocumentJSON(document(paragraph(row)));
-        const control = handle.getMarkdown();
-        const moved = whitespaceMovedBeforeSpan(row);
         for (const marked of row.rows) {
           const mark = markNamed(marked.mark);
           handle.setDocumentJSON(document(paragraph(row, mark)));
           const written = handle.getMarkdown();
           const label = `${row.name}/${mark.mark}`;
-          const cut = cutAtSpan(written, mark);
-          expect(cut.inside, label).toBe(controlInside(row, control));
-          const headless = cutAtSpan(marked.markdown, mark);
-          expect([cut.before, cut.after], label).toEqual([
-            moved ?? headless.before,
-            headless.after,
-          ]);
-          expect(runs(engine.parseMarkdown(written)), label).toEqual(
-            expected(moved === undefined ? row.reading : row.reading.slice(1), [mark])
-          );
+          expect(written, label).toBe(marked.markdown);
+          expect(runs(engine.parseMarkdown(written)), label).toEqual(expected(row.reading, [mark]));
         }
       }
     },
@@ -347,27 +335,18 @@ test("live: each shape under each mark holds live's unmarked bytes and reads bac
       for (const shape of fixture.shapes) {
         handle.setDocumentJSON(document(shapeParagraph(shape)));
         const control = handle.getMarkdown();
-        expect(control, shape.name).toBe(
-          shape.name === "strong-punct" ? "see a**!Zed** here\n" : shape.unmarked
-        );
-        const controlReading = runs(engine.parseMarkdown(control)).map(({ text, marks }) => ({
-          text: text ?? "",
-          marked: true,
-          marks,
-        }));
+        expect(control, shape.name).toBe(shape.unmarked);
         for (const mark of fixture.marks) {
           handle.setDocumentJSON(document(shapeParagraph(shape, mark)));
           const written = handle.getMarkdown();
-          const back = runs(engine.parseMarkdown(written));
           expect(cutAtSpan(written, mark), `${shape.name}/${mark.mark}`).toEqual({
             before: "",
             inside: control.slice(0, -1),
             after: "\n",
           });
-          expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(controlReading, [mark]));
-          if (control === shape.unmarked) {
-            expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(shape.reading, [mark]));
-          }
+          expect(runs(engine.parseMarkdown(written)), `${shape.name}/${mark.mark}`).toEqual(
+            expected(shape.reading, [mark])
+          );
         }
       }
     },

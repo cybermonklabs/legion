@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"strings"
-
-	"github.com/yuin/goldmark/ast"
 )
 
 func (r *renderer) htmlProbeHead() string {
@@ -28,76 +26,21 @@ func (r *renderer) htmlProbeHead() string {
 }
 
 func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
-	first, rest, multiline := strings.Cut(value, "\n")
-	if !multiline || !onBreakLine {
-		r.writeSyntax(value)
-		return
+	line, rest, more := strings.Cut(value, "\n")
+	r.writeSyntax(line)
+	if more {
+		r.indentHTMLLine()
 	}
-	aboveFrom := markdownLineStart(r.b.Bytes(), r.b.Len())
-	r.writeSyntax(first)
-	r.indentHTMLLine()
-	head := r.htmlProbeHead()
-	kinds := blockKinds(head)
-	indented := prefix + pastAnyBlock
-	var probe []byte
-	continues := func(above []byte, form, line string) bool {
-		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
-		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
-			return false
-		}
-		count := 0
-		var last ast.Node
-		_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-			if entering && node.Type() == ast.TypeBlock {
-				if count == len(kinds) || kinds[count] != node.Kind() {
-					count = -1
-					return ast.WalkStop, nil
-				}
-				count++
-				if node.Kind() == ast.KindParagraph || node.Kind() == ast.KindTextBlock {
-					last = node
-				}
-			}
-			return ast.WalkContinue, nil
-		})
-		if count != len(kinds) || last == nil || last.Lines().Len() < 3 {
-			return false
-		}
-		segment := last.Lines().At(last.Lines().Len() - 1)
-		return strings.Trim(string(segment.Value(probe)), " \t") == strings.TrimRight(line, " \t")
-	}
-	held := false
-	for {
-		line, after, more := strings.Cut(rest, "\n")
-		aboveTo := r.b.Len()
+	for more {
 		r.writeSyntax("\n")
-		r.htmlLine = r.b.Len()
-		above := r.b.Bytes()[aboveFrom:aboveTo]
-		bare := strings.TrimLeft(line, " \t")
-		switch {
-		case held || bare == "":
-			held = true
-			r.writeSyntax(prefix)
-			r.writeSyntax(line)
-		case continues(above, "", bare):
-			r.writeSyntax(bare)
-		case prefix != "" && continues(above, prefix, bare):
-			r.writeSyntax(prefix)
-			r.writeSyntax(bare)
-		case continues(above, indented, bare):
-			r.writeSyntax(indented)
-			r.writeSyntax(bare)
-		default:
-			held = true
-			r.writeSyntax(prefix)
-			r.writeSyntax(line)
+		if onBreakLine {
+			r.htmlLine = r.b.Len()
 		}
-		aboveFrom = r.htmlLine
-		if !more {
-			break
+		if r.literalLineTakesPrefix(rest, true) {
+			r.writeSyntax(prefix)
 		}
-		rest = after
+		line, rest, more = strings.Cut(rest, "\n")
+		r.writeSyntax(line)
 	}
 }
 

@@ -224,6 +224,8 @@ func refuseMisread(found misread, refused, err error) error {
 	switch {
 	case err != nil:
 		return err
+	case found.refused != nil:
+		return refuseMisread(misread{}, found.refused, nil)
 	case refused != nil:
 		slog.Warn("pmdoc: refused a write whose markdown cannot be read back", "refusal", RefusalClass(refused))
 		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
@@ -237,6 +239,7 @@ func refuseMisread(found misread, refused, err error) error {
 type misread struct {
 	id, differs, kind, reason string
 	spread                    bool
+	refused                   error
 	unpaired                  *unpairedReason
 }
 
@@ -287,7 +290,12 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		})
 	}
 	if isTextblock(want.Type) {
-		if own.text != nil {
+		if own.text != nil && readsBackSpaced(want, got) {
+			*found = append(*found, misread{
+				id: want.ID(), differs: want.Type + " " + blockHTMLClass, kind: blockHTMLClass,
+				reason: ErrBlockHTML.Error(), refused: ErrBlockHTML,
+			})
+		} else if own.text != nil {
 			add(want.ID(), want.Type+" text "+differingSpan(TextContent(want), TextContent(got)), want.Type+" text", own.text())
 		}
 		return
@@ -307,6 +315,30 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		kind := child.Type + " unpaired"
 		*found = append(*found, misread{id: child.ID(), differs: kind, kind: kind, unpaired: unpaired[index]})
 	}
+}
+
+var blockHTMLClass = RefusalClass(ErrBlockHTML)
+
+func readsBackSpaced(want, got *Node) bool {
+	return len(want.Children) > 1 && want.Children[0].Type == "html" &&
+		len(got.Children) > 1 && got.Children[0].Text == " " && got.Children[1].Type == "html"
+}
+
+func refuseSpacedHTML(block, alone, back *Node) error {
+	opens := false
+	Walk(block, func(node *Node) bool {
+		opens = opens || node.Type == "paragraph" && len(node.Children) > 1 && node.Children[0].Type == "html"
+		return !opens
+	})
+	if !opens {
+		return nil
+	}
+	for _, found := range misreads(alone, back, skip{}) {
+		if found.refused != nil {
+			return found.refused
+		}
+	}
+	return nil
 }
 
 func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]*unpairedReason) {

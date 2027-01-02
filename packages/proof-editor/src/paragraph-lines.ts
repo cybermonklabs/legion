@@ -29,7 +29,7 @@ function nextColumn(char: string, column: number): number {
   return char === "\t" ? column + 4 - (column % 4) : column + 1;
 }
 
-function pastIndent(text: string, from: Cursor): Cursor {
+export function pastIndent(text: string, from: Cursor): Cursor {
   let { offset, column } = from;
   while (offset < text.length && (text[offset] === " " || text[offset] === "\t")) {
     column = nextColumn(text[offset], column);

@@ -342,18 +342,7 @@ type hardBreakGridEntry struct {
 	Editor           []string            `json:"editor,omitempty"`
 	EngineHTML       any                 `json:"engineHTML,omitempty"`
 	EditorEngineHTML any                 `json:"editorEngineHTML,omitempty"`
-	AsHeld           any                 `json:"asHeld,omitempty"`
 	FixedPoint       bool                `json:"fixedPoint,omitempty"`
-}
-
-func hardBreakGridHeld(held []bool) any {
-	switch {
-	case !slices.Contains(held, true):
-		return nil
-	case !slices.Contains(held, false):
-		return true
-	}
-	return held
 }
 
 func hardBreakGridHTMLs(values []string, usual func(index int) string) any {
@@ -405,16 +394,13 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		}
 		top := hardBreakGridContainers[0]
 		topWriting := hardBreakGridWriting(t, top.before, top.prefix, value, false, readIn(0, false))
-		if !value.joinsALine(top.prefix) {
-			indentedTop := top.before + value.written(top.prefix, pastAnyBlock, topWriting.later, false) + "\n"
-			if read, err := Parse(indentedTop); err != nil || !read.Equal(value.readBack(bases[0], html, hardBreak, false)) {
-				t.Errorf("%s: %q does not read as the text x, a hard break, the html node and what follows it (%v)", value, indentedTop, err)
-				continue
-			}
+		indentedTop := top.before + value.written(top.prefix, pastAnyBlock, topWriting.later, false) + "\n"
+		if read, err := Parse(indentedTop); err != nil || !read.Equal(value.asRead(topWriting.later).readBack(bases[0], html, hardBreak, false)) {
+			t.Errorf("%s: %q does not read as the text x, a hard break, the html node and what follows it (%v)", value, indentedTop, err)
+			continue
 		}
 		entry := hardBreakGridEntry{HTML: value.html, Ending: value.ending, FixedPoint: value.fixedPoint()}
 		var editor, engines, editorEngines []string
-		var heldIn []bool
 		for index, container := range hardBreakGridContainers {
 			name := fmt.Sprintf("%s %s", value, container.name)
 			tree := hardBreakGridTree(bases[index], after)
@@ -428,11 +414,9 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			if writing.refused {
 				indented++
 			}
-			joins := value.joinsALine(container.prefix)
-			if joins {
+			if value.joinsALine(container.prefix) {
 				joined++
 			}
-			heldIn = append(heldIn, joins)
 			written, err := Render(tree)
 			if err != nil {
 				t.Errorf("%s: Render: %v", name, err)
@@ -443,13 +427,11 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			}
 			editorWriting := hardBreakGridWriting(t, container.before, container.prefix, value, true, readIn(index, true))
 			engine, editorEngine := writing.engine, editorWriting.engine
-			if !joins {
-				hardBreakGridReadsBack(t, name+", as Go writes it,", written, value.readBack(bases[index], html, hardBreak, false))
-				if value.fixedPoint() {
-					if read, err := Parse(written); err == nil {
-						if again, err := Render(read); err != nil || again != written {
-							t.Errorf("%s: second Go output %q (%v), first %q", name, again, err, written)
-						}
+			hardBreakGridReadsBack(t, name+", as Go writes it,", written, value.asRead(writing.later).readBack(bases[index], html, hardBreak, false))
+			if value.fixedPoint() {
+				if read, err := Parse(written); err == nil {
+					if again, err := Render(read); err != nil || again != written {
+						t.Errorf("%s: second Go output %q (%v), first %q", name, again, err, written)
 					}
 				}
 			}
@@ -466,10 +448,9 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		}
 		entry.EngineHTML = hardBreakGridHTMLs(engines, func(int) string { return value.html })
 		entry.EditorEngineHTML = hardBreakGridHTMLs(editorEngines, func(index int) string { return engines[index] })
-		entry.AsHeld = hardBreakGridHeld(heldIn)
 		grid.Values = append(grid.Values, entry)
 	}
-	t.Logf("%d rows (%d values in %d containers), %d of them indented by Go, %d written otherwise by the browser editor and %d holding a later line that joins the one before it in the browser editor and stays as held in Go",
+	t.Logf("%d rows (%d values in %d containers), %d of them indented by Go, %d written otherwise by the browser editor and %d holding a later line that joins the one before it",
 		len(grid.Values)*len(grid.Containers), len(grid.Values), len(grid.Containers), indented, editorOtherwise, joined)
 	encoded := encodeHardBreakGrid(t, grid)
 	if *updateGoldens {
@@ -511,6 +492,9 @@ func hardBreakGridWriting(t *testing.T, before, prefix string, value hardBreakGr
 		writing.later = hardBreakGridLater(t, before, prefix, indent, value, editor, read)
 		writing.engine = first
 		for _, line := range writing.later {
+			if line.form == prefix+pastAnyBlock {
+				line.text = " " + line.text
+			}
 			writing.engine = line.readAfter(writing.engine)
 		}
 	}
@@ -538,9 +522,6 @@ func hardBreakGridLater(t *testing.T, before, prefix, indent string, value hardB
 		text := strings.TrimLeft(lines[index], " \t")
 		found := false
 		for _, form := range forms {
-			if joins && !editor {
-				break
-			}
 			trial := hardBreakGridValue{html: html + "\n" + text, ending: value.ending}
 			trialLines := append(slices.Clip(later), hardBreakGridLine{form: form, text: text})
 			if last := lines[len(lines)-1]; index < len(lines)-1 {
@@ -555,11 +536,7 @@ func hardBreakGridLater(t *testing.T, before, prefix, indent string, value hardB
 		}
 		if !found {
 			joins = true
-			line := hardBreakGridLine{text: text, joined: true}
-			if !editor {
-				line = hardBreakGridLine{form: prefix, text: lines[index]}
-			}
-			later = append(later, line)
+			later = append(later, hardBreakGridLine{text: text, joined: true})
 		}
 		html = later[len(later)-1].readAfter(html)
 	}

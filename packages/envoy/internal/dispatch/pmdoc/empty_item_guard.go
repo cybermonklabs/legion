@@ -65,8 +65,9 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
 		if table, _ := formsTable(previous, source, pc); table {
 			return false
 		}
-		last := previous.Lines().At(previous.Lines().Len() - 1)
-		return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
+		return endsOnLineAbove(previous, source, start)
+	case *ast.LinkReferenceDefinition:
+		return endsOnLineAbove(previous, source, start)
 	case *ast.CodeBlock:
 		if heldOpenBy(previous) != nil {
 			return false
@@ -88,4 +89,9 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
 		return true
 	}
 	return false
+}
+
+func endsOnLineAbove(block ast.Node, source []byte, start int) bool {
+	last := block.Lines().At(block.Lines().Len() - 1)
+	return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
 }

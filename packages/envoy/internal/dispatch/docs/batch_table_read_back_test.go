@@ -151,11 +151,11 @@ func TestABatchOnATableSettlesAsTheWholeTable(t *testing.T) {
 		t.Run(test.Name, func(t *testing.T) {
 			t.Parallel()
 			split := pmdoctest.TablesWithUnclearCellIDs()[index]
-			split.After[0].Children[2].Children[0].Children[0].Children = pmdoctest.LineEnds()[:1]
-			broken := compareBatch(test.Name+", with a row on two lines", split.Before[:]...)
+			split.After[0].Children[2].Children[0].Children[0].Children = []*pmdoc.Node{pmdoctest.UnclosedTag()}
+			broken := compareBatch(test.Name+", with a tag that no character closes", split.Before[:]...)
 			broken.replace(t, 0, split.After[0])
 			if broken.refused == 0 {
-				t.Error("no check refuses a row on two lines")
+				t.Error("no check refuses a tag that no character closes")
 			}
 
 			batch := compareBatch(test.Name, test.Before[:]...)

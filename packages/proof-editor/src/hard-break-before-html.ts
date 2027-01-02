@@ -1,9 +1,8 @@
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
+import { engineReader } from "./engine-reader.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
-import { applyParseRemarkPlugins } from "./remark-plugins.js";
+import { withLiteralLines } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Phrasing = Parent["children"][number];
@@ -12,6 +11,7 @@ type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
 export const PAST_ANY_BLOCK = "    ";
+export const ENCODED_SPACE = "&#x20;";
 
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
@@ -138,10 +138,6 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
-export function forgetWrittenHtml(state: State): void {
-  htmlWritten.delete(state);
-}
-
 function lineBefore(
   parent: Parent,
   index: number,
@@ -153,7 +149,9 @@ function lineBefore(
     const child = parent.children[start];
     if (child !== undefined && writesLineEnding(child, parent, state, info)) {
       const siblings = { ...parent, children: parent.children.slice(start, index) } as Parent;
-      const written = state.containerPhrasing(siblings, { ...info, before: "\n", after });
+      const { written } = withLiteralLines(state, () =>
+        state.containerPhrasing(siblings, { ...info, before: "\n", after })
+      );
       return written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1);
     }
   }
@@ -165,12 +163,6 @@ function goReadsAsDirective(line: string): boolean {
   if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
-
-export const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
-  rawHtml: "refuse",
-  softBreaks: "space",
-  typedBlocks: { mode: "none" },
-});
 
 export function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;
@@ -187,7 +179,7 @@ function changesParagraph(line: string, above: string | undefined, quoted: boole
   );
 }
 
-function htmlAfterBreakHandler(
+export function writeHtmlAfterBreak(
   node: Html,
   parent: Parent | undefined,
   state: State,
@@ -234,10 +226,8 @@ function htmlAfterBreakHandler(
   cache.set(node, written);
   return written;
 }
-htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
 export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
-  html: htmlAfterBreakHandler,
 };

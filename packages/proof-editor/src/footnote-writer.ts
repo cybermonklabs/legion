@@ -1,7 +1,8 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
 import { nonInterruptingSublistJoin, opensWithSecondBlock } from "./empty-list-paragraph.js";
-import { engineReader, indexIn } from "./hard-break-before-html.js";
-import { noteCheckbox, startsLine } from "./written-lines.js";
+import { engineReader } from "./engine-reader.js";
+import { indexIn } from "./hard-break-before-html.js";
+import { startsLine, withLiteralLines } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -133,7 +134,6 @@ export function noteFootnoteNames(root: Parent, state: State): void {
       namings.set(key, naming);
     }
     if (!("children" in node)) return;
-    noteCheckbox(node);
     for (const child of node.children) visit(child, inCell || node.type === "tableCell");
   };
   visit(root, false);
@@ -192,7 +192,7 @@ export function noteFootnotesThatSpaceItems<Root extends Parent>(
 function spelledIn(state: State, name: string): Spelled {
   const spelled = spelledByName.get(state)?.get(referringKey(name));
   if (spelled === undefined) {
-    throw new Error("A footnote is written before noteFootnoteNames read its document");
+    throw new Error("The root handler noted no references: wrap it in preparedRoot");
   }
   return spelled;
 }
@@ -247,13 +247,11 @@ function colonFollows(
   const next = parent.children
     .slice(index + 1, index + 3)
     .filter((child, position) => position === 0 || child.type !== "html");
-  return state
-    .containerPhrasing({ ...parent, children: next } as Parent, {
-      ...info,
-      before: "]",
-      after: "\n",
-    })
-    .startsWith(":");
+  const following = { ...parent, children: next } as Parent;
+  const { written } = withLiteralLines(state, () =>
+    state.containerPhrasing(following, { ...info, before: "]", after: "\n" })
+  );
+  return written.startsWith(":");
 }
 
 function referenceHandler(

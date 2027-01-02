@@ -13,7 +13,7 @@ import (
 
 var orderedMarker = regexp.MustCompile(`(?m)^\d+\.\s*`)
 var spanTag = regexp.MustCompile(`</?span(?:\s[^>]*)?>`)
-var linkDestination = regexp.MustCompile(`\]\([^)]*\)`)
+var linkWithDestination = regexp.MustCompile(`(\\?\[(?:[^\[\]\\]|\\.)*\])\([^)]*\)`)
 var setextEquals = regexp.MustCompile(`(?m)^([ >]*)=+[ \t]*$`)
 var emptyAttribute = regexp.MustCompile(`(\s[A-Za-z][\w-]*)=""`)
 
@@ -253,7 +253,12 @@ func plain(markdown string) string {
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
 	markdown = spanTag.ReplaceAllString(markdown, "")
-	markdown = linkDestination.ReplaceAllString(markdown, "]")
+	markdown = linkWithDestination.ReplaceAllStringFunc(markdown, func(link string) string {
+		if strings.HasPrefix(link, `\`) {
+			return link
+		}
+		return linkWithDestination.ReplaceAllString(link, "$1")
+	})
 	markdown = strings.NewReplacer("\\", "", "*", "", "_", "", "~", "", "`", "", "#", "", ">", "", "<", "", "-", "", "|", "", "[", "", "]", "", "(", "", ")", "").Replace(markdown)
 	return strings.Join(strings.Fields(markdown), " ")
 }
@@ -309,6 +314,21 @@ func TestRenderEscapesLiteralMarkdownText(t *testing.T) {
 	}
 	if !back.Equal(doc) {
 		t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+	}
+}
+
+func TestRenderEscapesATagThatSeveralTextsSpell(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		typedText(`see <a title="x `), typedText("y", Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}), typedText(` z">`),
+	}}}}
+	const want = "see \\<a title=\"x **y** z\">\n"
+	markdown, err := Render(doc)
+	if err != nil || markdown != want {
+		t.Fatalf("Render() = %q (%v), want %q", markdown, err, want)
+	}
+	if back, err := Parse(markdown); err != nil || !back.Equal(doc) {
+		t.Fatalf("Parse(Render()) = %#v (%v), want %#v", back, err, doc)
 	}
 }
 
@@ -381,6 +401,17 @@ func TestRenderBareURLLinkAsAutolinkLiteral(t *testing.T) {
 	}
 	if !back.Equal(doc) {
 		t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+	}
+}
+
+func TestAWWWTextIsABareLinkOnlyToItsHTTPAddress(t *testing.T) {
+	t.Parallel()
+	const text = "www.example.com"
+	for href, want := range map[string]bool{"http://" + text: true, text: false, "https://" + text: false} {
+		node := typedLink(text, href)
+		if got := isBareWWWLink(node, node.Marks, false); got != want {
+			t.Errorf("isBareWWWLink(%q to %q) = %t, want %t", text, href, got, want)
+		}
 	}
 }
 

@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { engineReader } from "../src/hard-break-before-html";
+import { engineReader } from "../src/engine-reader.js";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -173,6 +173,7 @@ function docOf(type: string, attrs: object | null, ...words: ProseMirrorNode[]):
 }
 
 test("break-in-code: a line that opens a block joins the line above it", () => {
+  const opensOnlyAlone = new Set(["--", "---", "<meta\tc=d>", "***", "=="]);
   for (const line of [
     "# c",
     "#",
@@ -195,13 +196,13 @@ test("break-in-code: a line that opens a block joins the line above it", () => {
     ":c{d}",
   ]) {
     for (const [last, reads] of [
-      ["d", "\nd"],
-      ["--d", "\n--d"],
-      ["# d", " # d"],
+      ["d", ` ${line}\nd`],
+      ["--d", ` ${line}\n--d`],
+      ["# d", `${opensOnlyAlone.has(line) ? "\n" : " "}${line} # d`],
     ] as const) {
       expectWrittenReads(
         docOf("paragraph", null, codeOver("a", line, last)),
-        docOf("paragraph", null, codeOver(`a ${line}${reads}`))
+        docOf("paragraph", null, codeOver(`a${reads}`))
       );
     }
   }
@@ -223,22 +224,68 @@ test("break-in-code: a line is judged as it is written, after the lines below it
   }
 });
 
-test("break-in-code: ordinary lines cost no reading, and a paragraph at most one", () => {
+test("break-in-code: thousands of lines cost a few readings of one line each", () => {
   const parse = spyOn(engineReader, "parse");
   try {
-    const lines = (line: string) => Array.from({ length: 4_000 }, (_, index) => `${line}${index}`);
-    for (const [line, readings] of [
-      ["word ", 0],
-      ["# ", 0],
-      ["--", 0],
-      [":", 1],
-    ] as const) {
+    for (const line of ["word ", "# ", "- ", "--", ":", "> "]) {
+      const lines = Array.from({ length: 4_000 }, (_, index) => `${line}${index}`);
+      engine.serializeMarkdown(docOf("paragraph", null, codeOver(...lines)));
+      expect(parse, line).not.toHaveBeenCalled();
+    }
+    for (const line of ["+", "|-|"]) {
       parse.mockClear();
-      engine.serializeMarkdown(docOf("paragraph", null, codeOver(...lines(line))));
-      expect(parse, line).toHaveBeenCalledTimes(readings);
+      engine.serializeMarkdown(
+        docOf("paragraph", null, codeOver(...Array.from({ length: 4_000 }, () => line)))
+      );
+      expect(parse.mock.calls.length, line).toBeLessThan(10);
     }
   } finally {
     parse.mockRestore();
+  }
+});
+
+test("a line of code or HTML that closes or opens a typed block stays in its paragraph", async () => {
+  const { schema } = engine;
+  const html = (value: string) => schema.node("html", { value });
+  const words = schema.text("x ");
+  const typed = engine.parseMarkdown(':::callout{#c kind="note" title="T"}\nx\n:::\n').child(0);
+  const callout = (...inside: ProseMirrorNode[]) =>
+    schema.node("doc", null, [
+      typed.type.create(typed.attrs, schema.node("paragraph", null, inside)),
+    ]);
+  const quote = (...inside: ProseMirrorNode[]) =>
+    docOf("blockquote", null, schema.node("paragraph", null, inside));
+  for (const [written, reads] of [
+    [callout(words, codeOver("a", ":::", "b")), callout(words, codeOver("a :::", "b"))],
+    [callout(words, html("<!-- a\n:::\nb -->")), callout(words, html("<!-- a\n:::\nb -->"))],
+    [
+      quote(codeOver("a", "    :::requirement{#r}", "b")),
+      quote(codeOver("a     :::requirement{#r}", "b")),
+    ],
+    [
+      quote(words, html("<!-- a\n    :::requirement{#r}\nb -->")),
+      quote(words, html("<!-- a :::requirement{#r}\nb -->")),
+    ],
+  ] as const) {
+    await expectReadsBack(written, reads);
+  }
+});
+
+test("a tag or a comment that the cut breaks leave alone stays words in a paragraph", async () => {
+  const { schema } = engine;
+  for (const [value, before] of [
+    ["<b>", " "],
+    ["<!-- a -->", " "],
+    ["<!-- a\n# b -->", " "],
+    ["<b c='a\nb'>", ""],
+  ] as const) {
+    const html = schema.node("html", { value });
+    for (const breaks of [1, 2]) {
+      await expectReadsBack(
+        docOf("paragraph", null, html, ...Array(breaks).fill(schema.node("hardbreak"))),
+        docOf("paragraph", null, ...(before === "" ? [] : [schema.text(before)]), html)
+      );
+    }
   }
 });
 
@@ -373,6 +420,12 @@ test("a text that reads back already keeps its bytes", async () => {
     "x `a\nb`\n==\n",
     "x <!-- a\nb -->\n=====\n",
     "x <!-- a\n01) b -->\n",
+    'x <span data-dispatch="ask" data-id="a1" data-by="session:01a0">q</span> <!-- a\n:ok -->\n',
+    '* 1 <?\n  01) b?> <span data-dispatch="ask" data-id="a1" data-by="session:01a0">q</span>\n',
+    '<span data-dispatch="ask" data-id="a1" data-by="session:01a0">q</span> `# a\nb\n:ok`\n',
+    "x `a\n:ok` <!-- c\n    # d -->\n",
+    "x `a\n01) b` <!-- c\n    # d -->\n",
+    "<b c='a\n::\n    # b'>\n",
     '<meta\tname="a">more\n',
     '* <meta\tname="a">more\n',
     '<meta\tname="a">more `b\nc`\n==\n',

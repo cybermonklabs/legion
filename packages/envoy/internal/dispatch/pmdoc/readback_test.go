@@ -403,8 +403,8 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 func TestARefusedUploadReadsAlikeWithAndWithoutTheIDThatAPageGaveAHeading(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, live, upload string }{
-		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\nx <!a\nz>\n===\n"},
-		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> x <!a\n> z>\n> ===\n"},
+		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\n> [^n]: -\n> -\n"},
+		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> [^n]: -\n> -\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

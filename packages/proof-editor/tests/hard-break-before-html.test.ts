@@ -208,12 +208,7 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
     ? { type: "html", attrs: { value } }
     : { type: "html", attrs: { value }, marks: [mark] };
 
-const markRows: (readonly [
-  name: string,
-  content: readonly DocumentJSON[],
-  written: string,
-  live?: string,
-])[] = [];
+const markRows: (readonly [name: string, content: readonly DocumentJSON[], written: string])[] = [];
 for (const [mark, a] of marks) {
   markRows.push(
     [
@@ -237,13 +232,11 @@ markRows.push(
   [
     "after a pipe opening the line, on a head row of one cell",
     [textNode("x"), breakNode, textNode("| b "), htmlNode(delimiterHtml)],
-    'x\\\n\\| b <span a="b\n|-|-|\nc">\n',
     'x\\\n| b <span a="b\n|-|-|\nc">\n',
   ],
   [
     "after a pipe opening the line, on a head row of two cells",
     [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
-    'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
     'x\\\n| a | b <span a="b\n    |-|-|\nc">\n',
   ]
 );
@@ -272,22 +265,20 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
   );
 }
 
-for (const [name, content, written, liveWritten = written] of markRows) {
+for (const [name, content, written] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
       const tree = rowTree(engine, where, content);
       const [headless, live] = await bothWritings(engine, tree);
       expect(headless).toBe(writtenIn(where, written));
-      expect(live).toBe(writtenIn(where, liveWritten));
+      expect(live).toBe(writtenIn(where, written));
       const wanted = withoutBlockIds(
         withoutLeafMarks(documentFromJSON(engine.schema, tree)).toJSON() as DocumentJSON
       );
-      for (const markdown of new Set([written, liveWritten])) {
-        expect(
-          withoutBlockIds(engine.parseMarkdown(writtenIn(where, markdown)).toJSON() as DocumentJSON)
-        ).toEqual(wanted);
-      }
+      expect(
+        withoutBlockIds(engine.parseMarkdown(writtenIn(where, written)).toJSON() as DocumentJSON)
+      ).toEqual(wanted);
     });
   }
 }

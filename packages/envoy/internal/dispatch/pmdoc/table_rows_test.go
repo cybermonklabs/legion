@@ -14,7 +14,7 @@ import (
 func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 	t.Parallel()
 	const pairs = 500
-	short, refusals, settles := 0, 0, 0
+	short, settles := 0, 0
 	for seed := range uint64(pairs) {
 		tables := pmdoctest.NewTables(seed)
 		before := tables.Table()
@@ -43,9 +43,6 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 			if got != want {
 				t.Errorf("%s: the pair's %s refuses the edit with %q, the whole tables' with %q", name, check.name, got, want)
 			}
-			if want != "" {
-				refusals++
-			}
 		}
 		if wholeAfter.Block == nil || shortAfter.Block == nil {
 			if wholeAfter.Block != nil {
@@ -61,12 +58,12 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 			settles++
 		}
 	}
-	t.Logf("%d pairs of tables: %d read back by their changed rows, %d refusals, %d settled", pairs, short, refusals, settles)
+	t.Logf("%d pairs of tables: %d read back by their changed rows, %d settled", pairs, short, settles)
 	if 3*short < pairs {
 		t.Errorf("%d of %d pairs were read back by their changed rows, want at least a third", short, pairs)
 	}
-	if refusals == 0 || settles < pairs/10 {
-		t.Errorf("the pairs hold %d refusals and %d edits that settle an alignment, want some and at least %d", refusals, settles, pairs/10)
+	if settles < pairs/10 {
+		t.Errorf("the pairs hold %d edits that settle an alignment, want at least %d", settles, pairs/10)
 	}
 }
 
@@ -178,7 +175,7 @@ func TestADeletedRowLeavesTheRowBesideItAsItWas(t *testing.T) {
 	}
 }
 
-func TestATableWithARowOnTwoLinesReadsBackWhole(t *testing.T) {
+func TestATableWithALineEndInACellReadsBackWhole(t *testing.T) {
 	t.Parallel()
 	for index, split := range pmdoctest.LineEnds() {
 		doc, err := pmdoc.Parse("| a |\n| :--- |\n| b |\n| c |\n| d |\n")
@@ -199,12 +196,12 @@ func TestATableWithARowOnTwoLinesReadsBackWhole(t *testing.T) {
 		after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{before.Children[0], before.Children[1], before.Children[2], &row}}
 
 		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
-		if wholeBefore.Shape == nil || wholeAfter.Shape == nil {
-			t.Errorf("node %d of LineEnds (%s) leaves its row on one line", index, split.Type)
+		if wholeBefore.Shape != nil || wholeAfter.Shape != nil {
+			t.Errorf("node %d of LineEnds (%s) puts its row on two lines: %v, %v", index, split.Type, wholeBefore.Shape, wholeAfter.Shape)
 		}
 		readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
-		if readBefore.Shape == nil || readAfter.Shape == nil || holdsOwnRow(after, readAfter.Block) {
-			t.Errorf("node %d of LineEnds (%s): the pair reads the changed row alone beside a row on two lines", index, split.Type)
+		if readBefore.Shape != nil || readAfter.Shape != nil || holdsOwnRow(after, readAfter.Block) {
+			t.Errorf("node %d of LineEnds (%s): the pair reads the changed row alone beside a row with a line end", index, split.Type)
 		}
 		if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(settledBy(before, after, wholeBefore, wholeAfter)) {
 			t.Errorf("node %d of LineEnds (%s): the edit settles otherwise by the pair than by the whole tables", index, split.Type)

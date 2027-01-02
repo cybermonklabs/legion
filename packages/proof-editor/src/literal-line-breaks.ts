@@ -1,14 +1,29 @@
+import { directiveToMarkdown } from "mdast-util-directive";
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
-import { directiveLikeLineHandlers, readsAsDirective } from "./directive-like-lines.js";
 import {
-  engineReader,
-  forgetWrittenHtml,
-  hardBreakHandlers,
+  escapingHeadingLines,
+  escapingParagraphLines,
+  readsAsDirective,
+} from "./directive-like-lines.js";
+import { engineReader } from "./engine-reader.js";
+import {
+  ENCODED_SPACE,
   opensHtmlBlock,
   PAST_ANY_BLOCK,
+  writeHtmlAfterBreak,
 } from "./hard-break-before-html.js";
-import { TYPED_OPENING } from "./paragraph-lines.js";
-import { breaksAsSpaces, LINE_BREAK, startsLine, writesOneLine } from "./written-lines.js";
+import { pastIndent, TYPED_OPENING } from "./paragraph-lines.js";
+import {
+  breaksAsSpaces,
+  followsCheckbox,
+  LINE_BREAK,
+  type LiteralKind,
+  noteCheckbox,
+  noteLiteralLines,
+  startsLine,
+  withLiteralLines,
+  writesOneLine,
+} from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type InlineCode = Parameters<typeof defaultHandlers.inlineCode>[0];
@@ -16,57 +31,104 @@ type Html = Parameters<typeof defaultHandlers.html>[0];
 type Heading = Parameters<typeof defaultHandlers.heading>[0];
 type Paragraph = Parameters<typeof defaultHandlers.paragraph>[0];
 
-interface TreeNode {
+interface Tree {
   readonly type: string;
-  readonly value?: string;
-  readonly children?: readonly TreeNode[];
+  readonly children?: readonly Tree[];
 }
 
-const ENCODED_SPACE = "&#x20;";
-const LEADING_BLANKS = /^[\t ]+/;
 const BAR_IN_CELL = /(?<!\\)((?:\\\\)*)\|/g;
-const TAB_WIDTH = 4;
 
-const MAY_OPEN_BLOCK =
-  /^(?:$|#{1,6}(?:[\t ]|$)|[-*+](?:[\t ]|$)|[-*_=|][-*_=:|\t ]*$|`{3}|~{3}|>|:|\[\^|0*1[.)](?:[\t ]|$)|<\/?meta)/i;
-const OPENS_BLOCK = /^(?:#{1,6}[\t ]|>|[-*+][\t ]+[^\t ]|1[.)][\t ]+[^\t ])/;
+const OPENS_BLOCK = [
+  /^#{1,6}(?:[\t ]|$)/,
+  /^>/,
+  /^[-*+][\t ]+[^\t ]/,
+  /^1[.)][\t ]+[^\t ]/,
+  /^`{3,}[^`]*$/,
+  /^~{3}/,
+  /^(?:=+|-+)[\t ]*$/,
+  /^(?:(?:-[\t ]*){3,}|(?:\*[\t ]*){3,}|(?:_[\t ]*){3,})$/,
+  /^\[\^(?:\\.|[^\t \\[\]])+\]:/,
+];
+const DELIMITER_ROW = /^(?=.*[|:])\|?[\t ]*:?-+:?[\t ]*(?:\|[\t ]*:?-+:?[\t ]*)*\|?[\t ]*$/;
 
-interface Writing {
-  readonly keepsUnsafe: boolean;
+interface TypedBlock {
   readonly column: number;
-  doubtful: boolean;
-  broken: boolean;
-}
-const writingOf = new WeakMap<State, Writing>();
-
-function isSafe(line: string): boolean {
-  const bare = line.replace(LEADING_BLANKS, "");
-  if (line.startsWith(PAST_ANY_BLOCK)) return bare !== "" && !bare.startsWith(":");
-  return !MAY_OPEN_BLOCK.test(bare) && !opensHtmlBlock(bare);
+  readonly colons: number;
 }
 
-function withBlanksAsSpaces(line: string, column: number): string {
-  const [blanks = ""] = LEADING_BLANKS.exec(line) ?? [];
-  let end = column;
-  for (const blank of blanks) end += blank === "\t" ? TAB_WIDTH - (end % TAB_WIDTH) : 1;
-  return " ".repeat(end - column) + line.slice(blanks.length);
+const typedBlocks = new WeakMap<State, TypedBlock>();
+
+function nestedTypedBlocks(node: Tree): number {
+  const nested = Math.max(0, ...(node.children ?? []).map(nestedTypedBlocks));
+  return node.type === "containerDirective" ? nested + 1 : nested;
 }
 
-function opensBlock(line: string, column: number): boolean {
-  const bare = line.replace(LEADING_BLANKS, "");
-  if (bare === "") return true;
+interface Place {
+  readonly column: number;
+  readonly isHeading: boolean;
+  readonly isQuoted: boolean;
+  readonly typedBlock: TypedBlock | undefined;
+}
+
+function placeOf(node: { readonly type: string }, state: State, info: Info): Place {
+  const quote = state.stack.lastIndexOf("blockquote");
+  const isInTypedBlock = state.stack.lastIndexOf("containerDirective") > quote;
+  return {
+    column: info.lineShift,
+    isHeading: node.type === "heading",
+    isQuoted: quote >= 0,
+    typedBlock: isInTypedBlock ? typedBlocks.get(state) : undefined,
+  };
+}
+
+function closesTypedBlock(line: string, { column, typedBlock }: Place): boolean {
+  if (typedBlock === undefined) return false;
+  const colons = line.trim();
+  const indent = column - typedBlock.column + line.indexOf(":");
   return (
-    !withBlanksAsSpaces(line, column).startsWith(PAST_ANY_BLOCK) &&
-    (OPENS_BLOCK.test(bare) || opensHtmlBlock(bare))
+    /^:+$/.test(colons) && colons.length >= typedBlock.colons && indent < PAST_ANY_BLOCK.length
   );
 }
 
-function keepsLine(line: string, state: State): boolean {
-  const writing = writingOf.get(state);
-  if (writing === undefined || isSafe(line)) return true;
-  writing.doubtful = true;
-  writing.broken ||= opensBlock(line, writing.column);
-  return writing.keepsUnsafe;
+function withBlanksAsSpaces(line: string, column: number): string {
+  const indent = pastIndent(line, { offset: 0, column });
+  return " ".repeat(indent.column - column) + line.slice(indent.offset);
+}
+
+function cellsOf(row: string): number {
+  const cells = row
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\\[\\|]/g, "")
+    .split("|");
+  return cells.at(-1)?.trim() === "" ? cells.length - 1 : cells.length;
+}
+
+type LineAbove = string | undefined;
+
+function makesTable(above: LineAbove, line: string, column: number): boolean {
+  if (!DELIMITER_ROW.test(line)) return false;
+  if (above === undefined) return true;
+  const isPastAnyBlock = withBlanksAsSpaces(above, column).startsWith(PAST_ANY_BLOCK);
+  return !isPastAnyBlock && cellsOf(above) === cellsOf(line);
+}
+
+function continuesParagraph(above: LineAbove, written: string, place: Place): boolean {
+  const line = withBlanksAsSpaces(written, place.column);
+  const bare = line.trimStart();
+  if (bare === "") return false;
+  const isPastAnyBlock = line.startsWith(PAST_ANY_BLOCK);
+  if (!(isPastAnyBlock && place.isHeading) && TYPED_OPENING.test(bare.trimEnd())) return false;
+  if (!(isPastAnyBlock && (place.isHeading || place.isQuoted)) && readsAsDirective(bare)) {
+    return false;
+  }
+  if (isPastAnyBlock) return true;
+  return !(
+    closesTypedBlock(line, place) ||
+    OPENS_BLOCK.some((shape) => shape.test(bare)) ||
+    opensHtmlBlock(bare) ||
+    makesTable(above, bare, place.column)
+  );
 }
 
 function withoutFence(value: string): string {
@@ -87,12 +149,11 @@ function writtenCode(
   if (!LINE_BREAK.test(written)) return written;
   if (writesOneLine(state)) return write(breaksAsSpaces(node.value));
   const opensFence = startsLine(node, info) && written.startsWith("```");
-  const value = opensFence ? withoutFence(node.value) : node.value;
-  const [, ...later] = write(value).split(LINE_BREAK);
-  const kept = later.map((line) => keepsLine(line, state));
-  let index = 0;
-  return write(
-    value.replace(new RegExp(LINE_BREAK, "g"), (lineBreak) => (kept[index++] ? lineBreak : " "))
+  return noteLiteralLines(
+    opensFence ? write(withoutFence(node.value)) : written,
+    "code",
+    state,
+    info
   );
 }
 
@@ -117,67 +178,74 @@ function htmlHandler(node: Html, parent: Parent | undefined, state: State, info:
     const line = breaksAsSpaces(defaultHandlers.html(node));
     return state.stack.includes("tableCell") ? line.replace(BAR_IN_CELL, "$1\\|") : line;
   }
-  const written = hardBreakHandlers.html(node, parent, state, info);
+  const written = writeHtmlAfterBreak(node, parent, state, info);
   const isHtmlBlock =
     parent?.children.length === 1 && startsLine(node, info) && startsHtmlBlock(node.value);
   if (isHtmlBlock) return written;
-  const quoted = state.stack.includes("blockquote");
-  const [first = "", ...later] = written.split(LINE_BREAK);
-  return later.reduce((above, line, index) => {
-    const followsBreak = index === 0 && first === "";
-    if (followsBreak || keepsLine(line, state)) return `${above}\n${line}`;
-    const bare = line.replace(LEADING_BLANKS, "");
-    const joins = bare === "" || bare.startsWith(quoted ? ":::" : ":");
-    return above + (joins ? " " : `\n${PAST_ANY_BLOCK}`) + bare;
-  }, first);
+  return noteLiteralLines(written, "html", state, info);
 }
-htmlHandler.peek = hardBreakHandlers.html.peek;
+htmlHandler.peek = defaultHandlers.html.peek;
 
-function literalsIn(node: TreeNode): string[] {
-  return node.type === "inlineCode" || node.type === "html"
-    ? [(node.value ?? "").replace(/\s+/g, " ")]
-    : (node.children ?? []).flatMap(literalsIn);
+const CHECKBOX = "[x] ";
+
+function withoutIndent(line: string): string {
+  return line.replace(/^[\t ]+/, "");
 }
 
-function readsWithItsLiterals(
-  written: string,
-  node: TreeNode,
-  column: number,
-  quoted: boolean
-): boolean {
-  const [opening = "", ...below] = written.split("\n");
-  const lines = below.map((line) => withBlanksAsSpaces(line, column));
-  const later = lines.map((line) => line.replace(quoted ? /^ {0,3}/ : LEADING_BLANKS, ""));
-  if (later.some((line) => TYPED_OPENING.test(line) || readsAsDirective(line))) return false;
-  const [block, ...rest] = engineReader.parse([opening, ...lines].join("\n"))
-    .children as TreeNode[];
-  return (
-    block?.type === node.type &&
-    rest.length === 0 &&
-    JSON.stringify(literalsIn(block)) === JSON.stringify(literalsIn(node))
-  );
+interface WrittenLine {
+  readonly text: string;
+  readonly lineBreak: string;
+  readonly kind: LiteralKind | undefined;
+}
+
+function formThatContinues(
+  above: LineAbove,
+  { text, kind }: WrittenLine,
+  joined: string,
+  place: Place
+): LineAbove {
+  const forms = kind === "html" ? [text, PAST_ANY_BLOCK + withoutIndent(text)] : [text];
+  if (kind === undefined) return text;
+  return forms.find((form) => continuesParagraph(above, form + joined, place));
+}
+
+function joinedWhereNeeded(lines: readonly WrittenLine[], place: Place): string {
+  const alone: LineAbove[] = [];
+  for (const line of lines) alone.push(formThatContinues(alone.at(-1), line, "", place));
+  const written: string[] = [];
+  let joined = "";
+  for (const [index, line] of [...lines.entries()].reverse()) {
+    const kept = joined === "" ? alone[index] : formThatContinues(undefined, line, joined, place);
+    if (kept === undefined) {
+      joined = ` ${line.kind === "html" ? withoutIndent(line.text) : line.text}${joined}`;
+    } else {
+      written.push(line.lineBreak + kept + joined);
+      joined = "";
+    }
+  }
+  return written.reverse().join("");
 }
 
 function keepingLiterals(write: Handle): Handle {
   return (node, parent, state, info) => {
-    const column = info.lineShift;
-    const writing: Writing = { keepsUnsafe: true, column, doubtful: false, broken: false };
-    writingOf.set(state, writing);
-    const written = write(node, parent, state, info);
-    if (!writing.doubtful) return written;
+    const { written, kinds } = withLiteralLines(state, () => write(node, parent, state, info));
+    if (kinds.size === 0) return written;
+    const place = placeOf(node, state, info);
     const first = node.children?.[0];
-    const opening = first === undefined || startsLine(first, info) ? "" : "a ";
-    const quoted = state.stack.includes("blockquote");
-    if (!writing.broken && readsWithItsLiterals(opening + written, node, column, quoted)) {
-      return written;
+    const checkbox = first !== undefined && followsCheckbox(first) ? CHECKBOX : "";
+    const parts = (checkbox + written).split(new RegExp(`(${LINE_BREAK.source})`));
+    const lines: WrittenLine[] = [];
+    for (let index = 0; index < parts.length; index += 2) {
+      const [text = ""] = parts.slice(index, index + 1);
+      const [lineBreak = ""] = index === 0 ? [] : parts.slice(index - 1, index);
+      lines.push({ text, lineBreak, kind: kinds.get(info.now.line + index / 2) });
     }
-    writingOf.set(state, { ...writing, keepsUnsafe: false });
-    forgetWrittenHtml(state);
-    return write(node, parent, state, info);
+    return joinedWhereNeeded(lines, place).slice(checkbox.length);
   };
 }
 
-const writeHeading = keepingLiterals(directiveLikeLineHandlers.heading);
+const writeHeading = escapingHeadingLines(keepingLiterals(defaultHandlers.heading));
+const writeParagraph = escapingParagraphLines(keepingLiterals(defaultHandlers.paragraph));
 
 function headingHandler(
   node: Heading,
@@ -189,23 +257,50 @@ function headingHandler(
   if (node.depth > 2 || node.children?.[0]?.type !== "html" || !startsHtmlBlock(written)) {
     return written;
   }
-  forgetWrittenHtml(state);
   return writeHeading({ ...node, depth: 3 }, parent, state, info).slice(3 - node.depth);
 }
 
-const paragraphHandler = keepingLiterals((...args) => {
-  const [node, , , info]: [Paragraph, unknown, State, Info] = args;
+function withoutBreakAfterLoneHtml(node: Paragraph): Paragraph {
+  const [html, last, ...more] = node.children ?? [];
+  if (html?.type !== "html" || last?.type !== "break" || more.length > 0) return node;
+  const readsAsBlock =
+    opensHtmlBlock(html.value) || engineReader.parse(html.value).children[0]?.type === "html";
+  const value = readsAsBlock ? ENCODED_SPACE + html.value : html.value;
+  return { ...node, children: [{ ...html, value }] };
+}
+
+function paragraphHandler(
+  held: Paragraph,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string {
+  const node = withoutBreakAfterLoneHtml(held);
   const first = node.children?.[0];
-  const written = directiveLikeLineHandlers.paragraph(...args);
+  noteCheckbox(held, parent, first);
+  const written = writeParagraph(node, parent, state, info);
   const readsAsHtmlBlock =
     first?.type === "html" &&
     node.children.length > 1 &&
     startsLine(first, info) &&
     startsHtmlBlock(written);
   return (readsAsHtmlBlock ? ENCODED_SPACE : "") + written;
-});
+}
+
+const writeTypedBlock = directiveToMarkdown().handlers?.containerDirective as Handle;
+
+function typedBlockHandler(...args: Parameters<Handle>): string {
+  const [node, , state, info] = args;
+  const outer = typedBlocks.get(state);
+  typedBlocks.set(state, { column: info.lineShift, colons: 2 + nestedTypedBlocks(node) });
+  const written = writeTypedBlock(...args);
+  if (outer === undefined) typedBlocks.delete(state);
+  else typedBlocks.set(state, outer);
+  return written;
+}
 
 export const literalLineBreakHandlers = {
+  containerDirective: typedBlockHandler,
   heading: headingHandler,
   html: htmlHandler,
   inlineCode: inlineCodeHandler,

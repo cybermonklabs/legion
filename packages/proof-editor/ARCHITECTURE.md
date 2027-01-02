@@ -37,6 +37,17 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
+- The live editor and the headless engine take their Markdown writer's settings from one object (`markdownWriterSettings`, `src/markdown-writer.ts`), so a document is written alike wherever it is written, and neither names a handler of its own.
+  A paragraph, a heading or a table cell is written in two spellings: the plain one, which leaves text that ends in a space before a mark as it is, and the one with every escape.
+  The plain one goes out where the engines read both alike, or where it alone reads back as what the block holds, because stored texts hold it and the server's own spelling is nearer to it.
+  The escaped one goes out everywhere else, also where neither reads back whole and where the reading fails, since it loses less.
+  The two are read in their place alone (`src/trial-reading.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
+  The root handler notes those footnotes first and holds the characters beside marks (`holdCodedNeighbours`), so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
+
+- The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
+  The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
+  A character that the writer codes is coded whole, never one of its two units, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
+
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`, `src/breaks-at-the-end.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
 
@@ -53,13 +64,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A table past one of these limits is written without the empty cells, where the Go writer fills cells until its budget ends.
 
 - Markdown has no form for a line break at the end of a paragraph or a heading.
-  The writer leaves out all of them, as the Go writer does (`src/breaks-at-the-end.ts`).
+  The writer leaves out all of them (`src/breaks-at-the-end.ts`).
+  A tag or a comment that then stands alone in its paragraph gets a space before it, because the server refuses a block of HTML.
 
-- Markdown has no form for some line breaks in code and in a comment: in a heading of level 3 to 6, in a table cell, in a comment that opens a heading, and in code that would open a code fence.
-  The writer puts a space there, as the Go writer does, so both copies read one document with all its words (`src/literal-line-breaks.ts`).
-  Elsewhere it keeps each break, and it reads the written block where a line can open another block.
-  If the block does not read back, the writer joins such a line of code with a space, and puts four spaces before such a line of a comment.
-  It reads a whole block at a time, because a reading for each line takes seconds for long code.
+- Markdown has no form for some line breaks in code and in inline HTML: in a heading of level 3 to 6, in a table cell, in HTML that opens a heading, and in code that would open a code fence.
+  The writer puts a space there, so the document keeps all its words (`src/literal-line-breaks.ts`).
+  Elsewhere it keeps each break whose next line goes on with the paragraph.
+  It judges each line once, by the line itself, the line above it and the blocks around the paragraph, and it changes no other line.
+  A line that would open or end a block is joined with a space; in HTML the writer first tries it four spaces in, where no block opens.
+  It never reads a whole paragraph back to decide, because one bad line would then change the good ones beside it, and a paragraph read outside its quote or typed block reads otherwise.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
@@ -103,6 +116,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
   The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- A copy's plain text holds the spaces at the two ends of the selection as spaces, and none at the other line ends, because the writer stores a space there as `&#x20;` and a person would read that code (`src/record-mark-copies.ts`).
 
 ## Decisions
 

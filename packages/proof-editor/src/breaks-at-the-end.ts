@@ -4,7 +4,15 @@ import type { NodeSchema } from "@milkdown/transformer";
 function withoutBreaksAtTheEnd(node: ProseMirrorNode): ProseMirrorNode {
   let end = node.childCount;
   while (end > 0 && node.child(end - 1).type.name === "hardbreak") end -= 1;
-  return node.copy(node.content.cut(0, node.content.size - (node.childCount - end)));
+  return end === node.childCount
+    ? node
+    : node.copy(node.content.cut(0, node.content.size - (node.childCount - end)));
+}
+
+function isLoneHtml(node: ProseMirrorNode): boolean {
+  return (
+    node.type.name === "paragraph" && node.childCount === 1 && node.child(0).type.name === "html"
+  );
 }
 
 export function breaksAtTheEndLeftOut(spec: NodeSchema): NodeSchema {
@@ -12,7 +20,11 @@ export function breaksAtTheEndLeftOut(spec: NodeSchema): NodeSchema {
     ...spec,
     toMarkdown: {
       ...spec.toMarkdown,
-      runner: (state, node) => spec.toMarkdown.runner(state, withoutBreaksAtTheEnd(node)),
+      runner: (state, node) => {
+        const words = withoutBreaksAtTheEnd(node);
+        if (words === node || !isLoneHtml(words)) return spec.toMarkdown.runner(state, words);
+        state.openNode("paragraph").next(words.content).addNode("break").closeNode();
+      },
     },
   };
 }

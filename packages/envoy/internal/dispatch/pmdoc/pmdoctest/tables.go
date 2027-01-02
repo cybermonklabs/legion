@@ -214,8 +214,8 @@ func (t *Tables) split() *pmdoc.Node {
 	return splits[t.minted%len(splits)]
 }
 
-// LineEnds is one inline node of each kind that a table cell writes on two lines, so that its row
-// reads back as two.
+// LineEnds is one inline node of each kind that holds a line end. A table cell writes a space for
+// it, so that its row stays one.
 func LineEnds() []*pmdoc.Node {
 	return []*pmdoc.Node{
 		html("<b\ntitle=\"two lines\">"),
@@ -223,6 +223,9 @@ func LineEnds() []*pmdoc.Node {
 		{Type: "text", Text: "two\nlines", Marks: []pmdoc.Mark{{Type: "inlineCode"}}},
 	}
 }
+
+// UnclosedTag returns inline HTML that reads back as text, since no character closes its tag.
+func UnclosedTag() *pmdoc.Node { return html("<b") }
 
 func html(value string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
