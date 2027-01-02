@@ -21,8 +21,6 @@ func (s *roleSides) place(role string) rolelease.Place {
 	return key.group.Place
 }
 
-func (s *roleSides) everMoved(role string) bool { return s.place(role).Number != 0 }
-
 func (s *roleSides) carriedOver(role string, sequence uint64, at time.Time, msgID string) bool {
 	return s.place(role).Done(sequence, at, msgID)
 }

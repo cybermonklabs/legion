@@ -819,6 +819,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		if repeat == nil && item.Role != "" && goesBehind(ctx, *d.delivery, item.Role, item) {
+			keepRoleSend(w, d, record, charge, &item, sender, targetSession, targetSession, body.ExpectsReply, bus.ForwardKeep(placed.subject, keep))
+			return
+		}
 		var original bus.StoredAck
 		var epoch, streamID string
 		send := request.DirectSend

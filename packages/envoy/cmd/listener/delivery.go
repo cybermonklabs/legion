@@ -840,6 +840,9 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	if err == nil {
 		if resolved.State == roles.Live {
+			if goesBehind(context.Background(), cfg, role, item) && keep(roleKeptOlderWaits, sessionID) {
+				return "", 0, session.SessionEntry{}, false
+			}
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
 		if reason, keepable := roleKeptReason(role, resolved); keepable && keep(reason, sessionID) {

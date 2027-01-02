@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -45,6 +46,7 @@ func (c roleMailCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCa
 
 type holderMail struct {
 	reader *holdermail.Reader
+	sides  *roleSides
 	stands *atomic.Bool
 	edge   bool
 	push   *rolePass
@@ -69,6 +71,7 @@ func newRoleMailWith(cfg listenerDeliveryHandlerConfig, service holdermail.Servi
 		"Messages of a role that the listener left in the role's mailbox, since their format is newer than the listener knows. A later listener reads them, and the role service ends such a message after 72 hours and tells its sender.")
 	waits.Declare()
 	return &holderMail{
+		sides:  cfg.sides,
 		stands: newHandOverGauge(met, "envoy_listener_role_mail_subscribed", "the word of the role service that mail waits for a role"),
 		edge:   len(projects) > 0,
 		reader: holdermail.New(service, roleMailHost{cfg: cfg, projects: projects}, holdermail.Options{
@@ -107,6 +110,10 @@ func roleCopyMsgID(sessionID string, epoch uint64, copyID string) string {
 }
 
 func (h roleMailHost) Store(ctx context.Context, m holdermail.Message) error {
+	role := contracts.RoleClaimKey(m.Held.Project, m.Held.Role)
+	if sides := h.cfg.sides; sides != nil && !sides.of(role).service() {
+		return sides.away(role, roleMoves)
+	}
 	forward := roleForward{item: m.Item, sessionID: m.Session, holderEpoch: m.Held.HolderEpoch}
 	keep := bus.ForwardKeep(m.Copy.OriginSubject, bus.Keep{RoleCopy: m.Copy.Copy})
 	_, err := publishPastInProcess(ctx, h.cfg.clk(), func() (bus.StoredAck, error) {
@@ -183,7 +190,7 @@ func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy
 }
 
 func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCopy) holdermail.Verdict {
-	if m == nil {
+	if m == nil || m.sides.of(contracts.RoleClaimKey(copied.held.Project, copied.held.Role)).side == roles.GroupMoving {
 		return holdermail.Wait
 	}
 	return m.reader.Judge(ctx, sessionID, copied.held, copied.id)
