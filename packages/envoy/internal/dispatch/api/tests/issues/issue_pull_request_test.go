@@ -438,6 +438,9 @@ func TestAnIssuesPullRequestsLeaveOutTheOnesOfAnIssueItsReaderDoesNotSee(t *test
 		t.Errorf("alice's list did not change, and its revision went from %s to %s", public, alices)
 	}
 	short := want("once HID is private", "bob", left)
+	apitest.SeedExec(t, rig.Database, "the public pull request leaves the issue", `update pull_request_heads set issue_key = null where number = 7`)
+	want("once only HID's pull requests are left", "bob", answers{Field: map[string]int{"/api/v1": 0, "/api/v2": 0}, Listed: []pull{}, SecondPageFrom: []pull{}, Merges: left.Merges, Pulls: []pull{}})
+	apitest.SeedExec(t, rig.Database, "the public pull request is back", `update pull_request_heads set issue_key = $1 where number = 7`, key)
 	apitest.SeedExec(t, rig.Database, "HID's two pull requests leave the issue", `update pull_request_heads set issue_key = null where number in (11, 12)`)
 	if only := want("without HID's pull requests", "alice", answers{Field: left.Field, Listed: left.Listed, Total: 1, SecondPageFrom: left.SecondPageFrom, Merges: all.Merges, Pulls: left.Pulls}); only != short {
 		t.Errorf("the list of #7 alone has the revision %s, and bob's list of it had %s", only, short)

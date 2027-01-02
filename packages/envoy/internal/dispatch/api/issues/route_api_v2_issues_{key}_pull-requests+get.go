@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath, FullMembersOnly: true,
 		Read: core.ReadNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
-			"An external link alone does not credit a pull request. One that belongs to an issue that you do not see is left out, also of total. limit 1 to 200 (default 50) and offset; " +
+			"An external link alone does not credit a pull request. One that belongs to an issue that you do not see, or that such an issue links, or whose title or branch names one, is left out, also of total. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssuePullRequestsV2,

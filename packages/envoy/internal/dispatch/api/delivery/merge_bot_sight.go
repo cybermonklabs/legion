@@ -126,7 +126,7 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 	for i := range staging.Left {
 		left := &staging.Left[i]
 		if s.hidden[left.Number] {
-			left.Comment, left.Test = "", ""
+			left.Comment = ""
 		}
 	}
 }

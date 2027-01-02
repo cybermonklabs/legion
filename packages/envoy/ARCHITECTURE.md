@@ -4306,10 +4306,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
   `shadow` judges the pull requests of the day's recorded groups alone.
   It also shows others, from a queue read, an outcome or a group of an earlier day, and may show of them only what a hidden one keeps.
-  What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
-  A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
+  What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so only a reader who sees every project gets it.
+  Any other reader gets the words of a departure where they see the departed pull request and each one that the words name.
+  The merge bot records those numbers with the words (`StagingLeft.Named`), and where it recorded none, the words stand for the whole batch or go.
   An entry with number 0 is a pull request that GitHub did not name: it counts as hidden for a reader who does not see every project.
-  What the merge bot writes on a pull request that was not ready can name any other one and its issue, so such a reader gets no word of it.
+  What the merge bot writes on a pull request that was not ready comes from facts of any project's issues, so such a reader gets no word of it on a page.
+  The comment on a pull request's issue is stored once, so it follows the same rule for every reader of that issue together (`mergeBotCauseForEveryReader`, `internal/dispatch/api/delivery/merge_bot_tell.go`).
   `shadow` gives such a reader no test at all: a landing in front of a group shortens its batch in the later queue reads, and the reads are deleted after 30 days, so no record proves which pull requests a run tested.
   A withheld refusal is a fixed sentence and not empty: `merge-bot-check` reports a refusal without a kind by its words.
 

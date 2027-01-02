@@ -33,7 +33,7 @@ func (s mergeBotSight) tellsCause(left mergebot.StagingLeft, members []mergebot.
 		return true
 	}
 	named := mergeBotNamedIn(left, members)
-	return named != nil && !slices.ContainsFunc(named, func(number int) bool {
+	return named != nil && !slices.ContainsFunc(append([]int{left.Number}, named...), func(number int) bool {
 		hidden, known := s.hidden[number]
 		return hidden || !known
 	}) && !s.namesHiddenIssue(left.Test) && !s.namesHiddenIssue(left.Detail)

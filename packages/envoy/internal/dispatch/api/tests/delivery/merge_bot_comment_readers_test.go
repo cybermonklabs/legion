@@ -40,8 +40,9 @@ func commentOfTell(t *testing.T, database *store.Store, head string) string {
 // TestAMergeBotCommentSaysOnlyWhatEveryReaderOfItsIssueMaySee has the merge bot tell an issue of pull request #2 each
 // cause that can name another, #41, or an issue that lends #2 its rank. The comment is stored once for every reader of the
 // issue. So where one of them may not see #41's issue, or nobody knows whom the cause names, it gives the reason alone,
-// and an issue that not each of them sees lends its rank without its key. It gives a log line to none of them. Where each
-// of them sees every project, it gives all of it, and keeps its words when that ends.
+// and an issue that not each of them sees lends its rank without its key. It does so too where #2 itself names an issue that
+// one of them does not see. It gives a log line to none of them. Where each of them sees every project, it gives all of it,
+// and keeps its words when that ends.
 func TestAMergeBotCommentSaysOnlyWhatEveryReaderOfItsIssueMaySee(t *testing.T) {
 	t.Parallel()
 	const notReady, unknown = "it was not ready when the merge bot read it again", "this unit failed when tested alone on main. The cause is unknown"
@@ -148,6 +149,13 @@ func TestAMergeBotCommentSaysOnlyWhatEveryReaderOfItsIssueMaySee(t *testing.T) {
 				lender = lent
 			}
 			tell("an issue that lends its rank", left, text(left, notReady, "\nNot ready:\n```\n"+strings.ReplaceAll(lender, ", ", "\n")+"\n```"))
+			apitest.SeedExec(t, database, "a title that names an issue of the other project", `update pull_request_heads set title = 'after OTHER-1' where number = 2`)
+			left.Head, left.Test = strings.Repeat("e", 40), "#2 is a draft"
+			draft := ""
+			if tc.other == "public" && !tc.limited {
+				draft = "\nNot ready:\n```\n#2 is a draft\n```"
+			}
+			tell("a pull request whose title names another issue", left, text(left, notReady, draft))
 		})
 	}
 }
