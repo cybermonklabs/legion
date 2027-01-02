@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (conversations.CommentBodyV2ForTest, string, int) {
@@ -509,7 +508,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 
 			answered := apitest.StartRead(t, handler, path)
 			var early *httptest.ResponseRecorder
-			testwait.Until(t, "the read's blocks statement to wait on text_editions, or the read to answer (the count waiting)", func() (int, bool) {
+			testwait.Until(t, "a statement of the read to wait on text_editions, or the read to answer (the count waiting)", func() (int, bool) {
 				select {
 				case early = <-answered:
 					return 0, true
@@ -517,10 +516,11 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				}
 				var waiting int
 				if err := database.Pool.QueryRow(ctx, `
-					select count(*) from pg_stat_activity
-					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, conversations.ItemBlockRowsQueryForTest).Scan(&waiting); err != nil {
-					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+					select count(*) from pg_locks
+					where not granted and relation = 'text_editions'::regclass
+						and database = (select oid from pg_database where datname = current_database())
+				`).Scan(&waiting); err != nil {
+					t.Fatalf("read pg_locks: %v", err)
 				}
 				return waiting, waiting > 0
 			})

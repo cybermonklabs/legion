@@ -40,7 +40,8 @@ const (
 
 // SeedEditions gives text_editions what a fixture wrote into comment_blocks and ask_blocks by hand, which no trigger
 // follows: the present edition of each item whose parts differ from those there, and a lost first edition with the parts
-// that the item holds no more and no edition had. A part of a comment has its words where the body holds its excerpt.
+// that the item holds no more and no edition had. A part of a comment has its words where the body holds its excerpt, and
+// the parts of a question have theirs where the question has words for each of them.
 // It is one query, so one transaction, in which no trigger writes those editions back to the old tables.
 func SeedEditions(t testing.TB, q execer) {
 	t.Helper()
@@ -50,7 +51,7 @@ func SeedEditions(t testing.TB, q execer) {
 			coalesce(array_agg(case when strpos(item.body, b.excerpt) > 0 then strpos(item.body, b.excerpt) - 1 end order by b.position) filter (where b.position is not null), '{}'),
 			coalesce(array_agg(case when strpos(item.body, b.excerpt) > 0 then strpos(item.body, b.excerpt) - 1 + length(b.excerpt) end order by b.position) filter (where b.position is not null), '{}')`)...)
 	statements = append(statements, seedEditions(`ask`, `text_edition_sum(array_to_string(text_edition_ask_sums(text_edition_ask_words(item.question, item.options, item.answer),
-			array_agg(b.type order by b.position) filter (where b.position is not null), item.answer ->> 'user'), E'\n'))`, ``, ``, ``)...)
+			array_agg(b.type order by b.position) filter (where b.position is not null), item.answer ->> 'user'), E'\n', 'a part without words'))`, ``, ``, ``)...)
 	statements = append(statements, `select set_config('dispatch.copy_mirrors', '', true)`, waitForCommit)
 	run(t, q, "give the fixture's comments and questions their editions", strings.Join(statements, ";"))
 }

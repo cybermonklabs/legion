@@ -186,9 +186,6 @@ func (w world) replaceBody(table, postID, replaced string, kept time.Time, set s
 	ctx := context.Background()
 	column := strings.TrimSuffix(table, "s") + "_id"
 	index := func(tx pgx.Tx) error {
-		if table != "comments" {
-			return nil
-		}
 		var body string
 		if err := tx.QueryRow(ctx, `select body from comments where id = $1`, postID).Scan(&body); err != nil {
 			return err
