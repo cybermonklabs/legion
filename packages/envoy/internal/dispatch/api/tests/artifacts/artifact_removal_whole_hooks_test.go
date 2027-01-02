@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -96,7 +97,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	spec := apitest.CreateInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	ctx := context.Background()
-	contract, removeV2 := testserver.NewTourContract(t), testserver.TableRoute(t, "DELETE /api/v2/artifacts/{id}")
+	contract, removeV2 := testserver.NewTourContract(t), apptest.TableRoute(t, "DELETE /api/v2/artifacts/{id}")
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run("the document goes whole at /api/"+version+" and the issue keeps its record of it", func(t *testing.T) {
