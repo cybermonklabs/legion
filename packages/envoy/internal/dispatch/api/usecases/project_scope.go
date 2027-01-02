@@ -130,6 +130,7 @@ func (s *Server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
+	ctx = core.WithHeldViewer(ctx, reads)
 	if conversations.AnswersDelivery(*route) {
 		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
 			return err
@@ -138,9 +139,6 @@ func (s *Server) projectScopeRefusal(
 	reader := reads
 	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
 	credential := callerProject.Credential(reader, token)
-	if route.ProjectOf == routing.ProjectPathResult {
-		ctx = core.WithHeldViewer(ctx, reads)
-	}
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

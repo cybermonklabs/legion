@@ -20,9 +20,8 @@ func TestTheEventsOfACarriedPassFollowTheRuleOfTheLists(t *testing.T) {
 	results.record(t, results.child, "hidden", hiddenResultRun)
 	results.record(t, results.child, "both", shownResultRun)
 	ordinary := results.record(t, results.parent, "both", shownResultRun).ID
-	seen := results.record(t, results.parent, "both", shownResultRun).ID
-	unseen := results.record(t, results.parent, "hidden", hiddenResultRun).ID
-	apitest.SeedExec(t, results.Rig.Database, "make two results carried passes", `update check_results set carried_from = commit_sha where id = any($1::uuid[])`, []string{seen, unseen})
+	seen := results.carried(t, results.parent, "both", shownResultRun)
+	unseen := results.carried(t, results.parent, "hidden", hiddenResultRun)
 
 	type cutEvent struct {
 		plantedEvent
