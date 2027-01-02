@@ -552,14 +552,16 @@ self_test() {
   same "another program" "$(program_in 'b' <<<"[$codex,$claude]")" codex
   same "no program" "$(program_in 'b' <<<"[$claude]")" ''
   said() { jq -cn --arg kind "$1" --arg id "$2" --arg text "$3" '{$kind, $id, $text}'; }
+  local given=$'Work on task T-1/plan-md#first@1 of T-1 as implementer.\n\nDo it.'
   local ask refusal='A report that you saved was refused. The answer has the status 400: {"code":"X"}'
   ask=$(said call 1 '{"command":"dispatch task start"}')
   start() { if got_task <<<"[$1]"; then echo yes; else echo no; fi; }
-  same "a task" "$(start "$ask,$(said result 1 'Do it.')")" yes
+  same "a task" "$(start "$ask,$(said result 1 "$given")")" yes
+  same "a text that names no task" "$(start "$ask,$(said result 1 'Do it.')")" no
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
-  same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
+  same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 "$given")")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
-  same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
+  same "the result of another command" "$(start "$ask,$(said result 2 "$given")")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
     "$(told "$refusal" "$first$no" | jq -c .)"
@@ -583,9 +585,9 @@ self_test() {
   }
   waited() { said result "$1" $'## Completed (1)\n\n### dispatch-report [bash] — completed\nIntent: x\n```\n'"$2"$'\n```\n'; }
   same "a refusal that the agent waited for" "$(talked "$(said result 1 "$job"),$(waited 2 "$first$no")" told_in | jq '.worker | length')" 1
-  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "Do it.")")" yes
+  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "$given")")" yes
   same "a start in the background" "$(talked_start "$ask,$(said result 1 "$job")")" no
-  same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"Do it.")")" yes
+  same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"$given")")" yes
   same "the agent runs" "$(for each in "omp omp" " omp" "omp claude-code" "claude-code claude-code"; do disk_of "${each% *}" "${each#* }" <<<'{"pod":"p","reports":[]}'; done | jq -s -c 'map(.agent)')" '[true,false,false,true]'
   opens() { if stays_open <<<"[$1]"; then echo yes; else echo no; fi; }
   local open='{"msg":"an ended task launch stays open in Dispatch","reason":"its launcher sends 1 reports that have no answer yet"}'

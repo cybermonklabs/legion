@@ -44,9 +44,11 @@ A `refuse` there also cuts the connections that are open.
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
 `--times N` ends the effect after N requests.
+`--seconds N` ends the effect N seconds after the first request that the fault met.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same` and `most`.
+`first` and `last` are the times of the first and the last of these requests, in seconds since 1970.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -137,6 +139,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
+  A message of Envoy that came in the middle of a turn is there too, and one that the plugin still holds is not.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
@@ -168,6 +171,9 @@ Times are in Unix seconds.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
 
 - `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
+
+- `comments`: each message of Dispatch to the session of ROLE, as `text` and `state`.
+  `state` is what Dispatch says of its last delivery; it is `failed` when the session was not live for some seconds, and nobody sends that message again.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
