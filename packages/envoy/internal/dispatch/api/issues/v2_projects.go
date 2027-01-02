@@ -5,14 +5,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -31,72 +27,6 @@ var (
 	priorityIDHeldRefusal  = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
 	priorityWrittenRefusal = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
-
-type nearCopyChecksV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	From           *time.Time `query:"from"`
-	To             *time.Time `query:"to"`
-}
-
-const (
-	nearCopyChecksV2PageQuery = `
-select ` + graphkit.NearCopyCheckColumns + `, null::text
-  from near_copy_checks
- where project_key = $1
-   and kind = 'issue'
-   and ($2::timestamptz is null or created_at >= $2)
-   and ($3::timestamptz is null or created_at < $3)
- order by created_at, id
- limit $4 offset $5`
-	nearCopyChecksV2CountQuery = `
-select count(*)
-  from near_copy_checks
- where project_key = $1
-   and kind = 'issue'
-   and ($2::timestamptz is null or created_at >= $2)
-   and ($3::timestamptz is null or created_at < $3)`
-)
-
-func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	key := r.PathValue("key")
-	if !s.RequireProjectV2(w, r, key) {
-		return
-	}
-	query := core.V2Query[nearCopyChecksV2Query](r)
-	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
-		return
-	}
-	var total int
-	if err := pool.QueryRow(r.Context(), nearCopyChecksV2CountQuery, key, query.From, query.To).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows, err := pool.Query(r.Context(), nearCopyChecksV2PageQuery, key, query.From, query.To, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
-		var check model.NearCopyCheck
-		err := graphkit.ScanNearCopyCheck(row, &check)
-		return check, err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := graphkit.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
-}
 
 type prioritiesV2Query struct {
 	core.PageQuery `dispatch:"private"`

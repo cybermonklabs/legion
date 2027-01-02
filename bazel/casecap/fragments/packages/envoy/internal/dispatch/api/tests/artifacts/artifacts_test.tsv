@@ -73,7 +73,6 @@
 ["TestAReplyQueuedBehindAHandBackTakesTheTurn"]	300
 ["TestARequestCarriesTheNewestApprovalWhoeverGaveIt"]	300
 ["TestARequestOnAnApprovedDocumentCarriesTheApproval"]	300
-["TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld"]	300
 ["TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale"]	300
 ["TestARestoredTextAroundTheApproversOwnAnswerIsTheApprovedText"]	300
 ["TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson"]	300
@@ -236,14 +235,10 @@
 ["TestRelatedCheckReportsNotMadeWhenItsContextIsDone"]	300
 ["TestRelatedCheckRespectsDeadlineUnderLock"]	300
 ["TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked"]	300
-["TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone"]	300
-["TestRelatedChecksReportCountsTheOffersInsideItsWindow"]	300
-["TestRelatedChecksReportCountsTheOffersOfOneProject"]	300
 ["TestRemovedNameTakesANewUpload"]	300
 ["TestRemovingADocumentTakesEveryLensOnItGone"]	300
 ["TestRepairingUploadNamingABaseIsRefused"]	300
 ["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]	300
-["TestRestoreAnswersRestoreNotAvailable"]	300
 ["TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk"]	300
 ["TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity"]	300
 ["TestSuggestionOffersOfANewDecisionBlockReachNoRow"]	300

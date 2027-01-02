@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -551,7 +552,7 @@ func TestCancelledVerifyPreparationJoinsBothCallsBeforeReleasingTheLease(t *test
 	}
 	close(calls["reads"].release)
 	testwait.Receive(t, "the cancelled read listing to return", calls["reads"].returned)
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
 		t.Errorf("the lease while the cancelled placement call has not joined is held=%v, error=%v; want held", held, err)
 	}
 	if reads := h.github.countPath(runsOf(verify)) + h.github.countPath(runsOf(read)); reads != 0 {

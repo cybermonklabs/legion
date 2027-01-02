@@ -129,8 +129,6 @@ type sightWalk struct {
 	daemon               sightCaller
 	nobodysDaemon        sightCaller
 	compared             int
-	hearing              sync.Mutex
-	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
 }
 
@@ -146,6 +144,9 @@ func (w *sightWalk) admit() {
 	var admitted []string
 	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.daemon, w.nobodysDaemon) {
 		admitted = append(admitted, caller.who)
+		if known := w.send(caller, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
+			w.t.Errorf("ask who %s is: %d %.300s, want a 2xx, since the refusals of a caller that the server does not know prove nothing", caller.who, known.Code, known.Body.String())
+		}
 	}
 	if want := w.world.readers(); !slices.Equal(admitted, want) {
 		w.t.Fatalf("the walk admits %q, want each reader of its world, %q", admitted, want)
@@ -179,9 +180,6 @@ func (w *sightWalk) admitUnlisted() {
 	w.shared = sightCaller{who: sightSharedReader, bearer: "agent-token", refusedElsewhere: true}
 	w.unseeing = sightCaller{who: sightUnseeingReader, agent: w.agentOf(sightUnseeingSession, apitest.SightOutsider, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-outsider-3", apitest.SightOutsider, "ZNOPE"), refusedElsewhere: true}
-	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
-		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
-	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
 	w.admitDaemons()
 }
@@ -240,21 +238,7 @@ func (w *sightWalk) send(caller sightCaller, write sightWrite) *httptest.Respons
 	}
 	response := httptest.NewRecorder()
 	w.f.Rig.Handler.ServeHTTP(response, request)
-	if caller.who != "" {
-		w.hearing.Lock()
-		defer w.hearing.Unlock()
-		w.heard[caller.who] = w.heard[caller.who] || taken(response)
-	}
 	return response
-}
-
-func (w *sightWalk) everyoneHeard() {
-	w.t.Helper()
-	for _, who := range slices.Sorted(maps.Keys(w.heard)) {
-		if !w.heard[who] {
-			w.t.Errorf("%s gets no 2xx from anything that this part asks, so its refusals prove nothing", who)
-		}
-	}
 }
 
 func (w *sightWalk) listSessions() {

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI documents no longer have sixteen routes that Dispatch ended, and the schemas that only they used are gone.
+  - The command `dispatch_artifact_restore` is gone from the command tables.
+  - A step of a refused invocation (`InvocationStep`) never has the state `none`, so its enum no longer lists it.
+time: 2027-01-01T02:40:00Z
+custom:
+  Issue: INFRA-10462

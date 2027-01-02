@@ -85,13 +85,12 @@ import (
 //     deployment with the rule's own code.
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
-//   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
+//   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount,
 //     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
 //     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
 //     code: none is a proven session's broker token, none is a listed service account's token,
-//     none is the service-account token or the account entry's broker token the covered
-//     repositories admit, none is a session's own box sign-in token, and the walk's server lists
-//     no reader of an exclusion roster and no privacy store.
+//     none is a session's own box sign-in token, and the walk's server lists no reader of an
+//     exclusion roster and no privacy store.
 //   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
 //     project.
 //   - callerProjectController admits the cookie and the person's tokens, each holding person, and
@@ -422,7 +421,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case core.CallerProvenSessionForTest, core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerServiceAloneForTest, core.CallerExclusionRosterReaderForTest,
+			case core.CallerProvenSessionForTest, core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerExclusionRosterReaderForTest,
 				core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest, core.CallerPrivacyStoreForTest, core.CallerWorkflowWaitSessionForTest, core.CallerNoticeDaemonForTest:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))

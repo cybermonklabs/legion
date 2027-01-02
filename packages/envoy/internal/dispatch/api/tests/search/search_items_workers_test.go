@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -627,7 +628,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 			if err := worker.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&reused); err != nil || pid == 0 || reused != pid {
 				t.Fatalf("the next statement used backend %d, %v; want the failed batch's still-open backend %d", reused, err, pid)
 			}
-			if held, err := duty.LeaseHeld(ctx, worker.Pool, "search-items-worker"); err != nil || held {
+			if held, err := dutytest.LeaseHeld(ctx, worker.Pool, "search-items-worker"); err != nil || held {
 				t.Fatalf("the failed batch left the worker lease held=%v, %v; want false", held, err)
 			}
 			if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 1 {
@@ -691,7 +692,7 @@ func TestASearchWorkerWaitsForTheCountsFillAndWritesTheNewerRead(t *testing.T) {
 		pid := blockedSearchWorkerBackend(t, database, fill.application, holderPID)
 		return pid, pid != 0
 	})
-	if held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker"); err != nil || held {
+	if held, err := dutytest.LeaseHeld(ctx, database.Pool, "search-items-worker"); err != nil || held {
 		t.Fatalf("the fill left the worker lease held=%v, %v; want false", held, err)
 	}
 	searchItemsCommit(t, database, "change the comment while the fill's batch waits", []searchItemsStatement{
@@ -711,7 +712,7 @@ func TestASearchWorkerWaitsForTheCountsFillAndWritesTheNewerRead(t *testing.T) {
 	if pid := blockedSearchWorkerBackend(t, database, worker.application, fillPID); pid == 0 {
 		t.Fatal("the worker's wait is not behind the fill's batch")
 	}
-	if held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker"); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(ctx, database.Pool, "search-items-worker"); err != nil || !held {
 		t.Fatalf("the waiting worker left its lease held=%v, %v; want true", held, err)
 	}
 	standby := newSearchWorkerProcess(t, database, "search-worker-standby")

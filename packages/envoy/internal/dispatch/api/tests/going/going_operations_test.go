@@ -4,8 +4,8 @@ package going_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -87,14 +87,13 @@ func TestTheGoingCatalogueIsTheSameWhereAModuleServesItsRoutes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
 	catalogue := func(modules []app.Module) string {
-		mux := http.NewServeMux()
-		testcleanup.Add(t, app.Build(modules, rig.Deps()).Mount(mux, t.Context()).Wait)
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, rig.Request(t, http.MethodGet, "/api/v2/going-actions", nil))
-		if response.Code != http.StatusOK {
-			t.Fatalf("the catalogue answered %d %s, want 200", response.Code, response.Body)
+		background := app.Build(modules, rig.Deps()).Mount(http.NewServeMux(), t.Context())
+		testcleanup.Add(t, background.Wait)
+		actions, err := json.Marshal(testserver.NewGoingRun(t, background).Actions())
+		if err != nil {
+			t.Fatal(err)
 		}
-		return response.Body.String()
+		return string(actions)
 	}
 	served := catalogue(app.Modules())
 	bindings, rows := testserver.MovedGoingRoutes()

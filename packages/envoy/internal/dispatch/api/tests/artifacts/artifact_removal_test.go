@@ -120,9 +120,6 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	if response := apitest.RemoveDocument(t, handler, live.ID); response.Code != http.StatusConflict {
 		t.Fatalf("remove the written document: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+live.ID+"/restores", nil, "alice"); response.Code != http.StatusConflict {
-		t.Fatalf("restore the written document: status=%d body=%s, want 409", response.Code, response.Body.String())
-	}
 	requireCount(live, "0")
 	requireCount(untouched, "0")
 

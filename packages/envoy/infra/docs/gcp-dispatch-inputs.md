@@ -59,7 +59,7 @@ A window that reads GitHub through the broker instead of a GitHub App is set up 
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
 While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
-Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` and `GET /api/v1/merge-window/repos/{owner}/{name}/tail` plan no removal.
+Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` plans no removal.
 The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and no repository has a cap.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
@@ -254,6 +254,34 @@ setting's value as `role_delivery` on `/healthz`.
 Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
 without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
 Each change between `listener` and `service` replaces the app's pods once.
+
+`sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
+routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
+`DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in the Deployment of every `roles` entry, and on
+the migrate Job with `migrateStep`. At `listener`, or unset, it leaves the variable unset. It refuses
+any other value.
+`dispatchEndpoints`, `false` by default, sets `ENVOY_DISPATCH_ENDPOINTS=on` on `<hostname>-listener`, which
+then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
+gives the listener may read the list of private projects, and the endpoints do not start without that
+list. `clusterOnly` refuses both inputs.
+Turn them on in this order, each in an update of its own:
+
+1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
+   later on every other listener that serves the hub's sessions, so that each writes presence records.
+2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
+   `/healthz` says that it serves them.
+3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that
+   knows the setting refuses to start at `envoy` without `ENVOY_MACHINE_ID`.
+
+The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
+a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
+status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
+`dispatch: NATS access is missing`. Turn them off in the other order.
+At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
+subject.
+Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
+listener's.
 
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
@@ -1450,8 +1478,7 @@ refuses only a person at a browser; `callerAuthor`, since a workload names an au
 `callerOwnSession` and `callerFollower`, for the session its body names; `callerNamedSession`, for
 the session its request names; `callerLegionDaemon`, `callerRoleHolderDaemon` and
 `callerStepWriter`, the writes of an issue's records, when its body names the daemon session of the
-issue's project, `legion-daemon:<project>`;
-`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+issue's project, `legion-daemon:<project>`; and `callerProjectRepositoryReader`,
 `callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
 `DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
 `DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
@@ -1734,7 +1761,8 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
+`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

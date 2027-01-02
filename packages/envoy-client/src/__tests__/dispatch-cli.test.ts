@@ -502,8 +502,8 @@ const server = Bun.serve({
     if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
-      return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-3/events" || pathname === "/api/v2/issues/DSP-6/events") {
+      return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
@@ -515,16 +515,17 @@ const server = Bun.serve({
         resolved_repo: null,
       });
     }
-    if (pathname === "/api/v1/issues/DSP-4/events") {
+    if (pathname === "/api/v2/issues/DSP-4/events") {
       eventLog.queries.push(search);
       const after = Number(searchParams.get("after"));
-      const through = Math.min(after + Number(searchParams.get("limit")), eventLog.served);
+      const limit = Number(searchParams.get("limit"));
+      const through = Math.min(after + limit, eventLog.served);
       const seqs = Array.from(
         { length: Math.max(0, through - after) },
         (_, index) => after + index + 1
       );
-      return Response.json(
-        seqs.map((seq) => ({
+      return Response.json({
+        items: seqs.map((seq) => ({
           id: `event-${seq}`,
           issue_key: "DSP-4",
           seq,
@@ -532,8 +533,11 @@ const server = Bun.serve({
           actor: human,
           payload: { body: `Event ${seq}` },
           created_at: "2026-10-25T00:00:00Z",
-        }))
-      );
+        })),
+        total: eventLog.served - after,
+        limit,
+        offset: 0,
+      });
     }
     if (pathname === "/api/v2/references") {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, items: [], total: 0 });
@@ -664,9 +668,9 @@ const server = Bun.serve({
         offset: 0,
       });
     }
-    if (pathname === "/api/v1/search" && request.method === "GET") {
+    if (pathname === "/api/v2/search-results" && request.method === "GET") {
       searchQueries.push(search);
-      return Response.json(routeAnswer("GET /api/v1/search", {}, 200));
+      return Response.json(routeAnswer("GET /api/v2/search-results", {}, 200));
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -3802,7 +3806,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection route (GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);

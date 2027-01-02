@@ -41,7 +41,7 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
@@ -145,8 +145,8 @@ function answerFor(
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
-    case "GET /api/v1/search":
-      return response(fakeSearchResponse([]));
+    case "GET /api/v2/search-results":
+      return response(fakeSearchPage([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v2/agents/states":
@@ -313,7 +313,7 @@ function answerFor(
         legion_managed_status: false,
       });
     }
-    if (rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return page();
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
@@ -358,7 +358,6 @@ function answerFor(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
       );
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
-    if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "" && method === "PATCH") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
       return response({
@@ -414,7 +413,8 @@ function answerFor(
         201
       );
     }
-    if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return page();
+    if (rest === "comments" || rest === "asks") return response([]);
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
@@ -606,7 +606,6 @@ const writeCommands = [
   "dispatch_deploy",
   "dispatch_artifact",
   "dispatch_artifact_delete",
-  "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
   "dispatch_requirement",

@@ -31,8 +31,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/events/pages":                         {Target: "/api/v2/events/pages?issue=$issue", Statement: apitest.StatementOf(`\bfrom\s+events\s+e\b`)},
 	"GET /api/v2/issues/{key}/pull-requests":           {Target: "/api/v2/issues/$pullRequestIssue/pull-requests", Statement: apitest.StatementOf(`\bfrom\s+pull_request_heads\s+h\b`)},
 	"GET /api/v2/issues/{key}/role-holder-session-set": {Target: "/api/v2/issues/$issue/role-holder-session-set", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
-	"GET /api/v2/near-copy-checks/{id}":                {Target: "/api/v2/near-copy-checks/$nearCopy", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
-	"GET /api/v2/projects/{key}/near-copy-checks":      {Target: "/api/v2/projects/$project/near-copy-checks", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{

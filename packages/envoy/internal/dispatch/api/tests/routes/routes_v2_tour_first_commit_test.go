@@ -78,13 +78,12 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 }
 
 const (
-	brokerWrites   = "The secrets broker keeps the record, and Dispatch relays its answer."
-	storesNoText   = "It answers what a text converts to and stores nothing."
-	onlyDryRun     = "A dry run stores nothing."
-	refusesRestore = "Dispatch refuses every restore."
-	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
-	storesNoRank   = "It answers an order that it computes and stores nothing."
-	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	brokerWrites  = "The secrets broker keeps the record, and Dispatch relays its answer."
+	storesNoText  = "It answers what a text converts to and stores nothing."
+	onlyDryRun    = "A dry run stores nothing."
+	stopsAnAgent  = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
+	storesNoRank  = "It answers an order that it computes and stores nothing."
+	storesNoCheck = "It answers what it read of the pull request and stores nothing."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
@@ -92,7 +91,6 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
-	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,
 	"POST /api/v2/issues/{key}/results/dry-run":              onlyDryRun,
 	"POST /api/v2/machine-login-lookups":                     brokerWrites,
@@ -104,7 +102,6 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
 	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
 	"POST /api/v1/agents/{session_id}/interrupts":            stopsAnAgent,
-	"POST /api/v1/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v1/credential-grants/{id}/revoke":             brokerWrites,
 	"POST /api/v1/credential-requests/machine-lookup":        brokerWrites,
 	"POST /api/v1/credential-requests/{id}/approve":          brokerWrites,
