@@ -20,9 +20,10 @@ import (
 // used to erase the verified close: the person's later todo then readmitted the root as a new issue
 // instead of starting its next change, and the daemon could ask Dispatch to close the reopened root
 // before its architect's turn. A newer close that the record missed, a person's close or a verified
-// close after a reopen, is still taken as an ordinary close. A read before the daemon takes the close event
-// still takes only the closed status. In each case the automatic close of the reopened root waits for
-// its architect, judged on the snapshot the issue worker applies, in progress and after needs_review.
+// close after a reopen, is still taken as an ordinary close. A read before the daemon takes the close
+// event still takes only the closed status. Judged on the snapshot the issue worker applies, in
+// progress and after needs_review, the automatic close of the reopened root waits for its architect
+// where the root's newest close is verified, and does not wait after a person's close.
 func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
