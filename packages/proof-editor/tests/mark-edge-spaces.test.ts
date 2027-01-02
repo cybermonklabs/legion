@@ -226,7 +226,6 @@ test.each<[string, readonly Part[], string]>([
     [["x", "bold"], ["w ", "bold", "link"], "\u0001z"],
     "**x[w](u)** \u0001z",
   ],
-  ["before two marks", ["x\u0001", [" b", "bold", "struck"]], "x\u0001 **~~b~~**"],
   [
     "and a link behind it holds one",
     [["x ", "bold"], "\u0001", ["\u00a0", "link"], "y"],
@@ -263,6 +262,12 @@ test.each<[string, readonly Part[], page: string, server: string]>([
     ["one", [" two", "bold"], " and ", ["x.", "bold"], ["x\u0001", "italic"], ["!", "bold"]],
     "one **two** and **x.***x\u0001***!**",
     "one **two** and **x.***x\u0001***!**",
+  ],
+  [
+    "before two marks",
+    ["x\u0001", [" b", "bold", "struck"]],
+    "x\u0001**~~&#32;b~~**",
+    "x\u0001 **~~b~~**",
   ],
 ])("a character with no reference %s keeps its words", (_, parts, page, server) =>
   expectReadBack(blockOf(parts), page, { onServer: server, keeps: itsWords })
