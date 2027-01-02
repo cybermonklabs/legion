@@ -246,7 +246,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Repo, read.RepoProvided, err = core.ParseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if read.DueDate, read.DueDateProvided, err = parseIssueDueDate(input.DueDate); err != nil {
+	if read.DueDate, read.DueDateProvided, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return core.IssueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {

@@ -284,10 +284,9 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 	sentToRoleOfPriv := func(session string) Copy {
 		return comment(`"deliveries":[{"comment_id":"c1","target":"role:legion-priv-tester","attempt":1,"state":"sent","session_id":"` + session + `","envelope_id":"env-7"}]`)
 	}
-	written := directMessageEvent(reads)
-	message := encoded(t, written)
+	written := directMessageEvent(t, reads)
 	direct := func(author string) Copy {
-		return on(ownSubject, directDelivery(t, reads, json.RawMessage(strings.ReplaceAll(message, encoded(t, written.Actor), author))))
+		return on(ownSubject, directDelivery(t, reads, json.RawMessage(strings.ReplaceAll(written, `{"kind":"user","id":"alice"}`, author))))
 	}
 	doubled := func(copied Copy) Copy {
 		return on(copied.frame.Subject(), append(bytes.TrimSuffix(bytes.Clone(copied.text.Data), []byte("}")), `,"x":1,"X":2}`...))
