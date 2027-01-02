@@ -100,10 +100,11 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
-	missing, refused, earlier, linked, long := backfillSHA(7), backfillSHA(8), backfillSHA(9), backfillSHA(10), backfillSHA(11)
+	missing, refused, earlier, linked, long, closed := backfillSHA(7), backfillSHA(8), backfillSHA(9), backfillSHA(10), backfillSHA(11), backfillSHA(12)
 	rig.openIssues(3)
 	rig.openPR(1, open)
 	rig.formerHead(1, former)
+	rig.exec(`insert into pull_request_item_heads (repo, number, head_sha) values ($1, 1, $2)`, backfillRepo, closed)
 	rig.mergedPR(2, older, backfillStart.Add(-48*time.Hour))
 	rig.mergedPR(3, newer, backfillStart.Add(-24*time.Hour))
 	rig.mergedPR(4, owed, backfillStart.Add(-72*time.Hour))
@@ -154,7 +155,7 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	}
 	var order []string
 	for _, request := range tokenCalls(rig.github.seen(), "acme") {
-		for _, sha := range []string{open, owed, linked, long, earlier, newer, older, former} {
+		for _, sha := range []string{open, owed, linked, long, earlier, newer, older, former, closed} {
 			if strings.Contains(request.path+request.query, sha) && !slices.Contains(order, sha) {
 				order = append(order, sha)
 			}
