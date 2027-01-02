@@ -47,7 +47,7 @@ var updateTextReadCosts = flag.Bool("update-text-read-costs", false,
 	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: only for a change that "+
 		"intends to move a count, whose pull request gives the reason; every other change must match it")
 
-const scopedReadCostsGolden = "../../testdata/text-read-costs.json"
+const scopedReadCostsGolden = "testdata/text-read-costs.json"
 
 type scopedReadCount struct {
 	Statements int `json:"statements"`
