@@ -154,6 +154,14 @@ type lockProbe struct {
 	db     *Store
 	runner *pgx.Conn
 	locks  func(pid int32) (map[string][]string, error)
+	timing *lockFormProbeTiming
+}
+
+type lockFormProbeTiming struct {
+	alone, before, after, behind time.Duration
+	dropped, sql, timeout, locks time.Duration
+	standing, setup, apply       time.Duration
+	traces, holders, statements  int
 }
 
 func (p lockProbe) begin(t *testing.T) pgx.Tx {
@@ -172,22 +180,44 @@ var settingStatement = regexp.MustCompile(`(?i)^set\s`)
 
 func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingRelation) lockTrace {
 	t.Helper()
+	began := time.Now()
+	if p.timing != nil {
+		p.timing.traces++
+		defer func() { p.timing.alone += time.Since(began) }()
+	}
 	tx := p.begin(t)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(p.ctx)) }()
 	pid := int32(p.runner.PgConn().PID())
+	beforeBegan := time.Now()
 	before := readRelationShapes(t, p.ctx, tx, nil)
+	if p.timing != nil {
+		p.timing.before += time.Since(beforeBegan)
+	}
 	var trace lockTrace
 	var between bool
 	modes := map[string][]string{}
 	for _, statement := range pgmigrate.Statements(sql) {
 		var wait int64
+		timeoutBegan := time.Now()
 		if err := tx.QueryRow(p.ctx, `select (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::bigint`).Scan(&wait); err != nil {
 			t.Fatal(err)
 		}
+		if p.timing != nil {
+			p.timing.statements++
+			p.timing.timeout += time.Since(timeoutBegan)
+		}
+		sqlBegan := time.Now()
 		if _, err := tx.Exec(p.ctx, statement); err != nil {
 			t.Fatalf("run %.80s alone: %v", statement, err)
 		}
+		if p.timing != nil {
+			p.timing.sql += time.Since(sqlBegan)
+		}
+		locksBegan := time.Now()
 		held, err := p.locks(pid)
+		if p.timing != nil {
+			p.timing.locks += time.Since(locksBegan)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,8 +247,16 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 			lockedForReads = append(lockedForReads, name)
 		}
 	}
+	afterBegan := time.Now()
 	after := readRelationShapes(t, p.ctx, tx, lockedForReads)
+	if p.timing != nil {
+		p.timing.after += time.Since(afterBegan)
+	}
+	droppedBegan := time.Now()
 	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
+	if p.timing != nil {
+		p.timing.dropped += time.Since(droppedBegan)
+	}
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -236,6 +274,11 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 // behind runs sql while another connection holds name in mode.
 func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace, standing map[string]standingRelation) []string {
 	t.Helper()
+	if p.timing != nil {
+		began := time.Now()
+		p.timing.holders++
+		defer func() { p.timing.behind += time.Since(began) }()
+	}
 	holder, err := p.db.Pool.Begin(p.ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,6 +27,7 @@ import (
 // saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
+	caseBegan := time.Now()
 	ctx := context.Background()
 
 	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
@@ -296,7 +298,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
+	var timing lockFormProbeTiming
+	defer func() {
+		t.Logf("LOCK_FORM_COST alone=%s shape_before=%s shape_after=%s behind=%s traces=%d holders=%d dropped=%s standalone_sql=%s read_timeout=%s read_locks=%s standing=%s setup=%s apply=%s elapsed=%s statements=%d pending=%d",
+			timing.alone, timing.before, timing.after, timing.behind, timing.traces, timing.holders,
+			timing.dropped, timing.sql, timing.timeout, timing.locks, timing.standing, timing.setup,
+			timing.apply, time.Since(caseBegan), timing.statements, len(pending))
+	}()
+	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks, timing: &timing}
 	var standing map[string]standingRelation
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
@@ -354,10 +363,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	timing.setup = time.Since(caseBegan)
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		standingBegan := time.Now()
 		standing = readStandingRelations(t, ctx, db)
+		timing.standing += time.Since(standingBegan)
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {
@@ -369,6 +381,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					t.Errorf("%s breaks the lock forms %d more times", m.Name, more)
 				}
 			}
+			applyBegan := time.Now()
 			tx, err := runnerConn.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
@@ -389,9 +402,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 				t.Fatalf("record applied %s: %v", m.Name, err)
 			}
+			timing.apply += time.Since(applyBegan)
 			continue
 		}
 
+		applyBegan := time.Now()
 		t.Logf("%s builds or drops an index concurrently, and holds up no save and no read", m.Name)
 		// A non-transactional migration builds or drops an index concurrently. A third connection
 		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
@@ -479,6 +494,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 			t.Fatalf("record applied %s: %v", m.Name, err)
 		}
+		timing.apply += time.Since(applyBegan)
 	}
 }
 
