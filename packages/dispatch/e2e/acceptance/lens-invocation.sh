@@ -439,6 +439,7 @@ for stands in "$spec $v2_spec_lens" "$comment $on_comment" "$child_ref $v2_child
 done
 
 person_send GET "/api/v2/nodes?on=$(q "person/$login")"
-want_status 404 V2 "a person, on whom no lens stands, is refused"
+want_status 400 V2 "a person, on whom no lens stands, is refused"
+expect V2 "the refusal names the input on" '["INVALID_INPUT","on"]' '[.code, .input]'
 
 pass "$driver" complete
