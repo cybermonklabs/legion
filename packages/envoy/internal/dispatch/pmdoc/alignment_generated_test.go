@@ -565,6 +565,7 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 		upload     func(rendered string) string
 		exception  bool
 		objects    []any
+		pageIDs    []string
 		classes    []string
 	}{
 		{
@@ -620,6 +621,13 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 			classes: []string{"int64 one", "int64 one", "int64 two", "bigint one", "bigint one", "bytes one", "bytes one", "bytes two",
 				"bytes", "bytes", "bigint", "bigint"},
 		},
+		{
+			name:    "headings that a page named, two of one text and one of them in a callout",
+			live:    "## Steps\n\n## Steps\n\n### Steps\n\n:::callout{#k}\n## Steps\n:::\n",
+			upload:  func(rendered string) string { return rendered },
+			pageIDs: []string{"steps", "steps-2", "steps-3", "steps-4"},
+			classes: []string{"two", "two", "three", "callout", "two"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tree, err := Parse(row.live)
@@ -632,6 +640,9 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 				if _, none := value.(alignGenNoObject); !none {
 					tree.Children[index].Attrs.carried = carriedAttrs{alignGenObjectAttr: value}
 				}
+			}
+			if row.pageIDs != nil {
+				nameHeadings(tree, row.pageIDs...)
 			}
 			_, _, live := writeLiveDocument(t, tree)
 			rendered, err := Render(live)

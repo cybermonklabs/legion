@@ -42,6 +42,16 @@ test("a radio group draws its label above its radios, and that label names it", 
   expect(label.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+test("a radio is the button of its label that carries the choice mark, as the theme's floor rule reads it", () => {
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio label="Low" value="low" />
+    </RadioGroup>
+  );
+  const radio = screen.getByRole("radio", { name: "Low" });
+  expect(radio.matches("label > button[data-design-choice]")).toBe(true);
+});
+
 test("Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone does not", () => {
   const keys: [string, boolean][] = [];
   render(

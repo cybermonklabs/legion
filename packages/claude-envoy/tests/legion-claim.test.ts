@@ -61,6 +61,7 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 }
 
 const registeredClaim = await daemonFixture("register.json")
+const registeredController = await daemonFixture("register-controller.json")
 
 interface Posted {
   readonly path: string
@@ -834,7 +835,7 @@ async function bootOn(
   return { posted, transcript, booted: claim.booted }
 }
 
-async function coldClaim(env: NodeJS.ProcessEnv) {
+async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim) {
   const configDir = await tempDir()
   const pane = await legionPane({
     LEGION_BOOT_TOKEN: "boot-1",
@@ -845,7 +846,7 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
   if (pane === undefined) throw new Error("no Legion pane")
   const { posted, fetch } = daemonAnswering((path) =>
     path.endsWith("/claims/register")
-      ? Response.json(registeredClaim)
+      ? Response.json(registration)
       : new Response(null, { status: 204 }),
   )
   const polls: PromiseWithResolvers<void>[] = []
@@ -953,6 +954,35 @@ test("a launcher socket registers and readies a cold session without a transcrip
       { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
     ])
     await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(pane.stopped()).toBe(false)
+    expect(pane.lines).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+test("a controller registers and takes its role, though it works for no issue", async () => {
+  const pane = await coldClaim(
+    { [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock", LEGION_CONTROLLER: "1" },
+    registeredController,
+  )
+  try {
+    await pane.claim.booted
+    expect(pane.posted.map(({ path }) => path)).toEqual([
+      "/legion/v1/claims/register",
+      "/legion/v1/claims/ready",
+    ])
+    const claimToken = String(registeredController["claimToken"])
+    expect(pane.claim.capability()).toMatchObject({
+      claimToken,
+      role: "controller",
+      issue: "",
+      tree: "",
+      secret: String(registeredController["secret"]),
+    })
+    pane.submit()
+    await pane.claim.claimed
+    expect(pane.roles.map(({ role }) => role)).toEqual([claimToken])
     expect(pane.stopped()).toBe(false)
     expect(pane.lines).toEqual([])
   } finally {
