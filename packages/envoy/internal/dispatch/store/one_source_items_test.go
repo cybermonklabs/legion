@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,6 +156,58 @@ func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *test
 		{"two addresses that are too long", address(513) + `;` + follower(1025),
 			`document ` + factsDocument + ` has an address of 513 bytes; question ` + factsAsk + ` has a follower whose session id has 1025 bytes`},
 	})
+}
+
+// An operator goes on with the upgrade once the guide's query answers 0.
+func TestOneSourceFactsAreReadyWhereTheGuidesQueryAnswersZero(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "running-dispatch.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries := regexp.MustCompile("```sql\n([^`]*\\bmoved_posts_copy\\b[^`]*)```").FindAllSubmatch(guide, -1)
+	if len(queries) != 1 {
+		t.Fatalf("the guide holds %d queries of moved_posts_copy, want 1", len(queries))
+	}
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	migrating, migration := connectForTest(t, t.Context(), database), migrationText(t, itemsFactsCorrected)
+	const copied = `update moved_posts_copy set done = true;`
+	withoutNode := func(comment string) string {
+		return `update comments set node_kind = null, node_address = null where id = '` + comment + `'; delete from graph_nodes where kind = 'comment' and id = '` + comment + `';`
+	}
+	for _, test := range []struct {
+		name, write string
+		unfinished  int
+	}{
+		{"all is done", copied, 0},
+		{"the copy of the messages has not ended", `update moved_posts_copy set done = false`, 1},
+		{"the copy of the messages has not begun", `delete from moved_posts_copy`, 1},
+		{"two comments have no node", copied + withoutNode(factsComment) + withoutNode(factsDirectPost), 2},
+		{"a deleted comment has no node", copied + withoutNode(factsComment) + `update comments set deleted_at = now() where id = '` + factsComment + `'`, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := migrating.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := tx.Exec(t.Context(), test.write); err != nil {
+				t.Fatalf("write the rows: %v", err)
+			}
+			var unfinished int
+			if err := tx.QueryRow(t.Context(), string(queries[0][1])).Scan(&unfinished); err != nil {
+				t.Fatalf("run the guide's query: %v", err)
+			}
+			if unfinished != test.unfinished {
+				t.Errorf("the guide's query answers %d, want %d", unfinished, test.unfinished)
+			}
+			if _, err := tx.Exec(t.Context(), migration); (err == nil) != (test.unfinished == 0) {
+				t.Errorf("the guide's query answers %d, and the migration %v", unfinished, err)
+			}
+		})
+	}
 }
 
 func TestOneSourceFactsCorrectWhoActedForTheAnswerer(t *testing.T) {

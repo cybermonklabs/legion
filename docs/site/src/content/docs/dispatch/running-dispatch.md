@@ -1998,8 +1998,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
-Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v106.0.1`.
+Any other database that `legion-envoy-v106.0.1` or a later release does not serve yet takes those steps without steps 3 and 4.
+One that such a release serves takes step 7 while the query of that step still shows work.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2079,7 +2080,7 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 7.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 8.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2190,12 +2191,28 @@ This version does none of the work that they finish, and reads what that work wr
 6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
-   This version removes the columns of `events` that held how far the delivery of an event is.
+7. Run `legion-envoy-v106.0.1` on every server until each old message is a comment and each comment has its node in the graph.
+
+   That release removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
-This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+   Its `envoy-dispatch migrate`, or its first start where the step is off, makes the comments, and a server of it whose roles include `worker` writes the nodes that are missing.
+   Go on once `/healthz` of every server names a commit that begins with `1fa43df4aac7`, and this query answers `0`:
+
+   ```sql
+   select case when exists (select from moved_posts_copy where done) then 0 else 1 end
+        + (select count(*) from comments c
+            where not exists (select from graph_nodes n where n.kind = 'comment' and n.id = c.id::text)) as unfinished;
+   ```
+
+   Where a later release before this one already runs on every server, keep it, and go on once the query answers so.
+
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   A server of a release before `legion-envoy-v106.0.1` writes a direct message without a node, and the database of this version refuses it.
+   Where the work of step 7 has not ended, the migration `20270101000000_items_facts_corrected` fails, names what is missing and changes nothing: take step 7 again.
+
+This version goes back to `legion-envoy-v106.0.1` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2675,7 +2692,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past `legion-envoy-v106.0.1` (`1fa43df4aac7`), the rollback floor: an older build writes a direct message without a node in the graph, and the database refuses it.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
