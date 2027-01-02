@@ -1408,7 +1408,7 @@ The six share one module, which pins their dependency versions, and one image; t
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
-- `internal/dispatch/refs/node_edges.go` reads the links of a comment, an ask, a document and a component that their own tables hold from those tables, and the rest from `graph_edges`.
+- `internal/dispatch/refs/node_edges.go` reads the links of a comment, an ask, a document and a component that their own tables hold from those tables, and the rest from `graph_ties`.
   A view in the place of a table keeps no index under a row policy, and a key does.
   So a change of what the view says of one of these links changes that file too.
 

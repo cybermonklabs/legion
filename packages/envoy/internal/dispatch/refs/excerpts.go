@@ -40,27 +40,6 @@ func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toK
 
 func storedExcerptsStatement() string {
 	return `
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		cross join lateral ` + store.RowByKey(`artifacts`, `a`, `id`, store.CanonicalUUID(`r.from_id`)) + `
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.from_id = any($4)
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and ` + citingDocumentNotOwedWhole + `
-		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
-		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.from_id = any($4)
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and ` + citingDocumentNotOwedWhole + `
-		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
-		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
-=======
 		select first.from_id::text, first.block_id, first.excerpt from (
 			select distinct on (l.from_id) l.from_id, l.block_id, d.excerpt, a.ref_key
 			from text_links l
@@ -72,7 +51,6 @@ func storedExcerptsStatement() string {
 		) first
 		where ` + VisibleKind("artifact", "first.ref_key", "$3") + `
 		  and ` + VisibleKind("block", `first.ref_key || '#' || first.block_id`, "$3") + `
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	`
 }
 

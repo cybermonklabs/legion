@@ -261,13 +261,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	args = append(args, VisibilityArg(who))
 	var arms string
 	edgesOut := `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
 			from `
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-			from graph_edges g where g.from_kind = ` + kind
-=======
-			from graph_ties g where g.from_kind = ` + kind
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	switch {
 	case query.Direction == "in":
 		links, source := linkEdges, ""
@@ -293,16 +287,10 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			into += ` and l.from_id = any(` + bind(query.list.texts) + `::uuid[])`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-			from graph_edges g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own
-=======
-			from graph_ties g where ` + movedPostEnds("g", query.Kind, `(select `+id+`::text)`) + ` and ` + own + listed + `
+			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + `
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, null::text
 			from (` + links(into) + `) g (` + linkEdgeColumns + `) where ` + source + listed
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		switch {
 		case document:
 			arms += `
@@ -320,70 +308,13 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			) moved (kind, from_kind, from_id, created_at, source_seq, at_block, dependency_kind)`
 			}
 		}
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-	case query.Direction == "out" && document:
-		// The document's own edges name it by its uuid, but the one the store states out of it
-		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
-		// that ref_key.
-		arms = edgesOut + nodeEdges("from", query.Kind, id) + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			` + edgesOut + `graph_edges g where g.from_kind = 'artifact' and g.kind = '` + graphstore.TupleChangedByRun + `'
-			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
-			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
-			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
-	case query.Direction == "out" && itemBlocks:
-		tables, _ := item.tables()
-		arms = edgesOut + nodeEdges("from", query.Kind, id) + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
-			from ` + tables.refs + ` r
-			where r.` + tables.item + ` = ` + blocks + `::uuid` +
-			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-	case query.Direction == "out" && document:
-		// The document's own edges name it by its uuid, but the one the store states out of it
-		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
-		// that ref_key.
-		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			` + edgesOut + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
-			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
-			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
-			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
-	case query.Direction == "out" && itemBlocks:
-		tables, _ := item.tables()
-		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
-			from ` + tables.refs + ` r
-			where r.` + tables.item + ` = ` + blocks + `::uuid` +
-			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
-=======
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	case query.Direction == "out":
-<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
-		arms = edgesOut + nodeEdges("from", query.Kind, id) +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
-||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
-		arms = edgesOut + ` and g.from_id = ` + id +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
-=======
-		arms = edgesOut + ` and g.from_id = ` + id + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		arms = edgesOut + nodeEdges("from", query.Kind, id) + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 		if document {
 			refKey := `(select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)`
 			arms += `
 			union all
-			` + edgesOut + ` and g.kind = '` + graphstore.TupleChangedByRun + `' and g.from_id = ` + refKey + `
+			` + edgesOut + `graph_ties g where g.from_kind = 'artifact' and g.kind = '` + graphstore.TupleChangedByRun + `' and g.from_id = ` + refKey + `
 			and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select g.kind, g.to_kind, g.to_id, g.at, g.legacy_source_seq, g.from_id, null::text
@@ -395,7 +326,6 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			union all
 			` + textLinksOut(text, blockKindAt(query.Kind), seen)
 		}
->>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	default:
 		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}

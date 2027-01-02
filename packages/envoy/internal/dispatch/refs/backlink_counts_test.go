@@ -837,7 +837,7 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 		with edges as (
 			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
 			where from_kind not in ('message', 'message_block')
-				and not (from_kind in ('artifact', 'ask', 'comment', 'block', 'ask_block', 'comment_block', 'future')
+				and not (from_kind in ('artifact', 'ask', 'comment', 'block', 'ask_block', 'comment_block', 'invented_future')
 				and (kind = 'mentions' or kind = any($1::text[])))
 		), ties as (
 			select * from graph_ties where from_kind not in ('message', 'message_block')

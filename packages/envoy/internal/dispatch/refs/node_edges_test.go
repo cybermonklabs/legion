@@ -27,7 +27,7 @@ var nodeEdgesReads = []nodeEdgesRead{
 	{"from", "component", []string{"part_of component", "depends_on component"}},
 	{"to", "artifact", []string{"anchored_to ask", "anchored_to comment"}},
 	{"to", "ask", []string{"replies_to comment", "part_of ask_block"}},
-	{"to", "comment", []string{"replies_to comment", "answers comment", "part_of comment_block", "mentions comment at its message"}},
+	{"to", "comment", []string{"replies_to comment", "answers comment", "part_of comment_block"}},
 	{"to", "component", []string{"part_of component", "depends_on component", "affects issue"}},
 	{"from", "issue", nil},
 	{"to", "issue", nil},
@@ -54,7 +54,7 @@ func (r nodeEdgesRead) viewed() string {
 	if r.end == "to" {
 		ends = movedPostEnds("g", r.kind, "$1")
 	}
-	return `select ` + nodeEdgesColumns + ` from graph_edges g where ` + ends
+	return `select ` + nodeEdgesColumns + ` from graph_ties g where ` + ends
 }
 
 func (r nodeEdgesRead) kinds() []string {
@@ -65,7 +65,7 @@ func (r nodeEdgesRead) kinds() []string {
 	return kinds
 }
 
-// TestNodeEdgesReadsTheLinksThatTheViewHolds holds nodeEdges to graph_edges: for each kind of node that it reads
+// TestNodeEdgesReadsTheLinksThatTheViewHolds holds nodeEdges to graph_ties: for each kind of node that it reads
 // by key, and each end, it answers the view's rows, each as often. It compares them over links written in bulk, over
 // links that the store's own writers made, and over links of rows that name their node, one of them retracted, as the
 // tables' owner and as a request, while everything is public and for a reader who misses one of two projects.
@@ -111,7 +111,7 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 		}
 	}
 	if standing := texts(t, context.Background(), stated.Pool, `
-		select g.from_kind || ' ' || g.kind from graph_edges g join graph_tuples t on t.from_kind = g.from_kind and t.from_id = g.from_id and t.kind = g.kind
+		select g.from_kind || ' ' || g.kind from graph_ties g join graph_tuples t on t.from_kind = g.from_kind and t.from_id = g.from_id and t.kind = g.kind
 		where g.from_kind in ('ask', 'comment') and g.kind in ('anchored_to', 'owned_by', 'followed_by') group by 1 order by 1`); !slices.Equal(standing,
 		[]string{"ask anchored_to", "ask followed_by", "ask owned_by", "comment anchored_to", "comment owned_by"}) {
 		t.Errorf("the rows that name their node state the links %v; want each of the five that nodeEdges reads for such a row", standing)
@@ -155,7 +155,7 @@ func nodeEdgesNodes(t *testing.T, owner *store.Pool, read nodeEdgesRead) []strin
 	return texts(t, context.Background(), owner, fmt.Sprintf(`
 		select distinct ranked.id from (
 			select g.%[1]s_id as id, row_number() over (partition by g.kind, g.%[1]s_kind, g.%[2]s_kind order by count(*) desc, g.%[1]s_id) as place
-			from graph_edges g where g.%[1]s_kind = any($1) group by g.%[1]s_id, g.%[1]s_kind, g.kind, g.%[2]s_kind
+			from graph_ties g where g.%[1]s_kind = any($1) group by g.%[1]s_id, g.%[1]s_kind, g.kind, g.%[2]s_kind
 		) ranked where ranked.place <= 3 order by 1`, read.end, read.other()), read.kinds())
 }
 
@@ -163,7 +163,7 @@ func nodeEdgesRelations(t *testing.T, owner *store.Pool, read nodeEdgesRead) []s
 	t.Helper()
 	return texts(t, context.Background(), owner, fmt.Sprintf(
 		`select distinct g.kind || ' ' || g.%[1]s_kind || case g.%[2]s_kind when $2 then '' else ' at its message' end
-		from graph_edges g where g.%[2]s_kind = any($1)`, read.other(), read.end), read.kinds(), read.kind)
+		from graph_ties g where g.%[2]s_kind = any($1)`, read.other(), read.end), read.kinds(), read.kind)
 }
 
 func edgeTexts(t *testing.T, ctx context.Context, pool *store.Pool, statement, id string) []string {
