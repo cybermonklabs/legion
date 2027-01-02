@@ -195,7 +195,7 @@ func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T
 		('MVZZ','Good','alice@example.test');
 		create table public.meaning_vectors_p_mvaa (unrelated integer);
 		create table public.meaning_vectors_p_mvab (unrelated integer);
-		update meaning_vectors_fill set done=true, paused=false, requires_backup=false`); err != nil {
+		update meaning_vectors_fill set done=true, paused=false`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {

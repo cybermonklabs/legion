@@ -29,7 +29,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	const inDefault = "meaning_vectors_default"
 	db := openLabelTestStore(t)
 	ctx := t.Context()
-	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 
 	t.Run("made private under a preparation", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVSECRET", 4)
@@ -117,7 +117,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 func TestTheVectorsOfAPrivateProjectAnswerFromTheDefaultPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
-	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 	p := seedPartitionedProject(t, db, "MVWHOLE", 3)
 	execFixture(t, t.Context(), db, "tell the vectors apart", `update embeddings e set embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
 		from issues i where i.key = e.id and e.kind = 'issue' and i.project_key = $1`, p.key)
@@ -158,7 +158,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 			building, listed, public := seedPartitionedProject(t, db, "MVBUILDA", 2), seedPartitionedProject(t, db, "MVBUILDB", 2), seedPartitionedProject(t, db, "MVBUILDC", 2)
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
