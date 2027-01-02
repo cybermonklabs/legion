@@ -56,7 +56,7 @@ const DocumentWordsFillLease = "document-words-fill"
 
 var (
 	numberDocumentWordsQuery = `
-	select coalesce((select d.words_no from artifact_versions made
+	select coalesce(d.words_no, (select d.words_no from artifact_versions made
 	                  where made.artifact_id = d.artifact_id and made.number = d.words_version
 	                    and ` + versions.SearchOf("made") + ` is not null), nextval('document_words_no'))::integer
 	  from document_search d
@@ -91,7 +91,7 @@ var (
 	                 from unnest(u.positions[place:place + 63], u.weights[place:place + 63]) with ordinality p (at, weight, n))
 	       end
 	  from (` + wordsOfTheNewestVersionQuery + `
-	           except` + wordsOfTheirVersionQuery + `) u
+	           except` + wordsOfTheirVersionQuery + ` order by 1 offset 1) u
 	  cross join lateral generate_series(1, coalesce(array_length(u.positions, 1), 1), 64) place`
 
 	switchDocumentWordsQuery = `
