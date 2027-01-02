@@ -80,7 +80,7 @@ What several processes share, and what each keeps of its own:
   A send can wait untried while a process of the release before holds the outbox, or after a rollback to that release, so these bounds must agree.
   No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   A Retry opens a new attempt also while an earlier one still waits: the earlier one stays pending behind it, and is not sent once the newer one was delivered.
-  An intent whose post a later attempt delivered holds back no later delivery, though it stays pending until its own back-off ends (`overtakenIntentOf`).
+  An intent whose post a later attempt delivered holds back no later delivery, though it stays pending until its own back-off ends (`model.MentionAttemptDeliveredLaterSQL`).
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
   The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
@@ -380,7 +380,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
     So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
-    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
+    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.SendBoundSQL`) is recorded `failed`, which its author can retry.
     The earlier build holds back no session's copy of a comment for a delivery that it leaves to this build, because that delivery can still fail, so the session can be shown the comment twice.
     The release before leaves these deliveries out of `envoy_dispatch_outbox_oldest_unsent_seconds`, so while a process of it holds the outbox, the gauge does not show how long one of them has waited; this build's gauge counts every pending delivery.
 

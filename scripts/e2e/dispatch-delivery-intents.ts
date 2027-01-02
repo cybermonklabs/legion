@@ -649,17 +649,21 @@ function sql(statement: string, doing: string): string {
   return read.stdout.toString().trim();
 }
 
-/** How many delivery intents the database holds: a write that rolled back, and one a kill ended
- *  before its commit, leave this number where it was. */
+/** How many attempts the database holds that were put in the queue, sent or not: a write that
+ *  rolled back, and one a kill ended before its commit, leave this number where it was. */
 function intentsHeld(): number {
-  return Number(sql("select count(*) from delivery_intents", "count the delivery intents"));
+  return Number(
+    sql(
+      "select count(*) from comment_deliveries where send_key is not null",
+      "count the queued attempts"
+    )
+  );
 }
 
 /** The rows a write marked `marker` left behind: the comments whose body carries it and the
  *  delivery attempts of those comments. A write that rolled back, and one a kill ended before its
- *  commit, leave neither. The copy counts alone would not see one that did commit: an attempt
- *  with no intent is sent by no path of this build until the relay's adoption takes it, a claim
- *  lease after the write, which is longer than a case that expects no copy listens. */
+ *  commit, leave neither. The copy counts alone would not see one that did commit outside the
+ *  queue: no build sends such an attempt. */
 function writeRowsOf(marker: string): { comments: number; attempts: number } {
   if (!/^[a-z0-9-]+$/.test(marker)) {
     throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
@@ -1453,7 +1457,7 @@ await runCase("rolled-back", async () => {
   const after = intentsHeld();
   const left = writeRowsOf(marker);
   note(
-    `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
+    `${countsLine(marker)}; the queue holds ${after} attempts, ${before} before the write; ` +
       `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
   );
   if (!answered.startsWith(`POST /api/v1/issues/${issueKey}/comments: 500 `)) {
@@ -1495,7 +1499,7 @@ await runCase("killed-before-the-commit", async () => {
   const after = intentsHeld();
   const left = writeRowsOf(marker);
   note(
-    `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
+    `${countsLine(marker)}; the queue holds ${after} attempts, ${before} before the write; ` +
       `the killed write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
   );
   if (after !== before) return `the killed write left ${after - before} delivery intent(s)`;
