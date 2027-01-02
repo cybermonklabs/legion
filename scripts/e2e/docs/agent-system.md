@@ -31,6 +31,8 @@ The exit code is that of COMMAND, or 2 when the copy did not start.
 A pod is a tree of processes that sees the worker image's files, its own volumes and its own processes.
 The programs that `agent-system-build.sh` made lie over those of the image.
 
+- With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
+
 - What a container writes outside its volumes is in memory.
 
 - All pods have the network of the machine, so two of them cannot listen on one port, and no NetworkPolicy acts.

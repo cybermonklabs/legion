@@ -1,12 +1,15 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -61,36 +64,31 @@ func TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue(t *testing.T) {
 
 func TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, state, change, before, after string }{
-		{
-			name:   "another owner",
-			state:  `attempt_count = 2, next_attempt_at = '2026-12-01T11:00:00Z'`,
-			change: `issue_key = 'KEYCASE-2'`,
-			before: "KEYCASE-1 f 2026-12-01 10:00:00 2026-12-01 11:00:00",
-			after:  "KEYCASE-2 f 2026-12-01 10:00:00 2026-12-01 11:00:00",
-		},
-		{
-			name:   "another time",
-			state:  `attempt_count = 2, next_attempt_at = '2026-12-01T11:00:00Z'`,
-			change: `created_at = '2026-12-01T09:00:00Z'`,
-			before: "KEYCASE-1 f 2026-12-01 10:00:00 2026-12-01 11:00:00",
-			after:  "KEYCASE-1 f 2026-12-01 09:00:00 2026-12-01 11:00:00",
-		},
-		{
-			name:   "another payload once it is published",
-			state:  `published_at = '2026-12-01T10:30:00Z'`,
-			change: `payload = '{"edited":true}'`,
-		},
+	const (
+		issue    = "KEYCASE-1"
+		document = "00000000-0000-4000-8000-000000000001"
+		another  = "00000000-0000-4000-8000-000000000002"
+		retried  = `attempt_count = 2, next_attempt_at = '2026-12-01T11:00:00Z'`
+		queued   = " f 2026-12-01 10:00:00 2026-12-01 11:00:00"
+		sent     = `published_at = '2026-12-01T10:30:00Z'`
+		listed   = "published 2026-12-01 10:30:00 2026-12-01 10:00:00"
+	)
+	for _, row := range []struct{ name, ownerColumn, owner, state, change, before, after string }{
+		{"another issue", "issue_key", issue, retried, `issue_key = 'KEYCASE-2'`, issue + queued, "KEYCASE-2" + queued},
+		{"another document", "artifact_id", document, retried, `artifact_id = '` + another + `'`, document + queued, another + queued},
+		{"another project", "project_key", "SEEDA", retried, `project_key = 'SEEDB'`, "SEEDA" + queued, "SEEDB" + queued},
+		{"another time", "issue_key", issue, retried, `created_at = '2026-12-01T09:00:00Z'`, issue + queued, issue + " f 2026-12-01 09:00:00 2026-12-01 11:00:00"},
+		{"a pending payload", "issue_key", issue, retried, `payload = '{"pending":true}'`, issue + queued, ""},
+		{"a type without a person's words, once it is published", "issue_key", issue, sent, `type = 'comment.edited'`, listed, ""},
+		{"an author who is no person, once it is published", "issue_key", issue, sent, `actor = '{"kind":"session","id":"session-1"}'`, listed, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			seedContentProjects(t, database)
-			var id int64
-			if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-				values ('KEYCASE-1', 1, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false, '2026-12-01T10:00:00Z') returning id`).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
+			changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ($1, 'SEEDA', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"carol"}'), ($2, 'SEEDA', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"carol"}')`, document, another)
+			id := insertResolvedAskEvent(t, database, row.ownerColumn, row.owner)
 			changeRow(t, database, `update event_delivery_state set `+row.state+` where id = $1`, id)
 			state := func() string {
 				t.Helper()
@@ -98,22 +96,74 @@ func TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule(t *testing.T) {
 			}
 			schedule := func() string {
 				t.Helper()
-				return readText(t, database, fmt.Sprintf(`select coalesce(string_agg(concat_ws(' ', owner, feed, created_at at time zone 'UTC',
-					next_attempt_at at time zone 'UTC'), ', '), '') from event_delivery_queue where id = %d`, id))
+				return readText(t, database, fmt.Sprintf(`select concat_ws(', ',
+					(select concat_ws(' ', owner, feed, created_at at time zone 'UTC', next_attempt_at at time zone 'UTC')
+						from event_delivery_queue where id = %[1]d),
+					(select concat_ws(' ', 'published', published_at at time zone 'UTC', created_at at time zone 'UTC')
+						from event_delivery_publications where id = %[1]d))`, id))
 			}
 			stood := state()
 			if got := schedule(); got != row.before {
-				t.Fatalf("before the change the queue holds %q, want %q", got, row.before)
+				t.Fatalf("before the change the schedule is %q, want %q", got, row.before)
 			}
 			changeRow(t, database, `update events set `+row.change+` where id = $1`, id)
 			if got := schedule(); got != row.after {
-				t.Errorf("after the change the queue holds %q, want %q", got, row.after)
+				t.Errorf("after the change the schedule is %q, want %q", got, row.after)
 			}
 			if got := state(); got != stood {
 				t.Errorf("the change wrote the event's state again, from %q to %q", stood, got)
 			}
 		})
 	}
+}
+
+func TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	id := insertResolvedAskEvent(t, database, "issue_key", "KEYCASE-1")
+	settlement, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = settlement.Rollback(context.Background()) })
+	if _, err := settlement.Exec(t.Context(), `update event_delivery_state set published_at = now() where id = $1`, id); err != nil {
+		t.Fatalf("settle the event: %v", err)
+	}
+	editor := lockWaitConnection(t, database.Pool)
+	pid := editor.Conn().PgConn().PID()
+	edited := make(chan error, 1)
+	go func() {
+		_, err := editor.Exec(context.Background(), `update events set payload = '{"edited":true}' where id = $1`, id)
+		edited <- err
+	}()
+	testwait.Until(t, "the edit to wait for the settlement", func() (bool, bool) {
+		select {
+		case err := <-edited:
+			t.Fatalf("the edit answered %v before it waited for the settlement", err)
+		default:
+		}
+		queued := lockWaitQueued(t, settlement, pid)
+		return queued, queued
+	})
+	if err := settlement.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the settlement: %v", err)
+	}
+	if err := testwait.Receive(t, "the edit to end once the settlement has", edited); err != nil {
+		t.Fatalf("edit the event: %v", err)
+	}
+	if got := readText(t, database, `select concat_ws(' ', (select count(*) from event_delivery_queue), (select count(*) from event_delivery_publications))`); got != "0 1" {
+		t.Errorf("after the edit the counts of queued and of published events are %q, want %q", got, "0 1")
+	}
+}
+
+func insertResolvedAskEvent(t *testing.T, database *Store, ownerColumn, owner string) (id int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (`+ownerColumn+`, seq, type, actor, payload, notify, created_at)
+		values ($1, 1, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false, '2026-12-01T10:00:00Z') returning id`, owner).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits(t *testing.T) {
@@ -164,7 +214,6 @@ func TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits(t *testing.T) {
 
 func TestTheColumnDropRefusesAHeldReaderWithoutPartialChange(t *testing.T) {
 	t.Parallel()
-	// It opens the schema that the refusal's test opens, because each older schema is built from the baseline on its own.
 	database := openMigratedTestStore(t, migrationBefore(t, olderSearchWorkRefusedVersion))
 	if err := database.MigrateThrough(t.Context(), olderSearchWorkRefusedVersion); err != nil {
 		t.Fatal(err)

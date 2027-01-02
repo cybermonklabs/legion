@@ -51,9 +51,13 @@ programs() {
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legiond" \
     -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X $api=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
+  local name
+  for name in envoy envoy-agent; do
+    [ ! -d "$root/packages/envoy/cmd/$name" ] || go -C "$root/packages/envoy" build -o "$out/legion/bin/" "./cmd/$name"
+  done
   go -C "$root/tools" build -o "$out/legion/bin/" ./moves/cmd/legion-carry
   cp "$out/bin/agent-secrets" "$out/legion/bin/agent-secrets"
-  cp "$root"/packages/daemon/docker/{gh,git,jj} "$out/legion/bin/"
+  cp "$root"/packages/daemon/docker/{dispatch,gh,git,jj} "$out/legion/bin/"
   chmod 0755 "$out"/legion/bin/*
 }
 
