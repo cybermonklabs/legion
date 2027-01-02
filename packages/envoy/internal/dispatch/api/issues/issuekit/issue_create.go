@@ -104,7 +104,7 @@ type OutageCreate struct {
 	After   func(b *store.WriteBatch, key, assignee string) error
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read, with
+// CreateIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
 	r, ok := documentkit.Of(s.Server).WithDocumentWriter(w, r)
@@ -440,13 +440,14 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
+		b.Queue("", store.LimitSaveLocks)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, valueLockRefusal(err))
 		return
 	}
 	if trees != nil {
@@ -474,7 +475,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
 		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !IsUniqueViolation(err) {
-				s.WriteHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, valueLockRefusal(err))
 				return
 			}
 			if err := tx.Rollback(r.Context()); err != nil {
