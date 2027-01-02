@@ -1372,22 +1372,15 @@ func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, err
 	}
 	defer done()
-	status, err := e.pendingStop(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	settled := false
 	for _, call := range e.unrecordedProofs(r.Session) {
-		ended, err := e.settleKept(ctx, r.Session, call, e.newestEpoch(r.Session, 0))
+		_, err := e.settleKept(ctx, r.Session, call, e.newestEpoch(r.Session, 0))
 		if err != nil {
 			e.cfg.Logf("executor: end %s/%s with its kept proof before the stop: %v", r.Session, call, err)
 		}
-		settled = settled || ended
 	}
-	if settled {
-		if status, err = e.pendingStop(ctx, r); err != nil {
-			return nil, err
-		}
+	status, err := e.pendingStop(ctx, r)
+	if err != nil {
+		return nil, err
 	}
 	return e.endProcesses(ctx, r, status)
 }
