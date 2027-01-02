@@ -236,7 +236,7 @@ issue_last_event view | the newest event of an issue | from events
 issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_list_times view | the times by which the lists sort issues: last changed and closed | from issues
 issue_resolved view | the repository and the priority that count for an issue, its own or from an issue above it, and the issue whose choice of components counts for it | from issues, issue_components
-issue_role_failure_occurrences event | the private key that distinguishes one worker loss from another in the same issue | nearest event_write_ids: a status write uses a deployment-wide key and refuses a repeat, while a loss key belongs to its issue and returns the original event
+issue_role_failure_occurrences link | which issue failure events belong to a workflow launch | nearest event_write_ids: it identifies a request write and its stored answer, while this table privately links a launch to its failure events
 issue_role_holder_revisions duty | a number for each issue that rises when its role holders change
 issue_role_holders link | one session for each role on an issue, chosen from issue_role_session_holders, for builds that know only one | until no build writes it, then INFRA-9582 deletes it | into issue_role_session_holders
 issue_role_session_holders link | which sessions hold a role on an issue, with the claim of each and whether it works the role's step
@@ -491,7 +491,7 @@ workflow_task_failure_rounds judgement | each round in which a step failed work,
 workflow_task_github_readiness_owed duty | the last facts about the readiness of each pull request of an issue, and whether the issue's checks have still to be worked out from them
 workflow_task_import_continuations event | each older start of an agent that went on after the taking over of its issue
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
-workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
+workflow_task_pending_ci_failures observation | the CI failure that sent a task's pull request back and has no fix yet | until no build that cannot read a failure without a fix can run or come back, then INFRA-3570 deletes it | into workflow_task_ci_failures | nearest workflow_task_ci_failures: the release before reads fix into a plain string, so one row without a fix breaks its reading of the whole issue
 workflow_task_pull_requests link | the pull requests that belong to a task
 workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness, and of the default branch of each repository outside the merge window where it settles a joined delivery
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself

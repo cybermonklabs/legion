@@ -125,6 +125,13 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	decoded, _ := core.DecodedV2(r)
+	for name := range decoded.Members {
+		if strings.EqualFold(name, "task_binding") {
+			core.WriteError(w, r, apicode.InvalidBody, "this Dispatch receiver does not accept task_binding. Nothing was recorded.")
+			return
+		}
+	}
 	if refusal := roleFailureRefusal(key, input); refusal != "" {
 		core.WriteError(w, r, apicode.InvalidBody, refusal+". Nothing was recorded.")
 		return

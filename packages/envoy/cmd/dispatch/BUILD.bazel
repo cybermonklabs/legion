@@ -2582,7 +2582,10 @@ dispatch_build_test(
     },
     data = _CURRENT_DATA,
     deadline = 60,
-    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tags = [

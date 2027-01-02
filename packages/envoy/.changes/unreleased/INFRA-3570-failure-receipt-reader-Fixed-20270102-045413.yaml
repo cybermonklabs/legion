@@ -1,0 +1,5 @@
+kind: Fixed
+body: A worker failure report without a workflow launch binding keeps its own receipt when the issue also has a failure recorded for a workflow launch.
+time: 2027-01-02T04:54:13Z
+custom:
+  Issue: INFRA-3570
