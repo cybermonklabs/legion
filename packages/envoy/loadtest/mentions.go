@@ -8,8 +8,6 @@ import (
 
 const maxMentions = 10
 
-const mentionDelivery = "steer"
-
 func commentWrite(kind string) bool {
 	return kind == kindComment || kind == kindAnchored || kind == kindReply
 }

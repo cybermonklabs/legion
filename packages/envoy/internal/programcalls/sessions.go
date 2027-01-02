@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -28,6 +29,7 @@ import (
 
 const (
 	requestBudget        = contracts.ListenerCallTimeout * 7 / 10
+	messageBudget        = contracts.ListenerCallTimeout - time.Second
 	sessionReadTimeout   = time.Second
 	stampReadTimeout     = time.Second
 	holderReadTimeout    = 2 * time.Second
@@ -215,27 +217,51 @@ func (f *Front) hear(ctx context.Context, sessionID string) (heard, error) {
 	return held, nil
 }
 
-func (f *Front) readPresences(ctx context.Context) ([]presence.SessionPresence, error) {
-	js, err := jetstream.New(f.client.Connection())
-	if err != nil {
-		return nil, err
-	}
-	rows, _, err := bus.BoundedOnConnection(ctx, f.client, func() ([]presence.SessionPresence, error) {
-		return presence.ListSessions(ctx, js, f.clock.Now())
-	})
-	return rows, err
+type heardSessions struct {
+	sessions   []presence.SessionPresence
+	service    presence.ServiceRecord
+	serviceErr error
 }
 
-func (f *Front) readRunning(ctx context.Context) (map[string]bool, error) {
-	rows, err := f.readPresences(ctx)
+// hearSessions is hear for several sessions: those of ids, or all that the service heard in the last hour where
+// ids is nil.
+func (f *Front) hearSessions(ctx context.Context, ids []string) (heardSessions, error) {
+	js, err := jetstream.New(f.client.Connection())
 	if err != nil {
-		return nil, err
+		return heardSessions{}, err
+	}
+	held, _, err := bus.BoundedOnConnection(ctx, f.client, func() (held heardSessions, err error) {
+		held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
+		if ids == nil {
+			held.sessions, err = presence.ListSessions(ctx, js, f.clock.Now())
+			return held, err
+		}
+		named, err := presence.ReadSessions(ctx, js, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !native.ValidNativeSessionID(id) }))
+		held.sessions = slices.Collect(maps.Values(named))
+		return held, err
+	})
+	if err == nil && held.serviceErr != nil {
+		f.logger.Warn("listener could not read the record of the service that hears the sessions", slog.String("error", held.serviceErr.Error()))
+	}
+	return held, err
+}
+
+// runningSessions holds in live the sessions that run. One that is not there may run too, unless absenceKnown.
+type runningSessions struct {
+	live         map[string]bool
+	absenceKnown bool
+}
+
+func (f *Front) readRunning(ctx context.Context) (runningSessions, error) {
+	held, err := f.hearSessions(ctx, nil)
+	if err != nil {
+		return runningSessions{}, err
 	}
 	now := f.clock.Now()
-	running := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		if row.StateAt(now) == listenerwire.SessionLive {
-			running[row.SessionID] = true
+	running := runningSessions{live: make(map[string]bool, len(held.sessions)), absenceKnown: held.service.AbsenceKnown(now)}
+	for _, session := range held.sessions {
+		if session.StateAt(now) == listenerwire.SessionLive {
+			running.live[session.SessionID] = true
 		}
 	}
 	return running, nil

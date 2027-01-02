@@ -145,14 +145,19 @@ make_state_dir() {
   ln -s "$secrets/daemon" "$state/secrets"
 }
 
-start_listener() {
-  local token
+start_envoy_listener() {
+  local name=$1 binary=$2 token
+  shift 2
   token=$(cat "$work/envoy-token")
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$deployment_tag-$$" NATS_URLS="nats://$nats_host:$port_nats" \
-    start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
+    ENVOY_MACHINE_ID="$deployment_tag-$name-$$" NATS_URLS="nats://$nats_host:$port_nats" \
+    start_held "$name" "port_$name" ENVOY_LISTEN_FD --env 'PORT={port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+    PATH="$rig_path" "$@" "$binary"
+}
+
+start_listener() {
+  start_envoy_listener listener "$work/envoy-listener" "${dispatch_identity_listener_env[@]}"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }

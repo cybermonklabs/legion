@@ -24,6 +24,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 	ask := func(method, path, bearer string) (int, listenerwire.APIError) {
 		t.Helper()
 		request := httptest.NewRequest(method, path, strings.NewReader(`{"session_id":"ses_old_program","topics":[]}`))
+		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("User-Agent", "old-program/1")
 		if bearer != "" {
 			request.Header.Set("Authorization", "Bearer "+bearer)

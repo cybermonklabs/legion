@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -66,9 +67,8 @@ import (
 )
 
 const (
-	roleProfileRuntimeEnv  = "LEGION_E2E_ROLE_RUNTIME"
-	roleProfileControlEnv  = "LEGION_E2E_ROLE_PROFILE_CONTROL"
-	roleProfileListenerEnv = "LEGION_E2E_LISTENER_BIN"
+	roleProfileRuntimeEnv = "LEGION_E2E_ROLE_RUNTIME"
+	roleProfileControlEnv = "LEGION_E2E_ROLE_PROFILE_CONTROL"
 )
 
 const roleProfileStructureAudit = "thermonuclear-code-quality"
@@ -270,7 +270,6 @@ func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun 
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
-		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -336,7 +335,6 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
-	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
 }
 
@@ -353,7 +351,7 @@ func roleProfileDialable(address string, within time.Duration) bool {
 
 func (r *roleProfileRun) startListener() {
 	t := r.t
-	bin := roleProfileEnv(t, roleProfileListenerEnv)
+	bin := testenvoy.PinnedBinary(t)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
 	_ = held.Close()
@@ -397,7 +395,7 @@ func (r *roleProfileRun) startListener() {
 	}) {
 		t.Fatalf("the listener at %s was not healthy within 90s; its log is %s", r.listener, filepath.Join(r.evidence, "listener.log"))
 	}
-	fmt.Printf("   the listener this checkout builds serves at %s, on the run's NATS %s\n", r.listener, r.natsURL)
+	fmt.Printf("   the listener of %s serves at %s, on the run's NATS %s\n", testenvoy.PinnedRelease, r.listener, r.natsURL)
 }
 
 func (r *roleProfileRun) serveGitHub() string {

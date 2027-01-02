@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const inProcessPause = 50 * time.Millisecond
+const (
+	inProcessPause = 50 * time.Millisecond
+	fullPause      = 300 * time.Millisecond
+)
 
 var (
 	errStoredCopyUnread        = errors.New("no stored copy read")
@@ -55,31 +58,42 @@ type mayBeOwnUnread struct{ error }
 
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
 
-// pastInProcess repeats publish while the stream still works on an earlier one under the same id.
-func (f *Front) pastInProcess(ctx context.Context, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
-	var inProcess error
+// onceTaken repeats publish, under one message id, while the stream is full or still works on an earlier
+// publish under that id.
+func (f *Front) onceTaken(ctx context.Context, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+	var waited error
 	ownSend := false
 	for {
 		ack, err := publish()
-		if errors.Is(err, bus.ErrDuplicateInProcess) {
-			inProcess = err
-			ownSend = ownSend || mayHaveStored(err)
-			if err = f.clock.Sleep(ctx, inProcessPause); err == nil {
+		ownSend = ownSend || mayHaveStored(err)
+		full := bus.IsStreamFull(err)
+		if full || errors.Is(err, bus.ErrDuplicateInProcess) {
+			waited = err
+			pause := inProcessPause
+			if full {
+				pause = fullPause
+			}
+			if err = f.clock.Sleep(ctx, pause); err == nil {
 				continue
 			}
 		}
 		switch {
-		case inProcess == nil:
+		case waited == nil:
 			return ack, err
 		case err == nil:
 			ack.Resent = ack.Resent || ownSend
 			return ack, nil
 		}
-		ownSend = ownSend || mayHaveStored(err)
-		if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) {
-			err = fmt.Errorf("%w: %w", ended, err)
+		ended := ctx.Err()
+		switch {
+		case !bus.IsStreamFull(waited):
+			if ended != nil && !errors.Is(err, ended) {
+				err = fmt.Errorf("%w: %w", ended, err)
+			}
+			err = fmt.Errorf("%w: %w (after %w)", errEarlierAttemptInProcess, err, waited)
+		case ended != nil && errors.Is(err, ended) && !mayHaveStored(err):
+			err = waited
 		}
-		err = fmt.Errorf("%w: %w (after %w)", errEarlierAttemptInProcess, err, inProcess)
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 		}
@@ -91,7 +105,7 @@ func (f *Front) pastInProcess(ctx context.Context, publish func() (bus.StoredAck
 // what the sender may read of that one.
 func (c *call) store(ctx context.Context, rec *record, sender requestSender, item *contracts.Envelope,
 	publish func() (bus.StoredAck, error), copyAt func(seq uint64) (contracts.Envelope, error)) (duplicate bool, err error) {
-	ack, err := c.pastInProcess(ctx, publish)
+	ack, err := c.onceTaken(ctx, publish)
 	rec.charge.published(ack, err)
 	rec.wrote = !neverLeft(err)
 	if err != nil || !ack.Duplicate {
@@ -262,7 +276,7 @@ func (c *call) repeatOf(ctx context.Context, item contracts.Envelope, session, m
 		})
 		return nil, nil
 	}
-	ack, err := c.pastInProcess(ctx, func() (bus.StoredAck, error) {
+	ack, err := c.onceTaken(ctx, func() (bus.StoredAck, error) {
 		seq, found, err := c.client.StoredUnderID(ctx, lane, msgID)
 		return bus.StoredAck{Sequence: seq, Duplicate: found}, err
 	})

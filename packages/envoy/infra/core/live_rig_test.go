@@ -56,7 +56,6 @@ const (
 	rigHost         = "layout-host"
 	rigDaemon       = "layout-daemon"
 	rigSessions     = "layout-sessions"
-	rigEdge         = "layout-edge"
 )
 
 type rigHub struct {
@@ -101,7 +100,7 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 
 func (h *rigHub) layout(t *testing.T, in *natslayout.Inputs) natslayout.Layout {
 	t.Helper()
-	inputs := productionInputs(t, nil)
+	inputs := productionInputs(t)
 	if in != nil {
 		inputs = *in
 	}
@@ -242,7 +241,6 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindOSSVFind, "ossv-find/-/*", natscred.ServiceUser, natsgrant.OSSVFindInbox},
 	{natsgrant.KindOSSVFindConsumers, "ossv-find-consumers/-/*", natscred.ServiceUser, natsgrant.OSSVFindConsumersInbox},
 	{natsgrant.KindTopology, "topology/-/*", natscred.ServiceUser, natsgrant.TopologyInbox},
-	{natsgrant.KindEdgeListener, "edge-listener/" + rigEdge + "/P1", natscred.ServiceUser, natsgrant.EdgeInboxPrefix(rigEdge)},
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},
 	{natsgrant.KindAuditRead, "audit-read/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindAuditDrill, "audit-drill/-/*", natscred.AuditDrillUser, natsgrant.AuditDrillInbox},
@@ -258,14 +256,13 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindSessionWatch, "session-watch/-/*", natscred.ServiceUser, natsgrant.SessionWatchInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
-	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
 	{natsgrant.KindFanout, "fanout/-/*", natscred.FanoutUser, natsgrant.FanoutInbox},
 	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natscred.FanoutAnswerUser, ""},
 }
 
 // rigWakeReaders are the wake readers that the rig's wake-advisories entry enrolls
-// (BROKER_NATS_WAKE_READERS): the shared and the project wake reader of P1, the project of the rig's
-// edge listener entry, and the session watch's reader.
+// (BROKER_NATS_WAKE_READERS): the shared and the project wake reader of the project P1, and the session
+// watch's reader.
 var rigWakeReaders = []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable}
 
 // Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.

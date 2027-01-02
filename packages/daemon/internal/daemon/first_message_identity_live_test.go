@@ -18,15 +18,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptions)) *rig {
 	t.Helper()
 	issuer, identity := firstMessageIdentity(t)
-	opts := rigOptions{script: script, model: rigModelStandin, dispatch: true,
-		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
+	opts := rigOptions{script: script, model: rigModelStandin, dispatch: true, dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
 	opts.withoutDesignGate = true

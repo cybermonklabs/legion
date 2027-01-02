@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/fixturesession"
 )
 
 type replaySetup struct {
@@ -84,6 +86,14 @@ func newReplaySetup(o replayOptions) (*replaySetup, error) {
 	return s, nil
 }
 
+// rosterEntrySize is how large the JSON of one session's identity and topics is. A session of a replay follows
+// issues until it has the size of production's entries, replayRosterEntryBytes.
+func rosterEntrySize(id string, topics []string) int {
+	s := fixturesession.New(id, topics...)
+	b, _ := json.Marshal(map[string]any{"session_id": s.SessionID, "dir": s.Dir, "title": s.Title, "topics": s.Topics})
+	return len(b)
+}
+
 func newReplayStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	rs := cfg.replay
 	sf := seedFile{Projects: []string{rs.plan.Project}}
@@ -106,14 +116,14 @@ func newReplayStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 			home = index[k]
 		}
 		s := session{home: home, watched: []int{home}}
-		size := len(registrationBody(id, p.topics(s), cfg.mentionFrac > 0))
+		size := rosterEntrySize(id, p.topics(s))
 		for k := 1; k < n && size < replayRosterEntryBytes; k++ {
 			w := (home + k*37) % n
 			if slices.Contains(s.watched, w) {
 				continue
 			}
 			next := append(slices.Clone(s.watched), w)
-			nb := len(registrationBody(id, p.topics(session{watched: next}), cfg.mentionFrac > 0))
+			nb := rosterEntrySize(id, p.topics(session{watched: next}))
 			if nb > replayRosterEntryBytes+20 {
 				break
 			}

@@ -126,6 +126,22 @@ func formerNameNotice(t *testing.T, current string) {
 	}
 }
 
+func TestAFollowerOfAFormerNameIsFoundUnderTheNameAsGitHubSpellsIt(t *testing.T) {
+	client := setupTestNATS(t)
+	storeSessionList(t, client, "ses_former", "notifications.github.acme.old.pr.1.>")
+	storeSessionList(t, client, "ses_current", "notifications.github.Acme.NewRepo.pr.1.>")
+	storeSessionList(t, client, "ses_other_case", "notifications.github.acme.newrepo.pr.1.>")
+	renames, err := ghrename.Parse("acme/old=Acme/NewRepo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := followsOf(t, client, renames)
+	pull := mergestate.PullRequest{Owner: "Acme", Repo: "NewRepo", Number: "1"}
+	if got, want := followersOf(t, subs, pull).Sessions(pull), []string{"ses_current", "ses_former"}; !slices.Equal(got, want) {
+		t.Fatalf("the followers of Acme/NewRepo#1 are %v, want %v", got, want)
+	}
+}
+
 // A rename alias names its former repository in the letter case it was configured with. A session's
 // topic that spells another installed repository, whose name matches the alias's former name only
 // without regard to letter case, keeps naming that repository, so discovery finds it.

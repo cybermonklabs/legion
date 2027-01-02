@@ -14,10 +14,11 @@ func TestWithProtectedConsumerDeniesKeepsTheOwnersCallsAndOtherRules(t *testing.
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke", "edge-a"})
 	require.NoError(t, err)
 	before := core.ListenerPermissions("gke")
-	got := core.WithProtectedConsumerDenies(before, pc, natsgrant.SessionListenerOwner("gke"))
-	require.Contains(t, got.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
-	require.NotContains(t, got.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
-	require.NotContains(t, got.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+	got := core.WithProtectedConsumerDenies(before, pc, natsgrant.SessionListenerOwner())
+	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+	require.Contains(t, got.Publish.Deny, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events")
+	require.NotContains(t, got.Publish.Deny, create)
+	require.Contains(t, core.WithProtectedConsumerDenies(before, pc, natsgrant.ConsumerOwner{}).Publish.Deny, create)
 	require.Equal(t, before.Publish.Allow, got.Publish.Allow)
 	require.Equal(t, before.Subscribe, got.Subscribe)
 	require.Equal(t, core.ListenerPermissions("gke"), before)
@@ -28,7 +29,7 @@ func TestWithProtectedConsumerDeniesKeepsTheOwnersCallsAndOtherRules(t *testing.
 func TestWithProtectedConsumerDeniesFailsClosedWithoutAnInventory(t *testing.T) {
 	t.Parallel()
 	for _, pc := range []*natsgrant.ProtectedConsumers{nil, {}} {
-		got := core.WithProtectedConsumerDenies(core.ListenerPermissions("gke"), pc, natsgrant.SessionListenerOwner("gke"))
+		got := core.WithProtectedConsumerDenies(core.ListenerPermissions("gke"), pc, natsgrant.SessionListenerOwner())
 		require.Contains(t, got.Publish.Deny, ">")
 	}
 }

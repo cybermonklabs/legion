@@ -121,7 +121,6 @@ go_test(
         "role_release_set_test.go",
         "role_renewal_failure_prune_test.go",
         "role_renewal_record_test.go",
-        "role_renewal_shared_test.go",
         "role_view_reconnect_test.go",
         "role_window_test.go",
         "scan_clock_test.go",

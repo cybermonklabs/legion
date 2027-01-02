@@ -105,10 +105,6 @@ func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T
 			want string
 		}{
 			{func() error {
-				_, err := client.Subscribe(t.Context(), listenerwire.SubscribeRequest{SessionID: "ses_a", Topics: []string{}, Capabilities: []string{}})
-				return err
-			}, `POST /v1/interests/subscribe %s ["application/json"] {"session_id":"ses_a","topics":[],"capabilities":[]}`},
-			{func() error {
 				_, err := client.Unsubscribe(t.Context(), listenerwire.UnsubscribeRequest{SessionID: "ses_a", Topics: []string{"t"}})
 				return err
 			}, `POST /v1/interests/unsubscribe %s ["application/json"] {"session_id":"ses_a","topics":["t"]}`},
@@ -135,7 +131,6 @@ func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T
 				_, err := client.Interests(t.Context(), "team.a b")
 				return err
 			}, `GET /v1/interests/?subject=team.a+b %s [] `},
-			{func() error { return client.EndSession(t.Context(), "ses/a") }, `DELETE /v1/sessions/ses%%2Fa %s [] `},
 		} {
 			want := fmt.Sprintf(row.want, bearer.sent)
 			if err := row.call(); err != nil {

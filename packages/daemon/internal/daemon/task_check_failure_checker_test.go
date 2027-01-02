@@ -500,12 +500,11 @@ func TestAnUnplacedFixOnAnotherPullDoesNotTakeTheCheckerNotice(t *testing.T) {
 			session := "ci-foreign-" + randomSuffix(t)
 			foreignClaim := recordCheckFailureTestLaunch(t, st, source, session)
 			worker := sessions.startController(session, true)
-			registerCheckFailureSession(t, sessions.listener, worker, string(foreignClaim))
+			registerCheckFailureSession(t, worker, string(foreignClaim))
 			checker := checkFailureSession(t, sessions, "ci-deliver-"+randomSuffix(t), custodyTestIssue, "tester")
 			t.Cleanup(func() {
 				for _, recipient := range []*idleRigController{worker, checker} {
-					recipient.silence()
-					sessions.listener.freeClaims(recipient.session)
+					recipient.end()
 				}
 			})
 
@@ -579,7 +578,7 @@ func TestTaskCheckFailureUsesTheLaunchThatOwnsTheFailure(t *testing.T) {
 				snapshot.Attempts = append(snapshot.Attempts, attempt)
 				token := recordCheckFailureTestLaunch(t, st, attempt, session)
 				worker := sessions.startController(session, true)
-				registerCheckFailureSession(t, sessions.listener, worker, string(token))
+				registerCheckFailureSession(t, worker, string(token))
 				return worker
 			}
 			reporter := launch(author, authorType, true)
@@ -587,8 +586,7 @@ func TestTaskCheckFailureUsesTheLaunchThatOwnsTheFailure(t *testing.T) {
 			architect := checkFailureSession(t, sessions, "ci-architect-"+randomSuffix(t), snapshot.Issue, "architect")
 			t.Cleanup(func() {
 				for _, worker := range []*idleRigController{reporter, attester, architect} {
-					worker.silence()
-					sessions.listener.freeClaims(worker.session)
+					worker.end()
 				}
 			})
 			for range 2 {
@@ -609,6 +607,7 @@ func TestTaskCheckFailureUsesTheLaunchThatOwnsTheFailure(t *testing.T) {
 				testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the worker to receive its observation marker", func() bool {
 					return worker.framesOf(marker) == 1
 				})
+				worker.catchUp()
 			}
 			if toAuthor, toChecker, toArchitect := reporter.framesOf(message), attester.framesOf(message), architect.framesOf(message); toAuthor != row.wantAuthor || toChecker != row.wantChecker || toArchitect != 0 {
 				t.Fatalf("the failure reached author %d, checker %d, architect %d times, want %d, %d, 0",

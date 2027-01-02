@@ -9,8 +9,6 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-another-project-list-unread
 # must fail: TestRecordedAsksOfAnEvent/result-of-another-project-list-unread
 # must fail: TestRecordedAsksOfAnEvent/undelivered-event-of-another-project-list-unread
-# package: ./cmd/listener/
-# must fail: TestARecordWaitsForAnAnswerWhereItsDeliveryDoes
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -369,6 +369,8 @@

@@ -1285,7 +1285,8 @@ if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
 #!/usr/bin/env bash
 # The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
 # stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
-# other makes the buckets and the marker.
+# other makes the buckets and the marker. FAKE_DIR/fixturebuckets.log keeps its arguments.
+printf '%s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
 [ -f "$FAKE_DIR/fixture-marker" ] || : >"$FAKE_DIR/fixture-marker"
 FIXTUREBUCKETS
   chmod +x "$out"
@@ -1753,7 +1754,7 @@ write_pods() {
       pod("nats-1"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-2"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-box-7f6d"; "nats-box"; [c("nats-box")]),
-      pod("listener-6b8f"; "listener"; [c("envoy-listener")]),
+      pod("listener-6b8f"; "listener"; [c("envoy-listener"), c("envoy-role-service")]),
       pod("runner"; "runner"; [c("runner")])]}' >"$fake/pods.json"
   roles=$(jq -r '[.items[].metadata.labels["dispatch-loadtest/role"]] | unique[]' "$fake/pods.json")
   while IFS= read -r role; do
@@ -2088,6 +2089,10 @@ grep -qxF '  ENVOY_ACCOUNT_TOKEN: fake-jose-header.fake-mint-claims.fake-mint-si
 ! grep -q serviceAccountToken "$fake/applied.yaml" || fail "a manifest still projects the cluster's ServiceAccount token, whose issuer no pod of the copy can reach"
 grep -A5 -- '- name: envoy-listener-token$' "$fake/applied.yaml" | tr -d ' \n' | grep -qF -- '-name:envoy-listener-tokensecret:secretName:dispatch-credentialsitems:-key:ENVOY_ACCOUNT_TOKENpath:token' ||
   fail "Dispatch's envoy-listener-token volume is not the run's Secret's ENVOY_ACCOUNT_TOKEN as file token"
+awk '/^# listener.yaml:/ { l = 1 } l' "$fake/applied.yaml" | tr -d ' \n' | grep -qF -- '-name:role-service-tokensecret:secretName:dispatch-credentialsitems:-key:ENVOY_ACCOUNT_TOKENpath:token' ||
+  fail "the role service's token volume is not the run's Secret's ENVOY_ACCOUNT_TOKEN as file token"
+[ "$(sed 's/^-url nats:[^ ]* //' "$fake/fixturebuckets.log" | sort -u)" = '-replicas 3 -native-stores -role-stores' ] ||
+  fail "up did not give the copy's NATS the stores of the listener and the role service on 3 replicas: $(cat "$fake/fixturebuckets.log")"
 issuer_at=$(grep -n -m1 '^# oidc-issuer.yaml:' "$fake/applied.yaml" | cut -d: -f1)
 listener_at=$(grep -n -m1 '^# listener.yaml:' "$fake/applied.yaml" | cut -d: -f1)
 [ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)) || fail "up did not apply manifests/oidc-issuer.yaml before manifests/listener.yaml"

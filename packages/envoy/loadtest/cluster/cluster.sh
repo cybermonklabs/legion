@@ -35,7 +35,8 @@
 #       32Gi, which state.json keeps as dispatch_memory for every later render, on each of
 #       --dispatch-replicas pods, which it keeps as dispatch_replicas for every later start
 #       (step, series, soak and replay refuse more than one),
-#       listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), checks that the
+#       listener 500m / 512Mi with the role service 250m / 256Mi, the token issuer 50m / 64Mi, NATS
+#       3 × 2 / 4Gi, runner 8 / 16Gi), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
@@ -1729,7 +1730,7 @@ kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed";
 nats_provision() {
   local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
   copy_is_ours "the copy's NATS" ||
-    die "refusing to create the KV buckets of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
+    die "refusing to create the stores of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
   [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
   : >"$log"
   timeout 300 kubectl -n "$NS" port-forward svc/nats :4222 >"$log" 2>&1 &
@@ -1746,11 +1747,11 @@ nats_provision() {
     fi
     sleep 0.5
   done
-  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 -native-stores -role-stores >>"$log" 2>&1 || rc=$?
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
-  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the operator-managed buckets, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  ((rc == 0)) || die "fixturebuckets could not create the stores of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds the operator-managed stores, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
 start_copy() {

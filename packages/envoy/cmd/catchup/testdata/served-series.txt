@@ -53,15 +53,6 @@ envoy_catchup_calls_total{call="mail",outcome="page"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_old"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_row"}
 envoy_catchup_calls_total{call="mail",outcome="unavailable"}
-envoy_catchup_calls_total{call="move_end",outcome="bad_request"}
-envoy_catchup_calls_total{call="move_end",outcome="changed"}
-envoy_catchup_calls_total{call="move_end",outcome="counted"}
-envoy_catchup_calls_total{call="move_end",outcome="ended"}
-envoy_catchup_calls_total{call="move_end",outcome="later_stay"}
-envoy_catchup_calls_total{call="move_end",outcome="no_reply_address"}
-envoy_catchup_calls_total{call="move_end",outcome="no_request_id"}
-envoy_catchup_calls_total{call="move_end",outcome="not_sent"}
-envoy_catchup_calls_total{call="move_end",outcome="unavailable"}
 envoy_catchup_calls_total{call="read",outcome="bad_request"}
 envoy_catchup_calls_total{call="read",outcome="busy"}
 envoy_catchup_calls_total{call="read",outcome="ended"}

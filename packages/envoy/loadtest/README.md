@@ -48,7 +48,6 @@ Never copy a PostgreSQL 16 data directory, or its seed and replay records, into 
 | `LOADTEST_GOMAXPROCS` | Dispatch's `GOMAXPROCS`. Default: the server list's CPU count, else the machine's; another value beside a server list is refused. |
 | `LOADTEST_SERVER_CPUS`, `LOADTEST_GENERATOR_CPUS` | The CPU lists of the stack and of `loadgen`, as `taskset -c` reads them; the generator's may be `auto`. |
 | `LOADTEST_MAX_BUSY_BEFORE`, `LOADTEST_QUIET_WAIT` | The busiest the machine may be for a step to start (default `0.10`; `1` lets every reading through), and the seconds a step waits for it (default `900`). |
-| `LOADTEST_NO_RESUME` | `1` leaves the resume point out of every session's registration. |
 | `LOADTEST_ISSUE_LIST_PROFILE` | `tenfold` seeds the issue list's corpus at ten times the data, `tenth` at a tenth, to try the harness. |
 | `LOADTEST_LISTENER_CENSUS` | The default of `loadgen run -listener-census` under `stack.sh loadgen`. |
 | `LOADTEST_REPLAY_ISSUE`, `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | The replay's inputs ([Replay](#replay)). |
@@ -106,7 +105,9 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 
 ### What a step sends
 
-- **Sessions**: each works on one issue and watches four more, registers with the listener as the pi plugin does, receives only what its own consumer relays, and sends a heartbeat every 90 s.
+- **Sessions**: each works on one issue and watches four more.
+  Each stores a topic list and a presence in NATS, so the listener lists it as live, renews the presence every 90 s, and reads its topics through NATS subscriptions of its own.
+  No fan-out or catch-up service runs, so a step measures a delivery up to Dispatch's publish, and not how a session's mail is kept or given again.
 
 - **Writes**, at `--events` a second: `comment`, `anchored`, `reply`, `edit` and `upload` on their real routes, in the event mix's shares (`production-2026-10-26` by default).
   Each carries a marker with the run's nonce, so a run counts only its own writes.
@@ -151,7 +152,7 @@ At factor 2 that is:
 ```bash
 loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed.json> -loop-factor 2 \
   -baseline-events 4 -events 11 -baseline-requests 60 -requests 137 -unit-starts 3.5 -sessions 400 \
-  -loop-listeners <url>,<url> -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
+  -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
 ```
 
 `loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role` or has no `cgroup.json`.
@@ -195,8 +196,6 @@ A file whose weights are rates names their sum in its header: give that sum as `
 
 - **Unreadable commit rows fail the step**: the committed counts and delivery latencies show `-` with `(commit rows not read)`.
 
-- **A stream that gains more than twice as many consumers as the step registered sessions fails the step.**
-
 - **A generator that broke its schedule sets the step aside**, neither a pass nor a failure: a stalled generator sends what it owes in one burst, and its failures measure the machine.
   That is a second of the window whose reads or writes sent exceed its schedule by more than a tenth (a second counts as at least 10 arrivals, and an arrival at most 100 ms late counts in its own second), or a kind that recorded nothing scheduled.
   The tables open with `SET ASIDE`; run it again where the generator keeps up.
@@ -232,11 +231,7 @@ sleep $(($(date -d "$start" +%s) + 120 - $(date +%s)))
 
 ### Restarts
 
-`restart-step.sh` gives each session a resume point, kills the listener in the middle of the window, publishes a backlog to every session while it is down (`loadgen backlog`), and starts it again with the same binary, arguments and environment.
-`loadgen restart-report` times each session's last received backlog frame from the restart, and fails a relay frame a session would be shown twice because it carries no dedupe identity.
-The step itself fails by design, since its listener exits; the script accepts that failure alone.
-
-`run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
+`run-step.sh` can restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
 A direct `loadgen run -restart-at` takes its default `-stack` and its default inputs from the root that the restart command resolves, Bash's `cd` and `pwd -P` of `${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}`.
 It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory, and it refuses `-preflight-mix`, which restarts nothing.
 
@@ -267,7 +262,8 @@ A set-aside polls step runs once more.
 
 ### The read-limits run
 
-`read-limits.sh <commit>` builds Dispatch at that commit, seeds the asks census, and runs one read-only 30-minute step of [routes-read-limits.txt](routes-read-limits.txt) from a cold page cache, while the listener holds the sessions of [listener-census-2026-12-03.json](listener-census-2026-12-03.json).
+`read-limits.sh <commit>` builds Dispatch at that commit, seeds the asks census, and runs one read-only 30-minute step of [routes-read-limits.txt](routes-read-limits.txt) from a cold page cache, while the listener lists the sessions and topics of [listener-census-2026-12-03.json](listener-census-2026-12-03.json).
+That census counted each session's own mail address as a topic, which a session's list no longer holds, so the file gives its topics less one for each session that it counted.
 Each route runs at ten times its rate on the baseline day, or at 1 read a second where that gives fewer than 1,000 requests in 30 minutes.
 Give each commit a `LOADTEST_ROOT` of its own.
 `loadgen server-latency --window` reduces the request lines of the requests the step sent; `loadgen read-limits-verdict` checks that the load was delivered and judges each route, and `verdict.md` ends with the verdict.
@@ -299,7 +295,7 @@ With `-margin` it decides nothing, and exits 5, where the head lies within that 
 `--probe` runs `loadgen probe` on the copy the step will measure: one write of each kind the mix weighs, each of which must commit a marked event, and one read with each identity; a failure refuses the step.
 It needs the `tokens.json` the `--corpus` seeds mint.
 
-`loadgen roster-front` stands between Dispatch and the listener and pads the session list with copies of [testdata/rosterfront/sessions.json](testdata/rosterfront/sessions.json), so the agents lists read a large roster without as many JetStream consumers; Dispatch reaches it through an `ENVOY_URL` line of `LOADTEST_DISPATCH_ENV`.
+`loadgen roster-front` stands between Dispatch and the listener and pads the session list with copies of [testdata/rosterfront/sessions.json](testdata/rosterfront/sessions.json), so the agents lists read a large roster without as many registered sessions; Dispatch reaches it through an `ENVOY_URL` line of `LOADTEST_DISPATCH_ENV`.
 
 ### Steps in a Kubernetes Job
 
@@ -333,7 +329,7 @@ A step writes `$LOADTEST_ROOT/runs/<name>/`:
 | `arrivals.json`, `accept-backlog.json` | What the generators scheduled and sent each second, and the accept queue. |
 | `cpu.pprof`, `heap.pprof`, `heap.txt`, `goroutines.txt` | Dispatch's CPU over the window, and its heap and goroutines after it, so their cost falls outside the window. |
 | `dispatch.log`, `listener.log`, `nats.log` | The step's logs. |
-| `relay-frames.csv`, `envelope-*.json`, `lost-pairs.json` | Each relay frame, one envelope of each type, and each delivery owed and never made. |
+| `envelope-*.json`, `lost-pairs.json` | One envelope of each type, and each delivery owed and never made. |
 
 A file a step could not take is absent, and `run.log` says why.
 Heap samples in the window are off by default, since Dispatch's profile write is charged to the CPU the step measures.
@@ -351,7 +347,7 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Write latency by kind | Each kind's latency from arrival to the end of its answer. |
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
 | Pools and admission | Dispatch's pool and admission metrics from its `/metrics` on the API port; this tree's Dispatch serves `dispatch_db_pool_in_use_conns` and `envoy_dispatch_db_pool_acquire_seconds` of them, so the other metric columns read `-`. Its maxima are over the scrapes that answered in the window, and its counts are the counters' increase over those scrapes, with a restarted Dispatch's counters counted from 0, as in Advisory locks. |
-| Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
+| Session delivery, listener and NATS | Delivery to the sessions from arrival, lost and repeated events, and the cost of the listener and NATS. |
 | Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes through the registry, by registry row, from the lock timers of its `/metrics`, over the scrapes that answered in the window; a row per step and lock. A lock taken in SQL, by a Go caller that still sends `pg_advisory_*` itself, or through store's helpers (`store.LockAdvisory`, `ExecLockWait`, `QueueLockWait`) has no series. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
@@ -407,7 +403,7 @@ The replay does not reproduce production's 16 processors, reads, the edit and up
 
 ## Cluster copy
 
-`cluster/cluster.sh` runs the load on a full-size copy in a Kubernetes namespace, from a Legion worker pod: Postgres in a pod at the Cloud SQL tier's size, Dispatch with production's 16 CPUs, the listener, a three-pod NATS hub, a token issuer of its own, and a runner pod for `loadgen`.
+`cluster/cluster.sh` runs the load on a full-size copy in a Kubernetes namespace, from a Legion worker pod: Postgres in a pod at the Cloud SQL tier's size, Dispatch with production's 16 CPUs, the listener with the role service beside it, a three-pod NATS hub, a token issuer of its own, and a runner pod for `loadgen`.
 Every pod carries `dispatch-loadtest/run=<run id>`.
 The copy takes no production credential, and no credential is an argument of a process.
 
@@ -532,7 +528,7 @@ From `packages/envoy`:
 | `loadgen` | `go run ./loadtest --help` lists every command; `go run ./loadtest <command> --help` describes one. After `stack.sh setup`: `loadtest/stack.sh loadgen <command> --help`. |
 | `browsertype` | `go run ./loadtest/browsertype --help`: peers typing into documents over their rooms. |
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
-| `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
+| `stack.sh`, `run-step.sh`, `run-series.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
 | `cluster/cluster.sh`, `cluster/render-nats.sh` | `loadtest/<path> --help` |
 | `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/ask-comparison-run.sh`, `job/v2-tenfold-start-state.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |

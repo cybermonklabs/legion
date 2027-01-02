@@ -3,7 +3,6 @@
 package main
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -69,12 +68,9 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				if letIn := time.Now(); in && letIn.Before(over) {
 					t.Errorf("the other list is let in %s before the login with the first one is over", over.Sub(letIn))
 				}
-				status, answer := s.askOf(t, s.brokers[0], moving.name, asked)
+				ended := s.change(t, moving.name, asked).FromPathEnded
 				answered := time.Now()
-				if status != http.StatusOK {
-					t.Fatalf("the same change again = %d %v, want 200", status, answer)
-				}
-				if answer["from_path_ended"] == true && answered.Before(moved.Add(frozenLoginAndSpare)) {
+				if ended && answered.Before(moved.Add(frozenLoginAndSpare)) {
 					t.Errorf("the change says %s after it was asked for that the old path has ended, want %s", answered.Sub(moved), frozenLoginAndSpare)
 				}
 			}

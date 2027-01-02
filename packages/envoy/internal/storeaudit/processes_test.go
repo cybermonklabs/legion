@@ -59,8 +59,6 @@ var startStores = []string{
 	"KV_envoy_roles", "KV_envoy_sessions",
 }
 
-var reducedGrantStores = append(natsgrant.RoleServiceStores(), startStores...)
-
 var loweredAges = map[string]time.Duration{
 	"KV_envoy_merge_state": time.Hour,
 	"KV_envoy_sessions":    90 * time.Minute,

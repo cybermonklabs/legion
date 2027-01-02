@@ -236,15 +236,14 @@ type DispatchArgs struct {
 
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
-	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
-	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
-	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
-	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
-	ConsumerNames           string `pulumi:"consumerNames,optional"`
-	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
-	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
+	NatsInCluster           *bool `pulumi:"natsInCluster,optional"`
+	NatsReplicas            *int  `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes          *int  `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool `pulumi:"streamsOperatorMade,optional"`
+	SenderMessagesPerMinute *int  `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int  `pulumi:"senderMessageBurst,optional"`
+	SourceCheck             bool  `pulumi:"sourceCheck,optional"`
+	ReplaceUnderHold        bool  `pulumi:"replaceUnderHold,optional"`
 
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
 	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
@@ -515,7 +514,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
@@ -770,16 +768,15 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 // tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
-	Url                       pulumi.StringOutput `pulumi:"url"`
-	ClusterName               pulumi.StringOutput `pulumi:"clusterName"`
-	DatabaseInstance          pulumi.StringOutput `pulumi:"databaseInstance"`
-	Kubeconfig                pulumi.StringOutput `pulumi:"kubeconfig"`
-	Principal                 pulumi.StringOutput `pulumi:"principal"`
-	AgentToken                pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
-	ServiceAccountIssuer      pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
-	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
-	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
-	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
+	Url                   pulumi.StringOutput `pulumi:"url"`
+	ClusterName           pulumi.StringOutput `pulumi:"clusterName"`
+	DatabaseInstance      pulumi.StringOutput `pulumi:"databaseInstance"`
+	Kubeconfig            pulumi.StringOutput `pulumi:"kubeconfig"`
+	Principal             pulumi.StringOutput `pulumi:"principal"`
+	AgentToken            pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	ServiceAccountIssuer  pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
+	ServiceAccountSubject pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	ServiceAccountUid     pulumi.StringOutput `pulumi:"serviceAccountUid"`
 }
 
 type dispatchSettings struct {
@@ -835,7 +832,6 @@ type dispatchSettings struct {
 	natsReplicas, streamMaxBytes                int
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
-	consumerNames                               string
 	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
@@ -860,6 +856,7 @@ type dispatchSettings struct {
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
+	natsSeed                                    bool
 	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
@@ -1393,7 +1390,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchKind", args.WebSearchKind != nil},
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
-		{"consumerNames", args.ConsumerNames != ""},
 		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -1771,9 +1767,6 @@ func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
 }
 
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
-	if s.natsAudience == "" {
-		return nil
-	}
 	azureInput := "azureFederationAudience"
 	if args.AzureFederationAudience == nil {
 		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
@@ -2353,7 +2346,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
 	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
-	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeed = args.NatsSeedSecret != nil
+	s.natsSeedGrantsByName = s.natsSeed && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
@@ -2444,10 +2438,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := core.CheckConsumerNames("consumerNames", args.ConsumerNames); err != nil {
-		return dispatchSettings{}, err
-	}
-	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
+	s.replaceUnderHold = args.ReplaceUnderHold
 	s.sourceCheck = args.SourceCheck
 	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
@@ -2970,21 +2961,19 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
-		comp.ListenerServiceAccountUid = empty
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	appUID, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
 	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.ServiceAccountUid = uids.app
-	comp.ListenerServiceAccountUid = uids.listener
+	comp.ServiceAccountUid = appUID
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()

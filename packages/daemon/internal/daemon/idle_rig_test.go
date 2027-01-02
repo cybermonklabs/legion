@@ -122,7 +122,6 @@ type idleRigOptions struct {
 	controllerPlan           *idleRigPlan
 	launchTools              func(*sandbox.Options)
 	wrapRuntime              func(*sandbox.Runtime) legionruntime.Runtime
-	ListenerEnv              []string
 	BeforeBoot               func(*idleWakeRig)
 	Clock                    supervise.Clock
 	Parents                  map[string]string
@@ -190,7 +189,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if listenerName == "" {
 		listenerName = "idlerig"
 	}
-	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
+	listener := startIdleRigListener(t, natsURL, listenerName)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url

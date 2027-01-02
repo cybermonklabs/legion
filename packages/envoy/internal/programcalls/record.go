@@ -5,12 +5,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type requestOutcome string
@@ -57,6 +60,23 @@ func newCounters(met *metrics.Registry) counters {
 	}
 	made.finishedBodyRefused.Declare()
 	return made
+}
+
+func gaugePrivateList(met *metrics.Registry, private func() visible.PrivateList) {
+	is := func(states ...visible.ListState) func() int64 {
+		return func() int64 {
+			if slices.Contains(states, private().State) {
+				return 1
+			}
+			return 0
+		}
+	}
+	met.NewGaugeFunc("envoy_private_projects_unknown",
+		"1 while the listener holds no whole list of private projects that is new enough to act on, also before its first read and while the list is missing or unfinished, so it answers 503 private_projects_unknown where a private project would decide; 0 otherwise",
+		is(visible.ListUnread, visible.ListPartial))
+	met.NewGaugeFunc("envoy_private_projects_absent",
+		"1 while the listener knows that no list of private projects was ever written; 0 otherwise, also while the list is missing, which counts as unknown",
+		is(visible.ListAbsent))
 }
 
 type record struct {
@@ -119,6 +139,10 @@ func (rec *record) fail(err error) {
 	}
 	status, outcome := 0, outcomeBusUnavailable
 	if said, ok := errors.AsType[*refused](err); ok {
+		if unread, ok := said.body.(listenerwire.EdgeRefusal); ok && said.status == http.StatusServiceUnavailable {
+			unread.Error = contracts.MessageNotSentPrefix + ": " + unread.Error
+			said = &refused{status: said.status, outcome: said.outcome, text: unread.Error, body: unread, retryAfter: said.retryAfter}
+		}
 		said.write(rec.w)
 		status, outcome = said.status, said.outcome
 	} else if code, ok := writeRoleRefused(rec.w, err, true); ok {

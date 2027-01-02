@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -107,7 +108,8 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenSer
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForSlotsForItsBucketsThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-1)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "bucket-account-limit")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "bucket-account-limit",
+		brokerProcessEnv(t, ciphertokentest.NewStubBroker(t))...)
 	awaitAccountRefusals(t, listener, spentProofBucketAccountStateLine, map[string]any{"bucket": bus.DPoPProofBucket},
 		"its account's stream limit refused the spent-proof bucket")
 	freeStreams(t, js, fillers)

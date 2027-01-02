@@ -4,8 +4,6 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-an-untold-project-check-too-old
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/undelivered-event-of-a-public-project-check-too-old
 # must fail: TestRecordedAsksOfAnEvent/result-of-a-public-project-check-too-old
-# package: ./cmd/listener/
-# must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -365,8 +365,6 @@

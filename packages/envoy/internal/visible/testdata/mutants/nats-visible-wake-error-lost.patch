@@ -2,8 +2,6 @@
 # package: ./internal/visible/
 # must fail: TestAWakeHasTheAnswerOfItsCopy/uncuttable-list-unread
 # must fail: TestAWakeHasTheAnswerOfItsCopy/uncuttable-private-project
-# package: ./cmd/listener/
-# must fail: TestAMessageThatCannotBeCutIsNotHeldForAWake
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -232,7 +232,7 @@

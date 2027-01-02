@@ -1,6 +1,6 @@
 // Package linequery runs a query file of packages/envoy/docs/queries with the pinned DuckDB, as the
-// measurement runs it over its copy of the log store: each kept line or record becomes a Cloud
-// Logging entry in the form of testdata/copied-entry.json, an entry read from the store, and
+// measurement runs it over its copy of the log store: each kept line becomes a Cloud Logging
+// entry in the form of testdata/copied-entry.json, an entry read from the store, and
 // each read becomes JSON lines with the keys that the query files name in their read_json calls.
 //
 // DUCKDB names the DuckDB command-line program of bazel/tools/pins.yaml's duckdb row: an absolute
@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Entry is one line or record that a program wrote to standard error, as the copy keeps it.
+// Entry is one line that a program wrote to standard error, as the copy keeps it.
 type Entry struct {
 	Line     string
 	Received time.Time
@@ -36,12 +36,11 @@ type Entry struct {
 
 // StoredMessage is one row of the stream read.
 type StoredMessage struct {
-	Seq          uint64    `json:"seq"`
-	Time         time.Time `json:"time"`
-	Subject      string    `json:"subject"`
-	Family       string    `json:"family"`
-	DataBytes    uint64    `json:"data_bytes"`
-	SenderNotice string    `json:"sender_notice"`
+	Seq       uint64    `json:"seq"`
+	Time      time.Time `json:"time"`
+	Subject   string    `json:"subject"`
+	Family    string    `json:"family"`
+	DataBytes uint64    `json:"data_bytes"`
 }
 
 // Consumer is one consumer of one consumer-list read. A nil Filters or Metadata is written as an
@@ -56,13 +55,6 @@ type Consumer struct {
 	AckFloorStreamSeq  uint64            `json:"ack_floor_stream_seq"`
 }
 
-// RegistryEntry is one session's entry in one repeated session-registry read.
-type RegistryEntry struct {
-	ReadTime  time.Time `json:"read_time"`
-	SessionID string    `json:"session_id"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
 // Input is what a query file reads: the window's bounds and the files of the copy and the reads.
 type Input struct {
 	WindowStart, WindowEnd time.Time
@@ -70,7 +62,6 @@ type Input struct {
 	EntriesPerFile         int
 	Stream                 []StoredMessage
 	Consumers              []Consumer
-	Registry               []RegistryEntry
 }
 
 // Query is the text of the query file name of packages/envoy/docs/queries, as the docs hold it.
@@ -116,7 +107,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		}
 	}
 	consumerFile := writeRows(t, filepath.Join(dir, "consumers.json"), consumers)
-	registry := writeRows(t, filepath.Join(dir, "registry.json"), in.Registry)
 	query := filepath.Join(dir, "query.sql")
 	if err := os.WriteFile(query, []byte(sql), 0o600); err != nil {
 		t.Fatalf("linequery: write the query: %v", err)
@@ -127,7 +117,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		"SET VARIABLE entries = " + sqlList(entries),
 		"SET VARIABLE stream = " + sqlList([]string{stream}),
 		"SET VARIABLE consumers = " + sqlList([]string{consumerFile}),
-		"SET VARIABLE registry = " + sqlList([]string{registry}),
 	}, "; ") + ";"
 	cmd := exec.CommandContext(testwait.Context(t), program, "-no-init", "-no-agent", "-bail", "-jsonlines", "-cmd", variables, "-f", query)
 	var stdout, stderr bytes.Buffer

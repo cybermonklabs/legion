@@ -1,8 +1,8 @@
 // The driver of dispatch-delivery-intents.sh: it owns the envoy-dispatch process (it starts it,
 // SIGKILLs it or stops it with SIGTERM, and starts it again), drives it over HTTP as one person,
-// and counts the copies each of the run's two sessions received through its own consumer at the
-// real Envoy listener - the relay frames the listener publishes on
-// `notifications.envoy.deliver.<session>`, which this driver answers as a plugin does.
+// and counts the copies of each write that the run's two sessions can read where a session reads
+// its mail: Envoy's log for what is sent to the session itself, and the mailbox of the role that
+// it holds, by the role service's call `catchup`.
 //
 //   DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json file> \
@@ -11,14 +11,15 @@
 //     DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<nkey seed file> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> \
-//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> \
+//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SESSION_BIN=<fixturesessions> \
+//     DELIVERY_INTENTS_E2E_SESSION_LOG=<file> DELIVERY_INTENTS_E2E_SESSION_PID_FILE=<file> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
 //     [DELIVERY_INTENTS_E2E_CASE=<case>] [DELIVERY_INTENTS_E2E_DECLARED_CASES=<cases>] \
-//     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
+//     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url>
 //
 // The script holds every other process - NATS, the broker that answers its auth callout, the
-// listener, the OIDC issuer - except Envoy's role service, which the cases at
-// DISPATCH_ROLE_DELIVERY=service start and stop here. It hands this driver the environment
+// listener, the OIDC issuer, the two sessions' presence - except Envoy's role service, which the
+// cases about a role stop and start again here, and the third session of a native case. It hands this driver the environment
 // Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
 // that process's environment. Dispatch is the driver's because every case kills it at a moment
 // only the driver knows: right after a write's answer, or once the server has logged that it holds
@@ -35,16 +36,34 @@
 // case runs nothing and exits 1, so a misspelled name never passes. With
 // DELIVERY_INTENTS_E2E_DECLARED_CASES set, the run exits 1 unless it names exactly the driver's
 // cases, in order, so a case that Bazel declares no target for fails every target. A step
-// outside the cases that fails (a registration, the project, a process that will not start)
+// outside the cases that fails (a claim, the project, a process that will not start)
 // exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
+import { DeliverPolicy, jetstream } from "@nats-io/jetstream";
+import { headers } from "@nats-io/nats-core";
 import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
 
+import {
+  type CanonicalScope,
+  DISPATCH_AGENT_PREFIX,
+  decodeRoleCatchupAnswer,
+  decodeRoleClaimAnswer,
+  ENVOY_ROLE_MAILBOX_PREFIX,
+  encodeRoleCatchupRequest,
+  encodeRoleClaimRequest,
+  encodeRoleRequestAuthority,
+  ROLE_AUTHORITY_HEADER,
+  roleCallSubject,
+  roleServiceReplyPrefix,
+  tokenAnswerContextId,
+} from "../../packages/contracts/src/envoy-native";
+import { NO_PROJECT } from "../../packages/contracts/src/subject";
+import { roleProject } from "../../packages/contracts/src/subject-project";
 import { wholeNumber } from "./lib/dispatch-log-line";
 import { dispatchRequestLine } from "./lib/dispatch-request-line";
 
-const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
+const [dispatchUrl, natsUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
 const databaseHelper = process.env.DELIVERY_INTENTS_E2E_DATABASE_HELPER ?? "";
 const dispatchBin = process.env.DELIVERY_INTENTS_E2E_DISPATCH_BIN ?? "";
@@ -54,13 +73,15 @@ const dispatchPidFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE ?? ""
 const dispatchSocket = process.env.DELIVERY_INTENTS_E2E_DISPATCH_SOCKET ?? "";
 const heldPort = process.env.DELIVERY_INTENTS_E2E_HELD_PORT ?? "";
 const python = process.env.DELIVERY_INTENTS_E2E_PYTHON ?? "";
-const listenerToken = process.env.DELIVERY_INTENTS_E2E_LISTENER_TOKEN ?? "";
 const natsSeedFile = process.env.DELIVERY_INTENTS_E2E_NATS_SEED_FILE ?? "";
 const roleServiceAddress = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS ?? "";
 const roleServiceBin = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN ?? "";
 const roleServiceLogFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG ?? "";
 const roleServicePidFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE ?? "";
 const roleServiceTokenFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE ?? "";
+const sessionBin = process.env.DELIVERY_INTENTS_E2E_SESSION_BIN ?? "";
+const sessionLogFile = process.env.DELIVERY_INTENTS_E2E_SESSION_LOG ?? "";
+const sessionPidFile = process.env.DELIVERY_INTENTS_E2E_SESSION_PID_FILE ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
 const onlyCase = process.env.DELIVERY_INTENTS_E2E_CASE ?? "";
@@ -68,7 +89,6 @@ const declaredCases = process.env.DELIVERY_INTENTS_E2E_DECLARED_CASES;
 if (
   dispatchUrl === undefined ||
   natsUrl === undefined ||
-  listenerUrl === undefined ||
   !agentToken ||
   !databaseHelper ||
   !dispatchBin ||
@@ -78,21 +98,23 @@ if (
   !dispatchSocket ||
   !heldPort ||
   !python ||
-  !listenerToken ||
   !natsSeedFile ||
   !roleServiceAddress ||
   !roleServiceBin ||
   !roleServiceLogFile ||
   !roleServicePidFile ||
-  !roleServiceTokenFile
+  !roleServiceTokenFile ||
+  !sessionBin ||
+  !sessionLogFile ||
+  !sessionPidFile
 ) {
   process.stderr.write(
-    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
+    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SESSION_BIN=<fixturesessions> DELIVERY_INTENTS_E2E_SESSION_LOG=<file> DELIVERY_INTENTS_E2E_SESSION_PID_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url>\n"
   );
   process.exit(2);
 }
 
-/** How long a copy may take to reach its session's consumer. A copy this process relays arrives
+/** How long a copy may take to reach its session. A copy this process relays arrives
  *  within a second; one its successor relays waits for that successor to take the outbox hold the
  *  killed process still held, which it reports lost within six seconds of its last renewal
  *  (packages/envoy/internal/dispatch/outbox/lease.go), and then for its intent pass. */
@@ -119,8 +141,9 @@ const stopWaitMs = 60_000;
  *  is that and the margin a loaded machine needs. */
 const requestTimeoutMs = 30_000;
 const roleServiceWaitMs = 30_000;
+const sessionWaitMs = 30_000;
 const silenceMs = 10_000;
-const controllerWaitMs = 30_000;
+const mailboxReadMs = 200;
 
 /** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
  *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
@@ -154,16 +177,13 @@ const sessionB = "dintents-b";
 const role = "dintents-role";
 const unheldRole = "dintents-unheld";
 const controllerRole = "legion-din-controller";
-const serviceCases = new Set([
-  "mention-role-service",
-  "mention-role-moved-service",
-  "role-held",
-  "role-unheld",
-  "controller-feed",
-]);
-/** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
-const epoch = `dintents-${process.pid}`;
-/** What tells this run's writes from any other's in a frame the listener relayed. */
+const runningSession = "dintents-running";
+const stoppedSession = "dintents-stopped";
+const memberSession = "dintents-member";
+const asideSession = "dintents-aside";
+const asideRole = "dintents-aside-role";
+const privateProject = "DPV";
+/** What tells this run's writes from any other's in a stored message. */
 const run = Math.random().toString(36).slice(2, 8);
 
 type Json = Record<string, unknown>;
@@ -177,97 +197,82 @@ function setupFailed(step: string, error: unknown): never {
   process.exit(2);
 }
 
-// --- the sessions' stand-ins -------------------------------------------------------------------
+// --- the sessions' mail --------------------------------------------------------------------------
 
-// Every relay frame each session's consumer was handed: its text and the stored message it carries,
-// named by the stream's identity and the message's sequence in it (the listener's
-// `Envoy-Stream-Id` and `Envoy-Stream-Seq`). A plugin answers each frame `received` and then
-// `done`, which acks it and moves the consumer's resume point, and answers the send route's
-// connection probe `done` with nothing written down; these do the same, so the listener finds a
-// live receiver for every send and the stream hands each stored message over exactly as it does to
-// a real session (packages/envoy/scripts/e2e-local.sh's stand-in).
-//
-// The listener can hand one stored message over twice: a relay it pauses restarts at the ack
-// floor from a new consumer (packages/envoy/cmd/listener/session_relay.go), so the messages not
-// yet acknowledged come again. The stream held each once, and a plugin keeps one copy by its
-// sequence. So the run counts distinct stream messages, not frames; a frame with no sequence
-// counts as a message of its own, so a missing header cannot hide a copy.
-type Frame = { message: string; seq: number; text: string };
-const copies = new Map<string, Frame[]>([
-  [sessionA, []],
-  [sessionB, []],
-]);
+// What each session can read: a message of the log on one of the subjects that name the session, or
+// a copy in the mailbox of a role that it holds. `message` is the message's own name there, so one
+// stored message that is read twice counts once, and two stored copies of one write count twice.
+type Mail = { message: string; seq: number; text: string };
+const copies = new Map<string, Mail[]>();
 const nats = await connect({
   authenticator: nkeyAuthenticator(readFileSync(natsSeedFile)),
   name: "dispatch-delivery-intents",
   servers: natsUrl,
 }).catch((error: unknown) => setupFailed("the NATS connection", error));
-let unsequenced = 0;
-for (const session of [sessionA, sessionB]) {
-  const frames = nats.subscribe(`notifications.envoy.deliver.${session}`);
+
+const logStream = "ENVOY_NOTIFICATIONS";
+
+async function readLog(session: string, topics: string[] = []): Promise<void> {
+  const received: Mail[] = [];
+  copies.set(session, received);
+  const reader = await jetstream(nats).consumers.get(logStream, {
+    deliver_policy: DeliverPolicy.New,
+    filter_subjects: [
+      `notifications.agent.${session}`,
+      `notifications.agent.*.${session}`,
+      `${DISPATCH_AGENT_PREFIX}*.${session}`,
+      ...topics,
+    ],
+  });
+  const mail = await reader.consume();
   void (async () => {
-    for await (const message of frames) {
-      if (message.headers?.get("Envoy-Probe") === "1") {
-        if (message.reply) message.respond("done");
-        continue;
-      }
-      if (!message.reply) continue;
-      message.respond("received");
-      const seq = Number.parseInt(message.headers?.get("Envoy-Stream-Seq") ?? "", 10);
-      const stream = message.headers?.get("Envoy-Stream-Id") ?? "";
-      copies.get(session)?.push({
-        message: Number.isNaN(seq) ? `unsequenced-${++unsequenced}` : `${stream}/${seq}`,
-        seq: Number.isNaN(seq) ? -1 : seq,
-        text: message.string(),
-      });
-      message.respond("done");
+    for await (const message of mail) {
+      const { seq } = message;
+      received.push({ message: `log/${seq}`, seq, text: message.string() });
     }
   })();
 }
-await nats.flush();
+for (const session of [sessionA, sessionB]) {
+  await readLog(session).catch((error: unknown) =>
+    setupFailed(`the reader of ${session}'s messages`, error)
+  );
+}
 
-/** The distinct stream messages marked `marker` the session's consumer was handed, each with the
- *  sequence of the stream that stored it, in the order the consumer was first handed each. */
-function messagesOf(session: string, marker: string): Frame[] {
-  const seen = new Map<string, Frame>();
-  for (const frame of copies.get(session) ?? []) {
-    if (frame.text.includes(marker) && !seen.has(frame.message)) seen.set(frame.message, frame);
+/** The stored messages marked `marker` that the session read, in the order it read them. */
+function messagesOf(session: string, marker: string): Mail[] {
+  const seen = new Map<string, Mail>();
+  for (const mail of copies.get(session) ?? []) {
+    if (mail.text.includes(marker) && !seen.has(mail.message)) seen.set(mail.message, mail);
   }
   return [...seen.values()];
 }
 
-/** How many stored copies of the write marked `marker` the session's consumer has been handed:
- *  distinct stream messages, whatever number of frames carried them. */
+/** How many stored copies of the write marked `marker` the session read. */
 function countOf(session: string, marker: string): number {
   return messagesOf(session, marker).length;
 }
 
-/** What each session was handed of `marker`, as one line: its stored copies, and the frames that
- *  carried them, a repeat of one stored message included. */
-function countsLine(marker: string): string {
-  const of = (session: string) =>
-    `${countOf(session, marker)} stored copy(ies) in ${(copies.get(session) ?? []).filter((frame) => frame.text.includes(marker)).length} frame(s)`;
-  return `${sessionA} received ${of(sessionA)}, ${sessionB} received ${of(sessionB)}`;
+function countsLine(marker: string, sessions = [sessionA, sessionB]): string {
+  return `stored copies: ${sessions.map((session) => `${session} received ${countOf(session, marker)}`).join(", ")}`;
 }
 
-/** Why the stream of `session` does not hold the writes marked `markers` once each and in that
- *  order, or undefined when it does: each marker's one stored message has a higher
- *  `Envoy-Stream-Seq` than the one before it, so no message was stored before an earlier one. */
+/** Why `session` does not have the writes marked `markers` once each and stored in that order, or
+ *  undefined when it does. */
 function orderFault(session: string, markers: string[]): string | undefined {
   const faults: string[] = [];
   let previous = -1;
   for (const [index, marker] of markers.entries()) {
-    const stored = messagesOf(session, marker);
-    if (stored.length !== 1) {
-      faults.push(`${marker}: ${stored.length} stored copies`);
+    const [stored, ...more] = messagesOf(session, marker);
+    if (stored === undefined || more.length > 0) {
+      faults.push(`${marker}: ${countOf(session, marker)} stored copies`);
       continue;
     }
-    const seq = stored[0]?.seq ?? -1;
-    if (seq < 0) faults.push(`${marker}: no Envoy-Stream-Seq`);
-    else if (seq <= previous) {
-      faults.push(`${marker} (write ${index + 1}) is stream message ${seq}, not after ${previous}`);
+    if (stored.seq <= previous) {
+      faults.push(
+        `${marker} (write ${index + 1}) is stream message ${stored.seq}, not after ${previous}`
+      );
     }
-    previous = Math.max(previous, seq);
+    previous = Math.max(previous, stored.seq);
   }
   return faults.length === 0 ? undefined : faults.join("; ");
 }
@@ -296,10 +301,9 @@ async function settledCopies(
 
 /** Why the copies of `marker` are not the ones `want` names, or undefined when they are. */
 function copiesDiffer(marker: string, want: Record<string, number>): string | undefined {
-  const read: Record<string, number> = {
-    [sessionA]: countOf(sessionA, marker),
-    [sessionB]: countOf(sessionB, marker),
-  };
+  const read = Object.fromEntries(
+    Object.keys(want).map((session) => [session, countOf(session, marker)])
+  );
   const same = Object.entries(want).every(([session, count]) => read[session] === count);
   const shown = (counts: Record<string, number>) =>
     Object.entries(counts)
@@ -308,59 +312,98 @@ function copiesDiffer(marker: string, want: Record<string, number>): string | un
   return same ? undefined : `expected ${shown(want)}, read ${shown(read)}`;
 }
 
-// --- the stream ----------------------------------------------------------------------------------
+// --- the stores ----------------------------------------------------------------------------------
 
-type Stored = { seq: number; subject: string; text: string };
+type Stored = { subject: string; text: string };
+/** The last sequence of each stream. */
+type Mark = Map<string, number>;
 
-async function streamCall(call: string, request: Json): Promise<Json> {
-  const answer = await nats.request(
-    `$JS.API.STREAM.${call}.ENVOY_NOTIFICATIONS`,
-    JSON.stringify(request),
-    { timeout: requestTimeoutMs }
-  );
+/** The log, and the streams of role mail (packages/envoy/topology/role_mail.go). */
+const streams = [
+  logStream,
+  ...Array.from({ length: 4 }, (_, number) => `ENVOY_ROLE_MAILBOXES_${number}`),
+];
+
+async function streamCall(call: string, stream: string, request: Json): Promise<Json> {
+  const answer = await nats.request(`$JS.API.STREAM.${call}.${stream}`, JSON.stringify(request), {
+    timeout: requestTimeoutMs,
+  });
   return answer.json<Json>();
 }
 
-async function lastStored(): Promise<number> {
-  const answer = await streamCall("INFO", {});
-  if (answer.error !== undefined) {
-    throw new Error(`the stream's state could not be read: ${JSON.stringify(answer.error)}`);
+async function lastStored(): Promise<Mark> {
+  const mark: Mark = new Map();
+  for (const stream of streams) {
+    const answer = await streamCall("INFO", stream, {});
+    if (answer.error !== undefined) {
+      throw new Error(`${stream}'s state could not be read: ${JSON.stringify(answer.error)}`);
+    }
+    mark.set(stream, Number((answer.state as Json).last_seq));
   }
-  return Number((answer.state as Json).last_seq);
+  return mark;
 }
 
-async function copiesStoredSince(from: number): Promise<Stored[]> {
+/** What the streams stored since `from`, without Dispatch's own topics, which name no session and
+ *  no role. */
+async function copiesStoredSince(from: Mark): Promise<Stored[]> {
   const stored: Stored[] = [];
-  let seq = from + 1;
-  for (;;) {
-    const answer = await streamCall("MSG.GET", { next_by_subj: ">", seq });
-    const message = answer.message as { data?: string; seq: number; subject: string } | undefined;
-    if (message === undefined) {
-      if ((answer.error as Json | undefined)?.code === 404) return stored;
-      throw new Error(`the stream could not be read from ${seq}: ${JSON.stringify(answer)}`);
+  for (const [stream, last] of from) {
+    let seq = last + 1;
+    for (;;) {
+      const answer = await streamCall("MSG.GET", stream, { next_by_subj: ">", seq });
+      const message = answer.message as { data?: string; seq: number; subject: string } | undefined;
+      if (message === undefined) {
+        if ((answer.error as Json | undefined)?.code === 404) break;
+        throw new Error(`${stream} could not be read from ${seq}: ${JSON.stringify(answer)}`);
+      }
+      const { subject } = message;
+      if (
+        !subject.startsWith("notifications.dispatch.") ||
+        subject.startsWith(DISPATCH_AGENT_PREFIX)
+      ) {
+        stored.push({ subject, text: Buffer.from(message.data ?? "", "base64").toString("utf8") });
+      }
+      seq = message.seq + 1;
     }
-    if (!message.subject.startsWith("notifications.dispatch.")) {
-      const text = Buffer.from(message.data ?? "", "base64").toString("utf8");
-      stored.push({ seq: message.seq, subject: message.subject, text });
-    }
-    seq = message.seq + 1;
   }
+  return stored;
+}
+
+async function storedNative(
+  from: Mark,
+  markers: string[],
+  want: Record<string, number>
+): Promise<string | undefined> {
+  for (const marker of markers) await settledCopies(marker, want, 0);
+  await Bun.sleep(repeatWaitMs);
+  const stored = await copiesStoredSince(from);
+  const faults = markers.flatMap((marker) => {
+    const subjects = stored
+      .filter(({ text }) => text.includes(marker))
+      .map(({ subject }) => subject);
+    note(
+      `${marker}: on ${subjects.join(", ") || "no subject of a session"}; ${countsLine(marker, Object.keys(want))}`
+    );
+    const fault = copiesDiffer(marker, want);
+    return fault === undefined ? [] : [`${marker}: ${fault}`];
+  });
+  return faults.length === 0 ? undefined : faults.join("; ");
 }
 
 async function onceEachFault(
   markers: string[],
   want: number,
-  from: number
+  from: Mark
 ): Promise<string | undefined> {
   const stored = await copiesStoredSince(from);
   const faults = markers.flatMap((marker) => {
     const kept = stored.filter((message) => message.text.includes(marker));
     note(
-      `${marker}: the stream holds ${kept.length} (${kept.map((message) => message.subject).join(", ") || "none"}); ${countsLine(marker)}`
+      `${marker}: the streams hold ${kept.length} (${kept.map((message) => message.subject).join(", ") || "none"}); ${countsLine(marker)}`
     );
     const handed = copiesDiffer(marker, { [sessionA]: want, [sessionB]: 0 });
     return [
-      ...(kept.length === want ? [] : [`${marker}: the stream holds ${kept.length}, want ${want}`]),
+      ...(kept.length === want ? [] : [`${marker}: the streams hold ${kept.length}, want ${want}`]),
       ...(handed === undefined ? [] : [`${marker}: ${handed}`]),
     ];
   });
@@ -379,19 +422,19 @@ function envelopeOf(text: string): Json {
 
 let roleService: Bun.Subprocess | undefined;
 
-async function awaitPage(
-  url: string,
-  what: string,
-  holds: (text: string) => boolean
-): Promise<void> {
+async function awaitRoleService(): Promise<void> {
   const deadline = Date.now() + roleServiceWaitMs;
   for (;;) {
-    const held = await fetch(url, { signal: AbortSignal.timeout(2_000) })
-      .then(async (response) => response.ok && holds(await response.text()))
+    const ready = await fetch(`http://${roleServiceAddress}/readyz`, {
+      signal: AbortSignal.timeout(2_000),
+    })
+      .then((response) => response.ok)
       .catch(() => false);
-    if (held) return;
+    if (ready) return;
     if (Date.now() > deadline) {
-      throw new Error(`${what} within ${roleServiceWaitMs / 1000}s; see ${roleServiceLogFile}`);
+      throw new Error(
+        `the role service was not ready within ${roleServiceWaitMs / 1000}s; see ${roleServiceLogFile}`
+      );
     }
     await Bun.sleep(100);
   }
@@ -411,27 +454,19 @@ async function startRoleService(): Promise<void> {
     stdout: log,
   });
   recordPid(roleServicePidFile, roleService);
-  await awaitPage(
-    `http://${roleServiceAddress}/readyz`,
-    "the role service was not ready",
-    () => true
-  );
-  await awaitPage(
-    new URL("/metrics", listenerUrl).href,
-    "the listener did not take the role service's sends",
-    (text) => /^envoy_listener_role_pass_subscribed 1$/m.test(text)
-  );
+  await awaitRoleService();
 }
 
 async function stopRoleService(): Promise<void> {
   if (roleService === undefined) return;
-  roleService.kill("SIGTERM");
-  await roleService.exited;
+  const stopping = roleService;
   roleService = undefined;
+  stopping.kill("SIGTERM");
+  await stopping.exited;
   rmSync(roleServicePidFile, { force: true });
 }
 
-async function roleServiceFault(from: number): Promise<string | undefined> {
+async function roleServiceFault(from: Mark): Promise<string | undefined> {
   const stored = (await copiesStoredSince(from)).filter((message) => {
     const { source, topic } = envelopeOf(message.text);
     return source === "dispatch" && String(topic).startsWith("notifications.role.");
@@ -441,15 +476,180 @@ async function roleServiceFault(from: number): Promise<string | undefined> {
     /^envoy_role_service_sends_total\{caller_kind="dispatch",outcome="(?:delivered|stored)",reason=""\} (\d+)$/gm
   );
   const sent = [...sends].reduce((total, line) => total + Number(line[1]), 0);
-  note(`the role service sent ${sent} for Dispatch; the stream stored ${stored} for a role`);
+  note(`the role service sent ${sent} for Dispatch; the streams stored ${stored} for a role`);
   return stored > 0 && sent === stored
     ? undefined
-    : `the stream stored ${stored} of Dispatch's messages for a role, and the role service sent ${sent}`;
+    : `the streams stored ${stored} of Dispatch's messages for a role, and the role service sent ${sent}`;
+}
+
+// --- the roles' holders --------------------------------------------------------------------------
+
+/** What a session of no project may do, in a token answer's words. */
+const sessionRights: CanonicalScope = {
+  approve_only: false,
+  binding_generation: 0,
+  on_behalf_of: "person:fixture@example.com",
+  projects: [],
+  read_only: false,
+  scope: "public",
+};
+const roleAuthority = headers();
+roleAuthority.set(ROLE_AUTHORITY_HEADER, encodeRoleRequestAuthority({ scope: sessionRights }));
+
+async function roleCall(
+  session: string,
+  verb: "claim" | "catchup",
+  request: string
+): Promise<Uint8Array> {
+  const context = tokenAnswerContextId(sessionRights, session);
+  const answer = await nats.request(roleCallSubject(verb, session, context), request, {
+    headers: roleAuthority,
+    noMux: true,
+    reply: `${roleServiceReplyPrefix("session", session, context)}.${crypto.randomUUID()}`,
+    timeout: requestTimeoutMs,
+  });
+  const refused = answer.headers?.get("Nats-Service-Error");
+  if (refused) throw new Error(`the role service answered a ${verb} of ${session}: ${refused}`);
+  return answer.data;
+}
+
+type Holding = { session: string; role: string; project: string; epoch: bigint; after: bigint };
+const holdings = new Map<string, Holding>();
+
+/** Takes the role for `session` from whoever holds it, and then reads the role's mailbox for it. */
+async function claimRole(session: string, claimed = role): Promise<void> {
+  const project = roleProject(claimed);
+  const request = encodeRoleClaimRequest({
+    client_instance_id: `${session}-1`,
+    mode: "hard",
+    project,
+    role: claimed,
+  });
+  const deadline = Date.now() + roleServiceWaitMs;
+  for (;;) {
+    const answer = decodeRoleClaimAnswer(await roleCall(session, "claim", request));
+    if (answer.result === "held") {
+      holdings.set(claimed, {
+        after: 0n,
+        epoch: answer.holder_epoch,
+        project,
+        role: claimed,
+        session,
+      });
+      return;
+    }
+    if (answer.result !== "unavailable" || Date.now() > deadline) {
+      throw new Error(
+        `the role service answered ${session}'s claim of ${claimed} ${answer.result === "refused" ? answer.reason : answer.result}`
+      );
+    }
+    await Bun.sleep(answer.retry_after_ms);
+  }
+}
+
+async function readMailbox(holding: Holding): Promise<void> {
+  const { epoch, project, role: held, session } = holding;
+  for (;;) {
+    const page = decodeRoleCatchupAnswer(
+      await roleCall(
+        session,
+        "catchup",
+        encodeRoleCatchupRequest({
+          after: holding.after,
+          holder_epoch: epoch,
+          project,
+          role: held,
+        })
+      )
+    );
+    if (page.result === "unavailable") return;
+    if (page.result !== "page") {
+      if (holdings.get(held) === holding) holdings.delete(held);
+      note(`${session} no longer reads the mailbox of ${held}: ${page.result}`);
+      return;
+    }
+    for (const { body, copy, seq } of page.copies) {
+      copies.get(session)?.push({ message: `${held}/${copy}`, seq: Number(seq), text: body });
+    }
+    holding.after = page.next;
+    if (!page.more) return;
+  }
+}
+
+void (async () => {
+  for (;;) {
+    for (const holding of [...holdings.values()]) {
+      if (roleService === undefined) break;
+      await readMailbox(holding).catch((error: unknown) => {
+        if (roleService === undefined) return;
+        note(`the mailbox of ${holding.role} could not be read: ${error}`);
+      });
+    }
+    await Bun.sleep(mailboxReadMs);
+  }
+})();
+
+// --- the third session of a case ----------------------------------------------------------------
+
+type Standing = { topics?: string[]; projects?: string[]; capabilities?: string[] };
+let caseSession: Bun.Subprocess | undefined;
+
+async function startSession(session: string, standing: Standing = {}): Promise<void> {
+  const { capabilities = [], projects = [], topics = [] } = standing;
+  const started = Bun.spawn(
+    [
+      sessionBin,
+      "-url",
+      natsUrl,
+      ...(projects.length > 0 ? ["-projects", projects.join(",")] : []),
+      ...(capabilities.length > 0 ? ["-capabilities", capabilities.join(",")] : []),
+      "-session",
+      topics.length > 0 ? `${session}=${topics.join(",")}` : session,
+    ],
+    {
+      env: { FIXTURESESSIONS_NKEY_SEED_FILE: natsSeedFile },
+      stderr: openSync(sessionLogFile, "a"),
+      stdin: "ignore",
+      stdout: "pipe",
+    }
+  );
+  caseSession = started;
+  recordPid(sessionPidFile, started);
+  const stands = await Promise.race([
+    started.stdout
+      .getReader()
+      .read()
+      .then(({ done }) => !done),
+    Bun.sleep(sessionWaitMs).then(() => false),
+  ]);
+  if (!stands) throw new Error(`${session} does not stand; see ${sessionLogFile}`);
+}
+
+async function stopSession(): Promise<void> {
+  if (caseSession === undefined) return;
+  const stopping = caseSession;
+  caseSession = undefined;
+  stopping.kill("SIGTERM");
+  await stopping.exited;
+  rmSync(sessionPidFile, { force: true });
+}
+
+async function beside(
+  session: string,
+  standing: Standing,
+  body: () => Promise<string | undefined>
+): Promise<string | undefined> {
+  await readLog(session, standing.topics);
+  await startSession(session, standing);
+  try {
+    return await body();
+  } finally {
+    await stopSession();
+  }
 }
 
 // --- the Dispatch process -----------------------------------------------------------------------
 
-let roleDelivery: "listener" | "service" = serviceCases.has(onlyCase) ? "service" : "listener";
 const dispatchEnv = JSON.parse(readFileSync(dispatchEnvFile, "utf8")) as Record<string, string>;
 let dispatch: Bun.Subprocess | undefined;
 
@@ -484,7 +684,9 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   const log = openSync(dispatchLogFile, "a");
   const env = {
     ...dispatchEnv,
-    ...(mode === "timing" ? {} : { DISPATCH_ROLE_DELIVERY: roleDelivery }),
+    ...(mode === "timing"
+      ? {}
+      : { DISPATCH_PRIVATE_SWITCH: privateProject, DISPATCH_ROLE_DELIVERY: "service" }),
     ...extra,
   };
   const started = Bun.spawn(
@@ -592,47 +794,6 @@ async function call(
  *  names them with no sign-in. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, new URL(path, dispatchUrl), { "X-Dispatch-User": person }, body);
-}
-
-/** A call to the listener as a session's plugin makes it: the run's own shared token, which a
- *  listener that verifies Dispatch's identity asks every caller for. */
-function atListener(method: string, path: string, body?: Json): Promise<unknown> {
-  return call(
-    method,
-    new URL(path, listenerUrl),
-    { Authorization: `Bearer ${listenerToken}` },
-    body
-  );
-}
-
-/** Registers `session` at the listener as a plugin does, asking for its own consumer, and fails
- *  the setup when the listener answers it anything else: a session with no consumer receives
- *  nothing, and every count below would read zero for a reason no case is about. */
-async function registerSession(session: string): Promise<void> {
-  const answer = (await atListener("POST", "/v1/interests/subscribe", {
-    capabilities: ["steer", "aside", "btw"],
-    delivery: { consumer: true, epoch },
-    dir: `/tmp/dispatch-delivery-intents/${session}`,
-    driving: true,
-    self_subscribed: true,
-    session_id: session,
-    title: session,
-    topics: [],
-  })) as Json;
-  const delivery = answer.delivery as Json | undefined;
-  if (delivery?.mode !== "consumer") {
-    throw new Error(`the listener answered ${session} delivery ${JSON.stringify(delivery)}`);
-  }
-}
-
-async function claimRole(session: string, claimed = role): Promise<void> {
-  await atListener("POST", "/v1/roles/set", { role: claimed, session_id: session });
-}
-
-/** The session the listener says holds the run's role now. */
-async function roleHolder(): Promise<string> {
-  const answer = (await atListener("GET", `/v1/roles/${encodeURIComponent(role)}`)) as Json;
-  return String(answer.holder ?? "");
 }
 
 // --- the database ------------------------------------------------------------------------------
@@ -832,18 +993,18 @@ function poolCounts(): string {
 
 // --- the writes ---------------------------------------------------------------------------------
 
-/** A marker no other write of this run carries, written at the head of the body, so the copy of
- *  the body the listener carries holds it however that body is clipped (model.EventBody). */
+/** A marker no other write of this run carries, written at the head of the body, so a stored copy
+ *  holds it however the body is clipped (model.EventBody). */
 function markerFor(name: string): string {
   return `dintents-${run}-${name}`;
 }
 
 /** The person's comment on the run's issue mentioning `target` (`session:<id>` or `role:<name>`),
  *  marked `marker`. */
-function comment(key: string, target: string, marker: string): Promise<unknown> {
+function comment(key: string, target: string, marker: string, ...more: string[]): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(key)}/comments`, {
-    body: `${marker} - the delivery intents proof mentions ${target}.`,
-    mentions: [{ target }],
+    body: `${marker} - the delivery intents proof mentions ${[target, ...more].join(" and ")}.`,
+    mentions: [target, ...more].map((named) => ({ target: named })),
   });
 }
 
@@ -856,20 +1017,20 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
   });
 }
 
-function roleMessage(marker: string): Promise<unknown> {
+function roleMessage(marker: string, to = role, delivery = "aside"): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/comments`, {
-    body: `${marker} - a message to role:${role}.`,
-    delivery: "aside",
-    mentions: [{ target: `role:${role}` }],
+    body: `${marker} - a message to role:${to}.`,
+    delivery,
+    mentions: [{ target: `role:${to}` }],
   });
 }
 
+async function newIssue(title: string, project = "DIN"): Promise<string> {
+  return String(((await asPerson("POST", "/api/v2/issues", { project, title })) as Json).key);
+}
+
 async function issueRoutedTo(routed: string): Promise<string> {
-  const created = (await asPerson("POST", "/api/v2/issues", {
-    project: "DIN",
-    title: `An issue routed to ${routed}`,
-  })) as Json;
-  const key = String(created.key);
+  const key = await newIssue(`An issue routed to ${routed}`);
   await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
     `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
@@ -893,23 +1054,30 @@ function broadcast(marker: string): Promise<unknown> {
   });
 }
 
-/** The state the first delivery attempt of a message's answer carries. */
-function deliveryState(answer: unknown): string {
+function firstAttempt(answer: unknown): Json {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
-  return String(deliveries[0]?.state ?? "(no attempt)");
+  return deliveries[0] ?? { state: "(no attempt)" };
 }
 
-/** The state of the message's first attempt once the relay has settled it: the one its create
- *  answered, or, after an answer of pending, the one the message reads. */
-async function settledState(created: unknown): Promise<string> {
-  let state = deliveryState(created);
+function deliveryState(answer: unknown): string {
+  return String(firstAttempt(answer).state);
+}
+
+/** The message's first attempt once the relay has settled it: the one its create answered, or,
+ *  after an answer of pending, the one the message reads. */
+async function settledAttempt(created: unknown): Promise<Json> {
+  let attempt = firstAttempt(created);
   const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
-  while (state === "pending" && Date.now() < deadline) {
+  while (attempt.state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).comment);
+    attempt = firstAttempt(((await asPerson("GET", path)) as Json).comment);
   }
-  return state;
+  return attempt;
+}
+
+async function settledState(created: unknown): Promise<string> {
+  return String((await settledAttempt(created)).state);
 }
 
 // --- the cases -----------------------------------------------------------------------------------
@@ -924,12 +1092,6 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   const started = Date.now();
   let failure: string | undefined;
   try {
-    const wanted = serviceCases.has(name) ? "service" : "listener";
-    if (roleDelivery !== wanted) {
-      await stopDispatch();
-      roleDelivery = wanted;
-      await startDispatch();
-    }
     failure = await body();
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -942,12 +1104,10 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
 // --- setup ---------------------------------------------------------------------------------------
 
 await startDispatch().catch((error: unknown) => setupFailed("the first envoy-dispatch", error));
-for (const session of [sessionA, sessionB]) {
-  await registerSession(session).catch((error: unknown) =>
-    setupFailed(`the registration of ${session}`, error)
-  );
+if (mode !== "timing") {
+  await startRoleService().catch((error: unknown) => setupFailed("the role service", error));
+  await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${role}`, error));
 }
-await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${role}`, error));
 await asPerson("POST", "/api/v2/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
@@ -957,7 +1117,7 @@ const issue = (await asPerson("POST", "/api/v2/issues", {
 }).catch((error: unknown) => setupFailed("the issue", error))) as Json;
 const issueKey = String(issue.key);
 console.log(
-  `setup: person ${person}; sessions ${sessionA} and ${sessionB}, each on its own consumer; role ${role} held by ${await roleHolder()}; issue ${issueKey}`
+  `setup: person ${person}; sessions ${sessionA} and ${sessionB}${mode === "timing" ? "" : `; role ${role} held by ${sessionA}`}; issue ${issueKey}`
 );
 
 // --- timing --------------------------------------------------------------------------------------
@@ -1010,9 +1170,7 @@ if (mode === "timing") {
   console.log(
     `timing: ${timingCreates} direct messages to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
   );
-  note(
-    `${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}'s consumer`
-  );
+  note(`${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}`);
   // The bursts: each answer is the attempt the relay settled, or pending, and each copy reaches
   // the session once, at any build; the server's time of each create is printed for the burst
   // rule, which reads this build's p99 beside the base's. Each burst runs on a
@@ -1065,7 +1223,7 @@ if (mode === "timing") {
         `the burst of ${size} did not reach ${sessionA} once each (${wrong.join(", ")})`
       );
     } else {
-      note(`each of the ${size} copies reached ${sessionA}'s consumer once`);
+      note(`each of the ${size} copies reached ${sessionA} once`);
     }
   }
   await killDispatch();
@@ -1093,8 +1251,7 @@ if (mode === "timing") {
 
 // --- cases ---------------------------------------------------------------------------------------
 
-// A session a comment mentions is handed that comment once, through the intent the write
-// committed.
+// A session a comment mentions gets that comment once, through the intent the write committed.
 await runCase("mention-session", async () => {
   const marker = markerFor("mention-session");
   const written = (await comment(issueKey, `session:${sessionA}`, marker)) as Json;
@@ -1119,23 +1276,18 @@ await runCase("mention-session-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// A mention of a role the first session holds. At `listener` the relay resolves the role and its
-// send carries the role's mark (D1); at `service` the role service passes the send on.
+// A mention of a role that the first session holds.
 const mentionRole = async (name: string): Promise<string | undefined> => {
   const marker = markerFor(name);
   const written = (await comment(issueKey, `role:${role}`, marker)) as Json;
-  note(
-    `the person commented ${String(written.id)} mentioning role:${role}, held by ${await roleHolder()}`
-  );
+  note(`the person commented ${String(written.id)} mentioning role:${role}, held by ${sessionA}`);
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 };
 
-await runCase("mention-role", () => mentionRole("mention-role"));
-
-// The role's claim moves between the write and its relay: the holder at delivery is handed the
-// copy, and the holder at the write is handed none. The window is not the kill's: the first
+// The role's claim moves between the write and its relay: the holder at delivery gets the copy, and
+// the holder at the write gets none. The window is not the kill's: the first
 // process's outbox wakes on the comment's own commit and would resolve the role and send while
 // the write's answer is still in flight, so the case takes the publisher hold from that process
 // first and waits for it to say it stood down. Nothing here rests on which of two things happens
@@ -1150,7 +1302,7 @@ const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
     await killDispatch();
     note(`the person commented ${String(written.id)} mentioning role:${role}, held by ${sessionA}`);
     await claimRole(sessionB);
-    note(`${role} is held by ${await roleHolder()} now, with envoy-dispatch down`);
+    note(`${role} is held by ${sessionB} now, with envoy-dispatch down`);
   } finally {
     releaseOutboxHold();
   }
@@ -1159,8 +1311,6 @@ const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
   note(countsLine(marker));
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 };
-
-await runCase("mention-role-moved", () => mentionRoleMoved("mention-role-moved"));
 
 // A direct message to a running session: its attempt is sent, and its create answers so, or answers
 // pending once it has waited for the relay.
@@ -1321,9 +1471,8 @@ await runCase("broadcast-killed", async () => {
 
 // The bursts that read the stream's order: a burst
 // of direct messages to one session, each sent once the one before it has answered, so the run
-// knows the order they committed in. The session's stream must hold each once, in that order:
-// each message's Envoy-Stream-Seq is higher than the one before it, so no message is stored
-// before an earlier one. The plain burst runs with the server relaying as it writes.
+// knows the order they committed in. The log must hold each once, in that order. The plain burst
+// runs with the server relaying as it writes.
 const orderBurstSize = 10;
 const burstMarkers = (name: string): string[] =>
   Array.from({ length: orderBurstSize }, (_, index) =>
@@ -1508,9 +1657,9 @@ await runCase("killed-before-the-commit", async () => {
 const throughRoleService = async (
   mention: () => Promise<string | undefined>
 ): Promise<string | undefined> => {
-  await claimRole(sessionA);
   const from = await lastStored();
   await startRoleService();
+  await claimRole(sessionA);
   return (await mention()) ?? (await roleServiceFault(from));
 };
 
@@ -1526,9 +1675,9 @@ await runCase("mention-role-moved-service", () =>
 // role, a message to it and an event of an issue routed to it all wait, though the listener is up
 // and a session holds the role. Once the service runs, each arrives once.
 await runCase("role-held", async () => {
-  await claimRole(sessionA);
   await awaitPublisher(true);
   await startRoleService();
+  await claimRole(sessionA);
   const routed = await issueRoutedTo(role);
   await stopRoleService();
   const from = await lastStored();
@@ -1574,7 +1723,7 @@ await runCase("role-held", async () => {
   return undefined;
 });
 
-// Nobody holds the role: the stream keeps each write, and the session that takes the role gets
+// Nobody holds the role: its mailbox keeps each write, and the session that takes the role gets
 // each once, the two events of the issue in their order.
 await runCase("role-unheld", async () => {
   await awaitPublisher(true);
@@ -1585,7 +1734,6 @@ await runCase("role-unheld", async () => {
   const markers = [markerFor("role-unheld-mention"), ...events];
   await comment(issueKey, `role:${unheldRole}`, markerFor("role-unheld-mention"));
   for (const event of events) await issueEvent(routed, event);
-  const lane = `notifications.envoy.kept.role.${unheldRole}`;
   const kept = async () => {
     const stored = await copiesStoredSince(from);
     return markers.map((marker) => stored.filter((message) => message.text.includes(marker)));
@@ -1594,10 +1742,13 @@ await runCase("role-unheld", async () => {
   while (!(await kept()).every((copies) => copies.length >= 1) && Date.now() < deadline) {
     await Bun.sleep(200);
   }
-  const lanes = (await kept()).map((copies) => copies.map((message) => message.subject).join(", "));
-  note(`with no holder the stream keeps ${JSON.stringify(lanes)}`);
-  if (!lanes.every((subjects) => subjects === lane)) {
-    return `expected one copy of each write on ${lane}, read ${JSON.stringify(lanes)}`;
+  const lanes = (await kept()).map((copies) => copies.map((message) => message.subject));
+  note(`with no holder the streams keep ${JSON.stringify(lanes)}`);
+  const inMailbox = (subject = "") =>
+    subject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX) &&
+    subject.includes(`.${NO_PROJECT}.${unheldRole}.`);
+  if (!lanes.every((subjects) => subjects.length === 1 && inMailbox(subjects[0]))) {
+    return `expected one copy of each write in the mailbox of ${unheldRole}, read ${JSON.stringify(lanes)}`;
   }
   const wrong = await roleServiceFault(from);
   if (wrong !== undefined) return wrong;
@@ -1614,9 +1765,9 @@ await runCase("role-unheld", async () => {
   return faults.length > 0 ? faults.join("; ") : orderFault(sessionA, events);
 });
 
-// An event of the controller feed has no reader but a running controller: the stream keeps none
-// for a project without one, and the session that takes the role is sent it at once. Nothing
-// writes the feed yet, so the case puts the event into the database as the broker does.
+// An event of the controller feed has no reader but a running controller: nothing keeps one for a
+// project without one, and the outbox's next try sends it to the session that took the role.
+// Nothing writes the feed yet, so the case puts the event into the database as the broker does.
 await runCase("controller-feed", async () => {
   await awaitPublisher(true);
   const from = await lastStored();
@@ -1642,31 +1793,85 @@ await runCase("controller-feed", async () => {
   const vacant = await onceEachFault([marker], 0, from);
   if (vacant !== undefined) return `with no controller: ${vacant}`;
 
-  // A try that is running meanwhile writes its own next one over this, so the hour must hold.
-  do {
-    sql(
-      `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
-      "put the feed's next try an hour away"
+  const tries = () =>
+    Number(
+      sql(`select attempt_count from event_delivery where id = ${id}`, "read the feed's tries")
     );
-    await Bun.sleep(1_000);
-  } while (
-    sql(
-      `select next_attempt_at > now() + interval '30 minutes' from event_delivery where id = ${id}`,
-      "read the feed's next try"
-    ) !== "t"
-  );
-  const claimed = Date.now();
+  const before = tries();
   await claimRole(sessionA, controllerRole);
-  while (countOf(sessionA, marker) === 0 && Date.now() - claimed < controllerWaitMs) {
-    await Bun.sleep(100);
-  }
-  const waited = Date.now() - claimed;
-  if (countOf(sessionA, marker) === 0) {
-    return `${sessionA} took ${controllerRole} and got no event of the feed within ${waited} ms`;
-  }
-  note(`${sessionA} got the feed's event ${waited} ms after it took ${controllerRole}`);
-  await Bun.sleep(repeatWaitMs);
+  // The first try to end after the claim can have asked for the holder before it.
+  const isOver = () => countOf(sessionA, marker) > 0 || tries() >= before + 2;
+  await settledWithin(isOver, repeatWaitMs);
+  note(`${sessionA} took ${controllerRole} after ${before} tries of the feed's event`);
   return (await onceEachFault([marker], 1, from)) ?? (await roleServiceFault(from));
+});
+
+await runCase("native-running", async () => {
+  await awaitPublisher(true);
+  const followed = await newIssue("An issue that a session follows");
+  const topics = [`notifications.dispatch.issue.DIN.${followed}.>`];
+  return beside(runningSession, { topics }, async () => {
+    const from = await lastStored();
+    const message = markerFor("native-running-message");
+    const mention = markerFor("native-running-mention");
+    const event = markerFor("native-running-event");
+    const state = await settledState(await agentMessage(runningSession, message));
+    if (state !== "sent") return `expected the message to settle sent, read ${state}`;
+    await comment(issueKey, `session:${runningSession}`, mention);
+    await issueEvent(followed, event);
+    return storedNative(from, [message, mention, event], { [runningSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-stopped", async () => {
+  await awaitPublisher(true);
+  return beside(stoppedSession, {}, async () => {
+    await stopSession();
+    const from = await lastStored();
+    const marker = markerFor("native-stopped");
+    const state = await settledState(await agentMessage(stoppedSession, marker));
+    note(`the message to the stopped session settled ${state}`);
+    if (state !== "queued") return `expected the message to settle queued, read ${state}`;
+    await startSession(stoppedSession);
+    return storedNative(from, [marker], { [stoppedSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-private", async () => {
+  await awaitPublisher(true);
+  await asPerson("POST", "/api/v2/projects", { key: privateProject, name: "Private intents" });
+  const key = await newIssue("An issue of a private project", privateProject);
+  await asPerson("PUT", `/api/v2/projects/${privateProject}/access`, { visibility: "private" });
+  return beside(memberSession, { projects: ["DIN", privateProject] }, async () => {
+    const from = await lastStored();
+    const marker = markerFor("native-private");
+    await comment(key, `session:${memberSession}`, marker, `session:${sessionB}`);
+    return storedNative(from, [marker], { [memberSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-role", async () => {
+  await awaitPublisher(true);
+  return beside(asideSession, { capabilities: ["aside"] }, async () => {
+    await startRoleService();
+    await claimRole(asideSession, asideRole);
+    const from = await lastStored();
+    const taken = markerFor("native-role-taken");
+    const refused = markerFor("native-role-refused");
+    const sent = await settledState(await roleMessage(taken, asideRole));
+    if (sent !== "sent") return `expected the aside to settle sent, read ${sent}`;
+    const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
+    note(`the steer, which the holder does not take, settled ${state}: ${error}`);
+    const names = [asideSession, "does not advertise steer"];
+    if (state !== "failed" || !names.every((name) => String(error).includes(name))) {
+      return `expected the steer to fail with ${names.join(" and ")}`;
+    }
+    return (
+      (await storedNative(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
+      (await onceEachFault([refused], 0, from)) ??
+      (await roleServiceFault(from))
+    );
+  });
 });
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
@@ -1685,5 +1890,6 @@ console.log(
 );
 await killDispatch();
 await stopRoleService();
+await stopSession();
 await nats.close();
 process.exit(failed.length === 0 ? 0 : 1);

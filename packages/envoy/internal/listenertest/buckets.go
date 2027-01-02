@@ -65,25 +65,25 @@ func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cisto
 	return opened
 }
 
-// OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
-// when the test ends.
+// OpenRoleRegistry opens the interest and role claim buckets, makes those that are missing, and stops
+// their watchers when the test ends.
 func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn, opts ...store.OpenOption) *store.Registry {
 	t.Helper()
 	opened, err := store.Open(testwait.Context(t), conn, opts...)
 	if err != nil {
-		t.Fatalf("open the listener's role registry: %v", err)
+		t.Fatalf("open the role registry: %v", err)
 	}
 	t.Cleanup(opened.StopWatch)
 	return opened
 }
 
-// OpenSessionRegistry opens the listener's session registry and stops its watcher when the test
-// ends.
+// OpenSessionRegistry opens the session registry, makes its bucket where that is missing, and stops
+// its watcher when the test ends.
 func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.SessionRegistryOption) *session.SessionRegistry {
 	t.Helper()
 	opened, err := session.OpenSessionRegistry(testwait.Context(t), conn, opts...)
 	if err != nil {
-		t.Fatalf("open the listener's session registry: %v", err)
+		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(opened.StopWatch)
 	return opened

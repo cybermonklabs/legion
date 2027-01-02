@@ -46,6 +46,8 @@ gateway_mint_seconds=30
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
 . "$root/scripts/e2e/lib/target-go.sh"
 
@@ -654,6 +656,7 @@ set +e
   set -e
   export LEGION_E2E_REPO_ROOT=$root APPROVED_VERSION_NEWS_MODEL_KEY_FILE=$key_file \
     APPROVED_VERSION_NEWS_BASE_PROMPTS=$prompts_tree APPROVED_VERSION_NEWS_BASE_COMMIT=$base_sha
+  driver_pinned_listener=1
   live_daemon_proof 'approved version news part two' approved-version-news-sessions "$sessions_test" "$part_two" "$part_two_timeout" "$plan_driver"
 )
 part_two_status=$?

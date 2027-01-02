@@ -3,12 +3,12 @@
 # must fail: TestASessionHearsOnlyItsMailAtNative
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -692,7 +692,7 @@
- 	listener = publishing(listener, githubLane)
- 	listener.Subscribe = append(listener.Subscribe, accountReplies(machineID, storeWords)...)
- 	publish := listener.Publish
--	publish = append(publish, bus.DirectSendOriginSubject)
-+	publish = append(publish, bus.DirectSendOriginSubject, native.SessionLivePrefix+">")
- 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
+@@ -302,7 +302,7 @@
+ func Dispatch(machineID string, storeWords []string) Permissions {
+ 	publish := slices.Concat([]string{bus.NotificationTopicPrefix + ">"}, logReads(),
+ 		kvWatch(bus.RoleClaimBucket), kvWatch(bus.SessionBucket), KVWrite(bus.CIStateBucket), KVWrite(bus.MergeStateBucket))
+-	publish = append(publish, bus.DirectSendOriginSubject, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
++	publish = append(publish, bus.DirectSendOriginSubject, native.SessionLivePrefix+">", contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
  	for _, durable := range DispatchDurables() {
  		publish = append(publish,
+ 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

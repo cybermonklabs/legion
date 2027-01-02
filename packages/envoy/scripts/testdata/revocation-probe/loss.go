@@ -188,7 +188,7 @@ func startNATS(dir string) (string, error) {
 	if err := bustest.Provision(conn, 1); err != nil {
 		return "", err
 	}
-	return server.ClientURL(), bustest.ProvisionNative(context.Background(), conn)
+	return server.ClientURL(), bustest.ProvisionNative(context.Background(), conn, 1)
 }
 
 // holdSession keeps lossSession on the server until ctx ends.

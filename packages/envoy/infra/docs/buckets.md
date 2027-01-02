@@ -7,6 +7,7 @@ That is `envoy_ci_state` alone, the record of the checks of each pull request co
 For a replacement, the writer hold covers every `envoy-listener` and every `envoy-dispatch` in the deployment.
 The `check` command looks for the same writers before a restore.
 `create` can run while writers serve because it makes only absent buckets.
+[`retire`](#delete-the-stores-of-earlier-releases-retire) deletes the buckets and the consumers that listeners of earlier releases left on the hub.
 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for
 the operator steps and [missing buckets](#missing-buckets-and-replica-counts) for listener symptoms.
@@ -46,8 +47,13 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   again), and for each operator-managed bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
-  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
-  changes no bucket, and `recreate` refuses before it connects;
+  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update, and no delete of such a bucket: `create`
+  raises and changes no bucket, and `recreate` refuses before it connects;
+- publish, for each bucket `<S>` that `retire` deletes, `$JS.API.STREAM.INFO.KV_<S>`,
+  `$JS.API.CONSUMER.LIST.KV_<S>` and `$JS.API.STREAM.DELETE.KV_<S>`, and for the consumers that it
+  deletes `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS` and
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*`. NATS cannot limit that last right to the names
+  that `retire` deletes, so this user can delete each consumer of the stream;
 - subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
   `_INBOX.>` receives every other client's replies.
 
@@ -269,3 +275,60 @@ Where it is missing, a listener with the route behaves so:
   Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
   Nothing holds the checked state through the restore.
   That is the "unheld restore" the command warns of.
+
+## Delete the stores of earlier releases: `retire`
+
+`retire` deletes what listeners of earlier releases left on the hub. Without `--apply` it deletes
+nothing and prints what it found:
+
+```sh
+NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets retire --nats nats://<hub>:4222
+NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets retire --nats nats://<hub>:4222 --apply
+```
+
+```text
+KV_envoy_roles: 12 messages
+ENVOY_NOTIFICATIONS: 40 consumers s-*
+ENVOY_NOTIFICATIONS: 1 consumers listener-<machine>
+nothing is deleted: --apply would delete these 1 streams and 41 consumers
+```
+
+It deletes these:
+
+- the buckets `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`,
+  `envoy_listener`, `envoy_last_seen`, `envoy_refusals`, `envoy_consumer_repairs` and
+  `envoy_session_consumers`;
+- the consumers of `ENVOY_NOTIFICATIONS` named `s-*` and `listener-<machine>`. It keeps
+  `listener-ci-repairs` and every other consumer.
+
+After `--apply`, no release that reads these stores can come back on this hub. Run it in this order:
+
+1. Wait until every listener of the deployment runs this release and is healthy.
+2. Stop every other program that reads these buckets. Dispatch of this release is one: it reads
+   `envoy_roles` and `envoy_sessions`, and watches `envoy_roles` while its outbox runs.
+3. Run `retire` without `--apply`, and read what it would delete.
+4. Run it with `--apply`.
+5. Start Dispatch again. It finds no role's holder in these stores, and its log warns once that `the
+   controller claim watch ended`.
+
+`retire` refuses while something uses what it deletes: a program is bound to such a consumer, or to a
+consumer of such a bucket, or a pull waits on one. With `--apply` it then deletes nothing, names each
+use on standard error and exits 1:
+
+```text
+envoy-infra buckets retire: refused: something still uses what it deletes, and nothing is deleted
+  in use: KV_envoy_roles: a program is bound to the consumer <name>
+stop the older listener or Dispatch, or wait for the agent, and run it again
+```
+
+Without `--apply` it prints `--apply would refuse` with the same `in use` lines, and exits 0.
+Two programs escape this check, so stop them yourself: one that only reads single keys, since it has
+no consumer, and one that starts between the check and the delete.
+
+- What is absent already counts as done. Where nothing is left, the run prints `nothing is left to
+  delete: this hub holds no store and no consumer of the listener's old path` and exits 0.
+- An error exits 1 and names the request that failed. What the run had not deleted yet stays, and
+  the next run finishes it.
+- A request that the run's grant refuses is sent again every 5 seconds, for up to 180 seconds from
+  the run's start, as `create`'s are.
+- It takes `--nats`, `--inbox-prefix` and `--apply`, and refuses every other flag with exit 2.

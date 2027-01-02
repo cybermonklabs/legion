@@ -43,7 +43,6 @@ type sessionCalls interface {
 	Report(ctx context.Context, conns stores.Conns, session string, stopped lists.Case) (calls.Report, error)
 	GiveAgain(ctx context.Context, conns stores.Conns, request calls.GiveAgainRequest) (calls.Given, error)
 	SetPlace(ctx context.Context, conns stores.Conns, session string) (calls.PlaceSet, error)
-	EndByMove(ctx context.Context, conns stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 }
 
 type servedCall struct {
@@ -62,7 +61,6 @@ func (s *Service) servedCalls() []servedCall {
 		ofSession(native.SessionCallVerbReceipt, callLimit, 2048, s.serveReceipt),
 		ofSession(native.SessionCallVerbRefuse, callLimit, 256, s.serveRefuse),
 		ofSession(native.SessionCallVerbRead, readLimit, 256, s.serveRead),
-		s.inTime(verbMoveEnd, native.CatchupMoveEndPrefix+"*", newFewCalls(moveEndsAtOnce), s.serveMoveEnd),
 	}, s.operatorCalls()...)
 }
 

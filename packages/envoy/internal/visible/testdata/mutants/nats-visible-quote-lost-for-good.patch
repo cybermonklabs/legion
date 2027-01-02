@@ -3,8 +3,6 @@
 # must fail: TestJudge/quote-of-an-unnamed-project-list-unread
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/quote-of-an-unnamed-project-rights-unread
 # must fail: TestRecordedAsksOfAnEvent/quote-rights-unread
-# package: ./cmd/listener/
-# must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -420,7 +420,7 @@

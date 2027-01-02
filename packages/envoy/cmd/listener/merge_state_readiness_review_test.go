@@ -159,15 +159,13 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		delivery bool
-		opening  bool
-		intake   bool
+		name    string
+		opening bool
+		intake  bool
 	}{
-		{name: "a delivery answered before the open", delivery: true},
-		{name: "a delivery answered while the store opens", delivery: true, opening: true},
-		{name: "an intake-mode push refused while the store opens", delivery: true, opening: true, intake: true},
-		{name: "no delivery before the open"},
+		{name: "a delivery answered before the open"},
+		{name: "a delivery answered while the store opens", opening: true},
+		{name: "an intake-mode push refused while the store opens", opening: true, intake: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			client := setupTestNATS(t)
@@ -232,7 +230,7 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 					t.Fatalf("a delivery reached the unopened store: %+v", record)
 				}
 			}
-			if row.delivery && !row.opening {
+			if !row.opening {
 				observe()
 			}
 			opening := make(chan struct{})
@@ -251,13 +249,12 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 				observe()
 			}
 			release()
-			testwait.Receive(t, "the store open and its refresh to finish", gate.opened)
-			wantSeq := uint64(1)
-			if row.delivery {
-				wantSeq = 2
-			}
-			if record := retained(); record.Owed != row.delivery || record.OwedSeq != wantSeq {
-				t.Fatalf("the open left owed=%v owed_seq=%d, want owed=%v owed_seq=%d", record.Owed, record.OwedSeq, row.delivery, wantSeq)
+			testwait.Receive(t, "the store open to finish", gate.opened)
+			running, stopRun := context.WithCancel(testwait.Context(t))
+			defer stopRun()
+			gate.run(running, slog.New(slog.NewTextHandler(rereviewReadyLog{cancel: stopRun}, nil)))
+			if record := retained(); !record.Owed || record.OwedSeq != 2 {
+				t.Fatalf("the start of the merge-state loop left owed=%v owed_seq=%d, want the pull request owed at owed_seq=2", record.Owed, record.OwedSeq)
 			}
 			if err := gate.Observe(t.Context(), "push", body); err != nil {
 				t.Fatalf("answer a push after the store opened: %v", err)
@@ -266,7 +263,7 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 			worked := gate.startPushes(working, client)
 			testwait.Until(t, "the listener to mark the pull request of the push it answered", func() (mergestate.Record, bool) {
 				record := retained()
-				return record, record.Owed && record.OwedSeq == wantSeq+1
+				return record, record.Owed && record.OwedSeq == 3
 			})
 			stop()
 			testwait.Receive(t, "the work on pushes to end with its context", worked)

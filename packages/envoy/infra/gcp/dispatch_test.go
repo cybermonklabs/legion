@@ -51,6 +51,7 @@ func dispatchArgs() *gcp.DispatchArgs {
 		FrontDoorToolsImage: dispatchToolsImage,
 		NatsUrl:             pulumi.String("nats://example-hub.example-tailnet.ts.net:4222"),
 		NatsSeedSecret:      pulumi.String("projects/example-project/secrets/example-nats-seed"),
+		NatsAudience:        dispatchNatsAudience,
 		SignInClientId:      "example-client-id",
 		SignInClientSecret:  pulumi.String("example-client-secret"),
 		SignInDomain:        "example.com",
@@ -383,7 +384,7 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			i.GoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
 		}), err: []string{"tailnetIdentity.googleServiceAccount"}},
 		{name: "no NATS URL", input: "natsUrl", edit: func(a *gcp.DispatchArgs) { a.NatsUrl = nil }, err: []string{"natsUrl", "required"}},
-		{name: "no NATS seed secret", input: "natsSeedSecret", edit: func(a *gcp.DispatchArgs) { a.NatsSeedSecret = nil }, err: []string{"natsSeedSecret", "required"}},
+		{name: "no NATS audience", input: "natsAudience", edit: func(a *gcp.DispatchArgs) { a.NatsAudience = "" }, err: []string{"natsAudience", "required"}},
 		{name: "no sign-in client secret", input: "signInClientSecret", edit: func(a *gcp.DispatchArgs) { a.SignInClientSecret = nil }, err: []string{"signInClientSecret", "required"}},
 		{name: "an agent secrets URL with a path", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
 			a.AgentSecretsUrl = "https://example-broker.internal.example/v1"
@@ -895,7 +896,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
-		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
 		{"a seed as the meaning graph build memory", "meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef(seed) }},
 		{"a seed as the meaning prewarm scope", "meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef(seed) }},
@@ -1037,29 +1037,21 @@ func TestDispatchSeedAccessorWaitsForTheCluster(t *testing.T) {
 	require.NoError(t, err)
 
 	clusterURN := "urn:pulumi:s::p::" + dispatchType + "$gcp:container/cluster:Cluster::example-dispatch"
-	for name, account := range map[string]string{
-		"example-dispatch-nats-seed-accessor":          "example-dispatch",
-		"example-dispatch-listener-nats-seed-accessor": "example-dispatch-listener",
-	} {
-		member := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", name)
-		require.Contains(t, member.RPC.GetDependencies(), clusterURN,
-			"%s is granted after the cluster that creates its principal's pool", name)
-		require.Contains(t, member.RPC.GetPropertyDependencies()["member"].GetUrns(), clusterURN,
-			"the principal is built from the cluster's own Workload Identity pool, so it resolves only once the pool exists")
-		require.Equal(t, "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/"+account,
-			member.Inputs.Mappable()["member"], "%s grants the seed to the account %s alone", name, account)
-	}
+	member := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-nats-seed-accessor")
+	require.Contains(t, member.RPC.GetDependencies(), clusterURN, "the seed is granted after the cluster that creates its principal's pool")
+	require.Contains(t, member.RPC.GetPropertyDependencies()["member"].GetUrns(), clusterURN,
+		"the principal is built from the cluster's own Workload Identity pool, so it resolves only once the pool exists")
+	require.Equal(t, "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/example-dispatch",
+		member.Inputs.Mappable()["member"], "the seed is granted to the app's account alone")
 }
 
 const dispatchPoolRoot = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog"
 
-var dispatchSeedAccessors = []string{
-	"example-dispatch-nats-seed-accessor", "example-dispatch-listener-nats-seed-accessor",
-	"example-dispatch-nats-seed-uid-accessor", "example-dispatch-listener-nats-seed-uid-accessor",
-}
+var dispatchSeedAccessors = []string{"example-dispatch-nats-seed-accessor", "example-dispatch-nats-seed-uid-accessor"}
 
-func requireSeedGrantByUID(t *testing.T, grant, account string) {
-	t.Helper()
+func TestTheDispatchSeedGrantNamesItsKSAByUID(t *testing.T) {
+	t.Parallel()
+	const grant, account = "example-dispatch-nats-seed-uid-accessor", "example-dispatch"
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	registration := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", grant)
@@ -1076,16 +1068,6 @@ func requireSeedGrantByUID(t *testing.T, grant, account string) {
 		"%s's member is the uid of ServiceAccount %s, so the grant registers after it", grant, account)
 	require.Contains(t, registration.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch",
 		"%s is granted after the cluster that creates its principal's pool", grant)
-}
-
-func TestTheDispatchSeedGrantNamesItsKSAByUID(t *testing.T) {
-	t.Parallel()
-	requireSeedGrantByUID(t, "example-dispatch-nats-seed-uid-accessor", "example-dispatch")
-}
-
-func TestTheDispatchListenerSeedGrantNamesItsKSAByUID(t *testing.T) {
-	t.Parallel()
-	requireSeedGrantByUID(t, "example-dispatch-listener-nats-seed-uid-accessor", "example-dispatch-listener")
 }
 
 func TestDispatchClusterUsesTheProjectsWorkloadPool(t *testing.T) {

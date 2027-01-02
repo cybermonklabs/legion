@@ -6,8 +6,8 @@ TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	bazel	//sc
 TestBrokerDaemonPublishesProjectController	bazel	//scripts:dispatch_broker_controller_test
 TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand
 TestCommittedFoldLeavesTheChecksAndTheParentLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
-TestCommittedFoldRecoversAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
-TestCommittedFoldRecoversHeldRetroAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
+TestCommittedFoldRecoversAfterParentLeavesLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestCommittedFoldRecoversHeldRetroAfterParentLeavesLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestComposedBlockerDeliveryCutover	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test
 TestComposedCancelLastTaskLive	bazel	//packages/daemon/internal/daemon:composed_cancel_last_task_test
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
@@ -82,7 +82,6 @@ TestRHRReadyQueuedNeedsTheQueueInsideTheReady	unrun	a check of a helper of TestR
 TestRHRTwoReadsMatchOnEachField	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestRHRWaitEndsAtItsBound	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestRetainedReassessmentFromTheReleasedPlanWriter	unrun	it needs a released plan writer's driver in LEGION_E2E_REASSESSMENT_WRITER_DRIVER, which no script sets
-TestRoleClaimSurvivesLostAnswers	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestScriptedStandinIdentifiesOnlyIssuedSystemContexts	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestScriptedStandinRetainsEachIssuedSubagentContext	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStage4aSandboxRuntimeLive	unrun	no script or Bazel target selects it: go test -tags e2e ./internal/runtime/sandbox -run in packages/daemon runs it by hand
@@ -94,7 +93,6 @@ TestTaskWorkflowImportContinuesAReleasedWriterLive	bazel	//scripts:composed_work
 TestTaskWorkflowImportContinuesAnIdleImplementerLive	bazel	//scripts:composed_workflows_test
 TestTaskWorkflowImportContinuesAnOpenTurnLive	bazel	//scripts:composed_workflows_test
 TestTheDaemonWritesAsItselfOnlyInItsProject	bazel	//scripts:dispatch_broker_daemon_test
-TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestTheLocalRuntimeGivesAStandInNoStopGrace	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheLocalRuntimeGivesAnAgentItsStopGrace	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test

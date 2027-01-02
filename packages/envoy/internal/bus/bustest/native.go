@@ -18,11 +18,11 @@ import (
 // aside on the disk.
 const NativeStoreMaxBytes = 64 << 20
 
-// ProvisionNative makes the stores of the sessions' native path on one server that has no log yet, with one
-// copy each, on disk: those that topology declares, the log with its lanes for that path and fan-out's readers,
-// and the bucket of moves between the two paths, which the read service reads and no table declares. As
-// `envoy-infra topology apply` does, it leaves out the webhook repeat guard, which takes 25 GiB.
-func ProvisionNative(ctx context.Context, conn *natsgo.Conn) error {
+// ProvisionNative makes the stores of the sessions' native path on a server that has no log yet, with that
+// many copies each, on disk: those that topology declares, the log with its lanes for that path and fan-out's
+// readers, and the bucket of moves between the two paths, which the read service reads and no table declares.
+// As `envoy-infra topology apply` does, it leaves out the webhook repeat guard, which takes 25 GiB.
+func ProvisionNative(ctx context.Context, conn *natsgo.Conn, replicas int) error {
 	stores := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
 		return store.Name() == "KV_"+topology.WebhookHandledBucket
 	})
@@ -30,7 +30,7 @@ func ProvisionNative(ctx context.Context, conn *natsgo.Conn) error {
 		Bucket: native.TransfersBucket, History: 1, Storage: natsgo.FileStorage,
 	}})
 	for i := range stores {
-		onOneServer(&stores[i])
+		onFixture(&stores[i], replicas)
 	}
 	if _, err := reconcile.Apply(ctx, conn, stores); err != nil {
 		return fmt.Errorf("make the stores of the topology: %w", err)
@@ -42,7 +42,7 @@ func ProvisionNative(ctx context.Context, conn *natsgo.Conn) error {
 	log := bus.StreamConfig()
 	log.Subjects = append(log.Subjects, native.SessionListPrefix+"*", native.NoticePrefix+">", native.DeadLetterPrefix+"*.*", native.BrokerWakePrefix+">")
 	log.DenyDelete, log.DenyPurge = true, true
-	log.Replicas = 1
+	log.Replicas = replicas
 	log.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	if _, err := js.AddStream(&log); err != nil {
 		return fmt.Errorf("make %s, which must not stand yet: %w", log.Name, err)
@@ -53,18 +53,18 @@ func ProvisionNative(ctx context.Context, conn *natsgo.Conn) error {
 	return nil
 }
 
-func onOneServer(store *topology.Store) {
+func onFixture(store *topology.Store, replicas int) {
 	store.MaxBytesCap = NativeStoreMaxBytes
 	switch {
 	case store.Bucket != nil:
-		store.Bucket.Replicas = 1
+		store.Bucket.Replicas = replicas
 	case store.Object != nil:
-		store.Object.Replicas = 1
+		store.Object.Replicas = replicas
 	default:
-		store.Stream.Replicas = 1
+		store.Stream.Replicas = replicas
 	}
 	for i := range store.Consumers {
 		config := &store.Consumers[i].Config
-		config.Replicas, config.MemoryStorage = 1, false
+		config.Replicas, config.MemoryStorage = replicas, false
 	}
 }

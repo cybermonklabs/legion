@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,17 @@ func TestFixturebucketsFinishesThePrivateProjectsListOnlyWhenAsked(t *testing.T)
 func TestFixturebucketsMakesTheNativePathsStores(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	if err := run([]string{"-url", uri, "-native-stores", "-ci-evidence", "-private-projects-synced", "-role-stores"}, io.Discard, noFixtureEnv); err != nil {
+	requireNativeStores(t, uri, 1)
+}
+
+func TestFixturebucketsGivesTheNativePathsStoresTheirCopies(t *testing.T) {
+	t.Parallel()
+	requireNativeStores(t, testnats.StartCluster(t, 3).Servers[0].URL(), 3)
+}
+
+func requireNativeStores(t *testing.T, uri string, copies int) {
+	t.Helper()
+	if err := run([]string{"-url", uri, "-replicas", strconv.Itoa(copies), "-native-stores", "-ci-evidence", "-private-projects-synced", "-role-stores"}, io.Discard, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
 	conn := testnats.Connect(t, uri)
@@ -153,16 +164,23 @@ func TestFixturebucketsMakesTheNativePathsStores(t *testing.T) {
 			t.Errorf("%s: %v", store.Name(), err)
 			continue
 		}
-		if info.Config.Replicas != 1 || store.CarriesStreamID() && info.Config.Metadata[bus.StreamIDMetadataKey] == "" {
-			t.Errorf("%s has %d copies and the metadata %v, want one copy and its identity", store.Name(), info.Config.Replicas, info.Config.Metadata)
+		if info.Config.Replicas != copies || store.CarriesStreamID() && info.Config.Metadata[bus.StreamIDMetadataKey] == "" {
+			t.Errorf("%s has %d copies and the metadata %v, want %d and its identity", store.Name(), info.Config.Replicas, info.Config.Metadata, copies)
 		}
 	}
 	log, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !log.Config.DenyDelete || !log.Config.DenyPurge || log.Config.Metadata[bus.StreamIDMetadataKey] == "" {
-		t.Errorf("the log's configuration is %+v, want no delete, no purge and an identity", log.Config)
+	if log.Config.Replicas != copies || !log.Config.DenyDelete || !log.Config.DenyPurge || log.Config.Metadata[bus.StreamIDMetadataKey] == "" {
+		t.Errorf("the log's configuration is %+v, want %d copies, no delete, no purge and an identity", log.Config, copies)
+	}
+	roles, err := js.StreamInfo("KV_" + bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roles.Config.Replicas != copies {
+		t.Errorf("%s has %d copies, want %d", roles.Config.Name, roles.Config.Replicas, copies)
 	}
 	for _, reader := range append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()}) {
 		durable := reader.Consumer.Config.Durable

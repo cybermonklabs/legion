@@ -256,7 +256,7 @@ const streamOverlapLine = "notification stream refused because another stream ho
 
 const listenerGrant = "infra/core ListenerPermissions"
 
-const webhookListenerGrant = "infra/core WebhookListenerHostPermissions"
+const webhookListenerGrant = "infra/core WebhookListenerPermissions"
 
 func natsConnectionError(err error) bool {
 	for _, transient := range []error{

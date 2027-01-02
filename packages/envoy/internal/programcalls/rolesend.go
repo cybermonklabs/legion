@@ -27,7 +27,7 @@ const (
 	roleServiceSide = "service"
 	holderUnsaid    = "it cannot say now who holds the role"
 	nothingKept     = "; nothing was kept, because the publish names no source_session: " +
-		"a kept copy that no session took within its hour would expire with no notice to its sender"
+		"a kept copy that no session took would end with no notice to its sender"
 )
 
 type sendOutcome string

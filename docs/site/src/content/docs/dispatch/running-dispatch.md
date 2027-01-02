@@ -138,7 +138,7 @@ Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
 
 Set `DISPATCH_ROLE_DELIVERY=service` in each process of the server, those with the `api` role too.
-At its default, `listener`, no message to a role goes out.
+At its default, `listener`, the listener answers each send to a role with 503, and the message waits in Dispatch's outbox.
 At `service`, the server, `config check` and `migrate` stop and name the setting where `ENVOY_MACHINE_ID` is unset or holds a dot, or where `DISPATCH_NATS_DISABLED=1` is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch

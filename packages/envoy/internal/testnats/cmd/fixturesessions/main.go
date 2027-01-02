@@ -2,11 +2,13 @@
 // internal/fixturesession: each has a list in the log and a presence, which it repeats until it is stopped.
 // Then it removes the presences.
 //
-//	fixturesessions -url nats://127.0.0.1:4222 [-hear] -session ses_a=notifications.github.example-org.example-repo.> -session ses_b
+//	fixturesessions -url nats://127.0.0.1:4222 [-hear] [-projects CORE,VAULT] [-capabilities aside] -session ses_a=notifications.github.example-org.example-repo.> -session ses_b
 //
 // The server already needs the log and the presence bucket (fixturebuckets -native-stores). Each -session gives
-// one session and, after '=', the topics of its list with ',' between them. -hear also keeps the record of a
-// read service, for a server where none runs: without that record nobody can say that another session is gone.
+// one session and, after '=', the topics of its list with ',' between them. -projects and -capabilities go for
+// every session of the command: the projects that its rights name, none when not given, and the delivery modes
+// that it takes, all of them when not given. -hear also keeps the record of a read service, for a server where
+// none runs: without that record nobody can say that another session is gone.
 // Once every session stands it prints one line to standard output.
 //
 // Set FIXTURESESSIONS_NKEY_SEED_FILE for a server that requires an NKey. It refuses a server that is not on this
@@ -49,6 +51,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 	flags := flag.NewFlagSet("fixturesessions", flag.ContinueOnError)
 	url := flags.String("url", "", "the rig's own NATS server, on loopback")
 	hear := flags.Bool("hear", false, "also keep the record of a read service that has heard every session, for a server where none runs")
+	projects := flags.String("projects", "", "the projects that the rights of each session name, with ',' between them")
+	capabilities := flags.String("capabilities", "", "the delivery modes that each session takes, with ',' between them (all of them when not given)")
 	var sessions []fixturesession.Session
 	flags.Func("session", "one session, as id or id=topic,topic; repeat it for each", func(value string) error {
 		sessionID, list, _ := strings.Cut(value, "=")
@@ -63,7 +67,15 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		return err
 	}
 	if flags.NArg() > 0 || len(sessions) == 0 {
-		return errors.New("usage: fixturesessions -url nats://127.0.0.1:<port> [-hear] -session <id>[=<topic>,<topic>] ...")
+		return errors.New("usage: fixturesessions -url nats://127.0.0.1:<port> [-hear] [-projects <key>,<key>] [-capabilities <mode>,<mode>] -session <id>[=<topic>,<topic>] ...")
+	}
+	for i := range sessions {
+		if *projects != "" {
+			sessions[i].Projects = strings.Split(*projects, ",")
+		}
+		if *capabilities != "" {
+			sessions[i].Capabilities = strings.Split(*capabilities, ",")
+		}
 	}
 	if _, local := bus.LoopbackNATSServer(*url); !local {
 		return errors.New("-url names no server on this machine's loopback")

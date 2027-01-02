@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -36,11 +37,11 @@ type Caller struct {
 	Credential    string
 }
 
-// Followers is the index of the sessions by the topics of their lists. Both reads fail with
-// store.ErrListsBehind until the index has read all lists of the log.
+// Followers is the index of the newest list of each session. Both reads fail with store.ErrListsBehind until
+// the index has read all lists of the log.
 type Followers interface {
 	Following(ctx context.Context, subjects ...string) ([]store.Interest, error)
-	List(ctx context.Context) ([]store.Interest, error)
+	Lists(ctx context.Context) (map[string]store.SessionList, error)
 }
 
 // Config is what a Front works with. Caller reads the sign-in that the request already passed.
@@ -69,7 +70,7 @@ type Front struct {
 	counters  counters
 	roles     *roleService
 	holders   *shared[map[string][]string]
-	running   *shared[map[string]bool]
+	running   *shared[runningSessions]
 	laneTold  sync.Once
 }
 
@@ -117,8 +118,23 @@ func New(ctx context.Context, config Config) (*Front, error) {
 		said = fault
 	}, nil)
 	f.private = list.Now
+	gaugePrivateList(met, f.private)
 	go list.Run(ctx)
 	return f, nil
+}
+
+// AwaitFirstReads waits until the lists and the presence of the sessions were read once, so that the first
+// requests are not refused for want of them. Where ctx ends first, it says what could not be read.
+func (f *Front) AwaitFirstReads(ctx context.Context) error {
+	for {
+		_, err := f.followers.Lists(ctx)
+		if err == nil {
+			_, err = f.running.get(ctx)
+		}
+		if err == nil || f.clock.Sleep(ctx, firstReadsPause) != nil {
+			return err
+		}
+	}
 }
 
 // Register installs the calls. Each route answers a wrong method itself.
@@ -131,6 +147,8 @@ func (f *Front) Register(routes interface {
 	routes.Handle(registryRoute, http.HandlerFunc(f.serveSession))
 	routes.Handle(sessionsRoute, http.HandlerFunc(f.serveSessions))
 }
+
+const firstReadsPause = 100 * time.Millisecond
 
 const (
 	publishRoute  = "/v1/messages/publish"

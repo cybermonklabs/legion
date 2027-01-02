@@ -5,11 +5,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -27,28 +25,16 @@ func (s *pathStand) readPath(t *testing.T, broker *brokerProcess, session string
 	return answer
 }
 
-func (s *pathStand) asRead(t *testing.T, broker *brokerProcess, session string, asked pathAsked) pathAsked {
+func (s *pathStand) giveNewLink(t *testing.T, session string) {
 	t.Helper()
-	if asked.After != "" || asked.From != "legacy" && asked.From != "native" {
-		return asked
-	}
-	if asked.After, _ = s.readPath(t, broker, session)["link"].(string); asked.After == "" {
-		asked.After = strings.Repeat("0", 64)
-	}
-	return asked
-}
-
-func (s *pathStand) giveNewLink(t *testing.T, broker *brokerProcess, session string) {
-	t.Helper()
-	before := s.readPath(t, broker, session)
+	before := s.readPath(t, s.brokers[0], session)
 	path, _ := before["path"].(string)
 	present, _ := before["link"].(string)
-	status, answer := s.askOf(t, broker, session, pathAsked{From: "any", To: path, After: present})
-	link, _ := answer["link"].(string)
-	if want := map[string]any{"path": path, "link": link}; status != http.StatusOK || !maps.Equal(answer, want) || len(link) != 64 || link == present {
-		t.Fatalf("the request for a new link of %s = %d %v, want 200 with the path %s and another link than %s alone", session, status, answer, path, present)
+	changed := s.change(t, session, pathAsked{From: "any", To: path, After: present})
+	if changed.Change != nil || len(changed.Link) != 64 || changed.Link == present {
+		t.Fatalf("the new link of %s = %+v, want another link than %s and no change", session, changed, present)
 	}
-	before["link"] = link
+	before["link"] = changed.Link
 	for process, broker := range s.brokers {
 		if after := s.readPath(t, broker, session); !reflect.DeepEqual(after, before) {
 			t.Fatalf("process %d answers %v after the new link, want %v", process, after, before)
@@ -107,7 +93,7 @@ func TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel(t *testing.T) {
 				}
 			}
 
-			s.giveNewLink(t, s.brokers[1], p.name)
+			s.giveNewLink(t, p.name)
 			var labels []string
 			for range s.brokers {
 				labels = append(labels, s.pathLabel(t, p.admitted(t, token, row.path)))
@@ -126,13 +112,9 @@ func (s *pathStand) oldLoginIsListedAfterAMove(t *testing.T, number int) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.giveNewLink(t, s.brokers[0], p.name)
-	there := s.asRead(t, s.brokers[0], p.name, pathAsked{Transfer: moveID(number), From: "legacy", To: "native"})
-	status, answer := s.ask(t, p.name, there)
-	fromPathEnds := timeOf(answer, "from_path_ends")
-	if status != http.StatusOK || fromPathEnds.IsZero() {
-		t.Fatalf("the move of %s = %d %v, want 200 with from_path_ends", p.name, status, answer)
-	}
+	s.giveNewLink(t, p.name)
+	there := pathAsked{Transfer: moveID(number), From: "legacy", To: "native"}
+	fromPathEnds := s.change(t, p.name, there).Change.FromPathEnds
 	asked := time.Now()
 	listed := slices.Contains(s.listedAs(t, p.name), cid)
 

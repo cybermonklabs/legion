@@ -281,14 +281,6 @@ listener_variant(
 
 # keep
 listener_variant(
-    name = "listener_test_paced_relay",
-    program = ":listener_test_plain",
-    visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = dict(_STORE_WAIT_DEFS),
-)
-
-# keep
-listener_variant(
     name = "listener_test_loss_http",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/internal/lossdispatchtest/losshttp:__pkg__"],
@@ -337,6 +329,8 @@ go_test(
         "ci_wait_test.go",
         "clickhouse_durable_test.go",
         "daemon_caller_test.go",
+        "dispatch_principal_test.go",
+        "first_reads_test.go",
         "github_body_test.go",
         "github_status_route_test.go",
         "healthz_jetstream_stall_test.go",

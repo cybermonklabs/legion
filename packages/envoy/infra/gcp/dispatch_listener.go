@@ -26,7 +26,6 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 		SenderMessagesPerMinute: s.senderMessagesPerMinute,
 		SenderMessageBurst:      s.senderMessageBurst,
 		StreamsOperatorMade:     s.streamsOperatorMade,
-		ConsumerNames:           s.consumerNames,
 		SourceCheck:             s.sourceCheck,
 	}).Env([]string{url})
 	if err != nil {
@@ -41,7 +40,6 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	if s.listenerSharedToken {
 		values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
 	}
-	values = append(values, valueEnv(bus.NoSessionConsumerGrantEnvVar, "true"))
 	return values, nil
 }
 

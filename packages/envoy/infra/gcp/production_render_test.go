@@ -220,6 +220,7 @@ func prodRenderDispatchInputs() map[string]property.Value {
 		"priorityClassName":        prodRenderString("example-shared-infra"),
 		"natsUrl":                  prodRenderString("nats://example-hub.envoy.svc.cluster.local:4222"),
 		"natsSeedSecret":           prodRenderString("projects/example-project/secrets/example-nats-seed-example-dispatch"),
+		"natsAudience":             prodRenderString("example-nats-audience"),
 		"natsInCluster":            property.New(true),
 		"signInClientId":           prodRenderString("000000000000-example.apps.googleusercontent.com"),
 		"signInClientSecret":       property.New("example-client-secret").WithSecret(true),

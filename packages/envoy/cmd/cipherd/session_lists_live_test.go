@@ -444,9 +444,7 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 
 	t.Run("two lists on legacy", func(t *testing.T) {
 		p := s.session(t, "ses_on_legacy")
-		if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
-			t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
-		}
+		s.change(t, p.name, pathAsked{From: "none", To: "legacy"})
 		first := p.admittedOn(t, s.brokers[0], "legacy")
 		p.admittedOn(t, s.brokers[1], "legacy")
 		requireRunning(t, first, "the first program")
@@ -540,9 +538,7 @@ func TestATokenFromBeforeAMoveIsRefusedForItsPathWhicheverListIsHeld(t *testing.
 	s := newPathStand(t)
 	s.startWithEntries(t, twoLists()...)
 	p := s.session(t, "ses_moved_beside_another_list")
-	if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
-		t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
-	}
+	s.change(t, p.name, pathAsked{From: "none", To: "legacy"})
 	before, _, _ := p.token(t, s.brokers[0])
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
 	p.admittedOn(t, s.brokers[1], "native")

@@ -72,7 +72,6 @@ type sampler struct {
 	stitch       map[string]*cpuStitch
 	kick         chan struct{}
 	heapSamples  bool
-	pulls        *pullSpy
 	mu           sync.Mutex
 	samples      []sample
 	exits        map[string]stackExit
@@ -470,10 +469,6 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			sm.NATS = v
 		}
 		maps.Copy(sm.NATS, natsJsz(s.natsMon))
-		if s.pulls != nil {
-			sm.NATS["pull_requests"] = float64(s.pulls.total.Load())
-			sm.NATS["session_pull_requests"] = float64(s.pulls.sessions.Load())
-		}
 		s.mu.Lock()
 		if ctx.Err() != nil {
 			s.mu.Unlock()
@@ -808,8 +803,6 @@ type resourcesSummary struct {
 	JSConsumersMax          *float64           `json:"js_consumers_max"`
 	JSConsumersLast         *float64           `json:"js_consumers_last"`
 	JSAPIPerS               *float64           `json:"js_api_per_s"`
-	PullRequestsPerS        *float64           `json:"pull_requests_per_s"`
-	SessionPullRequestsPerS *float64           `json:"session_pull_requests_per_s"`
 	Trends                  map[string]trend   `json:"trends"`
 	DispatchCPUSPerOp       *float64           `json:"dispatch_cpu_s_per_op"`
 	XIDsPerS                *float64           `json:"xids_per_s"`
@@ -914,7 +907,7 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 		v := (y - x) / dt
 		return &v
 	}
-	res.JSAPIPerS, res.PullRequestsPerS, res.SessionPullRequestsPerS = rate("js_api_total"), rate("pull_requests"), rate("session_pull_requests")
+	res.JSAPIPerS = rate("js_api_total")
 	for _, s := range win {
 		if c, ok := s.NATS["js_consumers"]; ok {
 			if res.JSConsumersMax == nil || c > *res.JSConsumersMax {

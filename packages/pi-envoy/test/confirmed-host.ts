@@ -362,6 +362,8 @@ export async function bootSubagent(label: string, sessionDirectory: string) {
 
 export const NO_HOLDER = "no holder for role reviewer";
 
+type SwitchReason = "new" | "resume" | "fork";
+
 interface QueuedInput {
   readonly kind: "card" | "typed";
   readonly tag: string | undefined;
@@ -552,7 +554,7 @@ export async function bootRecordedHost(
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
     await fixture.handlers.get(name)?.(event, context);
   };
-  const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+  const finishSwitch = async (next: ConfirmedJournal, reason: SwitchReason): Promise<void> => {
     if (journal !== next) moveTo(next);
     await emit("session_switch", { reason });
     await settle();
@@ -789,7 +791,7 @@ export async function bootRecordedHost(
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     moveTo,
     finishSwitch,
-    switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+    switchTo: async (next: ConfirmedJournal, reason: SwitchReason): Promise<void> => {
       if (native !== undefined) await emit("session_before_switch", { reason });
       await finishSwitch(next, reason);
     },

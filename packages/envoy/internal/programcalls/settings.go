@@ -38,7 +38,7 @@ func readSettings(getenv func(string) string, legionKeyPolicy string) (settings,
 		return settings{}, fmt.Errorf("the policy for the keys of a Legion daemon is %q; set observe or enforce, or leave it empty for observe", legionKeyPolicy)
 	}
 	var err error
-	if read.dispatchPrincipal, err = parseDispatchPrincipal(getenv(dispatchPrincipalEnvVar)); err != nil {
+	if read.dispatchPrincipal, err = DispatchPrincipal(getenv); err != nil {
 		return settings{}, err
 	}
 	read.messagesPerMinute, read.messageBurst, err = parseSenderLimit(getenv)
@@ -48,8 +48,10 @@ func readSettings(getenv func(string) string, legionKeyPolicy string) (settings,
 	return read, nil
 }
 
-func parseDispatchPrincipal(raw string) (string, error) {
-	value := strings.TrimSpace(raw)
+// DispatchPrincipal is the one principal whose requests a Front takes as Dispatch's own, and empty where the
+// environment names none. It cannot say whether the listener admits a token of that principal.
+func DispatchPrincipal(getenv func(string) string) (string, error) {
+	value := strings.TrimSpace(getenv(dispatchPrincipalEnvVar))
 	if value == "" {
 		return "", nil
 	}

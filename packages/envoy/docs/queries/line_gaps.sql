@@ -3,8 +3,7 @@
 -- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each gap: the program, replica and lifetime id, the first and last line
 -- number missing, and the part of the window between the kept entries around the gap, where the
--- lost lines were written. A gap qualifies the numbers that read that program's lines, and never
--- the numbers of the listener's census records, whose own sequence record_gaps_tails.sql reads.
+-- lost lines were written. A gap qualifies the numbers that read that program's lines.
 --
 -- Each lifetime numbers its lines 1, 2, 3 and so on across every kind, its marks included, so a
 -- lost line or a lost mark is a number between two kept entries. The gaps are read over every
@@ -15,11 +14,8 @@
 -- named where that span shares an instant with the window, so neighbours written at one time
 -- inside it name the gap at that time.
 -- The gaps do not show a loss after a lifetime's last kept entry, a loss before its first kept
--- entry where none of it is kept before the window, or a lifetime with no kept entry. For the
--- listener's envoy.delivery lines alone, a comparison for each replica and minute with the growth
--- of its counter of the same outcomes shows such a loss, each line that carries messages counted
--- as that many. A lost tail of any other line, as of Dispatch's or of envoy.webhook lines, shows
--- nowhere.
+-- entry where none of it is kept before the window, or a lifetime with no kept entry. Such a loss
+-- shows nowhere.
 
 SET TimeZone = 'UTC';
 
@@ -49,13 +45,9 @@ numbered AS (
         (payload->>'line')::BIGINT AS line
     FROM entries
     WHERE payload->>'event' IN (
-        'envoy.delivery',
         'envoy.durable_ack',
         'envoy.mark',
         'envoy.webhook',
-        'envoy.deregistration',
-        'envoy.session_start',
-        'envoy.session_end',
         'envoy.role_send',
         'envoy.jetstream_api_error'
     )

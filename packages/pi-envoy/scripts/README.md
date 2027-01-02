@@ -52,46 +52,6 @@ the server requires a human-authenticated targeted message; use a compatible ser
 | 0 | `PASS:` delivery, correlated reply, and teardown verified; or `SKIP:` server lacks this smoke path. |
 | 1 | Any assertion failed — see the `FAIL:` line for which one, plus a captured pane or HTTP status. |
 
-## smoke-role-takeover.sh
-
-It is the only smoke here that needs
-neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as five Bazel targets, `//packages/pi-envoy:smoke_role_takeover_<group>`, each a group of
-its rows (`--rows`).
-
-### Usage
-
-```bash
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh
-LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev 'remote_bookmarks(exact:"main", exact:"origin")'
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh --rows row9_no_instance,row10_live_restart
-SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
-  --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
-```
-
-`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, `natsd` and `fixturebuckets` with the flags of the stamp rule's helper:
-
-```bash
-go build -o <dir>/ ./cmd/listener
-go build $(scripts/nats-server-stamp.sh) -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
-```
-
-Prerequisites, each checked before anything starts: `bash` 5 or later, `bun` with the checkout's
-dependencies installed, `curl`, `jq`, `go` when the smoke builds either binary, and `jj`, `git`
-and `tar` for `--base-rev`.
-
-### Exit codes
-
-| Code | Meaning |
-|------|---------|
-| 0 | `SMOKE ROLE TAKEOVER PASS:` every row held. |
-| 1 | `SMOKE ROLE TAKEOVER FAIL:` the rows that did not hold are listed, each with the check that failed and what it saw. |
-| 2 | Refused: a prerequisite is missing, the configuration is invalid, or a client or service did not start. |
-| 129, 130, 143 | Interrupted by SIGHUP, SIGINT or SIGTERM; cleanup still ran. |
-
 ## smoke-registration-stall.sh
 
 Manual live smoke for the registration-stall fix (dispatch://INFRA-246): a real headless `omp`

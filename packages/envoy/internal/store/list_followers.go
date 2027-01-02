@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,7 +37,7 @@ const (
 var ErrListsBehind = errors.New("the session lists in the log are not all read yet")
 
 // ListFollowers indexes the newest list of each session. By default it keeps only CI events and
-// single pull requests; WithAllListTopics also keeps the other topics for HTTP callers.
+// single pull requests; WithAllListTopics also keeps the other topics and the projects for HTTP callers.
 // Like fan-out it takes topics only from an entry that is a list: an end and a handover name none.
 type ListFollowers struct {
 	client    *bus.Client
@@ -53,9 +54,18 @@ type ListFollowers struct {
 }
 
 type keptList struct {
-	place   uint64
-	topics  []string
-	reading *listReading
+	place    uint64
+	topics   []string
+	projects []string
+	decoded  bool
+	reading  *listReading
+}
+
+// SessionList is the newest list of a session. Decoded is false where that list cannot be decoded.
+type SessionList struct {
+	Topics   []string
+	Projects []string
+	Decoded  bool
 }
 
 type listReading struct {
@@ -73,7 +83,7 @@ type logIdentity struct {
 // ListFollowersOption configures which topics the index keeps.
 type ListFollowersOption func(*ListFollowers)
 
-// WithAllListTopics retains every topic of each list.
+// WithAllListTopics retains every topic of each list, and the projects of its session.
 func WithAllListTopics() ListFollowersOption {
 	return func(f *ListFollowers) { f.allTopics = true }
 }
@@ -123,6 +133,21 @@ func (f *ListFollowers) List(ctx context.Context) ([]Interest, error) {
 			visit(session)
 		}
 	})
+}
+
+// Lists returns the newest list of each session that has one, and waits as Following does. Only an index
+// with WithAllListTopics answers it.
+func (f *ListFollowers) Lists(ctx context.Context) (map[string]SessionList, error) {
+	if _, err := f.catchUp(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lists := make(map[string]SessionList, len(f.lists))
+	for session, list := range f.lists {
+		lists[session] = SessionList{Topics: slices.Clone(list.topics), Projects: list.projects, Decoded: list.decoded}
+	}
+	return lists, nil
 }
 
 func (f *ListFollowers) sessions(ctx context.Context, walk func(visit func(session string))) ([]Interest, error) {
@@ -242,7 +267,12 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 		f.logger.Warn("listener cannot decode the newest list of a session, so it takes each CI event as followed",
 			slog.String("session_id", session), slog.Uint64("log_seq", meta.Sequence.Stream), slog.String("error", err.Error()))
 	}
-	kept := keptList{place: meta.Sequence.Stream, reading: reading}
+	kept := keptList{place: meta.Sequence.Stream, decoded: err == nil, reading: reading}
+	if err == nil && f.allTopics {
+		var scope native.CanonicalScope
+		kept.decoded = json.Unmarshal(list.Scope, &scope) == nil
+		kept.projects = scope.Projects
+	}
 	if (listentry.Entry{List: list}).Kind() == listentry.OwnList {
 		for _, topic := range list.Topics {
 			if _, pull := mergestate.NamesPullRequest(topic); f.allTopics || pull || contracts.IsGithubCIKindSubject(topic) {
@@ -255,7 +285,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 		if err != nil {
 			f.unread[session] = struct{}{}
 		}
-		if err != nil || len(kept.topics) > 0 {
+		if err != nil || f.allTopics || len(kept.topics) > 0 {
 			f.index.set(session, Interest{Topics: kept.topics})
 			f.lists[session] = kept
 		}

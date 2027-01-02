@@ -341,28 +341,9 @@ func init() {
 			run:         runCodepaths,
 		},
 		{
-			name:        "backlog",
-			synopsis:    "[flags]",
-			description: "publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary",
-			detail: "Publishes -per envelopes to each of the first -sessions sessions, each session's first before\n" +
-				"any second. The summary holds their ids (id_from to id_to) and counts them: published, which\n" +
-				"the stream acknowledged (publish_duplicates of them as repeats), publish_errors, which failed,\n" +
-				"and publish_pending, with no acknowledgement within -ack-wait. When some failed or were not\n" +
-				"acknowledged, stderr gets the two counts and the first error, and the command still exits 0.\n" +
-				"It exits 1 when the stream acknowledged none.",
-			run: runBacklog,
-		},
-		{
-			name:        "restart-report",
-			synopsis:    "[flags]",
-			description: "the backlog and duplicate report of one restart run (restart-step.sh)",
-			detail:      restartReportHelp,
-			run:         runRestartReport,
-		},
-		{
 			name:        "listener-census",
 			synopsis:    "-listener URL -token-file FILE -out FILE [-reads 12] [-every 5m]",
-			description: "read a listener's sessions and interests repeatedly; writes counts as JSON",
+			description: "read a listener's sessions repeatedly; writes counts as JSON",
 			detail:      listenerCensusHelp,
 			run:         runListenerCensus,
 		},

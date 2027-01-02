@@ -363,23 +363,21 @@ function passedOver(
  *  `start_with_settings` uses `exec_with_env`, and `start_held` and `start_kept` use `_held_exec`.
  *  `_held_exec` passes its `--setting` values to `exec_with_env` before the command.
  *  In packages/envoy/scripts/lib/exec-env.sh, `exec_with_env_into` exports those values before
- *  execing the command. `isolated_exec` in envoy-session-delivery.sh and `isolated` in
- *  nats-callout-sessions.sh also export the settings before `--` and exec the words after it. */
+ *  execing the command. `isolated` in nats-callout-sessions.sh also exports the settings before
+ *  `--` and execs the words after it. */
 const channels: Readonly<Record<string, string>> = {
   setting_flags: "scripts/e2e/lib/rig.sh",
   start_with_settings: "scripts/e2e/lib/rig.sh",
   start_held: "scripts/e2e/lib/rig.sh",
   start_kept: "scripts/e2e/lib/rig.sh",
   exec_with_env: "packages/envoy/scripts/lib/exec-env.sh",
-  isolated_exec: "scripts/e2e/envoy-session-delivery.sh",
   isolated: "scripts/e2e/nats-callout-sessions.sh",
 };
 
 /** The words of a command that a settings channel gives the service's environment. A command is
  *  a channel only where `cited` says the scan's one definition of its name is in the file
- *  `channels` cites. Its leading operands (the service's name, port and descriptor, or
- *  isolated_exec's KEEP) are taken by position, so one that may be no word or many (oneWord)
- *  leaves no channel. The channel ends at the command's first literal `--`, or before it at the
+ *  `channels` cites. Its leading operands (the service's name, port and descriptor) are taken by
+ *  position, so one that may be no word or many (oneWord) leaves no channel. The channel ends at the command's first literal `--`, or before it at the
  *  first word that may be no word, many words or `--`, a `--setting` value included: the
  *  wrapper's settings may end there, so that word and each after it is read as any other. An
  *  exporting wrapper's word must be a setting with a literal name (literalSetting). A splice of
@@ -400,7 +398,7 @@ function channelOf(
     return words;
   }
   const held = command === "start_held" || command === "start_kept";
-  const from = held ? 4 : command === "start_with_settings" || command === "isolated_exec" ? 2 : 1;
+  const from = held ? 4 : command === "start_with_settings" ? 2 : 1;
   for (let at = 1; at < from; at++) {
     const operand = args[at];
     if (operand === undefined || !oneWord(operand)) return words;
@@ -2312,10 +2310,6 @@ const channelLibraries: readonly { readonly path: string; readonly text: string 
     text: "setting_flags() { :; }\nstart_with_settings() { :; }\nstart_held() { :; }\nstart_kept() { :; }",
   },
   { path: "packages/envoy/scripts/lib/exec-env.sh", text: "exec_with_env() { :; }" },
-  {
-    path: "scripts/e2e/envoy-session-delivery.sh",
-    text: `${bindRoot}\n. "$root/packages/envoy/scripts/lib/exec-env.sh"\nisolated_exec() { :; }`,
-  },
   { path: "scripts/e2e/nats-callout-sessions.sh", text: "isolated() { :; }" },
 ];
 
@@ -2364,7 +2358,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     for (const name of [
       "scripts/e2e/lib/rig.sh",
       "scripts/e2e/lib/loopback-dsn.sh",
-      "scripts/e2e/dispatch-session-settings.sh",
+      "scripts/e2e/nats-callout-sessions.sh",
       "packages/envoy/scripts/lib/exec-env.sh",
       "packages/pi-envoy/scripts/role-takeover/clients.sh",
       ".github/scripts/ci-tools.sh",
@@ -2511,9 +2505,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version or the cache-summary suffix.",
+        why: "The indirect reads are a PID, repository name or required input; BASH_REMATCH reads a jj version or the cache-summary suffix.",
         refused: [
-          'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/rig.sh:202: "${!_pid_var}": an expansion whose variable this reader cannot name',
@@ -2541,12 +2534,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "native_build runs its combined arguments in dispatch-live-stop.sh. Its pack caller supplies bash, the archived tree's pack-plugin.sh, the package name and an output path, not secret-named settings. The reader retains the shell name but does not bind those positions or read that script as a shell program.",
-        refused: [
-          'scripts/e2e/dispatch-live-stop.sh:46: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
         why: "build-tmux.sh's make stage gives run the build.sh label, sh and build.sh from the GNU make source tree. run shifts the label and runs the remaining arguments. The reader combines its arguments rather than binding a shell's script operand. These words name the build script, not a secret setting.",
         refused: [
           'scripts/e2e/lib/build-tmux.sh:112: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2559,24 +2546,11 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "isolated_exec in envoy-session-delivery.sh exports the settings before --, then execs the remaining words. The word that reads as a shell is bash, the name of Oh My Pi's tool in start_pi's --tools bash. start_pi passes it to omp after -- setsid $omp. It is an argument of omp, not a program. The settings reach the process through the export, not its arguments. This exception covers the forwarding site, not arbitrary programs run through it.",
-        refused: [
-          'scripts/e2e/envoy-session-delivery.sh:678: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
         why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
-          "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
-          ...[1244, 372].map(
-            (line) =>
-              "scripts/e2e/envoy-session-states.sh:" +
-              line +
-              ': sh "$record_pid_sh": a command string that is not literal text, which this reader does not read'
-          ),
           'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/pane-rig.sh:339: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
@@ -2617,42 +2591,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "This message names a build input and its executable path or digest, not a credential.",
+        why: "xargs reads find's NUL-separated file names for sha256sum in repository-cache-burst-probe.sh's role_double. In lib/process-tree.sh's procs_naming it reads /proc environ-file paths for the batch's grep. None of that input is a setting.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:965: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
-        why: "prebuilt_input's label assignment in envoy-session-delivery.sh joins name and path for diagnostics. It names the input's variable and the executable path or web-app directory it holds.",
-        refused: [
-          ...[559, 560, 562, 563, 564, 565, 566, 569, 570, 572].map(
-            (line) =>
-              "scripts/e2e/envoy-session-delivery.sh:" +
-              line +
-              ': "$label": an array whose words come at run time, from "$name=$path"'
-          ),
-        ],
-      },
-      {
-        why: "xargs reads find's NUL-separated file names for sha256sum in envoy-session-delivery.sh's tree_sha256 and repository-cache-burst-probe.sh's role_double. In lib/process-tree.sh's procs_naming it reads /proc environ-file paths for the batch's grep. None of that input is a setting.",
-        refused: [
-          "scripts/e2e/envoy-session-delivery.sh:539: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
-        why: "rum_env in envoy-session-delivery.sh holds NAME=value for DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE, DISPATCH_RUM_ENV and DISPATCH_TEST_RUM_INTAKE_ORIGIN. isolated_exec exports these settings before --, then execs only the words after it. No RUM setting becomes a process argument. The unread arguments that remain are the issuer's audience=principal=token-file and held-port.py's words.",
-        refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1277: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:808: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:810: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
-        ],
-      },
-      {
         why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start three more in that form, for the listener, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           ...[
             "$dispatch_identity_principal=$work/dispatch-nats-token",
             "$listener_account=$work/listener-nats-token",
@@ -2667,33 +2614,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. envoy-session-states.sh's unchanged_heartbeats_window gathers failed waits' and reads' reasons into failed and joins them into one refusal. Its Claude Code registration refusal and watch_entry_writes add to a wait's reason: session ids, counts, and the tail of Claude Code's stderr or the entry watcher's log. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
         refused: [
-          ...[2047, 2316].map(
-            (line) =>
-              "scripts/e2e/envoy-session-states.sh:" +
-              line +
-              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
-          ),
-          ...[2079, 2167].map(
-            (line) =>
-              "scripts/e2e/envoy-session-states.sh:" +
-              line +
-              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
-          ),
           'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
-        ],
-      },
-      {
-        why: "fail's jq reason and substitution, and mset's JSON value, write diagnostic JSON to manifest.json in relay-too-large-sessions.sh, not service settings. The reader merges callers by function name across scripts, so shared fail diagnostic taint reaches the jq words and mset's second argument. Its first argument is a JSON path read separately by position.",
-        refused: [
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
-          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
         ],
       },
       {
@@ -2821,25 +2748,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "until_true's what and limit are a wait description and seconds, and its $@ is the readiness command. The indirect port value from dispatch-live-stop.sh's start_dispatch reaches them through function arguments. None is a secret-named setting.",
-        refused: [
-          ...[62, 67, 106, 120, 124].map(
-            (line) =>
-              "scripts/e2e/lib/rig.sh:" +
-              line +
-              ': "$what": an array whose words come at run time, from "${!2}"'
-          ),
-          ...[67, 106, 124].map(
-            (line) =>
-              "scripts/e2e/lib/rig.sh:" +
-              line +
-              ': "${limit}": an array whose words come at run time, from "${!2}"'
-          ),
-          'scripts/e2e/lib/rig.sh:87: "$@": an array whose words come at run time, from "${!2}"',
-        ],
-      },
-      {
-        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command once in each poll of its loop, the last poll included. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. This refusal retains the shell taint at the forwarding site.",
+        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command once in each poll of its loop, the last poll included. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. This refusal retains the shell taint at the forwarding site.",
         refused: [
           'scripts/e2e/lib/rig.sh:87: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2851,9 +2760,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
+        why: "The fail functions' $* joins diagnostic messages. CLEAN_SESSION_STOP_PG_DSN and LEGION_TEST_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
         refused: [
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN), which may supply its `=`',
         ],
       },
       {
@@ -3683,7 +3592,7 @@ describe("start settings controls", () => {
         `start_held svc port FD --env "PORT=\${a[@]}" --setting ${secret}="$t" -- true`,
         `start_held "$@" port FD --setting ${secret}="$t" -- true`,
         `start_kept svc "\${a[@]}" FD --setting ${secret}="$t" -- true`,
-        `isolated_exec "\${a[@]}" ${secret}="$t" -- true`,
+        `start_with_settings "\${a[@]}" ${secret}="$t" -- true`,
         `start_with_settings svc "X=\${a[@]}" ${secret}="$t" -- true`,
         `exec_with_env "X=$@" ${secret}="$t" -- true`,
       ],
@@ -4578,7 +4487,6 @@ describe("start settings controls", () => {
             `h=(--setting ${secret}="$t")`,
             'start_held svc port FD "${h[@]}" -- true',
             `start_with_settings svc ${secret}="$t" -- true`,
-            `isolated_exec "" ${secret}="$t" -- true`,
             `setting_flags ${secret}="$t"`,
             'start_kept svc keeper FD "${setting_flags[@]}" -- true',
             `printf '%s' "${secret}=$t"`,

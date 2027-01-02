@@ -170,7 +170,6 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
 	want := []reconcile.Change{
-		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
 		{Stream: "KV_envoy_private_projects"},

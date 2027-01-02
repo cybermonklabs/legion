@@ -30,9 +30,9 @@ import (
 
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	t.Parallel()
-	stream := "KV_" + bus.SessionBucket
+	stream := "KV_" + bus.CIStateBucket
 	normalURI, normalJS := server(t)
-	if code, stdout, stderr := runCommandOn(t, clock.Real(), testnats.SeedOnly(""), &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
+	if code, stdout, stderr := runCommandOn(t, clock.Real(), testnats.SeedOnly(""), &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.CIStateBucket); code != 0 {
 		t.Fatalf("the normal path's create = %d\n%s%s", code, stdout, stderr)
 	}
 	normal, err := normalJS.StreamInfo(stream)
@@ -45,8 +45,8 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, server, watcher)
 
-	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--nats", uri, "--bucket", bus.SessionBucket)
-	const unanswered = "envoy-infra buckets: read " + bus.SessionBucket + ": context deadline exceeded"
+	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--nats", uri, "--bucket", bus.CIStateBucket)
+	const unanswered = "envoy-infra buckets: read " + bus.CIStateBucket + ": context deadline exceeded"
 	if code != 1 || !strings.Contains(stderr, unanswered) {
 		t.Fatalf("control: create as a listener's user without --break-glass = %d, want 1 and %q\n%s%s", code, unanswered, stdout, stderr)
 	}
@@ -56,8 +56,8 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	requests.take(t)
 
 	w := &world{}
-	code, stdout, stderr, resends := runCommandRecordingResends(t, env, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
-	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix {
+	code, stdout, stderr, resends := runCommandRecordingResends(t, env, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.CIStateBucket, "--nats", uri)
+	if code != 0 || stdout != "created "+bus.CIStateBucket+" (1 copies)"+uncertainCreateSuffix {
 		t.Fatalf("create --break-glass as a listener's user = %d\n%s%s", code, stdout, stderr)
 	}
 	if len(w.calls) != 0 {
@@ -68,7 +68,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 	logged := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 	if len(logged) != 1 || !strings.Contains(logged[0], "break-glass") || !strings.Contains(logged[0], "operator operator@example.com") ||
-		!strings.Contains(logged[0], " "+bus.SessionBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") {
+		!strings.Contains(logged[0], " "+bus.CIStateBucket+" ") || !strings.Contains(logged[0], " on "+uri+",") {
 		t.Fatalf("create --break-glass logged %q, want one line naming break-glass, the operator, the bucket and the hub", stderr)
 	}
 	if got, want := distinctSends(t, requests.take(t), resends), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
@@ -81,11 +81,13 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if !reflect.DeepEqual(created.Config, normal.Config) {
 		t.Fatalf("create --break-glass made %+v\nthe normal path makes %+v", created.Config, normal.Config)
 	}
-	t.Run("stdout refuses the first create report", func(t *testing.T) {
+	t.Run("stdout refuses the create's report", func(t *testing.T) {
+		if err := js.DeleteStream(stream); err != nil {
+			t.Fatalf("delete the bucket for the create whose report is refused: %v", err)
+		}
 		w := &world{}
 		var stderr bytes.Buffer
-		buckets := []string{bus.RoleClaimBucket, bus.KnownSessionBucket}
-		args := append([]string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri}, bucketFlags(buckets...)...)
+		args := []string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri, "--bucket", bus.CIStateBucket}
 		code := command(context.Background(), clock.Real(), env, args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
 		if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 			t.Fatalf("break-glass create with stdout refusing its report = %d, want 1 naming the write failure:\n%s", code, stderr.String())
@@ -93,10 +95,8 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		if len(w.calls) != 0 {
 			t.Fatalf("create --break-glass took a writer proof: %v", w.calls)
 		}
-		for _, bucket := range buckets {
-			if _, err := js.StreamInfo("KV_" + bucket); err != nil {
-				t.Fatalf("stdout refusal interrupted the create of %s: %v", bucket, err)
-			}
+		if _, err := js.StreamInfo(stream); err != nil {
+			t.Fatalf("the create whose report stdout refused made no %s: %v", stream, err)
 		}
 	})
 }
@@ -106,7 +106,7 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	server, uri, seed := listenerUserServer(t)
 	watcher, js := jetStream(t, uri)
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+	config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
@@ -114,7 +114,7 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	if _, err := kv.Put("session-1", []byte("held")); err != nil {
 		t.Fatalf("write a key: %v", err)
 	}
-	stream, missing := "KV_"+bus.SessionBucket, "KV_"+bus.RoleClaimBucket
+	stream := "KV_" + bus.CIStateBucket
 	before, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket: %v", err)
@@ -129,11 +129,11 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 		says string
 		sent []string
 	}{
-		{"create of the bucket there at its copies", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-			0, bus.SessionBucket + " present at 1 copies with its own configuration", []string{"INFO." + stream}},
-		{"create at other copies, a missing bucket beside it", []string{"create", "--break-glass", "--operator", "op", "--replicas", "3", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
-			1, "differs: " + stream + ": replicas 1, want 3", []string{"INFO." + missing, "INFO." + stream}},
-		{"--break-glass before recreate", []string{"--break-glass", "recreate", "--operator", "op", "--bucket", bus.SessionBucket},
+		{"create of the bucket there at its copies", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket},
+			0, bus.CIStateBucket + " present at 1 copies with its own configuration", []string{"INFO." + stream}},
+		{"create at other copies", []string{"create", "--break-glass", "--operator", "op", "--replicas", "3", "--bucket", bus.CIStateBucket},
+			1, "differs: " + stream + ": replicas 1, want 3", []string{"INFO." + stream}},
+		{"--break-glass before recreate", []string{"--break-glass", "recreate", "--operator", "op", "--bucket", bus.CIStateBucket},
 			2, "usage: envoy-infra buckets", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,9 +154,6 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 			if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
 				t.Fatalf("the key after the refused run: %v, %v", entry, err)
 			}
-			if _, err := js.StreamInfo(missing); !errors.Is(err, natsgo.ErrStreamNotFound) {
-				t.Fatalf("the refused run made %s: %v", missing, err)
-			}
 		})
 	}
 }
@@ -168,16 +165,16 @@ func TestBreakGlassIsRefusedWhereItIsMisused(t *testing.T) {
 		says string
 	}{
 		{[]string{"check", "--break-glass", "--operator", "op"}, "--break-glass is create's alone"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--host", "box-1"}, "so --host would check nothing"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--this-machine"}, "so --this-machine would check nothing"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--kube-context", "prod", "--connz", "http://hub:8222"}, "so --connz and --kube-context would check nothing"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--first-deployment"}, "so --first-deployment would check nothing"},
-		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--ssh", "ssm-ssh"}, "so --ssh would check nothing"},
-		{[]string{"create", "--break-glass", "--bucket", bus.SessionBucket}, "--break-glass needs --operator"},
-		{[]string{"create", "--break-glass", "--operator", " ", "--bucket", bus.SessionBucket}, "--break-glass needs --operator"},
-		{[]string{"create", "--break-glass", "--operator", "op\nenvoy-infra buckets: forged", "--bucket", bus.SessionBucket}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket, "--host", "box-1"}, "so --host would check nothing"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket, "--this-machine"}, "so --this-machine would check nothing"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket, "--kube-context", "prod", "--connz", "http://hub:8222"}, "so --connz and --kube-context would check nothing"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket, "--first-deployment"}, "so --first-deployment would check nothing"},
+		{[]string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket, "--ssh", "ssm-ssh"}, "so --ssh would check nothing"},
+		{[]string{"create", "--break-glass", "--bucket", bus.CIStateBucket}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", " ", "--bucket", bus.CIStateBucket}, "--break-glass needs --operator"},
+		{[]string{"create", "--break-glass", "--operator", "op\nenvoy-infra buckets: forged", "--bucket", bus.CIStateBucket}, "--break-glass needs --operator"},
 		{[]string{"create", "--break-glass", "--operator", "op"}, "--break-glass needs each --bucket it creates"},
-		{[]string{"create", "--operator", "op", "--bucket", bus.SessionBucket, "--host", "box-1"}, "--operator names who runs a --break-glass create"},
+		{[]string{"create", "--operator", "op", "--bucket", bus.CIStateBucket, "--host", "box-1"}, "--operator names who runs a --break-glass create"},
 	} {
 		w := &world{}
 		code, stdout, stderr := runCommand(t, w, nil, append(c.args, "--nats", nowhere)...)
@@ -425,38 +422,36 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
 	for _, c := range []struct {
-		name, bucket, trigger string
-		makeBucket            func(natsgo.JetStreamContext) error
-		answered              string
-		code                  int
-		says                  []string
-		sent                  []string
+		name, trigger string
+		makeBucket    func(natsgo.JetStreamContext) error
+		answered      string
+		code          int
+		says          []string
+		sent          []string
 	}{
 		{
 			name:    "at fewer copies when the run's read arrives",
-			bucket:  bus.SessionBucket,
-			trigger: "$JS.API.STREAM.INFO.KV_" + bus.SessionBucket,
+			trigger: "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket,
 			makeBucket: func(js natsgo.JetStreamContext) error {
-				config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+				config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 				_, err := js.CreateKeyValue(&config)
 				return err
 			},
 			answered: "stream not found",
 			code:     1,
-			says: []string{"refused: KV_" + bus.SessionBucket + " was made by another client after the read", "KV_" + bus.SessionBucket + " STREAM.INFO",
-				"differs: KV_" + bus.SessionBucket + ": replicas 1, want 3"},
+			says: []string{"refused: KV_" + bus.CIStateBucket + " was made by another client after the read", "KV_" + bus.CIStateBucket + " STREAM.INFO",
+				"differs: KV_" + bus.CIStateBucket + ": replicas 1, want 3"},
 			sent: []string{"INFO", "INFO", "INFO"},
 		},
 		{
 			name:    "with another discard policy and direct get between the create's lookup and its create",
-			bucket:  bus.RoleClaimBucket,
 			trigger: "$JS.API.INFO",
 			makeBucket: func(js natsgo.JetStreamContext) error {
-				config, _ := bus.CopiedBucketConfig(bus.RoleClaimBucket, 3)
+				config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 3)
 				if _, err := js.CreateKeyValue(&config); err != nil {
 					return err
 				}
-				info, err := js.StreamInfo("KV_" + bus.RoleClaimBucket)
+				info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
 				if err != nil {
 					return err
 				}
@@ -466,34 +461,33 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				return err
 			},
 			code: 1,
-			says: []string{"refused: KV_" + bus.RoleClaimBucket + " was made by another client after the read", "KV_" + bus.RoleClaimBucket + " create", "stream name already in use",
+			says: []string{"refused: KV_" + bus.CIStateBucket + " was made by another client after the read", "KV_" + bus.CIStateBucket + " create", "stream name already in use",
 				"discard policy DiscardOld, want DiscardNew", "direct get false, want true"},
 			sent: []string{"INFO", "INFO", "CREATE", "INFO"},
 		},
 		{
 			name:    "at the copies asked for with its own configuration when the run's read arrives",
-			bucket:  bus.KnownSessionBucket,
-			trigger: "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket,
+			trigger: "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket,
 			makeBucket: func(js natsgo.JetStreamContext) error {
-				config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 3)
+				config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 3)
 				_, err := js.CreateKeyValue(&config)
 				return err
 			},
 			answered: "stream not found",
 			code:     0,
-			says:     []string{bus.KnownSessionBucket + " present at 3 copies with its own configuration, made by another client after the read"},
+			says:     []string{bus.CIStateBucket + " present at 3 copies with its own configuration, made by another client after the read"},
 			sent:     []string{"INFO", "INFO", "INFO"},
 		},
 	} {
 		for _, path := range []string{"break-glass", "normal"} {
 			t.Run(c.name+", "+path, func(t *testing.T) {
-				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", c.bucket}
+				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket}
 				env := testEnv("3", seed)
 				if path == "normal" {
-					args = []string{"create", "--bucket", c.bucket}
+					args = []string{"create", "--bucket", bus.CIStateBucket}
 					env = testEnv("3", "")
 				}
-				stream := "KV_" + c.bucket
+				stream := "KV_" + bus.CIStateBucket
 				t.Cleanup(func() {
 					if err := js.DeleteStream(stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
 						t.Errorf("delete %s for the next run: %v", stream, err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -34,7 +35,7 @@ func TestAListenerWhoseStartMeetsAnotherStreamOnItsSubjectsWaitsThenServes(t *te
 		{opens: "ENVOY_CI_EVENTS", subject: "notifications.ci.>", machineID: "box-ci-events-overlap", key: "stream",
 			line: "CI events stream read or create failed; retrying", env: ciLaneListenerEnv("ENVOY_CI_LANE=on")},
 		{opens: bus.DPoPProofBucket, subject: "$KV." + bus.DPoPProofBucket + ".>", machineID: "box-proofs-overlap", key: "bucket",
-			line: "spent-proof bucket open failed; retrying"},
+			line: "spent-proof bucket open failed; retrying", env: brokerProcessEnv(t, ciphertokentest.NewStubBroker(t))},
 	} {
 		t.Run(row.opens, func(t *testing.T) {
 			t.Parallel()

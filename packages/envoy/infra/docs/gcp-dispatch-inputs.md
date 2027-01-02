@@ -6,11 +6,9 @@ gcp:Dispatch · Deployment and operations
 
 The schema requires `region` and `hostname` alone. Sixteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
-Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —
-every deployment sets, and each missing one is refused by name as it always was. Of
-`natsSeedSecret` and `natsAudience`, the pods' NATS credential, every deployment sets exactly one,
-and with neither `natsSeedSecret` is refused by name, as `natsSeedSecret is required unless
-natsAudience is set` (below). The other eleven are two groups, each set whole or left wholly unset:
+Four of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, `natsUrl`, and
+`natsAudience`, by which the listener signs in to NATS — every deployment sets, and each missing one is
+refused by name. `natsSeedSecret`, the seed of Dispatch's own NATS user, is optional (below). The other eleven are two groups, each set whole or left wholly unset:
 the tailnet group `tailnetDnsName`, `tags`, `tailscaleImage`, `frontDoorToolsImage` and exactly one
 of `tailnetAuthKey` and `tailnetIdentity`, which builds the front door and serves Dispatch at its
 tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` (or
@@ -154,12 +152,19 @@ NetworkPolicy admits on port 8766.
 
 ### NATS workload identity
 
-`natsAudience`, unset by default, a plain string, moves both pods' NATS connections behind the
-hub's NATS auth service. Unset, the app and the listener connect as the NATS user whose seed
-`natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
-audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
-`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed` (`mountedSecrets`, `packages/envoy/infra/gcp/dispatch_kube.go`)
-and no grant of the seed, by name or by uid (`natsSeedGrantsByName`, `packages/envoy/infra/gcp/dispatch.go`).
+`natsAudience`, a plain string, is the audience of the tokens by which the pods sign in to NATS through
+the hub's auth service. Each deployment sets it, and only `clusterOnly` refuses it. The listener signs
+in in this way alone: its pod presents a projected token of its own ServiceAccount,
+`<hostname>-listener`, as user `service`. The app does the same with a token of its ServiceAccount
+`<hostname>`, unless `natsSeedSecret` is set.
+
+`natsSeedSecret`, unset by default, names the Secret Manager secret that holds the seed of the hub's `dispatchMachineId` user.
+With it, `envoy-dispatch` connects as that user, and so does the migrate Job with `migrateStep`. The
+listener's pod gets nothing of the seed. The component then registers the SecretProviderClass
+`<hostname>-nats-seed` (`mountedSecrets`, `packages/envoy/infra/gcp/dispatch_kube.go`) and, unless
+`callerOwnsNetworkAdmissionAndSeedIam` is set, grants the seed to the app's account
+(`natsSeedGrantsByName`, `packages/envoy/infra/gcp/dispatch.go`). Without the input it registers neither.
+
 The broker that runs the hub's auth service lists both accounts in its `BROKER_NATS_SERVICES`, for one machine id, `<hostname>`, and each with `*`:
 
 ```text
@@ -167,19 +172,25 @@ dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>
 dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
 ```
 
+With `natsSeedSecret`, only the second entry is needed.
+
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
-The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
+The listener gets what it uses (`natsgrant.DispatchListener`), with the right to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
 Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
 The hub refuses it each other family of that lane that `contracts.SubjectProjectFamilies` names.
 Of a family that the table lacks, it refuses each subject but those with as many tokens as these copies have.
 Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
-Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
-A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
+Keep the machine id of the two the same: the component gives both pods the machine id `<hostname>`.
+A `listener` entry does not fit this listener: it also grants the writes of the CI and merge states and the consumers that the session listener makes, which this listener does not use, and it refuses the listener Dispatch's lane.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
 
-A stack whose listener still has a `dispatch` entry runs as before: that listener gets Dispatch's whole grant, and no right to read who serves a role.
-Change the entry in this order:
+The listener signs in with `natsAudience` and this entry, and in no other way.
+At its start it asks NATS for the role service's answers to it, and it ends where NATS refuses them.
+A `dispatch` entry gives it no right to these answers, and neither does the seed in `natsSeedSecret`, which is that of Dispatch's own user at the hub (`dispatchMachineId`).
+
+Only a listener of an earlier release runs under a `dispatch` entry.
+Change that entry in this order:
 
 1. Move every program of the stack that reads `BROKER_NATS_SERVICES` to a release that knows the kind `dispatch-listener`.
    An older one refuses the whole setting and does not start, and then no program that signs in through it can connect to the hub.
@@ -192,26 +203,25 @@ Change the entry in this order:
    Where the stack places its `dispatch` clients in a NATS account of their own, name `dispatch-listener` in that setting in the same deploy.
    Otherwise this listener signs in to the hub's default account, `$G`, apart from the streams that it reads.
 
-4. Only then deploy a listener that reads who serves a role: without the right, it ends at its start.
+4. Only then deploy a listener of this release.
    `listener-grant.json` of each release holds the rights of a `dispatch-listener` entry, so a deployment can compare the listener's release with the auth service's first.
 
-Go back in the other order: first the listener, then the old entry, and the auth service's release last.
-Where the auth service must go back to 79.2.0 at once, the hub's other listeners go on serving, and only the listener beside Dispatch has to go back before it.
-Under 79.2.0 the hub's other listeners lack one right that they use, the write of the record `_listeners` in the presence store, as long as they run without the intake settings.
+Go back in the other order: first the listener, to a release that runs under a `dispatch` entry, then the old entry, and the auth service's release last.
 
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
 `serviceAccountIssuer` output, since the auth service picks a token's verifier by the token's own
-`iss` and refuses both pods' tokens on a broker of another issuer, and `envoyImage` must be
+`iss` and refuses the pods' tokens on a broker of another issuer, and `envoyImage` must be
 `legion-envoy-v32.9.0` or later, the first release whose `envoy-dispatch` and `envoy-listener` read
 `NATS_SERVICE_TOKEN_FILE`: an older one ignores the variable and connects with no credential, which
 a hub with a session user admits as that user. The component reads neither the broker's settings
-nor the image's release. Add both entries to the broker, and let it roll out with them, before the
-update that sets `natsAudience` and unsets `natsSeedSecret`. That update rolls both Deployments onto
-the token, and Pulumi deletes the seed's SecretProviderClass and its four grants, which the
-component no longer registers. With `callerOwnsNetworkAdmissionAndSeedIam` the component holds
-none of those grants, so that update deletes only the SecretProviderClass, and the other program
-drops its own grants of the seed. The component refuses `natsAudience` beside `natsSeedSecret`, with
+nor the image's release. Add the entries to the broker, and let it roll out with them, before the
+update that sets `natsAudience`. To take the app off the seed, add its `dispatch` entry first in the same
+way, and then unset `natsSeedSecret`. That update rolls the app's Deployment onto the token, and Pulumi
+deletes the seed's SecretProviderClass and the grants of the seed, which the component no longer
+registers. With `callerOwnsNetworkAdmissionAndSeedIam` the component holds none of those grants, so that
+update deletes only the SecretProviderClass, and the other program drops its own grants of the seed. The
+component refuses `natsAudience` with
 `clusterOnly`, holding whitespace or a control character, and equal to another audience the
 component renders or to `oidcIssuer` (below). The cluster's own issuer, the `serviceAccountIssuer`
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
@@ -240,14 +250,15 @@ it ignores it, so the live view then reads `natsUrl`'s servers alone, and its mi
 `roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
 app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
-`roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
-Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
+`roleDelivery` says to whom Dispatch gives what it sends to a role: `listener`, the default, or `service`,
+Envoy's role service. Set `service`. At `listener`, the listener answers each send of Dispatch's to a
+role with 503, and the message waits in Dispatch's outbox. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
 `envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
 At `listener`, or unset, it leaves the variable unset. It refuses any other value, and `clusterOnly`
 refuses the input, since that mode runs no Dispatch.
 Before you set `service`, set `envoyImage` to an image that knows `DISPATCH_ROLE_DELIVERY`. The
-component does not read the image's release, and an image that does not know the name goes on sending
-through the listener. With `migrateStep`, that image's migrate Job logs
+component does not read the image's release, and an image that does not know the name sends to the
+listener. With `migrateStep`, that image's migrate Job logs
 `dispatch: migrate goes on past a setting this build does not know`, or, where the image is older than
 that line, refuses the name, and the update stops there. An image that knows the name gives the
 setting's value as `role_delivery` on `/healthz`.
@@ -363,7 +374,7 @@ them, since this mode always makes its own cluster on its own network and uses n
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
-`serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
+`serviceAccountSubject` and `serviceAccountUid` are an explicit empty
 string, which is the same value in a preview and in an update. A stack already running Dispatch
 cannot turn it on: such a
 stack sets the inputs the mode refuses, so the update is refused before anything it would no
@@ -776,48 +787,10 @@ Each Deployment takes its update strategy from its own count (`dispatchStrategyF
 except when `replaceUnderHold` applies to the app or listener (`heldReplacement`, which `newDispatchKubernetes` in `packages/envoy/infra/gcp/dispatch_kube.go` calls).
 The front door runs two by default, since with one pod every node drain, upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md` (below).
-Raise `listenerReplicas` above 1 only on an envoy image whose listener does all of this
-(dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4 lists items 4 to 7, as its points 1, 4, 2 and 3):
+The pods of `listenerReplicas` all do the same work, and none of them leads ([Run model](../../cmd/listener/README.md#run-model)).
+A lost pod costs the requests that it had open.
 
-1. It holds a delivery lease (cybermonklabs/legion#2404).
-   A standby pod is then ready and serves `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a second, and a killed holder's lease is taken over in about six.
-
-2. Its session relays and its consumer deletes end with the pod's delivery term (cybermonklabs/legion#17818, which supersedes #6206).
-
-3. Its relay restart keeps the session's consumer (cybermonklabs/legion#14818),
-   a restart that still deletes the consumer stores the session's floor first (cybermonklabs/legion#16509),
-   and the pod that takes over finishes a restart that a stop cut before its create (cybermonklabs/legion#17887).
-
-4. After a take-over from a lost node, an idle session gets its next message in time and in order:
-   the lost pod's pull requests deliver to the new holder (cybermonklabs/legion#17842, which adds "A lost pod's relay pull requests" to `packages/envoy/cmd/listener/README.md`).
-
-5. A take-over that loses one answer of NATS still delivers within 15 seconds (cybermonklabs/legion#17757).
-
-6. Every pod agrees on which projects are private after the private-projects bucket is lost:
-   a listener holds back private frames over a missing bucket from its first read (cybermonklabs/legion#17741).
-   Until then, of this component's inputs, only `streamsOperatorMade` (below), an input for a hub behind the NATS auth service, has the listener do so
-   (`privateProjectsFor`, `packages/envoy/cmd/listener/private_projects.go`).
-   Without it, a pod that starts after the loss reads no project as private, and a take-over by that pod relays the frames that the old pod held back.
-
-7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896):
-   `roleOwnSessionVerdict` (`packages/envoy/cmd/listener/role_holder.go`) reads the pod's own record and then the key `renewal.<durable>.<digest>` in `envoy_listener` that every pod of the machine writes
-   (`RenewalFailedFor`, `packages/envoy/internal/store/role_renewal_shared.go`; `packages/envoy/cmd/listener/README.md`, "State the pods share").
-
-This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
-The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
-Until a released envoy image meets all seven, keep one replica per machine id in production.
-For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
-the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
-A pod that stops while it restarts a relay can leave that session without messages until its next registration
-(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
-
-A staging deployment may run two pods on an image with the delivery lease, to measure the hand-over and the take-over
-(dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
-Such a deployment is open to the faults of the items it does not meet.
-An image without the delivery lease runs a second pod that waits 135 seconds to bind the durable, exits, and restarts again and again
-(`packages/envoy/infra/docs/nats-hub.md`, "The session listener").
-
-With two or more pods, one is active and the others are Ready standbys when:
+With two or more pods, one of them stays in service through a roll, a node drain and the loss of a zone:
 
 - The Deployment rolls with `maxSurge` 1 and `maxUnavailable` 0, so a new pod is Ready before an old one stops.
   The component gives the listener that strategy above one replica (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`),
@@ -829,17 +802,6 @@ With two or more pods, one is active and the others are Ready standbys when:
 - The pods run on different nodes and spread over two zones or more:
   every Dispatch pod carries pod anti-affinity on `kubernetes.io/hostname` and a spread on `topology.kubernetes.io/zone` with `maxSkew` 1, `minDomains` 2 and `DoNotSchedule`
   (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
-
-- The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
-  the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
-  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`).
-  The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
-  the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
-  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of both buckets but the create of `envoy_last_seen`.
-  No session registers at this listener.
-  A role claim sent to it refreshes the claimant's entry and its last-seen record.
-  Deploy an auth service that gives the calls of `envoy_last_seen` before the listener: under an older one the listener logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
-  A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
@@ -995,53 +957,33 @@ session whose requests reach more than one pod can send more than the rate in al
 refuses a rate outside 1 to 60000, a burst below 1 and a burst with no rate, each by name, before
 it registers a resource, and `clusterOnly` refuses both inputs by name.
 
-`consumerNames` and `replaceUnderHold` prepare a replacement under the writer hold
-(writer hold update rule):
-`consumerNames`, `fixed` or `fresh`, is `ENVOY_CONSUMER_NAMES` on the app's `envoy-dispatch` and
-the listener's `envoy-listener`, the two containers that create JetStream consumers, rendered only
-when it is set. `replaceUnderHold`, `false` by default, recreates the app's and the listener's
-Deployments at any replica count and lets the apply finish without waiting for them; the front door
-keeps its own strategy. The component refuses a `consumerNames` other than `fixed` or `fresh` by
-name before it registers a resource, and `clusterOnly` refuses both inputs by name.
+`replaceUnderHold` prepares a replacement under the writer hold (writer hold update rule).
+It is `false` by default.
+Set to `true`, it recreates the app's and the listener's Deployments at any replica count and lets the apply finish without waiting for them; the front door keeps its own strategy.
+`clusterOnly` refuses it by name.
 
 `sourceCheck`, `false` by default, sets `ENVOY_LISTENER_SOURCE_CHECK=true` on the listener alone when enabled.
-It enables the publisher-source and stored-topic checks and rolls the listener when changed.
+The listener then refuses a message whose source may not stand on the subject that it is sent to, and a change of the input rolls the listener.
 The component refuses this input on a one-machine deployment.
-Set it to `false` or remove it to turn both checks off; the update rolls the listener.
+Set it to `false` or remove it to turn the check off.
 These conditions also apply to every listener position of `gcp:ClusteredNatsHub`.
 Turn the check on in one change at every listener of one hub: the shared listeners, the webhook listener and the one beside Dispatch.
-A listener without it still delivers what the others refuse.
-Turn the check on only when every writer uses a subject its source may stand on, including every build and setting a rollback can restore, and both waits below have ended on that stack.
+A listener without it still takes what the others refuse.
+Turn the check on only when every writer uses a subject its source may stand on, including every build and setting a rollback can restore.
 Each build that judges, the running one and the one a rollback restores, must hold a table of publishers and subjects with every writer's row: `native.PublisherSourceTableVersion` 10 or later.
 Sessions need the plugin release that leaves a publisher's name out of the sender it shows, because the check does not change what an older plugin shows for a message that no listener judged.
-With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value before storing, waking or handing over a message that a reader would refuse.
+With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value, and store nothing.
 A program sending a session's message must use source `agent` or name no source, and must name a session's id in `source_session` or leave it out.
 Before turning the check on, search every caller of both routes for the sources `envoy` and `human`, including scripts and programs outside the deployment.
 The listeners' request lines of the last 75 hours name the `route`, `principal` and `source` of each caller that sent something.
 A program that sends only when something fails is not in them, so read its build.
 A pod keeps the image it was made with, also while it is paused, so a new release of a writer does not reach the pods that already exist.
-Look for pods on an older image of each writer, and replace them before both waits start.
-A changed setting that moves a writer to another subject starts both waits again, as a new build does.
-Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
-This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
-A Dispatch message that the role service hands to a listener passes the check, which judges it on the subject that Dispatch sent it on.
-A listener of an earlier release judges it on the role's topic and answers `400`, so update every listener of the stack before you turn the check on.
+Look for pods on an older image of each writer, and replace them before you turn the check on.
+Dispatch must set `DISPATCH_SESSION_COPY_FORM=on`.
+Its messages to a role go to the role service, which judges their source itself ([the role service](../../cmd/role-service/README.md)).
 
-- **Messages to a role: wait 75 hours** from the latest of: the end of the last Dispatch process that stored role messages itself instead of sending them through the role service; the last role message stored without its origin header under a publisher's source; and the last request to a role under source `envoy`, shown by `listener send` or `listener publish` with `source` and `role` or `topic`.
-- **Messages to one session: wait 72 hours** from the latest of: the last message a publisher, including the listener's own notices, wrote on a session's agent subject; the last such copy handed over to a successor, logged at INFO as `listener handed over a publisher's copy that was first published on an agent subject`; and the last such message stored without its origin header under a publisher's source.
-
-The WARN line `listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload` names each copy sent without its header.
-`envoy_origin_headers_dropped_total{path,source}` counts them before the send.
-Where that line starts a wait, add one hour: wait 76 hours for a role and 73 hours for one session.
-Have `BROKER_ENVOY_WAKE_LANE=brokerwake` on for 72 hours first, and keep it on while the check is on: the listener refuses a wake that the broker sends to a session's agent subject.
-The broker's old path logs at INFO `broker: a wake went out on its session's agent subject, through the listener`.
-A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects, as the topology Job does where `ENVOY_TOPOLOGY_ADD_LANES` names them; consumer filters alone do not store either lane.
-Keep both in the stream while the check is on.
-With the source check on, the listener keeps a kept letter and a pending handover notice owed until the stream takes the notice lane.
-A letter whose session name has no notice subject is refused without blocking the role's next message.
-For a message it did not keep, the listener drops the letter with one ERROR naming the event, the sender's session and why.
-Each reader counts its own refusal on `envoy_source_messages_refused_total{reason,source,path}`, so one message can count more than once: ask only whether the count is zero.
-Before turning the check off, close the grants that let sessions publish messages to NATS themselves, and wait 72 hours.
+The check does not judge messages that are stored already.
+Of these, the read service leaves out of a topic's page each whose source may not stand on its subject, where its own setting `ENVOY_CATCHUP_SOURCE_CHECK` is `true` ([Settings](../../cmd/catchup/README.md#settings)).
 
 ### Signing keys and agent tokens
 
@@ -1733,8 +1675,7 @@ Autopilot's bounds for the app pod (above), a `pprofPort` outside 1-65535 or on 
 already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
-1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
@@ -1745,10 +1686,9 @@ server refuses at its boot, a `signingKeys` with a second generation, with one b
 neither a generation nor a Secret or gives both, one half of a Secret's name and key without the
 other, a name in one of these that is not a DNS subdomain or is `<hostname>-dispatch`, a key that
 is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
-before it registers a resource; it refuses the two NATS
-credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
-`natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
-natsAudience is set`); it refuses a `natsAudience` holding whitespace or a control character
+before it registers a resource; it refuses a missing `natsAudience` (`natsAudience is required: the
+listener signs in to NATS by the projected token of its own ServiceAccount, never by natsSeedSecret, …`),
+and the message names the entry to add at the auth service; it refuses a `natsAudience` holding whitespace or a control character
 anywhere, as a clustered hub listener's `oidcAudience` is refused (the broker trims its own
 `BROKER_NATS_K8S_AUDIENCE`, so a token for an audience with leading or trailing whitespace would
 never verify), and a `natsAudience` equal to another audience the component renders, since a
@@ -1864,31 +1804,29 @@ accepts that member before the project's first Workload Identity cluster creates
 unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
-principal `roles/secretmanager.secretAccessor` on the NATS seed secret, on the Azure key
-secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
-secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
+principal `roles/secretmanager.secretAccessor` on the NATS seed secret when `natsSeedSecret` is set
+(`<hostname>-nats-seed-accessor`), on the Azure key
+secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret. It grants the app's account the
 NATS seed a second time by its uid,
 `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
-(`<hostname>-nats-seed-uid-accessor` and `<hostname>-listener-nats-seed-uid-accessor`), a member
+(`<hostname>-nats-seed-uid-accessor`), a member
 that only the account its cluster's API server gave that uid holds, where the member by name is
-held by an account of that namespace and name in any cluster of the project's pool. Each takes its
+held by an account of that namespace and name in any cluster of the project's pool. It takes the
 account's `metadata.uid`, so it registers after that account, and an account made again under a
-new uid replaces it. An update in which an account has no uid fails, naming the account. A preview
+new uid replaces it. An update in which the account has no uid fails, naming the account. A preview
 that cannot dry-run an account's create (a namespace the same update creates, as when Dispatch is
 turned on after `clusterOnly`, on the move onto `existingCluster` without `existingNamespace` and
 on a change of `namespace`; a cluster the preview cannot reach; server-side apply's
-`AlreadyExists`) shows that grant's member as unknown. This release keeps the grants by name
-beside them, so a running pod mounts the seed through either while a consumer moves; a later
-release drops the grants by name. With `natsAudience` none of these four seed grants is
-registered, by name or by uid, since no pod mounts the seed: neither account can read it, the
-listener's account holds no grant at all, and the listener's uid is not read. With
-`callerOwnsNetworkAdmissionAndSeedIam` none of the four is registered either, the consumer's other
-program granting the seed, and with `natsSeedGrantsByUid: false` neither grant by uid is
+`AlreadyExists`) shows that grant's member as unknown. This release keeps the grant by name
+beside it, so a running pod mounts the seed through either while a consumer moves; a later
+release drops the grant by name. Without `natsSeedSecret` neither grant is registered, since no pod
+mounts the seed. With `callerOwnsNetworkAdmissionAndSeedIam` neither is registered either, the
+consumer's other program granting the seed to the app's account alone, and with
+`natsSeedGrantsByUid: false` the grant by uid is not
 (Network admission and the NATS seed's IAM that another program
-owns). Without
-`natsAudience`, the app and the listener, which mount the seed, each wait for their own account's
-grants that the component registers, as
-the app waits for the Azure key's and the chat token's. IAM can take minutes to apply
+owns). The listener's account holds no grant at all. With `natsSeedSecret`, the app waits for the
+grants of the seed that the component registers, as
+it waits for the Azure key's and the chat token's. IAM can take minutes to apply
 a new binding (Google cites typically two, sometimes seven or more), and a pod restarts until it
 can mount. Each pod runs as an account of its own: the app as `<hostname>`, the listener as
 `<hostname>-listener` and the front door as `<hostname>-tailnet`, so only the app's pods can
@@ -1923,11 +1861,3 @@ need to become ready; `roles/cloudsql.client`, which that wait needs, stays on t
 known form, as above. In a preview that creates the account it is the uid the API server's dry
 run of the create answers, which the create replaces, or unknown where no dry run can be made.
 With `clusterOnly` it is `""`.
-
-The `listenerServiceAccountUid` output is the `metadata.uid` of the listener's ServiceAccount
-`<hostname>-listener`, read as `serviceAccountUid` is, where the listener's pods mount the NATS
-seed. A consumer that grants the seed itself names the listener's pods by it in the uid form above,
-once an apply has finished: like `serviceAccountUid`, it resolves only after the Deployments'
-readiness waits, which need the seed's grants by name already in place.
-With `natsAudience`, where no pod mounts the seed and nothing reads that uid, and with
-`clusterOnly`, it is `""`.

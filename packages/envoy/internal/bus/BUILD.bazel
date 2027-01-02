@@ -340,7 +340,6 @@ go_test(
         "legacy_subjects_test.go",
         "life_drop_test.go",
         "listener_names_test.go",
-        "listener_state_keys_test.go",
         "lock_held_reads_hooks_test.go",
         "lock_held_reads_test.go",
         "log_url_test.go",

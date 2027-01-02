@@ -53,6 +53,9 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | --- | --- |
 | `away` | No heartbeat for 300 seconds. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
 | `replaced` | Mail goes to the session in `by`; run the report for it. Without `by`, the chain leads nowhere and mail remains here. With `record` in `unread`, a missing `by` says only that the chain could not be read. |
+| `old_path` | Its move record says that it went back to the path `legacy`, on which nothing delivers mail. Each of its calls for mail gets `unavailable`. [Give the agent a new session](#give-an-agent-a-new-session). |
+| `moving` | Its move record is open, and no program closes it. Each of its calls for mail gets `unavailable`. [Give the agent a new session](#give-an-agent-a-new-session). |
+| `move_unknown` | Its move record says `unknown`, or is missing although its list or its sign-in names a move. Each of its calls for mail gets `unavailable`. [Give the agent a new session](#give-an-agent-a-new-session). |
 | `no_list` | No topic list counts. `direct_mail` says whether direct mail is still copied. Check the session's sign-in and list requests. |
 | `list_writing` | Its list is being written or restored. After a loss, `log_behind` says how many messages the log must still store before the list can return; any stored message counts. Repeat the report after the service finishes. |
 | `fanout_still` | The slice says it stopped, or has not written its place for 60 seconds despite later mail. Without `why`, no owner runs or it hangs. Otherwise read `why` and check the slice's health and damage alarm. `mailboxes_full` calls for the store's capacity procedure. |
@@ -97,7 +100,8 @@ The answer's `given_at` identifies this request.
 That stretch runs from behind the earlier session's own handled place to the place this successor reached for it.
 `nothing` means no copy was handled.
 On `replaced`, report on the named successor; `not_replaced` means the selected mailbox does not lead here.
-A try that gets one of these three answers, or `not_known_here`, has marked nothing.
+`old_path` means that its move record says it went back to the path `legacy`.
+A try that gets one of these four answers, or `not_known_here`, has marked nothing.
 The stretch belongs to its mailbox: if the session is replaced, the next one in the chain gets the rest.
 If `--mailbox` names a replaced session that wakes, the stretch ends because that session reads from its own place.
 
@@ -147,6 +151,17 @@ If a set-place request has no answer, the place may have been set.
 The command says so, and the same command again tells how the place stands.
 It needs no request id: a place that is right by then stays as it is.
 
+## Give an agent a new session
+
+A move record stands in the bucket `envoy_transfers` and has no end of life.
+Where it keeps a session from its mail, nothing repairs it, so the agent goes on in another session.
+
+1. Run `envoy-admin session report` for the old session and keep the output.
+2. Start a new session for the agent.
+   A new session has no move record.
+3. Tell the agent that mail can be missing, and since when: the report names the oldest copy that waits.
+4. Change nothing in the old session's record or path.
+
 ## Alarms
 
 These are the session-mail service's alarm conditions.
@@ -171,6 +186,7 @@ For a fleet alarm, use an affected session from the service's logs.
 | `reader_silent` | An old-mail request has no answer or its consumer is missing for 2 minutes. | Restore the old-mail reader and its consumer through their owner. |
 | `build_refused` | The service cannot accept or read the hub build for 1 minute. | Deploy a supported hub build. |
 | `store_settings` | The session-record store has undeclared settings for 1 minute. | Correct the settings through the provisioner. |
+| `move_unknown` | A session's move record says `unknown`, or is missing although its list or its sign-in names a move. | [Give the agent a new session](#give-an-agent-a-new-session). |
 | `value_too_large` | A session's record, or the names of the sessions it replaced, would no longer fit into one value. The write was not made, and the call was told to try again. | Keep the session id and its report for the read service's repair. A repeated call fails the same way while the value is too large. Do not edit the record. |
 | `renewal_late` | No pass has gone through all lists for more than an hour, or no replica reports one: the passes stand still, or the log takes nothing. Every list ends after three days without these passes. | Restore the read service, its access to `envoy_session_records`, and the log's writes. The alarm ends with the next pass that goes through. |
 | `list_old` | A list that must be renewed could not be, and the log last took it more than 48 hours ago. | Restore the log's writes within a day. Do not write a list by hand. |
@@ -195,6 +211,7 @@ An empty-disk server joins automatically only while both others are up and curre
 A session registered after a backup and ended before its restore can disappear from all records.
 Later direct mail to it then has no mailbox and no recipient; a successor can miss it.
 A session still running registers again at its next heartbeat.
+[A session's mail path](../infra/docs/nats-hub.md#a-sessions-mail-path) says how to set the paths again after a restore of their database.
 
 ## Exit codes
 

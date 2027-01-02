@@ -8,10 +8,10 @@
 # must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-presence/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -682,15 +682,6 @@
- 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
- 		return err
- 	}
+@@ -589,15 +589,6 @@
+ }
+ 
+ func checkInputs(in Inputs) error {
 -	streams := fanoutReaderStreams()
 -	for _, reader := range in.FanoutReaders {
 -		if !slices.Contains(streams, reader.Stream) {

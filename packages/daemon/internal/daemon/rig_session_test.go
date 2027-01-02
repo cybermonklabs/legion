@@ -25,8 +25,9 @@ import (
 const (
 	rigSessionBeat  = time.Minute
 	rigSessionRead  = 2 * time.Second
-	rigSessionWait  = 10 * time.Second
+	rigSessionCall  = 5 * time.Second
 	rigSessionAgain = time.Second
+	rigSessionSpan  = time.Minute
 )
 
 type idleRigEnvelope struct {
@@ -51,6 +52,7 @@ type rigSession struct {
 	stop    context.CancelFunc
 	running sync.WaitGroup
 	beating sync.Once
+	ending  sync.Once
 	mail    jetstream.ConsumeContext
 	wake    chan struct{}
 
@@ -69,21 +71,38 @@ func newRigSession(bus *nats.Conn, id string, given func(idleRigEnvelope) error)
 		ctx: ctx, stop: stop, wake: make(chan struct{}, 1), taken: map[string]bool{}, roles: map[string]native.HeldRole{}}
 }
 
-func (s *rigSession) open(reads bool) error {
-	ctx, cancel := context.WithTimeout(s.ctx, rigSessionWait)
+func (s *rigSession) until(what string, attempt func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(s.ctx, rigSessionSpan)
 	defer cancel()
+	for {
+		call, done := context.WithTimeout(ctx, rigSessionCall)
+		err := attempt(call)
+		done()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s cannot %s: %w", s.id, what, err)
+		case <-time.After(rigSessionAgain):
+		}
+	}
+}
+
+func (s *rigSession) open(reads bool) error {
 	js, err := jetstream.New(s.bus)
 	if err != nil {
 		return err
 	}
-	queue, err := js.CreateOrUpdateConsumer(ctx, "ENVOY_NOTIFICATIONS", jetstream.ConsumerConfig{
-		Durable: "rig-" + s.id, FilterSubject: "notifications.agent." + s.id, AckPolicy: jetstream.AckExplicitPolicy,
+	var queue jetstream.Consumer
+	err = s.until("make its queue", func(ctx context.Context) (err error) {
+		queue, err = js.CreateOrUpdateConsumer(ctx, "ENVOY_NOTIFICATIONS", jetstream.ConsumerConfig{
+			Durable: "rig-" + s.id, FilterSubject: "notifications.agent." + s.id, AckPolicy: jetstream.AckExplicitPolicy,
+		})
+		return err
 	})
-	if err != nil {
-		return fmt.Errorf("make the queue of %s: %w", s.id, err)
-	}
-	if !reads {
-		return nil
+	if err != nil || !reads {
+		return err
 	}
 	if _, err := s.bus.Subscribe(native.SessionLivePrefix+s.id+".*", func(*nats.Msg) { s.wakes() }); err != nil {
 		return err
@@ -117,22 +136,20 @@ func (s *rigSession) beat() error {
 				case <-s.ctx.Done():
 					return
 				case <-ticker.C:
-					s.says("say that it lives", s.present())
+					s.says("say that it lives", s.until("say that it lives", s.present))
 				}
 			}
 		}()
 	})
-	return s.present()
+	return s.until("say that it lives", s.present)
 }
 
-func (s *rigSession) present() error {
+func (s *rigSession) present(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.lives {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, rigSessionWait)
-	defer cancel()
 	_, err := presence.Write(ctx, s.bus, s.id, native.Presence{SessionID: s.id, ClientInstanceID: s.process,
 		Plugin: "idle-rig", PluginVersion: "0", MachineID: "idle-rig", Host: "127.0.0.1", Dir: "/legion", Title: "idle rig",
 		Capabilities: []string{"prompt_async"}})
@@ -162,7 +179,7 @@ func (s *rigSession) takeMail(message jetstream.Msg) {
 		err = s.take(strconv.FormatUint(stored.Sequence.Stream, 10), message.Data())
 	}
 	if err == nil {
-		ctx, cancel := context.WithTimeout(s.ctx, rigSessionWait)
+		ctx, cancel := context.WithTimeout(s.ctx, rigSessionCall)
 		defer cancel()
 		err = message.DoubleAck(ctx)
 	}
@@ -238,8 +255,11 @@ func (s *rigSession) readRole(role native.HeldRole) error {
 			receipt, err := askRoleService(s, role.Project, native.RoleCallVerbReceipt,
 				native.RoleReceiptRequest{HeldRole: role, Copy: message.Copy, Seq: message.Seq},
 				native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
-			if err != nil || receipt.Result == native.RoleEndResultUnavailable {
-				return fmt.Errorf("the receipt of %s for %s: %+v, %w", message.Copy, role.Role, receipt, err)
+			if err != nil {
+				return err
+			}
+			if receipt.Result == native.RoleEndResultUnavailable {
+				return fmt.Errorf("the role service cannot take the receipt of %s for %s now", message.Copy, role.Role)
 			}
 		}
 		after, more = page.Next, page.More
@@ -253,28 +273,39 @@ func (s *rigSession) claim(role string) error {
 		return fmt.Errorf("the role %s names no project", role)
 	}
 	project := strings.ToUpper(token)
-	answer, err := askRoleService(s, project, native.RoleCallVerbClaim,
-		native.RoleClaimRequest{Role: role, Project: project, ClientInstanceID: s.process, Mode: native.RoleClaimModeHard},
-		native.EncodeRoleClaimRequest, native.DecodeRoleClaimAnswer)
-	if err != nil || answer.Result != native.RoleClaimResultHeld {
-		return fmt.Errorf("%s claims %s: %+v, %w", s.id, role, answer, err)
-	}
-	s.mu.Lock()
-	s.roles[role] = native.HeldRole{Role: role, Project: project, HolderEpoch: answer.HolderEpoch}
-	s.mu.Unlock()
-	s.wakes()
-	return nil
+	return s.until("claim "+role, func(context.Context) error {
+		answer, err := askRoleService(s, project, native.RoleCallVerbClaim,
+			native.RoleClaimRequest{Role: role, Project: project, ClientInstanceID: s.process, Mode: native.RoleClaimModeHard},
+			native.EncodeRoleClaimRequest, native.DecodeRoleClaimAnswer)
+		if err != nil {
+			return err
+		}
+		if answer.Result != native.RoleClaimResultHeld {
+			return fmt.Errorf("the role service answers %+v", answer)
+		}
+		s.mu.Lock()
+		s.roles[role] = native.HeldRole{Role: role, Project: project, HolderEpoch: answer.HolderEpoch}
+		s.mu.Unlock()
+		s.wakes()
+		return nil
+	})
 }
 
 func (s *rigSession) release() error {
 	s.reading.Lock()
 	defer s.reading.Unlock()
 	for _, role := range s.held() {
-		answer, err := askRoleService(s, role.Project, native.RoleCallVerbRelease,
-			native.RoleReleaseRequest{HeldRole: role, Mode: native.RoleReleaseModeRelease},
-			native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
-		if err != nil || answer.Result == native.RoleEndResultUnavailable {
-			return fmt.Errorf("%s releases %s: %+v, %w", s.id, role.Role, answer, err)
+		err := s.until("release "+role.Role, func(context.Context) error {
+			answer, err := askRoleService(s, role.Project, native.RoleCallVerbRelease,
+				native.RoleReleaseRequest{HeldRole: role, Mode: native.RoleReleaseModeRelease},
+				native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
+			if err == nil && answer.Result == native.RoleEndResultUnavailable {
+				err = errors.New("the role service cannot do it now")
+			}
+			return err
+		})
+		if err != nil {
+			return err
 		}
 		s.lost(role)
 	}
@@ -284,24 +315,28 @@ func (s *rigSession) release() error {
 func (s *rigSession) leave() error {
 	released := s.release()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.lives {
+	lived := s.lives
+	s.lives = false
+	s.mu.Unlock()
+	if !lived {
 		return released
 	}
-	s.lives = false
-	ctx, cancel := context.WithTimeout(s.ctx, rigSessionWait)
-	defer cancel()
-	return errors.Join(released, presence.End(ctx, s.bus, s.id, s.process))
+	return errors.Join(released, s.until("say that it ended", func(ctx context.Context) error {
+		return presence.End(ctx, s.bus, s.id, s.process)
+	}))
 }
 
 func (s *rigSession) end() error {
-	left := s.leave()
-	s.stop()
-	if s.mail != nil {
-		s.mail.Stop()
-		<-s.mail.Closed()
-	}
-	s.running.Wait()
+	var left error
+	s.ending.Do(func() {
+		left = s.leave()
+		s.stop()
+		if s.mail != nil {
+			s.mail.Stop()
+			<-s.mail.Closed()
+		}
+		s.running.Wait()
+	})
 	return left
 }
 
@@ -315,7 +350,7 @@ func askRoleService[Q, A any](s *rigSession, project, verb string, question Q, e
 	if err != nil {
 		return none, err
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, rigSessionWait)
+	ctx, cancel := context.WithTimeout(s.ctx, rigSessionCall)
 	defer cancel()
 	said, err := callRoleService(ctx, s.bus, s.id, project, verb, request)
 	if err != nil {

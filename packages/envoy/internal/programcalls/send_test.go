@@ -70,9 +70,9 @@ func TestNobodyCallsASessionStoppedWhileItsServiceWasAway(t *testing.T) {
 	h.open()
 
 	got := h.send(script, fields{"target_session": "ses_b", "message": "only now", "connected_only": true})
-	require.Equal(t, listenerwire.CodeBusUnanswered, got.says(t, http.StatusServiceUnavailable).Code)
+	require.Equal(t, listenerwire.CodeNotSent, got.says(t, http.StatusServiceUnavailable).Code)
 	require.NotEmpty(t, got.header.Get("Retry-After"))
-	require.Equal(t, listenerwire.CodeBusUnanswered,
+	require.Equal(t, listenerwire.CodeNotSent,
 		h.send(script, fields{"target_session": "ses_nobody", "message": "hello"}).says(t, http.StatusServiceUnavailable).Code)
 	require.Empty(t, h.messages())
 }
@@ -183,7 +183,8 @@ func TestAnUnreadPrivateListRefusesOnlyWhatItWouldDecide(t *testing.T) {
 	send := fields{"target_session": "ses_b", "message": "hello"}
 
 	got := h.send(script, send)
-	require.Equal(t, "private_projects_unknown", got.says(t, http.StatusServiceUnavailable).Code)
+	require.Equal(t, listenerwire.CodePrivateProjectsUnknown, got.says(t, http.StatusServiceUnavailable).Code)
+	require.True(t, strings.HasPrefix(got.says(t, http.StatusServiceUnavailable).Error, contracts.MessageNotSentPrefix+": "), got.body)
 	require.Equal(t, "1", got.header.Get("Retry-After"))
 	require.Empty(t, h.messages())
 	h.send(agent("ses_a", "CORE"), send).says(t, http.StatusOK)
@@ -317,4 +318,43 @@ func TestAFinishedBodyPastItsLimitIsRefusedAndCounted(t *testing.T) {
 	require.Contains(t, got.Error, "finished body")
 	require.Equal(t, int64(1), counted(h.front.counters.finishedBodyRefused, "", ""))
 	require.Empty(t, h.messages())
+}
+
+func TestWhatFailsBeforeItsWriteSaysThatNothingWasSent(t *testing.T) {
+	plain := fields{"source": "agent", "source_session": "ses_a", "target_session": "ses_b", "message": "hello"}
+	keyed := fields{"source": "agent", "source_session": "ses_a", "target_session": "ses_b", "message": "hello", "idempotency_key": "k1"}
+	subagents := fields{"source": "agent", "source_session": subagentOf("ses_a", "one"), "target_session": "ses_b", "message": "hello"}
+	topic := fields{"source": "agent", "source_session": "ses_a", "topic": widgets, "message": "hello"}
+	for name, row := range map[string]struct {
+		breaks  func(t *testing.T, h *hub)
+		publish string
+		prefix  string
+	}{
+		"a closed connection": {func(_ *testing.T, h *hub) { h.client.Close() }, listenerwire.CodeNotSent, contracts.MessageNotSentPrefix},
+		"a frozen hub":        {func(t *testing.T, h *hub) { t.Cleanup(h.server.Freeze(t)) }, listenerwire.CodeMaybeStored, contracts.BusUnansweredPrefix},
+		"a log that is gone": {func(t *testing.T, h *hub) { require.NoError(t, h.js.DeleteStream(bus.Stream)) },
+			listenerwire.CodeBusUnanswered, contracts.BusUnansweredPrefix},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.heard()
+			h.privateProjects()
+			h.follows("ses_a", nil, contracts.LegacyAgentSubject(subagentOf("ses_a", "one")))
+			h.follows("ses_b", nil)
+			h.runs("ses_b", "the reader")
+			h.open()
+			h.send(agent("ses_a"), plain).says(t, http.StatusOK)
+			row.breaks(t, h)
+
+			for _, body := range []fields{plain, keyed, subagents} {
+				got := h.send(agent("ses_a"), body)
+				require.Equal(t, listenerwire.CodeNotSent, got.says(t, http.StatusServiceUnavailable).Code, got.body)
+				require.True(t, strings.HasPrefix(got.says(t, http.StatusServiceUnavailable).Error, contracts.MessageNotSentPrefix+": "), got.body)
+				require.Equal(t, "1", got.header.Get("Retry-After"))
+			}
+			got := h.publish(agent("ses_a"), topic)
+			require.Equal(t, row.publish, got.says(t, http.StatusServiceUnavailable).Code, got.body)
+			require.True(t, strings.HasPrefix(got.says(t, http.StatusServiceUnavailable).Error, row.prefix+": "), got.body)
+		})
+	}
 }

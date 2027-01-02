@@ -113,7 +113,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			t.Fatal("seeded apply failed")
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
-			const other = "KV_" + bus.InterestBucket
+			const other = "KV_" + bus.CIStateBucket
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+other, nats.StreamConfig{Name: other, MaxMsgs: 1})
 		})
 		t.Run("step_09_add_the_named_lanes_to_the_log_alone", func(t *testing.T) {

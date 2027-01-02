@@ -61,6 +61,7 @@ type callerKey struct{}
 // hub is a NATS server with the stores that the calls read, and with none of the listener's old ones.
 type hub struct {
 	t           *testing.T
+	server      *testnats.Server
 	url         string
 	admin       *nats.Conn
 	js          nats.JetStreamContext
@@ -74,8 +75,8 @@ type hub struct {
 
 func newHub(t *testing.T) *hub {
 	t.Helper()
-	_, url := testnats.Start(t)
-	h := &hub{t: t, url: url, admin: testnats.Connect(t, url), metrics: metrics.New()}
+	server, url := testnats.Start(t)
+	h := &hub{t: t, server: server, url: url, admin: testnats.Connect(t, url), metrics: metrics.New()}
 	t.Cleanup(h.admin.Close)
 	js, err := h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -96,8 +97,13 @@ func newHub(t *testing.T) *hub {
 // heard says that the service which hears the sessions has been there since long before now.
 func (h *hub) heard() {
 	h.t.Helper()
+	h.heardFor(time.Hour)
+}
+
+func (h *hub) heardFor(span time.Duration) {
+	h.t.Helper()
 	now := time.Now()
-	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now})
+	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-span), Previous: now})
 	require.NoError(h.t, err)
 	_, err = kvpublish.Put(testwait.Context(h.t), h.admin, "$KV."+native.PresenceBucket+"."+native.ReadServiceKey, record)
 	require.NoError(h.t, err)
@@ -246,9 +252,36 @@ func (h *hub) call(caller Caller, method, path string, body any, headers ...stri
 	for i := 0; i+1 < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
+	return h.serve(request)
+}
+
+func (h *hub) serve(request *http.Request) answer {
 	response := httptest.NewRecorder()
 	h.routes.ServeHTTP(response, request)
 	return answer{status: response.Code, header: response.Header(), body: response.Body.String()}
+}
+
+// requests gives the bodies of the requests on subject since the last call.
+func (h *hub) requests(subject string) func() []string {
+	h.t.Helper()
+	heard, err := h.admin.SubscribeSync(subject)
+	require.NoError(h.t, err)
+	require.NoError(h.t, h.admin.Flush())
+	return func() []string {
+		h.t.Helper()
+		require.NoError(h.t, h.admin.Flush())
+		var bodies []string
+		for {
+			pending, _, err := heard.Pending()
+			require.NoError(h.t, err)
+			if pending == 0 {
+				return bodies
+			}
+			request, err := heard.NextMsg(time.Second)
+			require.NoError(h.t, err)
+			bodies = append(bodies, string(request.Data))
+		}
+	}
 }
 
 type fields = map[string]any

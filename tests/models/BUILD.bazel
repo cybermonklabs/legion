@@ -97,10 +97,7 @@ filegroup(
         "matrix-leg.sh",
         "publish-order-ci-targets.txt",
     ],
-    visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 
 # keep
@@ -313,13 +310,9 @@ filegroup(
     srcs = glob(["notice-delivery/**"]) + [
         "manifest.json",
         "//packages/daemon/internal/daemon:notice_delivery_replay_test.go",
-        "//packages/envoy/cmd/listener:notice_delivery_replay_test.go",
         "//tools/models/internal/runner:manifest_source_paths",
     ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy/cmd/listener:__pkg__",
-    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # keep
@@ -334,10 +327,7 @@ sh_binary(
     testonly = True,
     srcs = ["notice-delivery/check-replay-cases.sh"],
     data = [":notice_delivery_required_cases"],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy/cmd/listener:__pkg__",
-    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # keep

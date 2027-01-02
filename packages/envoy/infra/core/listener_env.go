@@ -40,8 +40,6 @@ type ListenerConfig struct {
 	PublicURL                    string
 	ProofOrigins                 []string
 	StreamsOperatorMade          bool
-	HostListener                 bool
-	ConsumerNames                string
 	SourceCheck                  bool
 }
 
@@ -237,8 +235,8 @@ func (c ListenerConfig) Check() error {
 			return err
 		}
 	}
-	if c.NotificationsAllowMsgTTL && (c.HostListener || c.NotificationsRetention == bus.NotificationsRetentionInterest) {
-		return InputErrorf("notificationsAllowMsgTtl", "notificationsAllowMsgTtl requires a stream-owning listener with Limits retention")
+	if c.NotificationsAllowMsgTTL && c.NotificationsRetention == bus.NotificationsRetentionInterest {
+		return InputErrorf("notificationsAllowMsgTtl", "notificationsAllowMsgTtl requires Limits retention")
 	}
 	if c.SenderMessagesPerMinute < 0 || c.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute {
 		return InputErrorf("senderMessagesPerMinute", "senderMessagesPerMinute %d is outside 0-%d",
@@ -252,10 +250,7 @@ func (c ListenerConfig) Check() error {
 			"senderMessageBurst %d is set with no senderMessagesPerMinute, and the listener refuses a burst with no rate when it boots",
 			c.SenderMessageBurst)
 	}
-	if err := c.checkBroker(""); err != nil {
-		return err
-	}
-	return CheckConsumerNames("consumerNames", c.ConsumerNames)
+	return c.checkBroker("")
 }
 
 func checkNATSURLs(input, setting string, urls []string) error {
@@ -369,12 +364,6 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.StreamsOperatorMade {
 		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
-	}
-	if c.HostListener {
-		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
-	}
-	if c.ConsumerNames != "" {
-		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)
 	}
 	if c.SourceCheck {
 		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")

@@ -104,9 +104,12 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	}
 }
 
-// ProvisionOn makes, on one server, each store of Configs that is missing, and gives each group that has no
-// record yet to the role service.
-func ProvisionOn(js nats.JetStreamContext) error {
+// ProvisionOn is ProvisionCopies for one server.
+func ProvisionOn(js nats.JetStreamContext) error { return ProvisionCopies(js, 1) }
+
+// ProvisionCopies makes each store of Configs that is missing, with replicas copies, and gives each group that
+// has no record yet to the role service.
+func ProvisionCopies(js nats.JetStreamContext, replicas int) error {
 	for name, config := range Configs() {
 		switch _, err := js.StreamInfo(name); {
 		case err == nil:
@@ -114,7 +117,7 @@ func ProvisionOn(js nats.JetStreamContext) error {
 		case !errors.Is(err, nats.ErrStreamNotFound):
 			return fmt.Errorf("read stream %s: %w", name, err)
 		}
-		config.Metadata = withIdentity(config.Metadata)
+		config.Metadata, config.Replicas = withIdentity(config.Metadata), replicas
 		if _, err := js.AddStream(&config); err != nil {
 			return fmt.Errorf("make stream %s: %w", name, err)
 		}

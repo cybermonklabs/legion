@@ -133,10 +133,9 @@ var credentialLabels = map[string]string{
 	"accountScopedAuth":     "Caller ServiceAccount token",
 	"introspectorAuth":      "Caller ServiceAccount token, answered for its account",
 	"serviceAuth":           "Service login ServiceAccount token",
-	"edgeListenerAuth":      "Edge listener identity token",
 	"signInAuth":            "Broker sign-in session",
 	"operatorAuth":          "NATS writer hold operator's platform token",
-	"sessionMoveAuth":       "Platform token of the operator or of a session-move entry",
+	"sessionMoveAuth":       "Platform token of the operator entry of BROKER_NATS_SERVICES",
 	"holdReadAuth":          "NATS writer hold operator or read-only Google caller",
 }
 

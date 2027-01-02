@@ -19,6 +19,7 @@ func dispatchSandboxArgs() *gcp.DispatchArgs {
 		EnvoyImage:         dispatchEnvoyImage,
 		CloudSqlProxyImage: dispatchProxyImage,
 		NatsSeedSecret:     pulumi.String("projects/example-project/secrets/example-nats-seed"),
+		NatsAudience:       dispatchNatsAudience,
 		AllowedNamespaces:  []string{"legion"},
 	}
 	setInClusterNats(args)

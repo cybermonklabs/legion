@@ -70,7 +70,7 @@ func proveNativeFinding(t *testing.T, name string) {
 		r.keepSessionFile(root, architect.session)
 	}
 	rootTopic := notify.RoleTopicPrefix + string(architect.token)
-	inbox, relay := findingInbox(t, listener, bus, architect)
+	inbox, mail := findingInbox(t, bus, architect)
 	var childInbox <-chan idleRigEnvelope
 	if name == "closed-child-retro" {
 		var child struct {
@@ -84,7 +84,7 @@ func proveNativeFinding(t *testing.T, name string) {
 		r.issues = append(r.issues, walkIssue{key: child.Key, title: "Deliver the child change"})
 		r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 		r.on(child.Key)
-		childInbox, _ = findingInbox(t, listener, bus, r.worker(claim.RoleArchitect))
+		childInbox, _ = findingInbox(t, bus, r.worker(claim.RoleArchitect))
 	}
 	late := name == "closed-root-retro" || name == "closed-child-retro"
 	issue := r.key
@@ -149,7 +149,7 @@ Review the change.
 	topic := topics[1]
 	t.Logf("%s was told %q, expected the tree root's role %q", worker.worker.role, spec.Prompt.Addressing, rootTopic)
 	r.on(root)
-	findingInbox(t, listener, bus, worker.worker)
+	findingInbox(t, bus, worker.worker)
 	offline := name == "offline-architect"
 	if offline {
 		before := r.d.claim(architect.token)
@@ -160,49 +160,41 @@ Review the change.
 		if status != http.StatusNoContent {
 			t.Fatalf("end the architect = %d %s", status, body)
 		}
-		if err := relay.Unsubscribe(); err != nil {
+		if err := mail.end(); err != nil {
 			t.Fatal(err)
-		}
-		status, ended := listener.freeClaims(architect.session)
-		if status != http.StatusOK && status != http.StatusNoContent {
-			t.Fatalf("end Envoy registration of %s = %d %s", architect.session, status, ended)
 		}
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect process to end", func() bool {
 			saved := r.d.claim(architect.token)
 			return saved.Locator == nil || saved.Generation > before.Generation
 		})
-		t.Logf("architect session %s ended (generation %d); Envoy registration ended with HTTP %d", architect.session, before.Generation, status)
+		t.Logf("architect session %s ended (generation %d) and gave its role up", architect.session, before.Generation)
 	}
 
 	finding := fmt.Sprintf("Incidental defect in %s task work, head %s: the empty input loses its error.", issue, head)
-	publish := func(destination, text string, keep *bool) (int, string) {
-		body := map[string]any{"topic": destination, "message": text, "source": "agent",
-			"source_session": worker.saved.Session, "idempotency_key": text}
-		if keep != nil {
-			body["keep"] = *keep
-		}
-		status, answer := listener.publish(body)
+	publish := func(destination, text string, connectedOnly bool) (int, string) {
+		status, answer := listener.publish(map[string]any{"topic": destination, "message": text, "source": "agent",
+			"source_session": worker.saved.Session, "idempotency_key": text, "connected_only": connectedOnly})
 		t.Logf("Envoy publish by %s to %s = HTTP %d %s", worker.saved.Session, destination, status, answer)
 		return status, answer
 	}
 	refusal := "Refusal probe: " + finding
 	if offline {
-		status, answer := publish(topic, refusal, new(false))
-		if status < 400 || !(strings.Contains(answer, "unclaimed") || strings.Contains(answer, "holder_lapsed")) {
-			t.Fatalf("publish without keep had no refusal visible to the worker: %d %s", status, answer)
+		status, answer := publish(topic, refusal, true)
+		if status != http.StatusConflict || !strings.Contains(answer, "no live holder") {
+			t.Fatalf("a publish for a live architect alone had no refusal visible to the worker: %d %s", status, answer)
 		}
 	}
 	wrongTopic := control == "other-topic"
 	var wrongInbox <-chan idleRigEnvelope
 	if wrongTopic {
-		wrongInbox, _ = findingInbox(t, listener, bus, review.worker)
+		wrongInbox, _ = findingInbox(t, bus, review.worker)
 		topic = notify.RoleTopicPrefix + string(review.worker.token)
 	}
 	sender, found, err := r.st.ReadClaim(t.Context(), worker.worker.token)
 	if err != nil || !found || sender.Session != worker.saved.Session || sender.Locator == nil {
 		t.Fatalf("the bound sender %s has no live process at publish: %+v (%v)", worker.saved.Session, sender, err)
 	}
-	status, body := publish(topic, finding, nil)
+	status, body := publish(topic, finding, false)
 	var answer struct {
 		idleRigRoleAnswer
 		EventID string `json:"event_id"`
@@ -211,7 +203,7 @@ Review the change.
 		t.Fatalf("Envoy did not return a finding event ID: HTTP %d %s (%v)", status, body, err)
 	}
 	if offline && !wrongTopic {
-		if status != http.StatusAccepted || !answer.Kept || answer.KeptUntil <= time.Now().UnixMilli() {
+		if status != http.StatusAccepted || !answer.Kept {
 			t.Fatalf("Envoy did not keep the worker's publication while the architect was away: %d %s", status, body)
 		}
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to relaunch the architect", func() bool {
@@ -222,7 +214,7 @@ Review the change.
 		if architect.session == endedSession {
 			t.Fatalf("the relaunched architect registered the ended session %s", endedSession)
 		}
-		inbox, _ = findingInbox(t, listener, bus, architect)
+		inbox, _ = findingInbox(t, bus, architect)
 	} else if status != http.StatusOK {
 		t.Fatalf("live role publish = %d %s", status, body)
 	}
@@ -243,7 +235,7 @@ Review the change.
 	}
 	t.Logf("architect %s of %s actually received finding event %s, %q", architect.session, root, received.EventID, received.text())
 	barrier := "After " + finding
-	barrierStatus, barrierBody := publish(rootTopic, barrier, nil)
+	barrierStatus, barrierBody := publish(rootTopic, barrier, false)
 	if barrierStatus != http.StatusOK {
 		t.Fatalf("send receipt barrier = %d %s", barrierStatus, barrierBody)
 	}
@@ -397,41 +389,22 @@ func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idle
 	return merged, finalizationSeq
 }
 
-func findingInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, worker *stepClaimant) (<-chan idleRigEnvelope, *nats.Subscription) {
+func findingInbox(t *testing.T, bus *nats.Conn, worker *stepClaimant) (<-chan idleRigEnvelope, *rigSession) {
 	t.Helper()
-	session := worker.session
 	messages := make(chan idleRigEnvelope, 128)
-	sub, err := bus.Subscribe(idleRigDeliverSubjectPrefix+session, func(msg *nats.Msg) {
-		if msg.Header.Get(idleRigProbeHeader) != "1" {
-			var envelope idleRigEnvelope
-			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-				t.Errorf("decode the Envoy relay of %s: %v", session, err)
-				return
-			}
-			messages <- envelope
-		}
-		_ = msg.Respond([]byte(idleRigRelayDone))
+	mail := newRigSession(bus, worker.session, func(envelope idleRigEnvelope) error {
+		messages <- envelope
+		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := bus.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range []struct {
-		path string
-		body map[string]any
-	}{
-		{"/v1/interests/subscribe", map[string]any{"session_id": session, "topics": []string{}, "self_subscribed": true,
-			"delivery": map[string]any{"consumer": true, "epoch": fmt.Sprint(worker.r.d.claim(worker.token).Generation)}}},
-		{"/v1/roles/set", map[string]any{"session_id": session, "role": string(worker.token)}},
+	t.Cleanup(func() { _ = mail.end() })
+	for _, step := range []func() error{
+		func() error { return mail.open(true) }, mail.beat, func() error { return mail.claim(string(worker.token)) },
 	} {
-		if status, answer := listener.call(call.path, call.body); status != http.StatusOK {
-			t.Fatalf("%s of %s = %d %s", call.path, session, status, answer)
+		if err := step(); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return messages, sub
+	return messages, mail
 }
 
 func receiveFinding(t *testing.T, inbox <-chan idleRigEnvelope, eventID, text string, unexpected ...string) idleRigEnvelope {

@@ -17,7 +17,7 @@ func endpointSubject(t *testing.T, endpoint, machineID string) string {
 	return subject
 }
 
-func TestDispatchAloneAsksItsOwnEndpointsAndNoGrantServesThem(t *testing.T) {
+func TestDispatchAsksItsOwnEndpointsAndTheListenerBesideItServesThem(t *testing.T) {
 	t.Parallel()
 	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
 	grants := grantTable(t)
@@ -27,18 +27,21 @@ func TestDispatchAloneAsksItsOwnEndpointsAndNoGrantServesThem(t *testing.T) {
 		for _, machine := range machines {
 			t.Run(name+"/"+machine, func(t *testing.T) {
 				t.Parallel()
-				asks := name == "Dispatch("+machine+")"
+				asks, serves := name == "Dispatch("+machine+")", name == "DispatchListener("+machine+")"
+				only := func(held bool, entry string) []string {
+					if held {
+						return []string{entry}
+					}
+					return nil
+				}
 				for _, endpoint := range native.DispatchEndpoints() {
 					subject := endpointSubject(t, endpoint, machine)
-					var want []string
-					if asks {
-						want = []string{subject}
-					}
-					require.Equal(t, want, reachingEntries(grant.Publish, subject), "%s's publish entries that reach %s", name, subject)
-					require.Empty(t, reachingEntries(grant.Subscribe, subject), "%s's subscribe entries that reach %s", name, subject)
+					require.Equal(t, only(asks, subject), reachingEntries(grant.Publish, subject), "%s's publish entries that reach %s", name, subject)
+					require.Equal(t, only(serves, subject+" "+bus.DispatchEndpointsQueue), reachingEntries(grant.Subscribe, subject), "%s's subscribe entries that reach %s", name, subject)
+					require.False(t, admitsPlain(grant, subject), "%s subscribes %s outside the queue group", name, subject)
 				}
 				replies := natsgrant.DispatchEndpointsReplyPrefix(machine) + ".>"
-				require.Empty(t, reachingEntries(grant.Publish, replies), "%s's publish entries that reach %s", name, replies)
+				require.Equal(t, only(serves, replies), reachingEntries(grant.Publish, replies), "%s's publish entries that reach %s", name, replies)
 			})
 		}
 	}

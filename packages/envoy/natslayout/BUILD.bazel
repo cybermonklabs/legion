@@ -19,7 +19,6 @@ go_library(
     deps = [
         "//packages/envoy/acprelay",
         "//packages/envoy/cievidence",
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/stores",

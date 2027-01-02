@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -23,12 +24,12 @@ func (f *follows) Followed(ctx context.Context, subject string) (bool, error) {
 }
 
 func (f *follows) names(p mergestate.PullRequest) []mergestate.PullRequest {
-	names := []mergestate.PullRequest{{Owner: contracts.SanitizeSubjectSegment(p.Owner), Repo: contracts.SanitizeSubjectSegment(p.Repo), Number: p.Number}}
+	names := []mergestate.PullRequest{subjectName(mergestate.PullRequest{Owner: p.Owner, Repo: p.Repo, Number: p.Number})}
 	for _, pair := range f.renames.Pairs() {
 		owner, repo, _ := strings.Cut(pair.Current, "/")
 		if strings.EqualFold(owner, p.Owner) && strings.EqualFold(repo, p.Repo) {
 			owner, repo, _ = strings.Cut(pair.Former, "/")
-			names = append(names, mergestate.PullRequest{Owner: contracts.SanitizeSubjectSegment(owner), Repo: contracts.SanitizeSubjectSegment(repo), Number: p.Number})
+			names = append(names, subjectName(mergestate.PullRequest{Owner: owner, Repo: repo, Number: p.Number}))
 		}
 	}
 	return names
@@ -52,43 +53,59 @@ func (f *follows) Read(ctx context.Context, pulls ...mergestate.PullRequest) (me
 		f.logger.Warn("merge state knows no follower at the moment, because the lists in the log cannot be read",
 			slog.Int("pull_requests", len(pulls)), slog.String("error", err.Error()))
 	}
-	found := &followedPulls{whole: err == nil, sessions: map[mergestate.PullRequest][]string{}}
+	found := &followedPulls{whole: err == nil, named: map[mergestate.PullRequest][]string{}, moved: map[mergestate.PullRequest][]string{}}
 	for _, interest := range listed {
 		for _, topic := range interest.Topics {
 			pull, ok := mergestate.NamesPullRequest(topic)
 			if !ok {
 				continue
 			}
-			if moved, ok := f.MovedRepository(pull); ok {
-				pull.Owner, pull.Repo = contracts.SanitizeSubjectSegment(strings.ToLower(moved.Owner)), contracts.SanitizeSubjectSegment(strings.ToLower(moved.Repo))
-			}
 			pull.TopicOnly = false
-			found.sessions[pull] = append(found.sessions[pull], interest.SessionID)
+			if current, ok := f.MovedRepository(pull); ok {
+				pull = inLowerCase(subjectName(current))
+				found.moved[pull] = append(found.moved[pull], interest.SessionID)
+				continue
+			}
+			found.named[pull] = append(found.named[pull], interest.SessionID)
 		}
-	}
-	for pull, sessions := range found.sessions {
-		slices.Sort(sessions)
-		found.sessions[pull] = slices.Compact(sessions)
 	}
 	return found, nil
 }
 
+// followedPulls holds who follows each pull request: in named under the name that the topic spells, and in
+// moved, for a topic of a repository's former name, under the current name in lower case, since GitHub spells
+// that name in its own letter case.
 type followedPulls struct {
-	whole    bool
-	sessions map[mergestate.PullRequest][]string
+	whole        bool
+	named, moved map[mergestate.PullRequest][]string
+}
+
+func subjectName(p mergestate.PullRequest) mergestate.PullRequest {
+	p.Owner, p.Repo = contracts.SanitizeSubjectSegment(p.Owner), contracts.SanitizeSubjectSegment(p.Repo)
+	return p
+}
+
+func inLowerCase(p mergestate.PullRequest) mergestate.PullRequest {
+	p.Owner, p.Repo = strings.ToLower(p.Owner), strings.ToLower(p.Repo)
+	return p
 }
 
 func (f *followedPulls) Whole() bool { return f.whole }
 
 func (f *followedPulls) Sessions(p mergestate.PullRequest) []string {
 	p.TopicOnly = false
-	p.Owner, p.Repo = contracts.SanitizeSubjectSegment(p.Owner), contracts.SanitizeSubjectSegment(p.Repo)
-	return f.sessions[p]
+	p = subjectName(p)
+	sessions := slices.Concat(f.named[p], f.moved[inLowerCase(p)])
+	slices.Sort(sessions)
+	return slices.Compact(sessions)
 }
 
 func (f *followedPulls) Subscriptions() ([]mergestate.Subscription, error) {
+	pulls := maps.Clone(f.named)
+	maps.Copy(pulls, f.moved)
 	var out []mergestate.Subscription
-	for pull, sessions := range f.sessions {
+	for pull := range pulls {
+		sessions := f.Sessions(pull)
 		pull.TopicOnly = true
 		out = append(out, mergestate.Subscription{PullRequest: pull, Sessions: sessions})
 	}

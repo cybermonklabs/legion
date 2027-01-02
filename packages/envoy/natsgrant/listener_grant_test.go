@@ -1,11 +1,13 @@
 package natsgrant_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -33,6 +35,8 @@ func TestAListenersLoginReachesWhatItKeepsAndNothingOfTheOldDelivery(t *testing.
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.reader.notifications.github.octo-org.octo-repo.pr.1.checks",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.reader",
 	}
 	protectedLanes := []string{
 		"notifications.envoy.resume.ses_a",
@@ -51,7 +55,11 @@ func TestAListenersLoginReachesWhatItKeepsAndNothingOfTheOldDelivery(t *testing.
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.agent.ses_a",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.reader.notifications.agent.>",
-		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.s-ses_a",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.notifications.github.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.notifications.agent.>",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-hub",
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-example-hub",
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
@@ -87,6 +95,63 @@ func TestAListenersLoginReachesWhatItKeepsAndNothingOfTheOldDelivery(t *testing.
 				require.Empty(t, collisions(login, []string{"envoy.roles.v1." + verb + ".>"}), "the login calls %s", verb)
 			}
 		})
+	}
+}
+
+func writtenAndReadDirectly(p natsgrant.Permissions) []string {
+	const direct, keys = "$JS.API.DIRECT.GET.", "$KV."
+	token := func(subject string, at int) string {
+		tokens := strings.Split(subject, ".")
+		if at >= len(tokens) {
+			return ">"
+		}
+		return tokens[at]
+	}
+	stores := map[string]bool{"any_other_store": true}
+	for _, entry := range p.Publish {
+		if strings.HasPrefix(entry, direct) {
+			stores[strings.TrimPrefix(token(entry, 4), "KV_")] = true
+		}
+		if strings.HasPrefix(entry, keys) {
+			stores[token(entry, 1)] = true
+		}
+	}
+	reaches := func(subject string) bool {
+		return slices.ContainsFunc(p.Publish, func(entry string) bool { return natsgrant.SubjectsOverlap(entry, subject) }) &&
+			!slices.ContainsFunc(p.PublishDeny, func(entry string) bool { return bus.SubjectContains(entry, subject) })
+	}
+	var both []string
+	for store := range stores {
+		if store == "*" || store == ">" {
+			continue
+		}
+		if reaches(keys+store+".>") && (reaches(direct+"KV_"+store) || reaches(direct+"KV_"+store+".>")) {
+			both = append(both, store)
+		}
+	}
+	slices.Sort(both)
+	return both
+}
+
+func TestNoListenersLoginHasADirectGetOfAStoreThatItWrites(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatchListener} {
+		entry, err := natsgrant.ListenerEntry(kind, "example-hub", []string{"example"}, true)
+		require.NoError(t, err)
+		require.Empty(t, writtenAndReadDirectly(entry), kind)
+
+		for added, want := range map[string]string{
+			"$KV.envoy_presence.>":                     "envoy_presence",
+			"$KV.envoy_presence.ses_a.*":               "envoy_presence",
+			"$JS.API.DIRECT.GET.KV_legion_agents.>":    "legion_agents",
+			"$JS.API.DIRECT.GET.KV_legion_agents":      "legion_agents",
+			"$JS.API.DIRECT.GET.*.$KV.legion_agents.>": "legion_agents",
+			"$JS.API.DIRECT.GET.>":                     "legion_agents",
+		} {
+			wider := entry
+			wider.Publish = append(slices.Clone(entry.Publish), added)
+			require.Contains(t, writtenAndReadDirectly(wider), want, "%s with %s", kind, added)
+		}
 	}
 }
 
