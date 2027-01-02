@@ -89,16 +89,6 @@ var CreateTint = routing.Declare(Operations, routing.Operation[CreateTintInput, 
 	Policy: newProjectWrite,
 })
 
-// CreateVarnish is the same write as a generated operation, whose handler takes the request and
-// the writer.
-var CreateVarnish = routing.Declare(Operations, routing.Generated(routing.Operation[CreatePaintInput, PaintOutput]{
-	Huma: huma.Operation{
-		Method: http.MethodPost, Path: "/projects/{key}/scratch-varnishes", Description: "Add a varnish to a project.",
-		DefaultStatus: http.StatusCreated,
-	},
-	Policy: projectWrite,
-}))
-
 // newProjectWrite is projectWrite at an address that nothing served before, which /api/v2 alone has.
 var newProjectWrite = func() routing.Policy {
 	policy := projectWrite

@@ -162,12 +162,11 @@ func TestATypedWriteIsHandedOverWhole(t *testing.T) {
 		{"a typed write whose answer did not encode", scratchops.CreatePaint.Facts(), inParts("application/json", http.StatusCreated), http.StatusCreated, "", true},
 		{"a typed write of bytes", scratchops.CreatePaint.Facts(), inParts("text/plain", http.StatusCreated, "red ", "paint"), http.StatusCreated, "red paint", false},
 		{"a typed write that answers no body", scratchops.CreatePaint.Facts(), inParts("", http.StatusNoContent), http.StatusNoContent, "", false},
-		{"a generated write", scratchops.CreateVarnish.Facts(), inParts("application/json", http.StatusCreated, `{"name":"red"}`), http.StatusCreated, `{"name":"red"}`, false},
 		{"a typed read", scratchops.ReadPaint.Facts(), inParts("application/json", http.StatusOK, `{"name":"red"}`), http.StatusOK, `{"name":"red"}`, false},
 	} {
 		route, _ := humaserve.RouteAt(test.facts, core.ApiV2)
 		w := &namingWriter{ResponseRecorder: httptest.NewRecorder()}
-		humaserve.Handler(route, test.facts, test.answer)(w, httptest.NewRequest(route.Method, "/api/v2/things", nil))
+		humaserve.Handler(route, test.answer)(w, httptest.NewRequest(route.Method, "/api/v2/things", nil))
 		status, body, passed := w.Code, w.Body.String(), w.Body.Len()
 		if test.handed {
 			status, body = w.status, w.body

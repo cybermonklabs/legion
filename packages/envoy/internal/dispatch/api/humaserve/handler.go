@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// Handler is next, the handler that Huma's policy layer gives for the operation of facts, as the
-// handler of route inside the server's layers.
+// Handler is next, the handler that Huma's policy layer gives for the operation of route, as the
+// route's handler inside the server's layers.
 //
 // The layer that names a write's recipients adds them to the value that routing.WriteJSON is given,
 // and Huma writes a status and then encoded bytes. So a typed operation's answer on a route that
 // reports them is held and handed to WriteJSON whole. An answer that Huma could not encode has no
 // bytes: WriteJSON's writer refuses it as a fault, as it refuses a row's.
-func Handler(route core.ApiRoute, facts routing.OperationFacts, next http.Handler) http.HandlerFunc {
-	if facts.Generated || !core.ReportsWriteRecipients(route) {
+func Handler(route core.ApiRoute, next http.Handler) http.HandlerFunc {
+	if !core.ReportsWriteRecipients(route) {
 		return next.ServeHTTP
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -44,8 +44,8 @@ func TestARefusalOfAModuleIsRecordedAsTheServersOwn(t *testing.T) {
 		"a typed handler's whole refusal": func(layers layersOf) http.Handler {
 			return mount(t, server, layers, typedThings(func() error { return whole }))
 		},
-		"a generated handler's whole refusal": func(layers layersOf) http.Handler {
-			return mount(t, server, layers, generatedThings(func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, whole) }))
+		"a row's whole refusal": func(layers layersOf) http.Handler {
+			return rowThings(server, layers, func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, whole) })
 		},
 		"a check before the handler": func(layers layersOf) http.Handler {
 			return layers(routing.OperationFacts{Huma: huma.Operation{Method: http.MethodGet, Path: "/api/v2/things"}},

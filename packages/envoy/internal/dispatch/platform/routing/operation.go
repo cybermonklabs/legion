@@ -41,10 +41,9 @@ type Operation[I, O any] struct {
 	Body    BodyForm
 	Answers AnswerForm
 
-	module    string
-	defaults  Policy
-	generated bool
-	shape     *inputShape
+	module   string
+	defaults Policy
+	shape    *inputShape
 }
 
 // BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union with
@@ -104,7 +103,6 @@ type OperationFacts struct {
 	Body     RequestBody
 	Answers  AnswerSet
 
-	Generated    bool
 	ServedBefore bool
 	Reader       Reader
 
@@ -127,7 +125,7 @@ const (
 func (op Operation[I, O]) Facts() OperationFacts {
 	shape := op.input()
 	facts := OperationFacts{
-		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Generated: op.generated,
+		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults,
 		Register: func(api huma.API, facts OperationFacts) {
 			register(api, facts, shape, func(context.Context, *I) (*O, error) { return nil, nil }, func(context.Context) (*O, error) { return nil, nil })
 		},

@@ -24,8 +24,7 @@ func readPalette(_ context.Context, in *scratchops.ReadPaletteInput) (*routing.R
 
 func readPaletteRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	in := scratchops.ReadPalette.Input(request)
-	palette, err := paletteOf(in.Name, in.Download)
+	palette, err := paletteOf(r.PathValue("name"), queryField[bool](request, "Download"))
 	if err != nil {
 		routing.WriteError(w, r, err)
 		return
@@ -69,9 +68,7 @@ func watchCoats(_ context.Context, in *scratchops.WatchCoatsInput) (*routing.Str
 }
 
 func watchCoatsRow(w http.ResponseWriter, r *http.Request) {
-	request, _ := routing.RequestOf(r.Context())
-	in := scratchops.WatchCoats.Input(request)
-	coats, err := coatsAfter(in.Name, in.LastEventID)
+	coats, err := coatsAfter(r.PathValue("name"), r.Header.Get("Last-Event-ID"))
 	if err != nil {
 		routing.WriteError(w, r, err)
 		return

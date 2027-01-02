@@ -108,10 +108,6 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			written("a typed write", red, http.StatusCreated, created),
 			written("a typed write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
 		},
-		scratchops.CreateVarnish.Ref(): {
-			written("a generated write", red, http.StatusCreated, created),
-			written("a generated write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
-		},
 		scratchops.ReadPalette.Ref(): {
 			{why: "JSON bytes", name: "dusk", status: http.StatusOK,
 				starting: "{ \"hues\": [\"red & <blue>\"] }\n"},
@@ -194,7 +190,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 		if !served {
 			t.Errorf("%s %s is mounted, and RouteAt serves it at no such version", facts.Huma.Method, facts.Huma.Path)
 		}
-		return versioned(facts, humaserve.Handler(route, facts, next))
+		return versioned(facts, humaserve.Handler(route, next))
 	}, bindings)
 	rows := http.NewServeMux()
 	each := sentToEachForm()

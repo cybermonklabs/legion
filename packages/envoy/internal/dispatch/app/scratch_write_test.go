@@ -17,9 +17,9 @@ const (
 	dryCoat = `{"state":"dry","hours":3}`
 )
 
-// TestTheScratchWriteProvesTheForm sends the scratch module's writes, a typed one whose body is one
-// of two types and a generated one, to the operation and to the same operation served as a row: the
-// two answer alike, name the write's recipients alike, and keep and replay one answer for one key.
+// TestTheScratchWriteProvesTheForm sends two of the scratch module's writes, one whose body is one of
+// two types and one whose body has one type, to the operation and to the same operation served as a row:
+// the two answer alike, name the write's recipients alike, and keep and replay one answer for one key.
 func TestTheScratchWriteProvesTheForm(t *testing.T) {
 	t.Parallel()
 	forms := newScratchForms(t)
@@ -27,8 +27,8 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 	for _, write := range []struct {
 		form, path, body, answer, other string
 	}{
-		{"a typed write", "/projects/ACME/scratch-coats", wetCoat, `{"state":"wet","name":"red","finish":{"gloss":true},"hours":0,`, dryCoat},
-		{"a generated write", "/projects/ACME/scratch-varnishes", newPaint, `{"name":"red","shade":"","finish":{"gloss":true},`, `{"name":"blue"}`},
+		{"a write of one of two types", "/projects/ACME/scratch-coats", wetCoat, `{"state":"wet","name":"red","finish":{"gloss":true},"hours":0,`, dryCoat},
+		{"a write of one type", "/projects/ACME/scratch-paints", newPaint, `{"name":"red","shade":"","finish":{"gloss":true},`, `{"name":"blue"}`},
 	} {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			send := func(query, body string, headers ...string) scratchRequest {
@@ -45,7 +45,7 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 			forms.answers(t, why+" with an unknown member", send("", strings.Replace(write.body, `{`, `{"sheen":2,`, 1)), http.StatusCreated, write.answer)
 			forms.answers(t, why+" with a body that is no JSON", send("", `{"name"`), http.StatusBadRequest, `{"code":"`)
 			forms.answers(t, why+" that its handler refuses", send("", map[string]string{
-				"/projects/ACME/scratch-coats": `{"state":"dry","hours":-1}`, "/projects/ACME/scratch-varnishes": `{"name":""}`,
+				"/projects/ACME/scratch-coats": `{"state":"dry","hours":-1}`, "/projects/ACME/scratch-paints": `{"name":""}`,
 			}[write.path]), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
 
 			key := "a-key" + strings.ReplaceAll(prefix+write.path, "/", "-")

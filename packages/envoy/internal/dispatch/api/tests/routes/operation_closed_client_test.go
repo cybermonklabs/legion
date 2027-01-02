@@ -19,7 +19,7 @@ import (
 // TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey: a write that fails because its
 // client closed the request writes no error line, and the request's line reads 499. Under a key,
 // whose answer is kept whoever waits for it, the same error is a fault like any other. A typed
-// handler's returned error and a handler's own call of routing.WriteError are logged the same.
+// handler's returned error and a row's own call of routing.WriteError are logged the same.
 func TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
@@ -33,13 +33,10 @@ func TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey(t *testing.T
 		closeClient()
 		return nil, closed
 	}, hooks)
-	written := routing.BindHandler(routing.Generated(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-		operation.Huma.Path = "/projects/{key}/varnishes"
-	})), func(w http.ResponseWriter, r *http.Request) {
+	server := servedBesideARow(t, deps, typed, func(w http.ResponseWriter, r *http.Request) {
 		closeClient()
 		routing.WriteError(w, r, closed)
-	}, hooks).AtServedAddress()
-	server := served(t, deps, typed, written)
+	})
 	for _, sent := range []struct {
 		why, key string
 		faults   int

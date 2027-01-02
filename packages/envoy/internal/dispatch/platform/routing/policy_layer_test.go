@@ -4,7 +4,6 @@ package routing
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,9 +16,7 @@ import (
 
 type layerMark struct{}
 
-type generatedInput struct{}
-
-type generatedOutput struct {
+type otherOutput struct {
 	Body struct {
 		Marked string `json:"marked"`
 	}
@@ -57,7 +54,6 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 	set := NewSet("scratch", Policy{})
 	typed := Declare(set, boundOperation("/typed"))
 	refused := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}})
-	generated := Declare(set, Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	reached := map[string]bool{}
 	bindings := []Binding{
 		Bind(typed, func(ctx context.Context, in *BoundInput) (*boundOutput, error) {
@@ -70,26 +66,22 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 			reached["refused"] = true
 			return &boundOutput{}, nil
 		}, Hooks{}),
-
-		BindHandler(generated, func(w http.ResponseWriter, r *http.Request) {
-			reached["generated"] = true
-			mark, _ := r.Context().Value(layerMark{}).(string)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"marked": mark})
-		}, Hooks{}),
 	}
 	built, written := 0, 0
 	server := serve(t, layeredChain(&built, &written), func(*http.Request) *Request {
 		return &Request{Body: boundBody{Title: "body"}, Version: 2}
 	}, bindings...)
-	if built != 6 {
-		t.Errorf("the composition built the chain %d times, want once for each of the 3 operations at each of the 2 versions", built)
+	if built != 4 {
+		t.Errorf("the composition built the chain %d times, want once for each of the 2 operations at each of the 2 versions", built)
 	}
 
 	status, header, body := send(t, http.MethodPost, server.URL+"/api/v2/typed", http.Header{"Accept": {"application/x-other"}})
 	if status != http.StatusOK || header.Get("X-Layer") != "scratch" || header.Get("Content-Type") != "application/json" ||
 		!strings.Contains(string(body), `"title":"chain & body"`) {
 		t.Errorf("the typed operation answered %d %v: %s, want 200 JSON through the chain, its mark on the handler's context", status, header, body)
+	}
+	if !reached["typed"] {
+		t.Error("the typed handler was not reached")
 	}
 	if written != len(body) {
 		t.Errorf("the chain's writer passed %d bytes, and the answer holds %d: Huma did not write through the chain's writer", written, len(body))
@@ -99,22 +91,10 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 	if status != http.StatusForbidden || reached["refused"] || !strings.Contains(string(body), "the layer refused") {
 		t.Errorf("the refused operation answered %d: %s (handler reached %t), want the layer's 403 before the handler", status, body, reached["refused"])
 	}
-
-	status, header, body = send(t, http.MethodPost, server.URL+"/api/v2/generated", nil)
-	if status != http.StatusOK || header.Get("X-Layer") != "scratch" || strings.TrimSpace(string(body)) != `{"marked":"chain"}` {
-		t.Errorf("the generated operation answered %d %v: %s, want its own handler's answer with the chain's context", status, header, body)
-	}
-	for _, name := range []string{"typed", "generated"} {
-		if !reached[name] {
-			t.Errorf("the %s handler was not reached", name)
-		}
-	}
 }
 
 func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) {
 	set := NewSet("scratch", Policy{})
-	generated := Declare(set, Generated(Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
-	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})
 	scoped := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped"}})
 	silent := Declare(set, Operation[BoundInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/silent"}})
 	fit := Declare(set, boundOperation("/fit"))
@@ -125,30 +105,27 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	cases := []struct {
 		name    string
 		binding Binding
-		needs   func(OperationFacts) HookNeeds
 		names   string
 	}{
-		{"a typed binding of a generated operation", Bind(generated, handler, Hooks{}), nil, "POST /generated"},
-		{"a generated binding of a typed operation", BindHandler(typed, func(http.ResponseWriter, *http.Request) {}, Hooks{}), nil, "POST /typed"},
-		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), every, "the Project hook"},
-		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), every, "the DocumentOwner hook"},
-		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
+		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), "the Project hook"},
+		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), "the DocumentOwner hook"},
+		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), "the ID hook"},
 		{"a Recovery beside a judge of the kept answer", Bind(scoped, handler, Hooks{
 			Recovery:               Recover(func(context.Context, *Request, keptPoint) (*boundOutput, error) { return nil, nil }, ReplaysEach),
 			AuthorizeStoredSuccess: func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil },
-		}), nil, "a Recovery and AuthorizeStoredSuccess"},
+		}), "a Recovery and AuthorizeStoredSuccess"},
 		{"a Recovery of another operation's answer", Bind(scoped, handler, Hooks{
-			Recovery: Recover(func(context.Context, *Request, keptPoint) (*generatedOutput, error) { return nil, nil }, ReplaysEach),
-		}), nil, "routing.generatedOutput"},
+			Recovery: Recover(func(context.Context, *Request, keptPoint) (*otherOutput, error) { return nil, nil }, ReplaysEach),
+		}), "routing.otherOutput"},
 		{"a Recovery of an operation with no JSON", Bind(silent, func(context.Context, *BoundInput) (*struct{}, error) { return nil, nil }, Hooks{
 			Recovery: Recover(func(context.Context, *Request, keptPoint) (*struct{}, error) { return nil, nil }, ReplaysEach),
-		}), nil, "no JSON"},
+		}), "no JSON"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			config := huma.DefaultConfig("routing test", "1")
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
-			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, c.needs)
+			layer := testLayer(nil, func(*http.Request) *Request { return &Request{} }, every)
 			mux := http.NewServeMux()
 			err := Compose(humago.New(mux, config), layer, served([]Binding{Bind(fit, handler, all), c.binding}))
 			if err == nil || !strings.Contains(err.Error(), c.names) || !strings.Contains(err.Error(), c.binding.Facts().Ref.Path) ||

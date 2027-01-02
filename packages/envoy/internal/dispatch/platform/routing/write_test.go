@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -106,46 +104,5 @@ func TestAnErrorOutsideARequestIsItsOwnStatusAndMessage(t *testing.T) {
 	refusal := ErrorOf(nil, http.StatusBadRequest, "the operation states no answer")
 	if refusal.GetStatus() != http.StatusBadRequest || refusal.Error() != "the operation states no answer" {
 		t.Errorf("an error with no request is %d %q, want the status and the message given", refusal.GetStatus(), refusal.Error())
-	}
-}
-
-func TestAGeneratedOperationsHandlerAnswersThroughTheRequestValue(t *testing.T) {
-	generated := Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}})
-	binding := BindHandler(generated, func(w http.ResponseWriter, r *http.Request) {
-		request, ok := RequestOf(r.Context())
-		if !ok {
-			WriteJSON(w, http.StatusInternalServerError, "no request value")
-			return
-		}
-		actor, _, err := request.Callers.Optional()
-		if err != nil {
-			WriteError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, actor)
-	}, Hooks{})
-	for _, test := range []struct {
-		name   string
-		err    error
-		status int
-		body   string
-	}{
-		{"a resolved caller", nil, http.StatusOK, `"ada"` + "\n"},
-		{"a refused caller", errors.New("no identity"), http.StatusUnauthorized, `"refused: no identity"` + "\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			server := serve(t, nil, func(*http.Request) *Request {
-				return &Request{
-					Callers: NewCallers(func() (any, bool, error) { return "ada", true, test.err }, nil, nil),
-					ErrorWriter: func(w http.ResponseWriter, _ *http.Request, err error) {
-						WriteJSON(w, http.StatusUnauthorized, "refused: "+err.Error())
-					},
-				}
-			}, binding)
-			status, _, body := send(t, http.MethodPost, server.URL+"/api/v2/generated", nil)
-			if status != test.status || string(body) != test.body {
-				t.Errorf("the generated handler answered %d %q, want %d %q", status, body, test.status, test.body)
-			}
-		})
 	}
 }

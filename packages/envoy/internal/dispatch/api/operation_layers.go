@@ -19,7 +19,7 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 		panic("api: module " + facts.Module + " serves " + name + ", which the server's composition does not hold")
 	}
 	return func(next http.Handler) http.Handler {
-		route.Handler = humaserve.Handler(route, facts, next)
+		route.Handler = humaserve.Handler(route, next)
 		if slices.Contains(referenceReadRoutes(), route.Method+" "+route.Pattern) {
 			s.mountReferenceRead(s.ReferenceReads, route)
 		}

@@ -462,6 +462,20 @@ func served(t *testing.T, deps core.Deps, bindings ...routing.Binding) http.Hand
 	return mux
 }
 
+func servedBesideARow(t *testing.T, deps core.Deps, typed routing.Binding, written http.HandlerFunc) http.Handler {
+	t.Helper()
+	varnishes := api.OperationRoutes(routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Path = "/projects/{key}/varnishes"
+	}), testserver.Paints, typed.Hooks()).AtServedAddress())
+	for index := range varnishes {
+		varnishes[index].Route.Handler = written
+	}
+	rows := app.Module{Name: "scratch", Build: func(core.Deps) app.Built { return app.Built{Rows: varnishes} }}
+	mux := http.NewServeMux()
+	testcleanup.Add(t, app.Build(append(app.Modules(), apptest.Serving("scratch", typed), rows), deps).Mount(mux, t.Context()).Wait)
+	return mux
+}
+
 // TestAnOperationsChainRefusesAPrivateProjectItsHookNames: a session whose credential names BRK
 // reaches a public project through an operation's chain and is refused a private one, and the
 // binding's Project hook alone says which the path names. The same project, named public by the
@@ -657,10 +671,7 @@ func TestATypedWriteNamesItsRecipientsAsARowDoes(t *testing.T) {
 	typed := routing.Bind(testserver.PaintOperation(nil), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		return &testserver.PaintOutput{Status: http.StatusCreated, Body: answer}, nil
 	}, hooks)
-	written := routing.BindHandler(routing.Generated(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-		operation.Huma.Path = "/projects/{key}/varnishes"
-	})), func(w http.ResponseWriter, _ *http.Request) { routing.WriteJSON(w, http.StatusCreated, answer) }, hooks).AtServedAddress()
-	server := served(t, rig.Deps(), typed, written)
+	server := servedBesideARow(t, rig.Deps(), typed, func(w http.ResponseWriter, _ *http.Request) { routing.WriteJSON(w, http.StatusCreated, answer) })
 	for _, sent := range []struct{ why, key string }{{"alone", ""}, {"with a key", "a-key"}, {"replayed", "a-key"}} {
 		answers := map[string]*httptest.ResponseRecorder{}
 		for _, noun := range []string{"paints", "varnishes"} {

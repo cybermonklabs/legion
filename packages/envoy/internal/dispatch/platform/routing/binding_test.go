@@ -499,138 +499,119 @@ func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
 
 func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 	for _, version := range []int{1, 2} {
-		for _, generated := range []bool{false, true} {
-			t.Run(fmt.Sprintf("v%d/generated=%t", version, generated), func(t *testing.T) {
-				op := boundOperation("/explicit")
-				op.Huma.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
-					"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"title"},
-						Properties: map[string]*huma.Schema{"title": {Type: huma.TypeString}}}},
-					"multipart/form-data": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"file"},
-						Properties: map[string]*huma.Schema{"file": {Type: huma.TypeString, Format: "binary"}}}},
-				}}
-				calls := 0
-				var body boundBody
-				var raw, media string
-				var file UploadFile
-				var binding Binding
-				if generated {
-					binding = BindHandler(Generated(op), func(w http.ResponseWriter, r *http.Request) {
-						calls++
-						request, ok := RequestOf(r.Context())
-						if !ok {
-							t.Fatal("the generated handler has no decoded request")
-						}
-						body, raw, media = request.Body.(boundBody), string(request.Raw), request.MediaType
-						file = UploadFile{}
-						if request.File != nil {
-							file = *request.File
-						}
-						w.WriteHeader(http.StatusCreated)
-					}, Hooks{})
-				} else {
-					binding = Bind(op, func(_ context.Context, in *BoundInput) (*boundOutput, error) {
-						calls++
-						body, raw, media, file = in.Body, string(in.Raw()), in.MediaType(), in.File
-						return &boundOutput{Status: http.StatusCreated}, nil
-					}, Hooks{})
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			op := boundOperation("/explicit")
+			op.Huma.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
+				"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"title"},
+					Properties: map[string]*huma.Schema{"title": {Type: huma.TypeString}}}},
+				"multipart/form-data": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"file"},
+					Properties: map[string]*huma.Schema{"file": {Type: huma.TypeString, Format: "binary"}}}},
+			}}
+			calls := 0
+			var body boundBody
+			var raw, media string
+			var file UploadFile
+			binding := Bind(op, func(_ context.Context, in *BoundInput) (*boundOutput, error) {
+				calls++
+				body, raw, media, file = in.Body, string(in.Raw()), in.MediaType(), in.File
+				return &boundOutput{Status: http.StatusCreated}, nil
+			}, Hooks{})
+			var decoded *Request
+			mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
+				stated := facts.Huma.RequestBody
+				if stated == nil || !stated.Required || len(stated.Content) != 2 ||
+					stated.Content["application/json"].Schema == nil || stated.Content["multipart/form-data"].Schema == nil {
+					t.Fatal("the layer lost the operation's document schemas")
 				}
-				var decoded *Request
-				mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
-					stated := facts.Huma.RequestBody
-					if stated == nil || !stated.Required || len(stated.Content) != 2 ||
-						stated.Content["application/json"].Schema == nil || stated.Content["multipart/form-data"].Schema == nil {
-						t.Fatal("the layer lost the operation's document schemas")
-					}
-					return func(next http.Handler) http.Handler {
-						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							decoded = &Request{Version: version}
-							if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-								if err := r.ParseMultipartForm(1024); err != nil {
-									w.WriteHeader(http.StatusBadRequest)
-									return
-								}
-								defer r.MultipartForm.RemoveAll()
-								upload, header, err := r.FormFile("file")
-								if err != nil {
-									w.WriteHeader(http.StatusBadRequest)
-									return
-								}
-								content, err := io.ReadAll(upload)
-								_ = upload.Close()
-								if err != nil {
-									t.Error(err)
-									w.WriteHeader(http.StatusBadRequest)
-									return
-								}
-								decoded.Body = boundBody{Title: r.FormValue("title")}
-								decoded.File = &UploadFile{Name: header.Filename, ContentType: header.Header.Get("Content-Type"), Content: content}
-								decoded.MediaType = "multipart/form-data"
-							} else {
-								content, err := io.ReadAll(r.Body)
-								var value boundBody
-								if err != nil || json.Unmarshal(content, &value) != nil {
-									w.WriteHeader(http.StatusBadRequest)
-									return
-								}
-								decoded.Body, decoded.Raw, decoded.MediaType = value, content, "application/json"
-								r.Body = io.NopCloser(bytes.NewReader(content))
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						decoded = &Request{Version: version}
+						if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+							if err := r.ParseMultipartForm(1024); err != nil {
+								w.WriteHeader(http.StatusBadRequest)
+								return
 							}
-							next.ServeHTTP(w, r)
-						})
-					}
-				}, func(*http.Request) *Request { return decoded }, binding)
-				var form bytes.Buffer
-				writer := multipart.NewWriter(&form)
-				if err := writer.WriteField("title", "paint"); err != nil {
-					t.Fatal(err)
+							defer r.MultipartForm.RemoveAll()
+							upload, header, err := r.FormFile("file")
+							if err != nil {
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							content, err := io.ReadAll(upload)
+							_ = upload.Close()
+							if err != nil {
+								t.Error(err)
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							decoded.Body = boundBody{Title: r.FormValue("title")}
+							decoded.File = &UploadFile{Name: header.Filename, ContentType: header.Header.Get("Content-Type"), Content: content}
+							decoded.MediaType = "multipart/form-data"
+						} else {
+							content, err := io.ReadAll(r.Body)
+							var value boundBody
+							if err != nil || json.Unmarshal(content, &value) != nil {
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							decoded.Body, decoded.Raw, decoded.MediaType = value, content, "application/json"
+							r.Body = io.NopCloser(bytes.NewReader(content))
+						}
+						next.ServeHTTP(w, r)
+					})
 				}
-				part, err := writer.CreateFormFile("file", "paint.bin")
-				if err != nil {
-					t.Fatal(err)
+			}, func(*http.Request) *Request { return decoded }, binding)
+			var form bytes.Buffer
+			writer := multipart.NewWriter(&form)
+			if err := writer.WriteField("title", "paint"); err != nil {
+				t.Fatal(err)
+			}
+			part, err := writer.CreateFormFile("file", "paint.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write([]byte("\x00\xffred")); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, sent := range []struct {
+				name, media, body, title string
+				status                   int
+			}{
+				{"JSON", "application/json", `{"title":"paint"}`, "paint", http.StatusCreated},
+				{"JSON missing a document-required member", "application/json", `{}`, "", http.StatusCreated},
+				{"multipart", writer.FormDataContentType(), form.String(), "paint", http.StatusCreated},
+				{"malformed JSON", "application/json", `{"title"`, "", http.StatusBadRequest},
+				{"malformed multipart", writer.FormDataContentType(), "--broken\r\n", "", http.StatusBadRequest},
+			} {
+				before := calls
+				request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v%d/explicit", version), strings.NewReader(sent.body))
+				request.Header.Set("Content-Type", sent.media)
+				answer := httptest.NewRecorder()
+				mux.ServeHTTP(answer, request)
+				wantCalls := 1
+				if sent.status == http.StatusBadRequest {
+					wantCalls = 0
 				}
-				if _, err := part.Write([]byte("\x00\xffred")); err != nil {
-					t.Fatal(err)
+				if answer.Code != sent.status || calls != before+wantCalls {
+					t.Fatalf("%s answered %d %s with %d handler calls, want %d with %d calls", sent.name, answer.Code, answer.Body, calls-before, sent.status, wantCalls)
 				}
-				if err := writer.Close(); err != nil {
-					t.Fatal(err)
+				if wantCalls == 0 {
+					continue
 				}
-				for _, sent := range []struct {
-					name, media, body, title string
-					status                   int
-				}{
-					{"JSON", "application/json", `{"title":"paint"}`, "paint", http.StatusCreated},
-					{"JSON missing a document-required member", "application/json", `{}`, "", http.StatusCreated},
-					{"multipart", writer.FormDataContentType(), form.String(), "paint", http.StatusCreated},
-					{"malformed JSON", "application/json", `{"title"`, "", http.StatusBadRequest},
-					{"malformed multipart", writer.FormDataContentType(), "--broken\r\n", "", http.StatusBadRequest},
-				} {
-					before := calls
-					request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v%d/explicit", version), strings.NewReader(sent.body))
-					request.Header.Set("Content-Type", sent.media)
-					answer := httptest.NewRecorder()
-					mux.ServeHTTP(answer, request)
-					wantCalls := 1
-					if sent.status == http.StatusBadRequest {
-						wantCalls = 0
-					}
-					if answer.Code != sent.status || calls != before+wantCalls {
-						t.Fatalf("%s answered %d %s with %d handler calls, want %d with %d calls", sent.name, answer.Code, answer.Body, calls-before, sent.status, wantCalls)
-					}
-					if wantCalls == 0 {
-						continue
-					}
-					if body.Title != sent.title {
-						t.Errorf("%s handler read %+v, want title %q", sent.name, body, sent.title)
-					}
-					if sent.media == "application/json" && (raw != sent.body || media != sent.media || file.Name != "") {
-						t.Errorf("JSON input = raw %q, media %q, file %+v, want %q, application/json, no file", raw, media, file, sent.body)
-					}
-					if sent.name == "multipart" && (raw != "" || media != "multipart/form-data" ||
-						file.Name != "paint.bin" || string(file.Content) != "\x00\xffred" || file.ContentType != "application/octet-stream") {
-						t.Errorf("multipart input = raw %q, media %q, file %+v, want its name, type and original bytes", raw, media, file)
-					}
+				if body.Title != sent.title {
+					t.Errorf("%s handler read %+v, want title %q", sent.name, body, sent.title)
 				}
-			})
-		}
+				if sent.media == "application/json" && (raw != sent.body || media != sent.media || file.Name != "") {
+					t.Errorf("JSON input = raw %q, media %q, file %+v, want %q, application/json, no file", raw, media, file, sent.body)
+				}
+				if sent.name == "multipart" && (raw != "" || media != "multipart/form-data" ||
+					file.Name != "paint.bin" || string(file.Content) != "\x00\xffred" || file.ContentType != "application/octet-stream") {
+					t.Errorf("multipart input = raw %q, media %q, file %+v, want its name, type and original bytes", raw, media, file)
+				}
+			}
+		})
 	}
 }

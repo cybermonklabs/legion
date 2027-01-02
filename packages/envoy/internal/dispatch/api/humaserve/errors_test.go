@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -47,12 +48,11 @@ func typedThings(failure func() error) []routing.Binding {
 	}, routing.Hooks{}).AtServedAddress()}
 }
 
-func generatedThings(handler http.HandlerFunc) []routing.Binding {
-	set := routing.NewSet("things", routing.Policy{})
-	read := routing.Declare(set, routing.Generated(routing.Operation[struct{}, thingOutput]{
-		Huma: huma.Operation{Method: http.MethodGet, Path: "/things", Description: "Read the things."},
-	}))
-	return []routing.Binding{routing.BindHandler(read, handler, routing.Hooks{}).AtServedAddress()}
+func rowThings(server *core.Server, layers layersOf, handler http.HandlerFunc) http.Handler {
+	return layers(routing.OperationFacts{Huma: huma.Operation{Method: http.MethodGet, Path: "/api/v2/things"}},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler(w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
+		}))
 }
 
 type depotError struct{ page string }
@@ -147,13 +147,17 @@ func TestAProblemKeepsItsFormFromEachKindOfHandler(t *testing.T) {
 	t.Parallel()
 	const body = `{"type":"about:blank","title":"Conflict","status":409,"detail":"taken","code":"TAKEN","error":"taken"}` + "\n"
 	taken := routing.NewProblem(http.StatusConflict, "TAKEN", "taken", json.RawMessage(body), http.Header{"Retry-After": {"3"}}).In(refusalform.V2Problem)
-	for kind, operations := range map[string][]routing.Binding{
-		"a typed handler":     typedThings(func() error { return taken }),
-		"a generated handler": generatedThings(func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, taken) }),
+	for kind, serve := range map[string]func(server *core.Server, layers layersOf) http.Handler{
+		"a typed handler": func(server *core.Server, layers layersOf) http.Handler {
+			return mount(t, server, layers, typedThings(func() error { return taken }))
+		},
+		"a row's handler": func(server *core.Server, layers layersOf) http.Handler {
+			return rowThings(server, layers, func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, taken) })
+		},
 	} {
 		answer, logs := httptest.NewRecorder(), &logtest.Buffer{}
 		logger := slog.New(slog.NewJSONHandler(logs, nil))
-		mount(t, &core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), operations).
+		serve(&core.Server{Deps: core.Deps{Logger: logger}}, logged(logger)).
 			ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/api/v2/things", nil))
 		if answer.Code != http.StatusConflict || answer.Header().Get("Content-Type") != "application/problem+json" ||
 			answer.Header().Get("Retry-After") != "3" || answer.Body.String() != body {
@@ -196,12 +200,12 @@ func TestAHandlersOwnFaultIsLoggedAtItsCall(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	site := ""
 	response := httptest.NewRecorder()
-	mount(t, &core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), generatedThings(func(w http.ResponseWriter, r *http.Request) {
+	rowThings(&core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), func(w http.ResponseWriter, r *http.Request) {
 		pc, _, line, _ := runtime.Caller(0)
 		name := runtime.FuncForPC(pc).Name()
 		site = fmt.Sprintf("%s:%d", name[strings.LastIndexByte(name, '/')+1:], line+3)
 		routing.WriteError(w, r, errors.New("the store is gone"))
-	})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/things", nil))
+	}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/things", nil))
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("the handler's fault answered %d %s, want 500", response.Code, response.Body)
 	}
@@ -242,15 +246,15 @@ func TestAnErrorThatHumaMakesIsAFault(t *testing.T) {
 func TestAnErrorAfterTheClientClosedIsNoFault(t *testing.T) {
 	t.Parallel()
 	closed := fmt.Errorf("read the store: %w", context.Canceled)
-	for form, operations := range map[string]func(closeClient func()) []routing.Binding{
-		"typed": func(closeClient func()) []routing.Binding {
-			return typedThings(func() error {
+	for form, serve := range map[string]func(t *testing.T, server *core.Server, layers layersOf, closeClient func()) http.Handler{
+		"typed": func(t *testing.T, server *core.Server, layers layersOf, closeClient func()) http.Handler {
+			return mount(t, server, layers, typedThings(func() error {
 				closeClient()
 				return closed
-			})
+			}))
 		},
-		"generated": func(closeClient func()) []routing.Binding {
-			return generatedThings(func(w http.ResponseWriter, r *http.Request) {
+		"row": func(_ *testing.T, server *core.Server, layers layersOf, closeClient func()) http.Handler {
+			return rowThings(server, layers, func(w http.ResponseWriter, r *http.Request) {
 				closeClient()
 				routing.WriteError(w, r, closed)
 			})
@@ -262,7 +266,7 @@ func TestAnErrorAfterTheClientClosedIsNoFault(t *testing.T) {
 			logger := slog.New(slog.NewJSONHandler(logs, nil))
 			ctx, closeClient := context.WithCancel(t.Context())
 			defer closeClient()
-			mount(t, &core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), operations(closeClient)).
+			serve(t, &core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), closeClient).
 				ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/things", nil))
 			if faults := faultsIn(t, logs); len(faults) != 0 {
 				t.Errorf("the closed request logged the faults %v, want none", faults)

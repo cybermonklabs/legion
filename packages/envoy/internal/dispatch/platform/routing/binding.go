@@ -23,8 +23,7 @@ import (
 // binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
 // version and the caller resolver, and the decoder's read at an address that the decoder reads
 // (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
-// the value there (WithRequest); a handler outside package api that takes the request itself reads it
-// from the request's context (RequestOf).
+// the value there (WithRequest), where RequestOf reads it.
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
@@ -167,10 +166,8 @@ type Binding struct {
 	shape    inputShape
 	output   reflect.Type
 	hooks    Hooks
-	typed    bool
 	handled  bool
 	register func(api huma.API, facts OperationFacts)
-	handler  http.HandlerFunc
 	reader   func(*http.Request) (any, error)
 }
 
@@ -216,7 +213,7 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		}
 		return output, err
 	}
-	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, shape.complete)
 		}, func(ctx context.Context) (*O, error) {
@@ -265,26 +262,18 @@ type Layer struct {
 }
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
-// serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// serves its operation. Before it serves anything, it refuses a binding whose input reader does not match
+// who reads its operation's request, one that lacks a lookup its policy reads, so no nil lookup is reached
+// at request time, and one whose input its reader at a version cannot read.
 //
-// Huma answers a typed operation as one that accepts application/json, since the server answers JSON
+// Huma answers an operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
 // one served path are the mux's to refuse.
 func Compose(api huma.API, layer Layer, bindings []Binding) error {
 	for _, binding := range bindings {
 		facts := binding.facts
 		switch {
-		case binding.typed && facts.Generated:
-			return fmt.Errorf("%s %s of module %s is generated and bound to a typed handler: bind it with BindHandler",
-				facts.Ref.Method, facts.Ref.Path, facts.Module)
-		case !binding.typed && !facts.Generated:
-			return fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
-				facts.Ref.Method, facts.Ref.Path, facts.Module)
-		}
-		switch {
-		case binding.typed && facts.needsReader() && binding.reader == nil:
+		case facts.needsReader() && binding.reader == nil:
 			return fmt.Errorf("%s %s of module %s: the decoder does not read its request, and its binding gives no input reader (WithInputReader)",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		case !facts.readByModule() && binding.reader != nil:
@@ -367,10 +356,6 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 			}
 			raw = value.Raw
 			r = r.WithContext(WithRequest(r.Context(), value))
-		}
-		if !binding.typed {
-			binding.handler(w, r)
-			return
 		}
 		asked := r.WithContext(r.Context())
 		asked.Header = r.Header.Clone()
