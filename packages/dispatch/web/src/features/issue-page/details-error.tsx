@@ -1,17 +1,13 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type Ref,
-  type RefCallback,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import {
+  type RetryHandOff,
+  type useFocusHandOff,
+  useRetryHandOff,
+} from "../../hooks/useFocusHandOff";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
@@ -50,16 +46,6 @@ export function DetailsErrorLine({
       retryLabel={CONTROL_LABELS.retry}
     />
   );
-}
-
-export interface RetryHandOff {
-  readonly retried: RefObject<boolean>;
-  readonly retryRef: RefCallback<HTMLElement>;
-}
-
-export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
-  const retried = useRef(false);
-  return { retried, retryRef: useFocusHandOff(to, retried) };
 }
 
 export function useTitlesRetry(
