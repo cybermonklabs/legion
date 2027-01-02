@@ -725,7 +725,10 @@ func TestTheLimitCountsOverEveryLockAndTransactionOfARequest(t *testing.T) {
 			request := WithTurnRequest(WithTurnWait(turnBackground(t), limit.own))
 			turnRequestOf(request).noteWait(wait - time.Millisecond)
 			began := time.Now()
-			got := testwait.Receive(t, "the request to be refused", process.start(request, "the request", lockEach(issues[0])))
+			got := testwait.Receive(t, "the request to be refused", process.start(request, "the request", func(ctx context.Context, tx pgx.Tx) error {
+				time.Sleep(1100 * time.Millisecond)
+				return lockEach(issues[0])(ctx, tx)
+			}))
 			var refusal *TurnRefusedError
 			if !errors.As(got.err, &refusal) || !strings.Contains(got.err.Error(), "waited "+wait.String()+" ") {
 				t.Fatalf("a request that waited out its time in an earlier transaction got %v, want a refusal that says it waited %s", got.err, wait)
