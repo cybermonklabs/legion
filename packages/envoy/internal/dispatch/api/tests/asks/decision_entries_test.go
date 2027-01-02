@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -139,7 +140,7 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 		}
 	}
 	rows, err := tx.Query(ctx, `explain (costs off) `+nodes.DecisionEntriesReadForTest(), key,
-		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes())
+		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes(), access.VisibilityArgument(*model.ServerViewer))
 	if err != nil {
 		t.Fatalf("read the plan of the entries statement: %v", err)
 	}

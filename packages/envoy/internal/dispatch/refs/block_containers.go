@@ -158,6 +158,7 @@ func partOfAsOf(address string) string {
 }
 
 func FencePrefix(whole string) string {
+	whole = strings.TrimSuffix(whole, "\r")
 	end := strings.LastIndexByte(whole, '\n')
 	if end < 0 {
 		return ""
