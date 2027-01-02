@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -835,14 +836,17 @@ func (w *window) botTake(i int) (BotTake, bool) {
 type botAnswer struct {
 	BotTake
 	answered bool
+	// alsoUnread is, where the take waits on the reads of more than one lower layer, each read
+	// beside the one Unread names, by layer number, so a check names them all at once.
+	alsoUnread []string
 }
 
 func (w *window) readBotTake(i int) botAnswer {
 	if w.botExcludes(i) {
 		return botAnswer{answered: true}
 	}
-	lowerUnread, lowerNumber := "", 0
-	for layer := range w.reach[i] {
+	var lower []string
+	for _, layer := range slices.Sorted(maps.Keys(w.reach[i])) {
 		if layer == i {
 			continue
 		}
@@ -850,15 +854,24 @@ func (w *window) readBotTake(i int) botAnswer {
 		if wait == lowerRefused {
 			return botAnswer{answered: true}
 		}
-		if n := w.prs[layer].Number; unread != "" && (lowerUnread == "" || n < lowerNumber) {
-			lowerUnread, lowerNumber = unread, n
+		if unread != "" && !slices.Contains(lower, unread) {
+			lower = append(lower, unread)
 		}
 	}
 	take, answered := w.s.Bot.Takes[w.prs[i].Number]
-	if lowerUnread != "" && (take.Take || take.Running) {
-		return botAnswer{BotTake: BotTake{Unread: lowerUnread}, answered: true}
+	if len(lower) > 0 && (take.Take || take.Running) {
+		return botAnswer{BotTake: BotTake{Unread: lower[0]}, answered: true, alsoUnread: lower[1:]}
 	}
 	return botAnswer{BotTake: take, answered: answered}
+}
+
+// alsoUnread is, where fact is the read that the merge bot's take of pull request q waits on
+// (botUnread), the reads of q's other lower layers that the take waits on too (readBotTake).
+func (w *window) alsoUnread(q int, fact string) []string {
+	if fact == "" || fact != w.botUnread(q) {
+		return nil
+	}
+	return w.takes[q].alsoUnread
 }
 
 type lowerWait int
@@ -1307,8 +1320,9 @@ func UnreadRankFact(p PullRequest) string {
 // fact is another pull request's GitHub read (peer): a ready pull request that waits only for such
 // reads keeps its held label until their bound (boundPeerReads). A draft whose state is not read
 // now waits on its state read (unreadLayer), as the same pull request's unread state does where it
-// is no draft.
-func (w *window) addPeerUnread(f *facts, q question) string {
+// is no draft. The reads beside that fact that the merge bot's take of q.q waits on too
+// (alsoUnread) are added the same way, and it returns every fact it named.
+func (w *window) addPeerUnread(f *facts, q question) []string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
@@ -1325,7 +1339,26 @@ func (w *window) addPeerUnread(f *facts, q question) string {
 		}
 	}
 	f.addRead(fact, cause, p.Number, peer)
-	return fact
+	named := []string{fact}
+	for _, also := range w.alsoUnread(q.q, fact) {
+		f.addRead(also, "", p.Number, peer)
+		named = append(named, also)
+	}
+	return named
+}
+
+// addUnreadFact adds to f the fact that decides whether pull request q holds (unreadFact), with
+// the reads beside it that the merge bot's take of q waits on too (alsoUnread), each for pull
+// request pull, and returns the facts it named.
+func (w *window) addUnreadFact(f *facts, q, pull int) []string {
+	fact, cause := w.unreadFact(q)
+	f.add(fact, cause, pull)
+	named := []string{fact}
+	for _, also := range w.alsoUnread(q, fact) {
+		f.add(also, "", pull)
+		named = append(named, also)
+	}
+	return named
 }
 
 func recordAsked(asked map[string]int, number int, facts ...string) map[string]int {
@@ -1480,10 +1513,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "", x.Number)
 			} else if w.holderUnread(q.q) && !holds {
-				fact, cause := w.unreadFact(q.q)
-				unread.add(fact, cause, other.Number)
+				named := w.addUnreadFact(&unread, q.q, other.Number)
 				if mayLand {
-					mayHold = recordAsked(mayHold, other.Number, fact)
+					mayHold = recordAsked(mayHold, other.Number, named...)
 				}
 				unanswered = true
 			} else {
@@ -1493,8 +1525,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 					mayHold = recordAsked(mayHold, other.Number, fact)
 				}
 				if w.holderUnread(q.q) {
-					peerFact, cause := w.unreadFact(q.q)
-					unread.add(peerFact, cause, other.Number)
+					w.addUnreadFact(&unread, q.q, other.Number)
 				}
 				unanswered = true
 			}
@@ -1513,9 +1544,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				}
 			}
 			if w.holderUnread(q.q) {
-				fact := w.addPeerUnread(&unread, q)
+				named := w.addPeerUnread(&unread, q)
 				if mayLand {
-					mayHold = recordAsked(mayHold, other.Number, fact)
+					mayHold = recordAsked(mayHold, other.Number, named...)
 				}
 			}
 		}

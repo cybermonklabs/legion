@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Where the merge bot's take of a stack layer waits on reads of more than one layer below it, for example one layer's unread queue place and another layer's queue place at an older commit, a Not judged check now names every one of those reads at once, not the first alone and the next only once the first is read."
+time: 2027-01-02T01:41:18Z
+custom:
+    Issue: INFRA-7964
