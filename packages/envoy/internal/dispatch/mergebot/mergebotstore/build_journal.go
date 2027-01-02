@@ -29,7 +29,8 @@ const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,pu
 // holds the row (transition's FOR UPDATE), so the end's check of the journal either sees the start
 // or comes before it (stagingProgressMatches). A Job's intent and its create take the row the same
 // way, and under it the store refuses them (mergebot.ErrBuildRunEnded), writing nothing, where the
-// push's lost work is stored, a newer push replaced it, or the staging ended: a loss at the test
+// push's lost work is stored, a newer push replaced it, or the staging has its verdict or ended,
+// as a staging that lands keeps its row in flight with its verdict until it ends: a loss at the test
 // limit (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run
 // starts beside the next push's or after its staging. A result of a staging in flight takes the
 // row FOR NO KEY UPDATE, so a loss either reads it or comes before it, and two results are written
@@ -68,7 +69,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n>$3)
 					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)
 					or exists(select from merge_bot_stagings s join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id)
-						where s.repo=$1 and s.id=$2 and s.ended_at is not null and p.n=$3)`,
+						where s.repo=$1 and s.id=$2 and (s.ended_at is not null or s.verdict is not null) and p.n=$3)`,
 					e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
 					return err
 				}
@@ -94,9 +95,10 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // with reason, the reason of the push after it, for a started test that has no result at its test
 // limit, as ObserveCancels does with no named pull requests, and answers whether it stored it.
 // Another bot can write after the caller judged the test due, so the store judges again from what
-// it holds under the staging's row: it stores nothing where the push's run completed
-// (completed_at), where the staging has a verdict, as a staging that lands keeps its row in flight,
-// or where a bot read the push's build within mergebot.StagingStallAfter (build_read_at). For a
+// it holds under the staging's row: it stores nothing where the staging has a verdict, as a staging
+// that lands keeps its row in flight, or where mergebot.StartedTestLimit, with no limit from the
+// send, answers that the test is not lost: the push's run completed (completed_at), or a bot read
+// the push's test within mergebot.StagingStallAfter (build_read_at). For a
 // build, it reads the push's journal and stores nothing where build.Due answers that the build is
 // not due; it appends build.Result where the journal holds no result. A
 // start of a Job, a read stamp and a result of a staging in flight each take the staging's row
@@ -104,18 +106,28 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // the store then refuses the push's verdict (EndStaging).
 func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		var refused bool
+		var decided bool
 		var now time.Time
-		err := tx.QueryRow(ctx, `select p.completed_at is not null or s.verdict is not null
-				or coalesce(p.build_read_at > now()-$4::bigint*interval '1 microsecond', false), now()
+		var push mergebot.StagingPush
+		var completed, read *time.Time
+		err := tx.QueryRow(ctx, `select s.verdict is not null, p.sent_at, p.completed_at, p.build_read_at, now()
 			from merge_bot_staging_pushes p join merge_bot_stagings s on (s.repo,s.id)=(p.repo,p.staging)
 			where p.repo=$1 and p.staging=$2 and p.n=$3 and p.sent_at is not null`,
-			repo, id, n, mergebot.StagingStallAfter.Microseconds()).Scan(&refused, &now)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && refused {
+			repo, id, n).Scan(&decided, &push.SentAt, &completed, &read, &now)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
+		}
+		if completed != nil {
+			push.CompletedAt = *completed
+		}
+		if read != nil {
+			push.BuildReadAt = *read
+		}
+		if limit, started := mergebot.StartedTestLimit(push, 0); decided || !started || now.Before(limit) {
+			return false, nil
 		}
 		if build != nil {
 			rows, err := tx.Query(ctx, `select payload, recorded_at from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 order by id`, repo, id, n)

@@ -385,9 +385,14 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			err = endErr
 		}
 	}
-	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
-		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
-			return lost, lossErr
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) && errors.As(err, new(*testUnreadError)) {
+		lost, lossErr := b.loseUnendedTest(ctx, s, dbNow)
+		if lossErr != nil {
+			return lost, errors.Join(err, lossErr)
+		}
+		if lost {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
 		}
 	}
 	return false, err
@@ -498,6 +503,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		runs = listed.runs
 	default:
 		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+		if completionErr != nil {
+			completionErr = &testUnreadError{completionErr}
+		}
 	}
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -505,6 +513,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if run.Branch == push.Ref && (push.Run == 0 && (pushRun.ID == 0 || run.ID < pushRun.ID) || run.ID == push.Run) {
 				pushRun = run
 			}
+		}
+	}
+	if push.Run != 0 && pushRun.ID != 0 && push.CompletedAt.IsZero() && dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
+		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
+			b.log().Warn("dispatch: merge bot: could not record a good read of the staging run", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 		}
 	}
 	storedTimeout := len(push.TimedOut) > 0

@@ -123,9 +123,6 @@ func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildE
 
 // Read moves the run of the staging's push one step and gives its state.
 func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (result BuildRead, err error) {
-	if len(t.Workers) == 0 {
-		return BuildRead{}, errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")
-	}
 	key := buildRunKey(s.Repo, s.ID, push.N)
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
@@ -135,6 +132,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if read, ok := replayResult(events); ok {
 		t.forget(key, run)
 		return read, nil
+	}
+	if len(t.Workers) == 0 {
+		return BuildRead{}, errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")
 	}
 	t.track(key, run)
 	defer func() {
@@ -715,16 +715,16 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	return nil
 }
 
-// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build
-// (RecordBuildRead): well inside StagingStallAfter, so that a build some bot reads never reaches
-// its stall.
+// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build or
+// of its bound GitHub run (RecordBuildRead): well inside StagingStallAfter, so that a build some
+// bot reads never reaches its stall, and a test some bot reads never reaches its test limit.
 const BuildReadStampEvery = time.Minute
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	t.forgetEarlierPushes(s)
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
-		return false, err
+		return false, &testUnreadError{err}
 	}
 	if dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
 		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {

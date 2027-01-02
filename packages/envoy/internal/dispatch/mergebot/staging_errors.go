@@ -75,20 +75,36 @@ func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 	if s.SHA == "" || len(s.Pushes) == 0 {
 		return time.Time{}, false
 	}
-	push := s.Pushes[len(s.Pushes)-1]
-	if push.SentAt.IsZero() {
+	fromSend := StagingStallAfter + StagingRunWait
+	if s.Tester == TesterBuild {
+		settings := b.buildSettings()
+		fromSend = 2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter
+	}
+	return StartedTestLimit(s.Pushes[len(s.Pushes)-1], fromSend)
+}
+
+// StartedTestLimit is the time from which a started test of push that has no result is lost: fromSend
+// after the push's send, or StagingStallAfter after any bot's last good read of the test
+// (StagingPush.BuildReadAt), whichever is later. A push not sent, or whose run completed, has none.
+// The bot judges with its test's limit from the send; the store judges again with none
+// (StagingStore.ObserveUnendedTest), so a good read or a completion that another bot wrote after
+// the bot's read refuses the loss.
+func StartedTestLimit(push StagingPush, fromSend time.Duration) (time.Time, bool) {
+	if push.SentAt.IsZero() || !push.CompletedAt.IsZero() {
 		return time.Time{}, false
 	}
-	if s.Tester != TesterBuild {
-		return push.SentAt.Add(StagingStallAfter + StagingRunWait), push.CompletedAt.IsZero()
-	}
-	settings := b.buildSettings()
-	limit := push.SentAt.Add(2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter)
-	if read := push.BuildReadAt.Add(StagingStallAfter); read.After(limit) {
+	limit := push.SentAt.Add(fromSend)
+	if read := push.BuildReadAt.Add(StagingStallAfter); !push.BuildReadAt.IsZero() && read.After(limit) {
 		limit = read
 	}
 	return limit, true
 }
+
+type testUnreadError struct{ err error }
+
+func (e *testUnreadError) Error() string { return e.err.Error() }
+
+func (e *testUnreadError) Unwrap() error { return e.err }
 
 func (b *Bot) buildSettings() BuildSettings {
 	if b.BuildTester != nil {
@@ -154,17 +170,17 @@ type UnendedBuild struct {
 // journal has reached its own end, 30 minutes (StagingStallAfter) after its admission and its
 // deadline and end grace, or after its creation, or its intent, and its admission limit, deadline and
 // end grace, by the limits its intent recorded or Unrecorded; a deleted Job does not count. And
-// the journal's first result, where it holds one, was written, by the database's clock
-// (BuildEvent.RecordedAt), StagingStallAfter or more before now: a bot with a build tester acts on
-// such a result at its next pass. held answers
-// whether the journal holds that result, which then stays the push's result in place of Result.
+// where the journal holds a result, its first is none, written, by the database's clock
+// (BuildEvent.RecordedAt), StagingStallAfter or more before now. A pass or a failure is never due:
+// the push keeps it, and a bot with a build tester acts on it at its next pass. held answers whether
+// the journal holds a result, which then stays the push's result in place of Result.
 func (u UnendedBuild) Due(events []BuildEvent, now time.Time) (due, held bool) {
 	if now.Before(jobsTestLimit(foldBuildEvents(events), u.Unrecorded)) {
 		return false, false
 	}
 	for _, e := range events {
 		if e.Kind == BuildResult {
-			return !now.Before(e.RecordedAt.Add(StagingStallAfter)), true
+			return e.Result == "none" && !now.Before(e.RecordedAt.Add(StagingStallAfter)), true
 		}
 	}
 	return true, false

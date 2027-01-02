@@ -756,7 +756,8 @@ that bot's last pass on the staging failed, it waits two step intervals longer t
 interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
 the build, and that reaches the repository in each of its steps, claims the step first and keeps
 stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
-failing one. The longer wait ends with the staging. The stamp and the end have one order: a stamp
+failing one. The longer wait ends with the staging, and with a loss at the test limit below: after
+the loss, the bot claims the step for the next push at the staging interval. The stamp and the end have one order: a stamp
 takes the staging's row until its write commits, and the end holds the row while it compares the
 stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
 ended the staging stamps nothing. The end refuses a push whose build
@@ -768,10 +769,16 @@ that a bot sees on the build service while the end holds the row is written afte
 lock of the store holds the build service back. A Job that is only intended or created has not
 started. This rule does not end a started build whose reads fail.
 
-A test that started has a test limit, which the bot checks only after a pass that failed: a pass
-whose reads answer ends no test. A GitHub run bound to its push that the bot has not observed
-complete has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
-6 hours after which GitHub stops a job on its own runners. A push whose run is still unbound
+A test that started has a test limit, which the bot checks only after a pass in which its own read
+of the test failed: the read of the bound GitHub run, its build tester's read of the build, or any
+pass of a bot with no build tester. A pass whose reads answer ends no test, and neither does a pass
+that failed on another read or write, such as the read of the run's jobs or of the queue, or the
+write of the run's completion. A GitHub run bound to its push that no bot has observed complete
+has a limit of **6 hours 30 minutes** from its push's stored send time, 30 minutes to bind and then
+the 6 hours after which GitHub stops a job on its own runners, or 30 minutes after the last good
+read of the run by any bot, whichever is later. Each pass whose read of the bound run gives no error
+stamps the push, at most once a minute, until a bot records the run's completion, so a bot whose
+reads of the run fail does not end a run that another bot reads. A push whose run is still unbound
 30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
 times. The first is counted from the send: for the plan Job and then for the part Jobs, the
 admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
@@ -795,16 +802,18 @@ staging `cancelled_three_times`.
 Another bot can write after the bot judged the limit reached, so the store judges again in the
 loss's transaction, under the staging's row, from what the database holds then. It refuses the loss
 where another bot observed the run complete; where the staging has a verdict, as a passing staging
-that lands stays in flight; where any bot read the build within the last 30 minutes; where a Job of
-the push's journal has not reached its own end; and where the journal's first result was written,
-by the database's clock, within the last 30 minutes. A bot with a
-build tester acts on that result at its next pass, and its read renews the 30 minutes. A result
-that no bot read or acted on within 30 minutes stays the push's result, and the push runs again. A
-result, a start of a Job or a read written while the loss holds the staging's row comes after the
-lost work, and the store then refuses the push's verdict. A Job's intent and its create take the
-staging's row too, and the store refuses both, writing nothing, where the push's lost work is
-stored, a newer push replaced it, or the staging ended, as the third run with no result or a
-stalled end ends it: a bot that read the push before starts no Job of it, and deletes a Job whose
+that lands stays in flight; where any bot read the run or the build within the last 30 minutes; where
+a Job of the push's journal has not reached its own end; and where the journal's first result is a
+pass or a failure, or a result of none written, by the database's clock, within the last 30 minutes.
+The push keeps a pass or a failure, however old: a bot with a build tester acts on it at its next
+pass, also a bot with no worker reader, as the tester reads the journal first, and the push does
+not run again. A result of none that no bot acted on within 30 minutes stays the push's result,
+and the push runs again. A result, a start of a Job or a read written while the loss holds the
+staging's row comes after the lost work, and the store then refuses the push's verdict. A Job's
+intent and its create take the staging's row too, and the store refuses both, writing nothing,
+where the push's lost work is stored, a newer push replaced it, or the staging has its verdict or
+ended: the third run with no result and a stalled end end it, and a staging that lands keeps its
+verdict while it stays in flight. So a bot that read the push before starts no Job of it, and deletes a Job whose
 create it made before its refused write. A main build, whose push comes after the staging's last,
 is not refused. A Job whose refused create's delete fails has its intent in the journal but no
 record of its creation, so no cleanup deletes it: it stops at its own deadline once it runs. After the loss commits, the bot
@@ -1221,6 +1230,7 @@ A version in which the Job is complete or failed stays against a later version o
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
 `GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
+It also shows as `lost` a Job that the bot deleted before it completed, with `lost_reason` `the bot deleted the Job`, and each Job that had not completed when its run got a result of none, with that result's reason.
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.

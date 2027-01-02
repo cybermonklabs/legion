@@ -45,7 +45,8 @@ func sameTime(stored *time.Time, at time.Time) bool {
 }
 
 // RecordBuildRead stamps push n of staging id, when it is sent and the staging is in flight, with
-// the database time of a pass whose read of its build gave no error. It first takes the staging's
+// the database time of a pass whose read of its test, its build or its bound GitHub run, gave no
+// error. It first takes the staging's
 // row, as a start of a Job does (AppendBuildEvent), so the stamp and a stalled end, which holds the
 // row while it compares the stamp (stagingProgressMatches), have one order: the end refuses a stamp
 // that committed first, and a stamp that waited for an end that ended the staging stamps nothing.

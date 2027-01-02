@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -431,8 +432,20 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			if j.LostReason == "" {
 				j.End, j.LostReason = "lost", e.Reason
 			}
+		case mergebot.BuildJobDeleted:
+			if j.End == "running" {
+				j.End, j.LostReason = "lost", "the bot deleted the Job"
+			}
 		case mergebot.BuildEvidence:
 			j.End, j.ManifestDigest, j.GroupExit, j.Objects = "complete", e.Digest, e.GroupExit, e.Objects
+		}
+	}
+	if run.Result != nil && run.Result.Outcome == "none" {
+		reason := cmp.Or(run.Result.Reason, "the run had no result")
+		for i := range run.Jobs {
+			if run.Jobs[i].End == "running" {
+				run.Jobs[i].End, run.Jobs[i].LostReason = "lost", reason
+			}
 		}
 	}
 	projectMergeBotWorkerPods(run.Jobs, jobs, events)
