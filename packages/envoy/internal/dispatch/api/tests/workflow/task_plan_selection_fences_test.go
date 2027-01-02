@@ -205,7 +205,15 @@ func TestSuppliedPlanSelectionRecordsTheVerifiedArchitect(t *testing.T) {
 			if mode == "relay before custody" {
 				testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
 			}
-			attempt, _ := f.StartOn(t, "work", apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead)
+			bound := slices.IndexFunc(event.Payload.Tasks, func(task report.PlanTask) bool { return task.ID == "work" })
+			if bound < 0 || event.Payload.Tasks[bound].BlockID == "" {
+				t.Fatalf("the committed selection binds no block to the first task: %+v", event.Payload.Tasks)
+			}
+			attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the first supplied task by its block",
+				f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(event.Payload.Tasks[bound].BlockID)+"/take", f.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "work"))), http.StatusOK)).Attempt
+			launched, _ := f.LaunchAt(t, attempt, f.Worker(t, "session-work"), apitest.TaskWorkflowHead)
+			apitest.WantStatus(t, "launch the first supplied task", launched, http.StatusOK)
 			started := testserver.ReadDependencyWorkflow(t, f.TaskWorkflowRig).Attempts
 			index := slices.IndexFunc(started, func(a report.TaskAttempt) bool { return a.ID == attempt })
 			if index < 0 {
