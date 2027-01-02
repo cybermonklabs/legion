@@ -266,9 +266,14 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	if runs, set := w.runs[build]; set {
 		item.Runs = runs
 	}
-	item.Rounds, item.IDs = w.rounds[build], w.ids[build]
-	if w.rounds == nil {
-		item.Rounds = []onesource.Round{{Fixed: [2]float64{100, 100}}}
+	item.Rounds, item.IDs = slices.Clone(w.rounds[build]), w.ids[build]
+	if w.rounds == nil || w.fixed == nil && len(item.Rounds) == 0 {
+		item.Rounds = make([]onesource.Round, 1)
+	}
+	for i, round := range item.Rounds {
+		if round.Fixed == [2]float64{} && (w.rounds == nil || w.fixed == nil) {
+			item.Rounds[i].Fixed = [2]float64{100, 100}
+		}
 	}
 	if w.ids != nil {
 		asked := w.now
@@ -1547,6 +1552,9 @@ func TestTimesOfTwoMachinesCountOnlyAgainstTheDifferenceOfTheirSpeed(t *testing.
 	t.Parallel()
 	const graph, deletes = onesource.Graph, onesource.Deletes
 	rounds := func(fixed float64) []onesource.Round {
+		if fixed == 0 {
+			return make([]onesource.Round, 3)
+		}
 		return slices.Repeat([]onesource.Round{{Fixed: [2]float64{fixed, fixed + 50}}}, 3)
 	}
 	for _, c := range []struct {
@@ -1577,6 +1585,9 @@ func TestTimesOfTwoMachinesCountOnlyAgainstTheDifferenceOfTheirSpeed(t *testing.
 		w := newWorld()
 		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, graph: 1}, map[onesource.Build]float64{onesource.Original: 100, graph: c.two}
 		w.rounds = map[onesource.Build][]onesource.Round{graph: rounds(100), deletes: rounds(c.three)}
+		if c.two == 0 {
+			delete(w.fixed, graph)
+		}
 		maps.Copy(w.loads, c.loads)
 		maps.Copy(w.cost, c.cost)
 		maps.Copy(w.medians, c.medians)
