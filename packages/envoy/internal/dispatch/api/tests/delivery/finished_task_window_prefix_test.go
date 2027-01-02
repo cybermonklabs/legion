@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,17 +68,18 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 		maxPositionalRows     = maxScanLoops * stepsPerIssue
 		maxBuffersPerLookup   = 128
 	)
-	q := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	q := database.Pool
 	asOf := time.Now()
 	seedFinishedWindowProjects(t, q, []string{project})
-	seedFinishedWindowPositionalHistory(t, q, []string{project}, 1, issueCount, tasksPerIssue, asOf.Add(-24*time.Hour))
+	seedFinishedWindowPositionalHistoryBulk(t, database, []string{project}, 1, issueCount, tasksPerIssue, asOf.Add(-24*time.Hour))
 
 	otherProjects := make([]string, otherProjectCount)
 	for i := range otherProjects {
 		otherProjects[i] = fmt.Sprintf("OTHER%d", i+1)
 	}
 	seedFinishedWindowProjects(t, q, otherProjects)
-	seedFinishedWindowPositionalHistory(t, q, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
+	seedFinishedWindowPositionalHistoryBulk(t, database, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
 	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
 
 	var targetIssues, targetRows, otherProjectsWithRows, otherRows int
@@ -266,10 +268,7 @@ func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) 
 		select key, key, 'public', 'alice' from unnest($1::text[]) p(key)`, projects)
 }
 
-func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
-	t.Helper()
-	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
-	execFinishedWindowPrefix(t, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+const finishedWindowPositionalNodes = `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 		select 'step', gen_random_uuid()::text, 'step', 'live', 'project',
 			jsonb_build_object('issue', i.key, 'generation', 1, 'task', 't' || lpad(k::text, 3, '0'), 'kind', 'step', 'step', v,
 				'role', case when v % 2 = 1 then 'implementer' else 'tester' end,
@@ -277,12 +276,56 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 				'ended_at', i.closed_at - (11 - v) * interval '1 hour', 'result', 'passed'),
 			i.closed_at, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || i.project_key), 0
 		from issues i cross join generate_series(1, $4::int) k cross join generate_series(1, $5::int) v
-		where i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last, tasks, finishedWindowStepsPerTask)
-	execFinishedWindowPrefix(t, q, `analyze workflow_nodes`)
-	execFinishedWindowPrefix(t, q, `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		where i.project_key = any($1::text[]) and i.number between $2 and $3`
+
+const finishedWindowPositionalTuples = `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select n.kind, n.id, 'part_of', 'issue', i.key, n.made_at, n.made_by, 0
 		from workflow_nodes n join issues i on i.key = n.attributes->>'issue'
-		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last)
+		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`
+
+func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
+	t.Helper()
+	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
+	execFinishedWindowPrefix(t, q, finishedWindowPositionalNodes, projects, first, last, tasks, finishedWindowStepsPerTask)
+	execFinishedWindowPrefix(t, q, `analyze workflow_nodes`)
+	execFinishedWindowPrefix(t, q, finishedWindowPositionalTuples, projects, first, last)
+}
+
+func seedFinishedWindowPositionalHistoryBulk(t *testing.T, database *store.Store, projects []string, first, last, tasks int, newestClose time.Time) {
+	t.Helper()
+	seedFinishedWindowIssues(t, database.Pool, projects, first, last, newestClose)
+	// This fixture has a fresh step id for every node and one asserted part_of edge for each step.
+	// Keep the graph mirror and positional order from those same writes, in their original transactions.
+	apitest.RunCutBulk(t, database, "seed positional step nodes and their graph copies", []apitest.CutBulkStatement{
+		{Text: `set local enable_seqscan = off`},
+		{Text: `alter table workflow_nodes disable trigger workflow_step_node_insert, disable trigger graph_store_copy`},
+		{Text: `with written as (` + finishedWindowPositionalNodes + `
+			returning kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select w.kind, w.id, w.supertag, w.visibility, w.state, w.attributes, w.made_at, w.made_by, w.source_event, i.project_key
+		from written w join issues i on i.key = w.attributes->>'issue'`,
+			Arguments: []any{projects, first, last, tasks, finishedWindowStepsPerTask}},
+		{Text: `set constraints all immediate`},
+		{Text: `alter table workflow_nodes enable always trigger workflow_step_node_insert, enable trigger graph_store_copy`},
+	})
+	execFinishedWindowPrefix(t, database.Pool, `analyze workflow_nodes`)
+	apitest.RunCutBulk(t, database, "seed positional step edges and their order", []apitest.CutBulkStatement{
+		{Text: `set local enable_seqscan = off`},
+		{Text: `alter table workflow_tuples disable trigger workflow_step_link_insert`},
+		{Text: `with written as (` + finishedWindowPositionalTuples + `
+			returning seq, from_kind, from_id, kind, to_kind, to_id, asserted)
+		insert into workflow_step_order (edge, id, issue, task, generation, started, writer_projects)
+		select t.seq, n.id, t.to_id, coalesce(n.attributes->>'task', ''),
+			coalesce((n.attributes->>'generation')::bigint, 0),
+			coalesce(left(n.attributes->>'started_at', 19) ||
+				rpad(split_part(split_part(n.attributes->>'started_at', '.', 2), 'Z', 1), 9, '0'), ''),
+			public.workflow_step_writer_projects(n.made_by)
+		from written t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.from_kind = 'step' and t.kind = 'part_of' and t.to_kind = 'issue' and t.asserted`,
+			Arguments: []any{projects, first, last}},
+		{Text: `set constraints all immediate`},
+		{Text: `alter table workflow_tuples enable always trigger workflow_step_link_insert`},
+	})
 }
 
 func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...any) {
