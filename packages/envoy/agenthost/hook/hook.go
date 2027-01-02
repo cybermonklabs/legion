@@ -154,6 +154,7 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 				return err
 			}
 			code := duty.Run(cmd.Context(), &Run{Process: process, Host: chosen, Args: args, Started: started})
+			logRun(process, chosen, duty.Name, started, code)
 			if code != 0 {
 				return &ExitError{Code: code}
 			}

@@ -53,6 +53,7 @@ type scenarioFile struct {
 	Ignore         []string          `json:"ignore,omitempty"`
 	Normalize      []rule            `json:"normalize,omitempty"`
 	MaxElapsedMs   int               `json:"maxElapsedMs,omitempty"`
+	Timing         bool              `json:"timing,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	Recorded       *outcome          `json:"recorded,omitempty"`
 }
@@ -379,6 +380,9 @@ func (n normaliser) outcome(in outcome, ignore []string) outcome {
 var alwaysIgnored = []string{"tmp", "tmp/**", "home/.bun", "home/.bun/**", "home/.cache", "home/.cache/**"}
 
 func ignored(path string, globs []string) bool {
+	if filepath.Base(path) == LogFileName {
+		return true
+	}
 	for _, glob := range append(append([]string(nil), alwaysIgnored...), globs...) {
 		if matchGlob(glob, path) {
 			return true
@@ -564,6 +568,10 @@ func readScenario(t testing.TB, path string) *scenarioFile {
 }
 
 func runScenario(t *testing.T, sc *scenarioFile, record bool) outcome {
+	return runScenarioWith(t, sc, record, nil)
+}
+
+func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(root string)) outcome {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -589,6 +597,9 @@ func runScenario(t *testing.T, sc *scenarioFile, record bool) outcome {
 		box.repo = "/nonexistent-repository-root"
 	}
 	t.Cleanup(box.reap)
+	if onRoot != nil {
+		onRoot(root)
+	}
 	box.write(t, sc.Files)
 	before := snapshot(t, root)
 	result := box.run(t, sc, record)
