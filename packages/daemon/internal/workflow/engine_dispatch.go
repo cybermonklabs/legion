@@ -124,7 +124,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
-	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil {
+	// A listing shows no close disposition. Events after a close, such as a comment or the end of a
+	// task, put the record behind the listing while the issue's newest close is still one the record
+	// took. Where the record took that close as verified, the listed close keeps it: erased, the
+	// person's later todo would readmit the root as a new issue instead of starting its next change,
+	// and the automatic close would not wait for the reopened architect's turn. A newer close that the
+	// record missed stays an ordinary close.
+	keepsVerifiedClose := fact.Listed && fact.ListedCloseSeq > 0 && fact.ListedCloseSeq <= issue.LastDispatchSeq &&
+		issue.ClosedOnChecksAt != nil && issue.Status == record.DoneStatus
+	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil && !keepsVerifiedClose {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
 		if verifiedTaskRootClose {
 			issue.NextChange = 0
