@@ -31,7 +31,7 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 	t.Parallel()
 	r, client := newAttestationRig(t)
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "planner", "default", true)
+	planner := awaitPlannerLaunch(r, client, "default/planner", "default", true)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
@@ -60,7 +60,7 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 		}
 	})
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "planner", "default", false)
+	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
@@ -77,7 +77,7 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 	t.Parallel()
 	r, client := newAttestationRig(t)
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "planner", "default", true)
+	planner := awaitPlannerLaunch(r, client, "default/planner", "default", true)
 	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
@@ -101,7 +101,7 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 	}
 }
 
-func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, id, source string, spawned bool) plannerLaunch {
+func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, key, source string, spawned bool) plannerLaunch {
 	t := r.t
 	t.Helper()
 	var planner plannerLaunch
@@ -112,7 +112,7 @@ func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, id, source str
 		if view.Plan != nil {
 			seen += " plan source " + view.Plan.Source + ";"
 		}
-		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
+		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == key && !slot.Cancelled })
 		if view.Plan == nil || source != "" && view.Plan.Source != source || i < 0 || view.Tasks[i].Attempt == "" {
 			return fmt.Sprintf("%s slots %+v", seen, view.Tasks), false
 		}
