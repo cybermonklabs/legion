@@ -666,14 +666,12 @@ export function createService(settings, deps = {}) {
 
   // ---- the default branch's bound (spec v45 R35) ----
 
-  // The longest full build of the repository that the service recorded, else the configured initial build time.
+  // The longest full build of the repository that the service ever recorded (kept apart from the last 100 builds, and
+  // across restarts), else the configured initial build time.
   function fullBuildTime(id) {
-    const recorded = store
-      .fullBuilds(id)
-      .map((b) => b.ms)
-      .filter(Number.isFinite);
-    return recorded.length
-      ? { ms: Math.max(...recorded), source: "recorded" }
+    const longest = store.longestBuild(id);
+    return longest
+      ? { ms: longest.ms, source: "recorded" }
       : { ms: settings.initialBuildSeconds * 1000, source: "initial" };
   }
 

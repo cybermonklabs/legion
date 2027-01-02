@@ -217,16 +217,35 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     return seen.length ? seen.at(-1).commit : null;
   }
 
-  // The repository's full builds, oldest first: { commit, ms, at } (at: when the build ended, ms).
+  // The repository's full builds, oldest first: { commit, ms, at } (at: when the build ended, ms). builds.json keeps the
+  // last 100, for display.
   const buildsFile = (id) => path.join(dirs.trees, String(id), "builds.json");
   function fullBuilds(id) {
     return readJson(buildsFile(id)) ?? [];
   }
 
+  // The longest full build ever recorded for the repository, { commit, ms, at }, or null (R35's full build time). It is
+  // kept in trees/<id>/longest-build.json, apart from builds.json, so it outlives that list's last 100 and a restart. A
+  // data root from before that file takes the longest of builds.json.
+  const longestFile = (id) => path.join(dirs.trees, String(id), "longest-build.json");
+  function longestBuild(id) {
+    const kept = readJson(longestFile(id));
+    if (Number.isFinite(kept?.ms)) return kept;
+    let longest = null;
+    for (const b of fullBuilds(id))
+      if (Number.isFinite(b?.ms) && !(longest && longest.ms >= b.ms)) longest = b;
+    return longest;
+  }
+
   function noteBuild(id, { commit, ms }) {
-    const list = [...fullBuilds(id), { commit, ms, at: now() }].slice(-100);
+    const build = { commit, ms, at: now() };
+    const longest = longestBuild(id); // read before builds.json drops its oldest build
+    const next = Number.isFinite(ms) && !(longest && longest.ms >= ms) ? build : longest;
     fs.mkdirSync(path.dirname(buildsFile(id)), { recursive: true });
-    writeJsonAtomic(buildsFile(id), list);
+    // Written first: a crash before builds.json is written loses no longest build.
+    if (next && JSON.stringify(next) !== JSON.stringify(readJson(longestFile(id))))
+      writeJsonAtomic(longestFile(id), next);
+    writeJsonAtomic(buildsFile(id), [...fullBuilds(id), build].slice(-100));
   }
 
   // A tree that must stop answering now (its base's generation was withdrawn): ready.json goes first, so no reader
@@ -337,6 +356,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     defaultHeads: (id) => heads(id).map((h) => ({ ...h })),
     protectedCommit,
     fullBuilds,
+    longestBuild,
     noteBuild,
     withdraw,
     evict,
