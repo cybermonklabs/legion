@@ -1300,10 +1300,13 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 }
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
-// there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
-// into its tree only on a won claim: a lost one means this stop already reached that tree. A root
-// the stop leaves as it stands (stopJoinedKeys) takes no claim and no mark, and the stop still goes
-// into its tree: an issue beneath it can have stood there, open, when the stop was made.
+// there. A root the stop reaches, held by another stop or not, takes the claim. Where the claim already
+// stands, the root can have taken this stop from its own notice, which reaches that root alone
+// (stopReached). The stop then leaves the root as it stands and releases only the issues beneath it
+// that task custody marked for it in this fact (WithTaskStopMarks): their own notices find them held
+// and end nothing. An unmarked one takes the stop from its own notice. A root the stop leaves as it
+// stands (stopJoinedKeys) takes no claim and no mark, and the stop still goes into its tree: an issue
+// beneath it can have stood there, open, when the stop was made.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
 	reaches, err := e.walkReaches(ctx, tx, roots...)
 	if err != nil {
@@ -1318,18 +1321,22 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue,
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
 	for _, below := range roots {
+		taken := false
 		if reaches[below.Key] == stopReachesIssue {
 			won, err := e.fenceStop(ctx, tx, below.Key, in)
 			if err != nil {
 				return nil, nil, err
 			}
 			if !won {
-				continue
+				taken, reaches[below.Key] = true, stopDoesNotReach
 			}
 		}
 		_, reachedMembers, err := e.openStopMembers(ctx, tx, below)
 		if err != nil {
 			return nil, nil, err
+		}
+		if taken {
+			reachedMembers = slices.DeleteFunc(reachedMembers, func(member record.Issue) bool { return !taskStopMarked(ctx, member.Key) })
 		}
 		open, fenced, err := e.fenceStops(ctx, tx, in, reachedMembers)
 		if err != nil {
