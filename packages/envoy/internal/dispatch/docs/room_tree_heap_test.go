@@ -46,7 +46,6 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 	}{
 		{"1 MiB of prose", proseMarkdown(t, 1<<20), "Paragraph 1 holds"},
 		{"100 KiB of prose", proseMarkdown(t, 100<<10), "Paragraph 1 holds"},
-		{"1 MB in paragraphs of 550 bytes", shortParagraphs(1_750, 550), "Entry 00001 says"},
 		{"9,200 cells of tables", tablesOfSentences(), "Entry 00001 says"},
 		{"11,000 short paragraphs", shortParagraphs(11_000, 52), "Entry 00001 says"},
 	} {

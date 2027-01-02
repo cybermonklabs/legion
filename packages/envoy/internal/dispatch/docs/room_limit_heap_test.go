@@ -736,5 +736,5 @@ func writeAsPage(t *testing.T, service *Service, serverURL, id string, write fun
 	waitForRoomToHold(t, service, id, page.Doc)
 	page.Close()
 	<-page.Ended
-	page.Doc = nil
+	page.Doc, page.Answers = nil, nil
 }
