@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -168,19 +169,13 @@ function inboxRow(id: string, key: string, question: string) {
 const server = Bun.serve({
   port: 0,
   fetch(request) {
-    const { pathname, searchParams } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     if (request.method !== "GET") {
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }
-    if (pathname === "/api/v1/issues") {
-      const rows = LISTED.map(summaryRow);
-      if (!searchParams.has("limit")) return Response.json(rows);
-      return Response.json({
-        issues: rows,
-        total: rows.length,
-        limit: Number(searchParams.get("limit")),
-        offset: Number(searchParams.get("offset")),
-      });
+    if (pathname === "/api/v2/issues") {
+      return Response.json(pageOf(LISTED.map(summaryRow), url));
     }
     const issue = pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
     if (issue !== null && issue[2] !== undefined && issue[2] in ISSUES) {
