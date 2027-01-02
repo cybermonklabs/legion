@@ -1,5 +1,5 @@
 Fault: The conflict worker does not read whether the new head holds the reported commit: a rewritten history that omits the reported commit and ends with a two-parent merge of the destination, with no ordinary commit in its range, is answered as destination merges only instead of a definitive refusal, so the old report and approvals carry to the rewritten head and can release it.
-Expect: pair 3: base merges only = true, want false
+Expect: conflict_test.go:283: pair 3: base merges only = true, want false
 diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
 --- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
