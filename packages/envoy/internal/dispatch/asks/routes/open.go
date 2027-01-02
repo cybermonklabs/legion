@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -73,11 +75,24 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, kee
 	if !h.decode(w, r, &input) {
 		return
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, nil, keep)
-	if !ok {
-		return
+	var waitsOn string
+	shown := func(opened asking.Written, suggestions *displaymodel.Suggestions) any {
+		opened.Ask.WaitingOnPerson = waitsOn
+		return h.created(r, opened, suggestions)
 	}
-	h.answerCreated(w, r, opened, suggestions)
+	opened, suggestions, ok := h.open(w, r, owner, input, false, func(ctx context.Context, tx pgx.Tx, _ *asks.Reads, opened asking.Written) (err error) {
+		if waitsOn, err = asks.WaitsOn(ctx, tx, opened.Ask); err != nil {
+			return err
+		}
+		return h.handOverCreated(w, r, tx, shown(opened, h.Kit.NotOffered()), opened)
+	}, keep)
+	if ok {
+		h.Kit.Answer(w, http.StatusCreated, shown(opened, suggestions))
+	}
+}
+
+func (h *Routes) handOverCreated(w http.ResponseWriter, r *http.Request, tx pgx.Tx, answer any, opened asking.Written) error {
+	return h.Kit.HandOver(w, r, tx, http.StatusCreated, answer, opened.Events, "advice")
 }
 
 // ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
@@ -99,14 +114,14 @@ func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened as
 		return
 	}
 	opened.Ask = found.Asks[0].Ask
-	h.answerCreated(w, r, opened, suggestions)
+	h.Kit.Answer(w, http.StatusCreated, h.created(r, opened, suggestions))
 }
 
-func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAsk{
+func (h *Routes) created(r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) any {
+	return displaymodel.WithSuggestions(CreatedAsk{
 		AskMentionResponse: displaymodel.AskMentionResponse{ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under},
 		Comparison:         opened.Comparison,
-	}, opened.Advice, suggestions))
+	}, opened.Advice, suggestions)
 }
 
 // CreateV2 opens an ask on /api/v2, or with dry_run only compares it with the answered ones.
@@ -115,12 +130,16 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		h.compare(w, r, owner, input)
 		return
 	}
-	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
-	if !ok {
-		return
+	var row displaymodel.AskWriteV2
+	opened, suggestions, ok := h.open(w, r, owner, input, true, func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, opened asking.Written) (err error) {
+		if row, err = h.WrittenV2(ctx, r, reads, opened); err != nil {
+			return err
+		}
+		return h.handOverCreated(w, r, tx, createdV2(row, opened, h.Kit.NotOffered()), opened)
+	}, keep)
+	if ok {
+		h.Kit.Answer(w, http.StatusCreated, createdV2(row, opened, suggestions))
 	}
-	h.answerCreatedV2(w, r, written, opened, suggestions)
 }
 
 // ReplayCreatedV2 is ReplayCreated for CreateV2.
@@ -128,12 +147,12 @@ func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened 
 	if !h.mayRepeat(w, r, opened.Sent) {
 		return
 	}
-	written := h.NewWritten(r)
-	if err := written.ReadBack(r.Context(), h.Asks.Reads, opened.Ask.ID); err != nil {
+	row, err := h.writtenV2(r.Context(), r, h.Asks.Reads, opened, func(rows []displaymodel.AskV2) error { return h.anchor(r.Context(), rows) })
+	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.answerCreatedV2(w, r, written, opened, suggestions)
+	h.Kit.Answer(w, http.StatusCreated, createdV2(row, opened, suggestions))
 }
 
 // mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
@@ -149,19 +168,13 @@ func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.A
 	return err == nil
 }
 
-func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	written.people = opened.People
-	row, err := written.Row(r)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAskV2{
+func createdV2(row displaymodel.AskWriteV2, opened asking.Written, suggestions *displaymodel.Suggestions) any {
+	return displaymodel.WithSuggestions(CreatedAskV2{
 		AskCreatedV2: displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, Comparison: opened.Comparison,
-	}, opened.Advice, suggestions))
+	}, opened.Advice, suggestions)
 }
 
-func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
+func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, located bool, last asking.LastStep, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
 	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
@@ -170,6 +183,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
+	ask.Located = located
 	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
@@ -178,7 +192,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 			return refused(err)
 		}
 	}
-	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
+	opened, err := h.Asks.Open(r.Context(), ask, actor, last, keep)
 	if err != nil {
 		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
 	}

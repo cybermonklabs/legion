@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -55,11 +57,10 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	ask, ok := h.reword(w, r, input, nil, nil)
-	if !ok {
-		return
+	edited := h.shapedOutcome(w, r)
+	if h.reword(w, r, input, nil, edited.handOver) {
+		edited.send()
 	}
-	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
 // EditV2 rewords an ask or hands it on, on /api/v2.
@@ -68,77 +69,85 @@ func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2I
 	if !ok {
 		return
 	}
-	written := h.NewWritten(r)
 	if err := RefuseTwoEdits(input); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	var position model.AnchorPosition
+	ask, err := h.Asks.Reads.AskUnchecked(r.Context(), id)
+	if err == nil {
+		position, err = h.Asks.PositionOf(r.Context(), ask.Anchor, "", false)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	edited := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+		written.Position = position
+		row, err := h.WrittenV2(ctx, r, reads, written)
+		return displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)}, err
+	}}
 	switch {
 	case input.AskedOf != nil:
 		person, ok := h.personWithCredential(w, r)
 		if !ok {
 			return
 		}
-		if !h.handTo(w, r, person, id, *input.AskedOf, written.ReadBack) {
+		if !h.handTo(w, r, person, id, *input.AskedOf, edited.handOver) {
 			return
 		}
 	default:
-		if _, ok := h.reword(w, r, input.EditAskInput, input.WordsRevision, written.ReadBack); !ok {
+		if !h.reword(w, r, input.EditAskInput, input.WordsRevision, edited.handOver) {
 			return
 		}
 	}
-	row, err := written.Row(r)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)})
+	edited.send()
 }
 
-func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, wordsRevision *string, read asking.ReadBack) (asks.Ask, bool) {
+func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, wordsRevision *string, last asking.LastStep) bool {
 	if err := RefuseEmptyEdit(input); err != nil {
 		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return false
 	}
 	editor := asking.Editor{}
 	var ok bool
 	if editor.Who, _, ok = h.writerOrPerson(w, r, input.Actor); !ok {
-		return asks.Ask{}, false
+		return false
 	}
 	id, ok := h.askID(w, r)
 	if !ok {
-		return asks.Ask{}, false
+		return false
 	}
 	edit, err := EditOf(input)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return false
 	}
 	edit.WordsRevision = wordsRevision
 	caller, ok := h.caller(w, r)
 	if !ok {
-		return asks.Ask{}, false
+		return false
 	}
 	editor.HoldsPerson = caller.Credential.Holds(model.ScopePerson)
 	if caller.Credential.IsPerson() {
 		person, ok := h.personWithAgent(w, r, input.Actor)
 		if !ok {
-			return asks.Ask{}, false
+			return false
 		}
 		editor.AsPerson = &person
 	}
 	if !h.mayRead(w, r) {
-		return asks.Ask{}, false
+		return false
 	}
-	reworded, err := h.Asks.Reword(r.Context(), id, edit, editor, read)
+	reworded, err := h.Asks.Reword(r.Context(), id, edit, editor, last)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return false
 	}
 	ask, previous := reworded.Ask, reworded.Previous
 	h.Kit.Wrote(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.CommittedAt, reworded.Events...)
-	return ask, true
+	return true
 }
 
 // RefuseEmptyEdit refuses a rewording that gives no words.
@@ -194,14 +203,16 @@ func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	var handed asks.Ask
-	if !h.handTo(w, r, person, id, input.AskedOf, readInto(&handed)) {
-		return
+	handed := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+		ask, err := reads.AskUnchecked(ctx, written.Ask.ID)
+		return h.shaped(r, ask), err
+	}}
+	if h.handTo(w, r, person, id, input.AskedOf, handed.handOver) {
+		handed.send()
 	}
-	h.Kit.Answer(w, http.StatusOK, h.shaped(r, handed))
 }
 
-func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, read asking.ReadBack) bool {
+func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, last asking.LastStep) bool {
 	if h.refusePersonPod(w, r, ToHandOn) {
 		return false
 	}
@@ -217,7 +228,7 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	if !h.mayRead(w, r) {
 		return false
 	}
-	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)
+	written, err := h.Asks.HandTo(r.Context(), id, login, person, last)
 	if err != nil {
 		h.Kit.Refuse(w, r, h.unreadRefused(r.Context(), &named, err))
 		return false
@@ -232,11 +243,4 @@ func RefuseNobodyAsked(named string) error {
 		return apicode.Refuse(apicode.InvalidAsk, "asked_of must be a person's email")
 	}
 	return nil
-}
-
-func readInto(ask *asks.Ask) asking.ReadBack {
-	return func(ctx context.Context, written *asks.Reads, id string) (err error) {
-		*ask, err = written.AskUnchecked(ctx, id)
-		return err
-	}
 }

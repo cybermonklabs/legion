@@ -21,12 +21,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"mime"
 	"strconv"
 	"strings"
@@ -918,22 +920,20 @@ func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	written := apiasks.Of(s.Server).AskRoutes().NewWritten(r)
-	status, answer, answered := (&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, written.ReadBack)
-	if !answered {
-		return
-	}
-	reply := ApprovalRequestV2{
-		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed, SpecForm: answer.SpecForm,
-	}
-	if answer.Ask != nil {
-		ask, err := written.Row(r)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+	(&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, func(
+		ctx context.Context, reads *asks.Reads, answer approvalRequestResponse,
+	) (any, error) {
+		reply := ApprovalRequestV2{
+			ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
+			Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed, SpecForm: answer.SpecForm,
 		}
-		reply.Ask = &ask
-	}
-	routing.WriteJSON(w, status, reply)
+		if answer.Ask != nil {
+			ask, err := apiasks.Of(s.Server).AskRoutes().WrittenV2(ctx, r, reads, asking.Written{Ask: asks.Ask{ID: answer.Ask.ID}})
+			if err != nil {
+				return nil, err
+			}
+			reply.Ask = &ask
+		}
+		return reply, nil
+	})
 }

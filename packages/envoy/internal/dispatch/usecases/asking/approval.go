@@ -66,16 +66,25 @@ type Requesting struct {
 var errApprovedAlready = errors.New("usecases: a person approved the requested documents already")
 
 // RequestApproval asks a person to approve documents. Where a request that names one of them is
-// open, it hands that request back with the documents and the summary of the new one.
-func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, read ReadBack) (Requesting, error) {
+// open, it hands that request back with the documents and the summary of the new one. last is the last step of its
+// transaction, with what RequestApproval returns but for the time of its commit; it does not run where the documents are
+// approved already.
+func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, last func(ctx context.Context, tx store.Tx, reads *asks.Reads, requesting Requesting) error) (Requesting, error) {
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
 	var requested Requested
+	requesting := func() Requesting {
+		requesting := Requesting{Ask: &ask, Events: stored(appended)}
+		if opened {
+			ask.OpenedEventID = &requesting.Events[0].ID
+		}
+		return requesting
+	}
 	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		requested, err = request.Hold(ctx, tx)
 		return err
-	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	}, func(ctx context.Context, tx store.Tx) error { return last(ctx, tx, a.Reads.In(tx), requesting()) }, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		if requested.Approved {
 			return errApprovedAlready
 		}
@@ -122,11 +131,9 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	if err != nil {
 		return Requesting{}, err
 	}
-	requesting := Requesting{Ask: &ask, Events: stored(appended), CommittedAt: committed}
-	if opened {
-		ask.OpenedEventID = &requesting.Events[0].ID
-	}
-	return requesting, nil
+	left := requesting()
+	left.CommittedAt = committed
+	return left, nil
 }
 
 func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, requested Requested, summary string, who model.Actor) (asks.Ask, *model.Event, error) {

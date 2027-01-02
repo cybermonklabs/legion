@@ -388,51 +388,36 @@ func refOf(row displaymodel.AskV2) string {
 	return refs.AskRef(ref)
 }
 
-// Written is the answer to a write on /api/v2: the ask as its transaction left it.
-type Written struct {
-	routes *Routes
-	who    model.Actor
-	rows   []displaymodel.AskV2
-	people []string
+// WrittenV2 is the ask that a write left, as /api/v2 shows it to the caller of r. reads are those of the write's
+// transaction.
+func (h *Routes) WrittenV2(ctx context.Context, r *http.Request, reads *asks.Reads, written asking.Written) (displaymodel.AskWriteV2, error) {
+	return h.writtenV2(ctx, r, reads, written, func(rows []displaymodel.AskV2) error {
+		rows[0].AnchorPosition = written.Position
+		return nil
+	})
 }
 
-// NewWritten returns the answer to a write that r makes. Its ReadBack fills it.
-func (h *Routes) NewWritten(r *http.Request) *Written {
-	caller, _ := h.Kit.Caller(r)
-	return &Written{routes: h, who: caller.Actor}
-}
-
-// ReadBack is an asking.ReadBack.
-func (written *Written) ReadBack(ctx context.Context, reads *asks.Reads, id string) error {
-	found, err := reads.Read(ctx, asks.Reader{Who: written.who}, asks.Written(id))
+func (h *Routes) writtenV2(
+	ctx context.Context, r *http.Request, reads *asks.Reads, written asking.Written, anchor func([]displaymodel.AskV2) error,
+) (displaymodel.AskWriteV2, error) {
+	caller, err := h.Kit.Caller(r)
 	if err != nil {
-		return err
+		return displaymodel.AskWriteV2{}, err
+	}
+	found, err := reads.Read(ctx, asks.Reader{Who: caller.Actor}, asks.Written(written.Ask.ID))
+	if err != nil {
+		return displaymodel.AskWriteV2{}, err
 	}
 	if len(found.Asks) == 0 {
-		return NoAsk(id)
+		return displaymodel.AskWriteV2{}, NoAsk(written.Ask.ID)
 	}
-	written.rows = rowsV2(found.Asks, false)
-	return nil
-}
-
-// Row is the ask as /api/v2 shows it to its writer.
-func (written *Written) Row(r *http.Request) (displaymodel.AskWriteV2, error) {
-	if err := written.routes.anchor(r.Context(), written.rows); err != nil {
+	rows := rowsV2(found.Asks, false)
+	if err := anchor(rows); err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
-	if err := finishV2(written.rows, written.routes.Kit.Trees(r.Context(), texttrees.Wanted(r))); err != nil {
+	if err := finishV2(rows, texttrees.Built(texttrees.Wanted(r))); err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
-	row := written.rows[0].AskWriteV2
-	row.People = written.people
-	return row, nil
-}
-
-func (h *Routes) answerWritten(w http.ResponseWriter, r *http.Request, written *Written) {
-	row, err := written.Row(r)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, row)
+	rows[0].People = written.People
+	return rows[0].AskWriteV2, nil
 }

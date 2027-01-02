@@ -118,14 +118,15 @@ type Owner struct {
 	IssueKey, ArtifactID *string
 }
 
-// ReadBack reads the written ask in the transaction that wrote it, before the commit.
-type ReadBack func(ctx context.Context, written *asks.Reads, askID string) error
+// LastStep is the last step of a write of an ask, in its transaction. reads show the ask as the transaction
+// leaves it, and written is what the write returns, without the time of its commit.
+type LastStep func(ctx context.Context, tx store.Tx, reads *asks.Reads, written Written) error
 
-func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, store.Tx) error {
-	if read == nil {
+func (a *Asks) ending(last LastStep, written func() Written) func(context.Context, store.Tx) error {
+	if last == nil {
 		return nil
 	}
-	return func(ctx context.Context, tx store.Tx) error { return read(ctx, a.Reads.In(tx), *askID) }
+	return func(ctx context.Context, tx store.Tx) error { return last(ctx, tx, a.Reads.In(tx), written()) }
 }
 
 // Written is an ask that a use case wrote, with the events to publish and their commit's time.
@@ -140,7 +141,8 @@ type Written struct {
 	Under      string
 	Comparison *compare.Tied
 	// Sent is the actor that the request named, or nil.
-	Sent *model.Actor
+	Sent     *model.Actor
+	Position model.AnchorPosition
 }
 
 func (a *Asks) withDocuments(
