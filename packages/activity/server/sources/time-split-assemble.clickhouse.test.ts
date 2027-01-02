@@ -344,8 +344,7 @@ storeTest(
         sources: [],
       },
     ]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -400,115 +399,110 @@ storeTest(
       wide.slices.find((slice) => slice.startNs <= 150_000_000n && slice.endNs > 150_000_000n)
         ?.openClasses
     ).toEqual(["a", "b", "c"]);
-  },
-  30_000
+  }
 );
 
-storeTest(
-  "admission carries the last pre-session snapshot into a later read",
-  async () => {
-    const since = 10 * hours;
-    const snapshots = inline(
-      "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
-      [
-        `('EXA','','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
-        `('EXA','','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
-        `('EXA','','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
-      ]
-    );
-    const bounds = window(since, 15 * hours);
-    const rows = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
-      "events.legion_state_events_public": snapshots,
-    })) as AdmissionRow[];
-    expect(rows.sort((a, b) => a.at_ms - b.at_ms)).toEqual([
-      { at_ms: 28_800_000, seq: 2, prior: 1, waiting: ["EXA-1"] },
-      { at_ms: 46_800_000, seq: 3, prior: 0, waiting: [] },
-    ]);
-    const answers = base(bounds);
-    answers.spans = answer([
-      { ...hostRow, span_from: since, span_to: 15 * hours, title: null, parent_session: null },
-    ]);
-    answers.intervals = answer([
+storeTest("admission carries the last pre-session snapshot into a later read", async () => {
+  const since = 10 * hours;
+  const snapshots = inline(
+    "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
+    [
+      `('EXA','','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
+      `('EXA','','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
+      `('EXA','','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
+    ]
+  );
+  const bounds = window(since, 15 * hours);
+  const rows = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
+    "events.legion_state_events_public": snapshots,
+  })) as AdmissionRow[];
+  expect(rows.sort((a, b) => a.at_ms - b.at_ms)).toEqual([
+    { at_ms: 28_800_000, seq: 2, prior: 1, waiting: ["EXA-1"] },
+    { at_ms: 46_800_000, seq: 3, prior: 0, waiting: [] },
+  ]);
+  const answers = base(bounds);
+  answers.spans = answer([
+    { ...hostRow, span_from: since, span_to: 15 * hours, title: null, parent_session: null },
+  ]);
+  answers.intervals = answer([
+    {
+      ...hostRow,
+      set_version: 1,
+      classifier_version: "r6-2026-12-22.2",
+      classified_from: since,
+      classified_to: 15 * hours,
+      in_window: [["message_wait", since, 15 * hours, "", []]],
+    },
+  ]);
+  answers.stateChanges = answer(
+    [
       {
-        ...hostRow,
-        set_version: 1,
-        classifier_version: "r6-2026-12-22.2",
-        classified_from: since,
-        classified_to: 15 * hours,
-        in_window: [["message_wait", since, 15 * hours, "", []]],
+        issue_key: "EXA-1",
+        at_ms: 0,
+        seq: 1,
+        event:
+          '{"changes":[{"field":"claim","role":"tester","new":"working"},{"field":"phase","new":"testing"}]}',
       },
-    ]);
-    answers.stateChanges = answer(
-      [
-        {
-          issue_key: "EXA-1",
-          at_ms: 0,
-          seq: 1,
-          event:
-            '{"changes":[{"field":"claim","role":"tester","new":"working"},{"field":"phase","new":"testing"}]}',
-        },
-      ],
-      ["EXA-1"]
-    );
-    answers.admission = answer(rows, ["EXA-1"], { from: since, to: 15 * hours });
-    expect(input(answers).legion).toMatchObject({
-      admissionKnownFrom: 28_800_000,
-      admissionWaiting: [{ from: 28_800_000, to: 46_800_000 }],
-    });
-    expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
-    const noCause = [
-      { input: "intervals", key: "message_wait [36000000,54000000)", defect: "absent" },
-    ];
-    expect(decisionAt(answers, 14 * hours)).toMatchObject({
-      member: "cause_unknown",
-      ruleId: "14",
-      sources: noCause,
-    });
-    const later = window(11 * hours, 15 * hours);
-    const laterRows = (await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
-      "events.legion_state_events_public": snapshots,
-    })) as AdmissionRow[];
-    const laterAnswers = {
-      ...answers,
-      window: later,
-      admission: answer(laterRows, ["EXA-1"], { from: 11 * hours, to: 15 * hours }),
-    };
-    expect(decisionAt(laterAnswers, 12 * hours)).toMatchObject({
-      member: "agent_wait",
-      sources: [],
-    });
-    expect(decisionAt(laterAnswers, 14 * hours)).toMatchObject({
-      member: "cause_unknown",
-      ruleId: "14",
-      sources: noCause,
-    });
-    answers.admission = answer(
-      rows.filter((row) => !row.prior),
-      ["EXA-1"],
-      { from: since, to: 15 * hours }
-    );
-    expect(input(answers).legion).toMatchObject({
-      admissionKnownFrom: 46_800_000,
-      admissionWaiting: [],
-    });
-    const missingAdmission = [{ input: "admission", key: "admission", defect: "absent" }];
-    expect(decisionAt(answers, 12 * hours)).toMatchObject({
-      member: "cause_unknown",
-      sources: missingAdmission,
-    });
-    expect(decisionAt(answers, 14 * hours)).toMatchObject({
-      member: "cause_unknown",
-      ruleId: "14",
-      sources: noCause,
-    });
-    answers.admission = answer([], ["EXA-1"], { from: since, to: 15 * hours });
-    expect(decisionAt(answers, 14 * hours)).toMatchObject({
-      member: "cause_unknown",
-      sources: missingAdmission,
-    });
-  },
-  30_000
-);
+    ],
+    ["EXA-1"]
+  );
+  answers.admission = answer(rows, ["EXA-1"], { from: since, to: 15 * hours });
+  expect(input(answers).legion).toMatchObject({
+    admissionKnownFrom: 28_800_000,
+    admissionWaiting: [{ from: 28_800_000, to: 46_800_000 }],
+  });
+  expect(decisionAt(answers, 12 * hours)).toMatchObject({ member: "agent_wait", sources: [] });
+  const noCause = [
+    { input: "intervals", key: "message_wait [36000000,54000000)", defect: "absent" },
+  ];
+  expect(decisionAt(answers, 14 * hours)).toMatchObject({
+    member: "cause_unknown",
+    ruleId: "14",
+    sources: noCause,
+  });
+  const later = window(11 * hours, 15 * hours);
+  const laterRows = (await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
+    "events.legion_state_events_public": snapshots,
+  })) as AdmissionRow[];
+  const laterAnswers = {
+    ...answers,
+    window: later,
+    admission: answer(laterRows, ["EXA-1"], { from: 11 * hours, to: 15 * hours }),
+  };
+  expect(decisionAt(laterAnswers, 12 * hours)).toMatchObject({
+    member: "agent_wait",
+    sources: [],
+  });
+  expect(decisionAt(laterAnswers, 14 * hours)).toMatchObject({
+    member: "cause_unknown",
+    ruleId: "14",
+    sources: noCause,
+  });
+  answers.admission = answer(
+    rows.filter((row) => !row.prior),
+    ["EXA-1"],
+    { from: since, to: 15 * hours }
+  );
+  expect(input(answers).legion).toMatchObject({
+    admissionKnownFrom: 46_800_000,
+    admissionWaiting: [],
+  });
+  const missingAdmission = [{ input: "admission", key: "admission", defect: "absent" }];
+  expect(decisionAt(answers, 12 * hours)).toMatchObject({
+    member: "cause_unknown",
+    sources: missingAdmission,
+  });
+  expect(decisionAt(answers, 14 * hours)).toMatchObject({
+    member: "cause_unknown",
+    ruleId: "14",
+    sources: noCause,
+  });
+  answers.admission = answer([], ["EXA-1"], { from: since, to: 15 * hours });
+  expect(decisionAt(answers, 14 * hours)).toMatchObject({
+    member: "cause_unknown",
+    sources: missingAdmission,
+  });
+});
 
 storeTest(
   "an admission snapshot that names an issue in the read's scope refuses the answer, and none is dropped unseen",
@@ -642,8 +636,7 @@ storeTest(
           expect(splitSession(input(answers), bounds).sumsNs.merge_queue_wait).toBe(1_500_000_000n);
       }
     }
-  },
-  45_000
+  }
 );
 
 storeTest(
@@ -720,8 +713,7 @@ storeTest(
         expect(decisionAt(answers, 1850)).toMatchObject({ member: "idle", sources: [] });
       }
     }
-  },
-  45_000
+  }
 );
 
 storeTest(
@@ -774,8 +766,7 @@ storeTest(
         });
       }
     }
-  },
-  55_000
+  }
 );
 
 storeTest(
@@ -812,68 +803,63 @@ storeTest(
       member: "cause_unknown",
       sources: [{ input: "pullRequests", key: "pull request 7", defect: "corrupt" }],
     });
-  },
-  45_000
+  }
 );
 
-storeTest(
-  "a job launched 13 hours before a narrow read retains its build class",
-  async () => {
-    const waitFrom = 15 * hours;
-    const launch = 2 * hours;
-    const waitTo = waitFrom + 1000;
-    const jobs = inline(
-      "host String, session_id String, kind String, ts Nullable(DateTime64(3, 'UTC')), tool_call_id Nullable(String), text String",
-      [
-        `('h','s','tool_result',${ts(launch)},'launch','Backgrounded as job bg_3')`,
-        `('h','s','tool_result',${ts(waitFrom + 500)},'later','Backgrounded as job bg_3')`,
-        `('other-host','s','tool_result',${ts(launch)},'foreign','Backgrounded as job bg_3')`,
-      ]
+storeTest("a job launched 13 hours before a narrow read retains its build class", async () => {
+  const waitFrom = 15 * hours;
+  const launch = 2 * hours;
+  const waitTo = waitFrom + 1000;
+  const jobs = inline(
+    "host String, session_id String, kind String, ts Nullable(DateTime64(3, 'UTC')), tool_call_id Nullable(String), text String",
+    [
+      `('h','s','tool_result',${ts(launch)},'launch','Backgrounded as job bg_3')`,
+      `('h','s','tool_result',${ts(waitFrom + 500)},'later','Backgrounded as job bg_3')`,
+      `('other-host','s','tool_result',${ts(launch)},'foreign','Backgrounded as job bg_3')`,
+    ]
+  );
+  const classes = inline("host String, session_id String, call_id String, class String", [
+    "('h','s','launch','lean build')",
+    "('h','s','later','other shell')",
+  ]);
+  for (const bounds of [window(0, waitTo), window(waitFrom + 300, waitTo)]) {
+    const answers = base(bounds);
+    const jobsRows = await runOn(timeSplitSql.jobs(keys, 0, bounds), {
+      "transcripts.messages": jobs,
+    });
+    const classesRows = await runOn(
+      timeSplitSql.callClasses(keys, ["launch", "later"], 0, bounds),
+      { "events.tool_call_days_scoped": classes }
     );
-    const classes = inline("host String, session_id String, call_id String, class String", [
-      "('h','s','launch','lean build')",
-      "('h','s','later','other shell')",
+    const covered = { from: 0, to: waitTo };
+    answers.spans = answer([
+      { ...hostRow, span_from: 0, span_to: waitTo, parent_session: null, title: null },
     ]);
-    for (const bounds of [window(0, waitTo), window(waitFrom + 300, waitTo)]) {
-      const answers = base(bounds);
-      const jobsRows = await runOn(timeSplitSql.jobs(keys, 0, bounds), {
-        "transcripts.messages": jobs,
-      });
-      const classesRows = await runOn(
-        timeSplitSql.callClasses(keys, ["launch", "later"], 0, bounds),
-        { "events.tool_call_days_scoped": classes }
+    answers.intervals = answer([
+      {
+        ...hostRow,
+        set_version: 1,
+        classifier_version: "r6-2026-12-22.2",
+        classified_from: waitFrom,
+        classified_to: waitTo,
+        in_window: [["message_wait", waitFrom, waitTo, "command", [["command", "bg_3", "wait"]]]],
+      },
+    ]);
+    answers.jobs = answer(jobsRows as KeyedJobRow[], [key], covered);
+    answers.callClasses = answer(classesRows as CallClassRow[], [key], covered);
+    expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
+      member: "build_wait",
+      sources: [],
+    });
+    if ("rows" in answers.jobs)
+      answers.jobs = answer(
+        answers.jobs.rows.filter((row) => row.launch_call !== "launch"),
+        [key],
+        covered
       );
-      const covered = { from: 0, to: waitTo };
-      answers.spans = answer([
-        { ...hostRow, span_from: 0, span_to: waitTo, parent_session: null, title: null },
-      ]);
-      answers.intervals = answer([
-        {
-          ...hostRow,
-          set_version: 1,
-          classifier_version: "r6-2026-12-22.2",
-          classified_from: waitFrom,
-          classified_to: waitTo,
-          in_window: [["message_wait", waitFrom, waitTo, "command", [["command", "bg_3", "wait"]]]],
-        },
-      ]);
-      answers.jobs = answer(jobsRows as KeyedJobRow[], [key], covered);
-      answers.callClasses = answer(classesRows as CallClassRow[], [key], covered);
-      expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
-        member: "build_wait",
-        sources: [],
-      });
-      if ("rows" in answers.jobs)
-        answers.jobs = answer(
-          answers.jobs.rows.filter((row) => row.launch_call !== "launch"),
-          [key],
-          covered
-        );
-      expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
-        member: "cause_unknown",
-        sources: [{ input: "jobs", key: "bg_3", defect: "absent" }],
-      });
-    }
-  },
-  45_000
-);
+    expect(decisionAt(answers, waitFrom + 350)).toMatchObject({
+      member: "cause_unknown",
+      sources: [{ input: "jobs", key: "bg_3", defect: "absent" }],
+    });
+  }
+});
