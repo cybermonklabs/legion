@@ -4,21 +4,18 @@ package search_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchresults"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -162,14 +159,6 @@ func mainKindsWithoutMessages(set searchkit.SearchKinds) uint8 {
 	return uint8(set) | 1<<4
 }
 
-const searchResultsItems = 1500
-
-var searchResultsKinds = []struct{ kind, word string }{
-	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},
-}
-
-var searchResultsBase = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-
 type searchResultsFixture struct {
 	database *store.Store
 	embedder *apitest.FakeEmbedder
@@ -178,48 +167,27 @@ type searchResultsFixture struct {
 	oldest   map[string]string
 }
 
-const searchResultsItem = `
-			from generate_series(1, $4::int) n
-			cross join lateral (
-			  select case when n % 2 = 1 then $1::text else $2::text end as key,
-			         jsonb_build_object('kind', 'user', 'id', case when n % 4 = 0 then 'bob' else 'alice' end) as author,
-			         $3::timestamptz + make_interval(mins => n) as at
-			) item`
-
-func searchResultsVectorSQL(dimension, n string) string {
-	return apitest.PairVectorSQL("("+dimension+") + 1",
-		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.Dimension-len(searchResultsKinds)),
-		"0.9 - 0.0002 * ("+n+")")
-}
-
-func searchResultsEmbedder() *apitest.FakeEmbedder {
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
-	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
-		vector[dimension] = 1
-		embedder.Vectors[kind.word] = vector
-	}
-	return embedder
-}
-
 func searchResultsFilled(t testing.TB) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, searchResultsUsers)
-	return storetest.Filled{Key: "R3's corpus (writeSearchResultsCorpus)", Fill: func(_ context.Context, database *store.Store) error {
-		writeSearchResultsCorpus(t, database, searchResultsEmbedder())
+	return storetest.Filled{Key: "R3's corpus (searchresults.Write)", Fill: func(_ context.Context, database *store.Store) error {
+		searchresults.Write(t, database, searchresults.Embedder())
 		return nil
 	}}
 }
 
-var searchResultsProjects = [2]string{"ANSA", "BETA"}
-
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	embedder := searchResultsEmbedder()
-	database := storetest.OpenFilled(t, searchResultsFilled(t))
+	embedder := searchresults.Embedder()
+	var database *store.Store
+	if searchresults.InSnapshot() {
+		database = storetest.OpenSnapshot(t, searchresults.Template)
+	} else {
+		database = storetest.OpenFilled(t, searchResultsFilled(t))
+	}
 	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: searchResultsProjects,
-		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
+		database: database, embedder: embedder, projects: searchresults.Projects,
+		since: searchresults.Base.Add(searchresults.Items/2*time.Minute + 30*time.Second),
 	}
 	var issue, document, comment, ask, message string
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -232,146 +200,6 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	}
 	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
 	return fixture
-}
-
-func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
-	t.Helper()
-	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
-	defer stop()
-	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
-	ctx := context.Background()
-	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
-	type corpusStep struct {
-		what, statement string
-		arguments       []any
-		rows            int64
-	}
-	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
-		for _, step := range steps {
-			written, err := exec(step.statement, step.arguments...)
-			if err != nil {
-				return fmt.Errorf("write %s: %w", step.what, err)
-			}
-			if written != step.rows {
-				return fmt.Errorf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
-			}
-		}
-		return nil
-	}
-	rows := func(statement string, arguments ...any) (int64, error) {
-		var written pgconn.CommandTag
-		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-			var err error
-			written, err = tx.Exec(ctx, statement, arguments...)
-			return err
-		})
-		return written.RowsAffected(), err
-	}
-	if err := write([]corpusStep{
-		{"the issues", `
-			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-			select item.key || '-' || n, item.key, n,
-			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
-			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
-			searchResultsItem, items, searchResultsItems},
-	}, rows); err != nil {
-		t.Fatal(err)
-	}
-	messages := make(chan error, 1)
-	go func() {
-		messages <- write([]corpusStep{
-			{"the messages", `
-			insert into messages (issue_key, author, body, created_at)
-			select item.key || '-' || n, item.author,
-			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
-				searchResultsItem, items, searchResultsItems},
-		}, rows)
-	}()
-	err := write([]corpusStep{
-		{"the documents", `
-			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
-			select item.key, case when n % 4 in (1, 2) then item.key || '-' || n end,
-			       'ibex-notes-' || n, 'Ibex notes ' || n || '.md', 'doc', item.author, item.at` +
-			searchResultsItem, items, searchResultsItems},
-		{"their versions", `
-			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
-			select a.id, 1, case when a.slug = 'ibex-notes-1' then E'# Ibex notes\n\nIbex ibex ibex.\n'
-			                     else '# Notes ' || split_part(a.slug, '-', 3) || E'\n\nAn ibex sighting.\n' end,
-			       '[]', a.created_at
-			from artifacts a where a.slug like 'ibex-notes-%'
-		`, nil, searchResultsItems},
-		{"the comments", `
-			insert into comments (issue_key, artifact_id, author, body, created_at)
-			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
-			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
-			searchResultsItem + `
-			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
-		{"the asks", `
-			insert into asks (issue_key, artifact_id, author, question, created_at)
-			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
-			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
-			searchResultsItem + `
-			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
-	}, rows)
-	if err := errors.Join(err, <-messages); err != nil {
-		t.Fatal(err)
-	}
-	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the windows' write: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-			t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
-		}
-		if err := write([]corpusStep{
-			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
-			{"the issues' windows", `
-			update embeddings e
-			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
-			       embedding = ` + searchResultsVectorSQL("0", "i.number") + `
-			  from issues i
-			 where e.kind = 'issue' and e.id = i.key
-		`, []any{embedder.Identity()}, searchResultsItems},
-			{"the other kinds' windows", `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			select w.kind, w.id, 'A window of ' || w.id, md5(w.id), md5(w.id), $1,
-			       ` + searchResultsVectorSQL("w.dimension", "w.n") + `, now(), array['b1']
-			from (
-			  select item.kind, item.dimension, item.id, (extract(epoch from item.at - $2::timestamptz) / 60)::int as n
-			  from (
-			    select 'document_block' as kind, 1 as dimension, a.id::text || '#b1' as id, a.created_at as at
-			      from artifacts a where a.slug like 'ibex-notes-%'
-			    union all select 'comment_block', 2, 'comment/' || c.id || '#b1', c.created_at from comments c
-			    union all select 'ask_part', 3, 'ask/' || k.id || '#b1', k.created_at from asks k
-			    union all select 'message_block', 4, 'message/' || m.id || '#b1', m.created_at from messages m
-			  ) item
-			) w
-		`, []any{embedder.Identity(), searchResultsBase}, 5 * searchResultsItems},
-			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
-		}, func(statement string, arguments ...any) (int64, error) {
-			written, err := tx.Exec(ctx, statement, arguments...)
-			return written.RowsAffected(), err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the windows' write: %v", err)
-		}
-	})
-	stop()
-	apitest.FillMeaningVectors(t, ctx, database)
-	var copies int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
-		t.Fatalf("count the windows' copies: %v", err)
-	}
-	if copies != 6*searchResultsItems {
-		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and those of the messages' comments", copies, 6*searchResultsItems)
-	}
-	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 }
 
 type searchFilterTotal int
@@ -396,7 +224,7 @@ func searchKindFilters(index int) []searchFilter {
 		holds := false
 		for _, kind := range asked {
 			named |= 1 << searchResultsBuildKind(kind)
-			names = append(names, searchResultsKinds[kind].kind)
+			names = append(names, searchresults.Kinds[kind].Kind)
 			holds = holds || searchResultsBuildKind(kind) == searchResultsBuildKind(index)
 		}
 		filter := searchFilter{
@@ -411,9 +239,9 @@ func searchKindFilters(index int) []searchFilter {
 		}
 		return filter
 	}
-	next := func(by int) int { return (index + by) % len(searchResultsKinds) }
+	next := func(by int) int { return (index + by) % len(searchresults.Kinds) }
 	var filters []searchFilter
-	for kind := range searchResultsKinds {
+	for kind := range searchresults.Kinds {
 		filters = append(filters, row(kind))
 	}
 	return append(filters, row(index, next(1)), row(next(1), next(2)))
@@ -536,10 +364,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessa
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := drainedSearchResultsFixture(t)
-	for _, kind := range searchResultsKinds {
-		t.Run(kind.kind, func(t *testing.T) {
+	for _, kind := range searchresults.Kinds {
+		t.Run(kind.Kind, func(t *testing.T) {
 			t.Parallel()
-			searchAnswersMainsRowsOnTheOneKeywordList(t, fixture, kind.kind, false)
+			searchAnswersMainsRowsOnTheOneKeywordList(t, fixture, kind.Kind, false)
 		})
 	}
 }
@@ -554,13 +382,13 @@ func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResultsFixture, only string, meaningStatements bool) {
 	t.Helper()
 	ctx := context.Background()
-	for bit, kind := range searchResultsKinds {
-		if kind.kind != mainAt4975KindNames[bit] || bit < len(searchkit.SearchIndexedKinds) && kind.kind != searchkit.SearchIndexedKinds[bit] {
+	for bit, kind := range searchresults.Kinds {
+		if kind.Kind != mainAt4975KindNames[bit] || bit < len(searchkit.SearchIndexedKinds) && kind.Kind != searchkit.SearchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's place for it %q",
-				bit, kind.kind, bit, mainAt4975KindNames[bit], searchkit.SearchIndexedKinds[searchResultsBuildKind(bit)])
+				bit, kind.Kind, bit, mainAt4975KindNames[bit], searchkit.SearchIndexedKinds[searchResultsBuildKind(bit)])
 		}
 	}
-	every, one := "", searchResultsProjects[0]
+	every, one := "", searchresults.Projects[0]
 	type answeredStatement struct {
 		name       string
 		meaning    bool
@@ -582,12 +410,12 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 	}
 	statements = slices.DeleteFunc(statements, func(s answeredStatement) bool { return s.meaning != meaningStatements })
 	index := slices.Index(mainAt4975KindNames[:], only)
-	kind := searchResultsKinds[index]
-	vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
+	kind := searchresults.Kinds[index]
+	vectors, err := fixture.embedder.Embed(ctx, []string{kind.Word}, embed.InputQuery)
 	if err != nil {
-		t.Fatalf("embed %q: %v", kind.word, err)
+		t.Fatalf("embed %q: %v", kind.Word, err)
 	}
-	oldest := searchkit.SearchIndexedKinds[searchResultsBuildKind(index)] + "/" + fixture.oldest[kind.kind]
+	oldest := searchkit.SearchIndexedKinds[searchResultsBuildKind(index)] + "/" + fixture.oldest[kind.Kind]
 	filters := append([]searchFilter{
 		{"no filter", nil, true, totalEvery},
 		{"status todo", func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersStatusForTest(p)) = "todo" }, true, totalOpen},
@@ -598,7 +426,7 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 	}, searchKindFilters(index)...)
 	filters = slices.DeleteFunc(filters, func(f searchFilter) bool { return f.total == totalNone && !strings.Contains(f.name, " and ") })
 	parametersOf := func(project string, filter int) searchkit.SearchParameters {
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer, Lists: oneList})
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: kind.Word, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer, Lists: oneList})
 		if narrow := filters[filter].narrow; narrow != nil {
 			narrow(&parameters)
 		}
@@ -732,18 +560,18 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 				switch filter.total {
 				case totalEvery:
-					matches := int64(searchResultsItems)
+					matches := int64(searchresults.Items)
 					if key.project != every {
 						matches /= 2
 					}
 					if counted := min(matches, searchkit.SearchTotalCapForTest); got.Total != counted {
 						t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-							got.Total, counted, matches, kind.word, searchkit.SearchTotalCapForTest)
+							got.Total, counted, matches, kind.Word, searchkit.SearchTotalCapForTest)
 					}
 				case totalNone:
 					if got.Total != 0 || got.Reachable != 0 || len(got.Items) != 0 {
 						t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
-							kind.word, got.Total, got.Reachable, got.Items, strings.Join(got.Rows, "\n"))
+							kind.Word, got.Total, got.Reachable, got.Items, strings.Join(got.Rows, "\n"))
 					}
 				}
 				if offset == 0 && filter.keepsOldest && !slices.Contains(got.Items, oldest) {

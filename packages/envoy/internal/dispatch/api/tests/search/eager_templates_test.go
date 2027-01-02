@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -159,8 +160,11 @@ func besideTemplates() []storetest.Filled {
 	}
 	hiddenRows := filledInMain(hiddenRowsBaseFilled)
 	hiddenRowsVector := filledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
-	searchResults := filledInMain(searchResultsFilled)
-	return selectedTemplates([]madeTemplate{{hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}, {searchResults, searchResultsUsers}})
+	templates := []madeTemplate{{hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}}
+	if !searchresults.InSnapshot() {
+		templates = append(templates, madeTemplate{filledInMain(searchResultsFilled), searchResultsUsers})
+	}
+	return selectedTemplates(templates)
 }
 
 func selectedTemplates(templates []madeTemplate) []storetest.Filled {

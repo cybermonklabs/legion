@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchresults"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
@@ -42,7 +43,7 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 				} else {
 					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)
 				}
-				const bound = 10 * searchResultsItems
+				const bound = 10 * searchresults.Items
 				readWindows := false
 				for _, node := range explaintest.Nodes(t, plan) {
 					if rejected := node.RowsRemovedByJoinFilter * node.Loops; rejected > bound {

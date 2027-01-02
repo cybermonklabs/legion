@@ -60,6 +60,8 @@ The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale da
 `postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
 `postgres_dispatch_large` is the same service with a larger reservation in `/dev/shm`, for a small test whose databases and write-ahead log pass 512 MiB together.
 `postgres_large` (`//bazel/postgres:server_large`) has the same template and reserves more memory for a small test.
+`postgres_dispatch_search_results` has the same template and, beside it, the data set of `packages/envoy/internal/dispatch/api/apitest/searchresults`, which `storetest.OpenSnapshot` clones, so a test that reads the data set spends none of its time limit on writing it.
+Its archive holds random row ids, so a machine that builds it again runs its tests again.
 A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.

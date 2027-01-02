@@ -152,7 +152,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 			}()
 			apitest.CreateTestProject(t, handler, beforeArmsLarge, beforeArmsSmall, beforeArmsHidden)
 			setTableTriggers(t, ctx, database, "embeddings", "disable", "meaning_vectors_insert", "meaning_vectors_update")
-			withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+			apitest.WithEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 				for _, rows := range []beforeArmsRows{
 					{beforeArmsLarge, 1, 120, 10, beforeArmsArc, 0.60, 0.30},
 					{beforeArmsSmall, 1, 20, 1, beforeArmsArc, 0.5907, 0.30},

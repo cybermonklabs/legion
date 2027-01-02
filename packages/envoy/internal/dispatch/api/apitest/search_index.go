@@ -482,3 +482,51 @@ func MarkMeaningVectorsFillDone(t testing.TB, database *store.Store) {
 }
 
 var WalkTwinPartition = regexp.MustCompile(`^meaning_vectors_p_([a-z0-9_]+)$`)
+
+// WithEmbeddingsGraphsBuiltAfter drops the HNSW indexes of embeddings, runs write and builds them again in one pass,
+// which costs a large write less than each row's insert into them.
+func WithEmbeddingsGraphsBuiltAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname, pg_get_indexdef(c.oid)
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'
+		 order by c.relname`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var index [2]string
+		return index, row.Scan(&index[0], &index[1])
+	})
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	if len(indexes) == 0 {
+		t.Fatal("embeddings has no HNSW index to build after the write")
+	}
+	for _, index := range indexes {
+		if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{index[0]}.Sanitize()); err != nil {
+			t.Fatalf("drop %s: %v", index[0], err)
+		}
+	}
+	write()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build of the HNSW indexes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0", "set local statement_timeout = 0"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, index := range indexes {
+		if _, err := tx.Exec(ctx, index[1]); err != nil {
+			t.Fatalf("build %s again: %v", index[0], err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build of the HNSW indexes: %v", err)
+	}
+}

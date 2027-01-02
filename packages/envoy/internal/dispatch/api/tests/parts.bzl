@@ -243,7 +243,6 @@ _PARTS = {
         "hidden_token_answers",
         "index_builds",
         "index_missing",
-        "joined_meaning_plans",
         "moving_vectors",
         "one_list_depth",
         "one_list_depth_counts",
@@ -256,12 +255,6 @@ _PARTS = {
         "one_list_live_mean",
         "one_list_long_texts",
         "one_list_lookup",
-        "one_list_main_asks",
-        "one_list_main_comments",
-        "one_list_main_documents",
-        "one_list_main_issues",
-        "one_list_main_keywords",
-        "one_list_main_messages",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
@@ -281,6 +274,21 @@ _PARTS = {
         "one_list_word_index_twins",
         "project_items",
         "word_counts",
+    ]
+} | {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_search_results"],
+    )
+    for group in [
+        "joined_meaning_plans",
+        "one_list_main_asks",
+        "one_list_main_comments",
+        "one_list_main_documents",
+        "one_list_main_issues",
+        "one_list_main_keywords",
+        "one_list_main_messages",
     ]
 } | {
     "access_cases_test": _part(
