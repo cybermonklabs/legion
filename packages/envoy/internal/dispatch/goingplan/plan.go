@@ -31,8 +31,9 @@ type Holder struct {
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
 // Leaves says, for a row whose call has no Undo, what an Undo of the run leaves behind of it, as its
 // route declares: that a record it makes stays, or that what it sends is sent.
-// Also says, in fixed words with counts, what the change does beside what Says names, such as the
-// questions a close withdraws; Undo names each of these it leaves. For a call whose record lies past
+// Also says, in fixed words with counts and the keys of issues that the row's person sees, what the
+// change does beside what Says names, such as the questions a close withdraws or the closed issues a
+// reopen also reopens; Undo names each of these it leaves. For a call whose record lies past
 // the pages of its list that Dispatch reads, Also says instead that Dispatch could not read what the
 // change changes, and Before is null. Was is what the call's target
 // held as its row was shown, such as the text of each block a block edit changes, read as the
