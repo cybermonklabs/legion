@@ -4224,7 +4224,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Another text under the id of a message hears that the id is taken (`key_taken`), also once that message has ended, and one from Dispatch hears what became of the first.
   A copy of such a text that was stored after that end reaches no holder.
   Its sender hears `key_taken` only once that copy is gone, and `maybe_stored` until then: a loss of the outcomes would else hand out a text that was refused.
-  Once a mailbox is lost, the id of a message that lay there stays taken for other words: a new mailbox can give a copy the number of a lost one, and a late receipt could then confirm a text that nobody read.
+  Once a mailbox is lost, the id of a message that lay there stays taken for other words of each sender but Dispatch: a new mailbox can give a copy the number of a lost one, and a late receipt could then confirm a text that nobody read.
+  For Dispatch one id is one message whatever its words, so its next try is stored in the new mailbox, and a late receipt or refusal of the lost copy can end it.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.

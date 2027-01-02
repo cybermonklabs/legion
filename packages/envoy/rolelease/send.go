@@ -97,14 +97,17 @@ type SendDecision struct {
 // A send through a listener whose ceiling leaves the role's project out is refused before all of that and
 // leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
 //
-// A message with other words than the first one under its id is another message, and is refused with SendKeyTaken
-// where its sender sees the project. It leaves no outcome, since the one that is there tells of the first message.
-// That holds also where the first one was lost with its mailbox: a late receipt of it names an id and a number that a
-// copy of the other words could get again.
+// A message with other words than the first one under its id is another message for each sender but Dispatch, and is
+// refused with SendKeyTaken where its sender sees the project. It leaves no outcome, since the one that is there tells
+// of the first message. That holds also where the first one was lost with its mailbox: a late receipt of it names an id
+// and a number that a copy of the other words could get again.
+//
+// For Dispatch one id is one message, whatever its words, so a repeat hears of the first one. Dispatch knows the notice
+// of the end by the event id, so it hears that of the stored message. Where nobody could read that text it has none, and
+// then this try's counts.
+//
 // A copy that is there decides before an outcome, which another try can have left, but for an outcome whose message
-// has ended: the copy beside it is the one that ended, or was stored after that end, and it goes. Dispatch takes a taken key for a
-// message that is stored, so it hears of the first one. Dispatch knows the notice of the end by the event id, so a
-// repeat hears that of the stored message. Where nobody could read that text it has none, and then this try's counts.
+// has ended: the copy beside it is the one that ended, or was stored after that end, and it goes.
 func Send(in SendInput) SendDecision {
 	if !in.By.Reaches(in.Lease.Role.Project) {
 		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
