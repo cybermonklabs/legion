@@ -139,7 +139,7 @@ func (c *Client) read(ctx context.Context, path string, question, into any) (out
 
 func (c *Client) send(ctx context.Context, path, token string, body []byte) (*http.Response, error) {
 	for again := false; ; again = true {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.address+path, bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, c.address+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
