@@ -671,6 +671,7 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
   });
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(child.key, "conversation"));
+    await expectOpeningLanded(page);
     await openDetails(page);
     const details = marginShell(page);
     const control = (name: string) => details.getByRole("button", { exact: true, name });
@@ -724,6 +725,7 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart"
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();
