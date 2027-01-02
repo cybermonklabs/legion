@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -758,6 +759,7 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	upload("The belaying pin lies aft.")
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+document, map[string]any{"name": "belaying.md"}, "alice")
 	restate("icebox")
+	storetest.MakeVersionWords(t, w.database)
 	w.Fill(t, cut)
 
 	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
@@ -835,11 +837,7 @@ func TestASearchAtACutFindsTheDocumentsThatStoodThen(t *testing.T) {
 				document.id, version.number, version.text, cut.Time().Add(version.dated))
 		}
 	}
-	apitest.SeedExec(t, w.database, "the words of each version", `
-		with made as (
-		  update artifact_versions set search = document_version_words(markdown)
-		   where search is null and mime is null returning artifact_id, number, search)
-		update document_search d set search = made.search from made where d.artifact_id = made.artifact_id and d.number = made.number`)
+	storetest.MakeVersionWords(t, w.database)
 
 	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
 		at := w.searchAt(t, words("marlinspike"), cut)

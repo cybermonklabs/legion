@@ -898,7 +898,8 @@ const unchangedDocuments = `
 // over 1,000 documents that changed since reads the table of documents in one pass to know which of them
 // stood, and opens by its key only the one that held its words. Opened one by one, they are most of the
 // time of a search some weeks back. Three times as many documents did not change: PostgreSQL opens the
-// changed ones by their keys only while they are the smaller part.
+// changed ones by their keys only while they are the smaller part. One person wrote the thousand, so a
+// search for the texts of another looks up the version that stood at the cut for its own document alone.
 func TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -907,27 +908,42 @@ func TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey(t *testing.T) {
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
+	storetest.MakeVersionWords(t, w.database)
 	w.Fill(t, cut)
-	apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASDO", 1000, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+	apitest.SeedExec(t, w.database, "changed documents", strings.ReplaceAll(changedDocuments, `"id":"alice"`, `"id":"bob"`), "ASDO", 1000, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
 	apitest.SeedExec(t, w.database, "unchanged documents", unchangedDocuments, "ASDO", 3000, cut.Time().Add(-10*time.Minute))
+	apitest.SeedExec(t, w.database, "the words of their versions", `update artifact_versions set search = document_version_words(markdown) where search is null and mime is null`)
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
-	for target, scan := range map[string][]string{
-		"/api/v1/search/results?" + apitest.Keywords("marlinspike").Encode(): *searchkit.SearchKeywordScanForTest,
-		"/api/v1/search/results?" + meaning("marlinspike").Encode():          *searchkit.SearchMeaningScanForTest,
+	for _, search := range []struct {
+		query  url.Values
+		author string
+		scan   []string
+		tables []string
+	}{
+		{apitest.Keywords("marlinspike"), "", *searchkit.SearchKeywordScanForTest, []string{"artifacts"}},
+		{meaning("marlinspike"), "", *searchkit.SearchMeaningScanForTest, []string{"artifacts"}},
+		{apitest.Keywords("marlinspike"), "alice", *searchkit.SearchKeywordScanForTest, []string{"artifacts", "artifact_versions"}},
+		{meaning("marlinspike"), "alice", *searchkit.SearchMeaningScanForTest, []string{"artifacts", "artifact_versions"}},
 	} {
-		_, reads := searchScansAtTheCut(t, w, statements, cut, target, searchkit.SearchAsOfPriceOfWordsForTest, scan, []string{"document " + document})
-		var opened float64
-		var ways []string
-		for _, read := range reads {
-			if read.Relation == "artifacts" && read.Node.Loops > 0 {
-				opened += read.Node.Loops
-				ways = append(ways, fmt.Sprintf("%s, %.0f times", read.Node, read.Node.Loops))
-			}
+		if search.author != "" {
+			search.query.Set("author", search.author)
 		}
-		if opened == 0 || opened > 20 {
-			t.Errorf("GET %s as of the cut went to the table of documents %.0f times, want 1 to 20:\n%s", target, opened, strings.Join(ways, "\n"))
+		target := "/api/v1/search/results?" + search.query.Encode()
+		_, reads := searchScansAtTheCut(t, w, statements, cut, target, searchkit.SearchAsOfPriceOfWordsForTest, search.scan, []string{"document " + document})
+		for _, table := range search.tables {
+			var visits float64
+			var ways []string
+			for _, read := range reads {
+				if read.Relation == table && read.Node.Loops > 0 {
+					visits += read.Node.Loops
+					ways = append(ways, fmt.Sprintf("%s, %.0f times", read.Node, read.Node.Loops))
+				}
+			}
+			if visits == 0 || visits > 20 {
+				t.Errorf("GET %s as of the cut went to the table %s %.0f times, want 1 to 20:\n%s", target, table, visits, strings.Join(ways, "\n"))
+			}
 		}
 	}
 }
