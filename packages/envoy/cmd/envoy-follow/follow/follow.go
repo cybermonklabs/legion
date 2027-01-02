@@ -103,6 +103,8 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
+	// Envoy serves no session that leaves this out. A program has no old path from which it could have moved.
+	rights.PathChange = new(uint64)
 	f.program = first.Program
 	f.dials = nativeclient.NATS(nativeclient.NATSConfig{Servers: s.Servers, Session: f.program, Name: command, NoRoles: true})
 

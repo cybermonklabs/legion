@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 var programRights = native.TokenAnswer{Scope: native.RoleScopePublic, OnBehalfOf: "service:a-program"}
 
 func programOf(account string) string {
-	return "program_" + strings.TrimPrefix(account, programAccounts)
+	return "program_" + account[strings.LastIndexByte(account, ':')+1:]
 }
 
 func testLogin(reader natscred.TokenReader) login {
@@ -160,6 +160,17 @@ func (p *program) taken(kind string) (ids []string) {
 		}
 	}
 	return ids
+}
+
+func (p *program) gaps() (got []post) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, one := range p.posts {
+		if one.Kind == "gap" {
+			got = append(got, one)
+		}
+	}
+	return got
 }
 
 func (p *program) awaits(t *testing.T, what string, holds func() bool) {
@@ -341,24 +352,14 @@ func unconfirmedGap(t *testing.T, e *envoy) {
 	p := newProgram(t, "late")
 	p.set(func(one post) bool { return one.Kind != "gap" }, nil)
 	c := e.starts(t, p, topic)
-	gaps := func() (got []post) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		for _, one := range p.posts {
-			if one.Kind == "gap" {
-				got = append(got, one)
-			}
-		}
-		return got
-	}
-	p.awaits(t, "the gap of its first start twice", func() bool { return len(gaps()) > 1 })
+	p.awaits(t, "the gap of its first start twice", func() bool { return len(p.gaps()) > 1 })
 	c.isKilled(t)
-	before := len(gaps())
+	before := len(p.gaps())
 	e.comments(t, "DELTA", "behind")
 	p.set(nil, nil)
 	e.startsFollowing(t, p, topic)
 	p.awaits(t, "what is behind the gap", func() bool { return len(p.of("e-behind")) > 0 })
-	all := gaps()
+	all := p.gaps()
 	if len(all) != before+1 {
 		t.Errorf("after the restart the program gets %d gaps, want 1", len(all)-before)
 	}
@@ -377,18 +378,34 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 	e.comments(t, "ACME", "before")
 	p.awaits(t, "before", func() bool { return len(p.of("e-before")) == 1 })
 	c.stops(t)
-	gaps := len(p.taken("gap"))
+	before := len(p.gaps())
 	for _, text := range []string{"lost-1", "lost-2", "kept"} {
 		e.comments(t, "ACME", text)
 	}
 	e.passes(t, 80*time.Hour, programOf(p.account), 3)
+
+	p.set(func(one post) bool { return one.Kind != "gap" }, nil)
+	c = e.startsFollowing(t, p, everyIssue)
+	p.awaits(t, "the gap of the long stop twice", func() bool { return len(p.gaps()) > before+1 })
+	c.isKilled(t)
+	if len(p.of("e-kept")) != 0 {
+		t.Error("a message comes before the program has taken the gap in front of it")
+	}
+	refused := len(p.gaps())
+	p.set(nil, nil)
 	e.startsFollowing(t, p, everyIssue)
 	p.awaits(t, "what Envoy still keeps", func() bool { return len(p.of("e-kept")) > 0 })
 	if got := p.taken("message"); !slices.Equal(got, []string{"e-before", "e-kept"}) {
 		t.Errorf("the program got %q", got)
 	}
-	if got := p.taken("gap"); len(got) != gaps+1 {
-		t.Errorf("after the long stop the program got the gaps %q, want one more than %d", got, gaps)
+	all := p.gaps()
+	if len(all) != refused+1 {
+		t.Errorf("after the restart the program gets %d gaps, want the one that it has not taken", len(all)-refused)
+	}
+	for _, one := range all[before:] {
+		if one.EventID == "" || one.body != all[before].body {
+			t.Errorf("the gap comes first as %s and again as %s", all[before].body, one.body)
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
