@@ -181,6 +181,53 @@ func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) 
 	}
 }
 
+func TestCampaignStartsTheSecondRunOfAShapeThatAWordStarted(t *testing.T) {
+	t.Parallel()
+	slow := []string{"slow"}
+	tc := newTestCampaign(t, map[string][]string{"alone-32/first": slow, "n4-48/first": slow, "ep-32-cache/first": slow})
+	table := testShapeTable()
+	alone, n4, cache := testTableShapeAt(table, 2), testTableShapeAt(table, 3), testTableShapeAt(table, 5)
+	cache["on_word"] = true
+	table["shapes"] = []any{alone, n4, cache}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "n4-48")
+	runsOf := func(kind shapeRunKind) (runs []*fakeCampaignJob) {
+		for _, j := range tc.cluster.jobs {
+			if j.role == campaignRoleShape && j.shape == "ep-32-cache" && j.kind == kind {
+				runs = append(runs, j)
+			}
+		}
+		return runs
+	}
+	reads, early := 0, false
+	tc.cluster.runWord = func() *campaignFirstWord {
+		word := &campaignFirstWord{Shapes: []string{"ep-32-cache"}, Reference: "the architect's word"}
+		if len(runsOf(shapeKindFirst)) == 0 {
+			return word
+		}
+		if reads++; reads <= 3 {
+			early = early || len(runsOf(shapeKindSecond)) > 0
+			return word
+		}
+		word.Shapes = []string{"ep-32-cache", "ep-32-cache", "ep-32-cache"}
+		return word
+	}
+	// A slow run makes no pause for its copy's recall check, so its dump can end with that run owed to the next one.
+	var exit exitStatusError
+	if err := tc.run(tc.start...); err != nil && (!errors.As(err, &exit) || exit.status != campaignExitNextDump) {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if early {
+		t.Error("the second run was made on the word for the first one")
+	}
+	first, second := runsOf(shapeKindFirst), runsOf(shapeKindSecond)
+	if len(first) != 1 || len(second) != 1 || !second[0].createdAt.Before(first[0].endedAt) {
+		t.Errorf("the words brought %d first and %d second runs of ep-32-cache, want one of each, the second made while the first went on; it printed:\n%s", len(first), len(second), &tc.out)
+	}
+}
+
 func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFour(t *testing.T) {
 	t.Parallel()
 	long := []string{"last-ends-after-measured"}
