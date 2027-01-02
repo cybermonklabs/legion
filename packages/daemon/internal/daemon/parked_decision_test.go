@@ -328,6 +328,99 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 		})
 	}
 
+	t.Run("an older parked review still identifies the withdrawn approval in the gate report", func(t *testing.T) {
+		rig := newHeldTaskRig(t)
+		ctx, root := rig.ctx, rig.root
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, rig.engine)
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			legacy, err := tx.Exec(ctx, `update processed_events set event_id = (event_id::jsonb - 'reviewer')::text
+				where source = 'approval-answer' and event_id::jsonb->>'issue' = $1 and event_id::jsonb->>'version' = '3'`, root.Key)
+			if err != nil {
+				return err
+			}
+			if legacy.RowsAffected() != 1 {
+				t.Fatalf("the legacy fixture rewrote %d review rows, want one", legacy.RowsAffected())
+			}
+			return rig.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/spec",
+				Decision: record.DecisionDesignApproved, Actor: "user:alice", Artifact: carriedApprovalDocument,
+				Version: 3, At: restored.At, Seq: restored.Seq})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
+		if kept := keptDecisions(t, rig.pool, rig.records, root.Key); len(kept) != 0 {
+			t.Errorf("the exact legacy review remains owed: %+v", kept)
+		}
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			report, _, err := workflow.TreeCatchUp(ctx, tx, rig.records, rig.engine.GatedSteps(), root)
+			if err == nil && (len(report.Gates) != 1 || !report.Gates[0].Open || report.Gates[0].Approved != 0) {
+				t.Errorf("legacy gate report = %+v, want the open gate without its withdrawn approval", report.Gates)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("a provisional start's refusal restores an ambiguous approval and the take-back warned", func(t *testing.T) {
+		rig := newHeldTaskRig(t)
+		ctx, root := rig.ctx, rig.root
+		steps := rig.engine.GatedSteps()
+		var logged bytes.Buffer
+		engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+			slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
+		given, restored := carryApprovalToRestoredVersion(t, rig.pool, rig.records, root.Key, engine)
+		applyFact(t, rig.pool, "dispatch", "change-version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: carriedApprovalDocument,
+			Kind: intake.DispatchArtifactVersion, Version: 4, Mark: record.EventMark{Seq: 11, At: restored.At.Add(time.Hour)}}, engine)
+		var task string
+		var named []byte
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := admit.KeepStaleApproval(ctx, tx, rig.records, steps, root); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update processed_events set event_id = (event_id::jsonb - 'reviewer')::text
+				where source = 'kept-approval-given' and event_id::jsonb->>'issue' = $1`, root.Key); err != nil {
+				return err
+			}
+			words, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
+			if err != nil {
+				return err
+			}
+			if kept == nil || kept.Approved != 3 || kept.Latest != 4 || kept.Reviewer != "" {
+				t.Fatalf("the start names %q with %+v, want the ambiguous v3/v4 pair", words, kept)
+			}
+			task = words
+			named, err = keptJSON(kept)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		holder, found, err := rig.trees.ReadClaim(ctx, rig.token)
+		if err != nil || !found {
+			t.Fatalf("load the architect's claim: found %t, error %v", found, err)
+		}
+		pending := supervise.Delivery{ID: "outbox:17", Generation: holder.Generation, Task: task, Kept: named, QueuedAt: time.Now()}
+		for _, at := range []time.Time{{}, time.Now()} {
+			pending.ConfirmedAt = at
+			if _, err := rig.trees.PutClaimAndDelivery(ctx, supervise.StoredClaim(holder), pending); err != nil {
+				t.Fatalf("store the start under a provisional confirmation: %v", err)
+			}
+		}
+		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, engine, given, restored)
+		if !strings.Contains(logged.String(), "a take-back could not be matched to an approval") {
+			t.Errorf("while the ambiguous approval was provisionally confirmed, the take-back logged %s without an unmatched warning", logged.String())
+		}
+		pending.ConfirmedAt = time.Time{}
+		if err := rig.trees.PutDelivery(ctx, holder.Token, pending); err != nil {
+			t.Fatalf("the prompt refusal takes back its provisional confirmation: %v", err)
+		}
+		var approved, latest int
+		if err := rig.pool.QueryRow(ctx, `select approved_version, latest_version from readmitted_approvals
+			where issue = $1 and held_by_claim = $2 and held_by_delivery = $3`, root.Key, holder.Token, pending.ID).Scan(&approved, &latest); err != nil || approved != 3 || latest != 4 {
+			t.Errorf("the unread start holds %d/%d (read: %v), want the ambiguous v3/v4 approval owed again", approved, latest, err)
+		}
+	})
+
 	t.Run("a held start refreshes its gate summary even when it carried no parked decision", func(t *testing.T) {
 		rig := newHeldTaskRig(t)
 		ctx, root := rig.ctx, rig.root
