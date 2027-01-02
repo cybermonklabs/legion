@@ -198,7 +198,7 @@ func (run *callerRun) Take(got callerAnswer) (callerfixture.CallerReply, bool) {
 //     which answers name one.
 //   - (f) holds each mount to the callers it is sent telling its rule from every other kind's
 //     (tellsTheRule), so a route whose rule only a caller outside the lists tells fails here with
-//     that caller's name.
+//     that caller's name. So does a route whose rule no caller tells from any other.
 //
 // For each kind of rule, callerKindMounts chooses one mount that is sent every caller. The choice is
 // written down, so a route that comes or goes asks for no row of another one. Only when the chosen
