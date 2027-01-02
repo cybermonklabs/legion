@@ -124,6 +124,9 @@ export class PiScenarios extends Scenarios {
       }
     }
   }
+  async conversationOf(host: PiHost): Promise<string> {
+    return JSON.stringify(piEntries(await host.journal()).filter(({ type }) => type === "message"));
+  }
   async committed(host: Host, delivery: Json): Promise<Json> {
     const completion = await super.committed(host, delivery);
     assert.equal(
@@ -219,7 +222,7 @@ export class PiScenarios extends Scenarios {
   async told(host: PiHost, messageId: string): Promise<Told> {
     assert(/^[0-9a-f-]{36}$/.test(messageId));
     const attempts = await host.dispatchSql(
-      `select row_to_json(t) from (select attempt,state,error,command_outcome,withdrawn_at is not null as withdrawn from public.comment_deliveries where comment_id='${messageId}' order by attempt) t`
+      `select row_to_json(t) from (select attempt,state,error,command_outcome,withdrawn_at is not null as withdrawn from public.message_deliveries where message_id='${messageId}' order by attempt) t`
     );
     return { attempts, replies: await this.relay.repliesTo(messageId) };
   }
