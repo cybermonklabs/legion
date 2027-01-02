@@ -282,12 +282,13 @@ func TestALastBatchThatAnEarlyOneCanShortenIsStoppedAndThenSplit(t *testing.T) {
 func TestAPassEndsBesideEditsAfterABatchThatWasStopped(t *testing.T) {
 	t.Parallel()
 	for _, last := range []struct {
-		name                string
-		slowFrom            int // the writes from which a last batch takes too long
-		tries, ended, lifts int
+		name         string
+		slowFrom     int // the writes from which a last batch takes too long
+		tries, ended int
+		passed       int // the holds longer than usual, those that were stopped included
 	}{
-		{"a last batch that then fits in the limit", 10, 2, 1, 0},
-		{"a last batch that never fits", 0, 3, 2, 1},
+		{"a last batch that then fits in the limit", 10, 2, 1, 1},
+		{"a last batch that never fits", 0, 3, 2, 3},
 	} {
 		t.Run(last.name, func(t *testing.T) {
 			t.Parallel()
@@ -321,7 +322,7 @@ func TestAPassEndsBesideEditsAfterABatchThatWasStopped(t *testing.T) {
 			}
 			requireHoldEnds(t, counts, "block-index", last.ended, 0)
 			const passed = "envoy_dispatch_background_holds_passed_total"
-			if served, want := string(counts.Text(passed)), fmt.Sprintf("%s{step=\"block-index\"} %d\n", passed, last.lifts); !strings.Contains(served, want) {
+			if served, want := string(counts.Text(passed)), fmt.Sprintf("%s{step=\"block-index\"} %d\n", passed, last.passed); !strings.Contains(served, want) {
 				t.Fatalf("the metrics lack %q:\n%s", want, linesHolding(served, "block-index"))
 			}
 		})

@@ -160,7 +160,7 @@ func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement
 var (
 	thisBuild = excerptBuild{
 		planned: planVersionExcerpts,
-		record:  RecordExcerpts, queueRecord: QueueRecordExcerpts,
+		record:  recordAllExcerpts, queueRecord: QueueRecordExcerpts,
 		moved: func(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
@@ -174,7 +174,7 @@ var (
 		mark: func(ctx context.Context, pool *store.Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
 	wholeBuild = excerptBuild{
-		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
+		frozen: true, record: recordAllExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
 		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt,
 		mark: func(ctx context.Context, pool *store.Pool) (int64, error) { return MarkStaleExcerpts(ctx, pool) },
 	}
