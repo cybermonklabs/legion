@@ -40,6 +40,9 @@ func (r boardRanks) read(ctx context.Context, bounds, order string, args ...any)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
+	if err != nil && r.self == "" {
+		return "", fmt.Errorf("read the board ranks of project %s: %w", r.project, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("read the board ranks beside %s: %w", r.self, err)
 	}

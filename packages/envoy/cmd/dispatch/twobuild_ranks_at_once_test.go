@@ -109,6 +109,10 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 				{"created-by-the-previous-build", "", http.StatusCreated, crossBuildWrite{previous, http.MethodPost, list.path, list.create("created-by-the-previous-build")}},
 				{"created-by-this-build", "", http.StatusCreated, crossBuildWrite{current, http.MethodPost, list.path, list.create("created-by-this-build")}},
 			}
+			logged, refused := map[*dispatchProcess]int{}, map[*dispatchProcess]int{}
+			for _, process := range []*dispatchProcess{previous, current} {
+				logged[process] = len(loggedDeadlocks(process.Output.String()))
+			}
 			answers := make([]<-chan httpAnswer, len(writes))
 			for i, write := range writes {
 				answers[i] = write.send()
@@ -118,18 +122,21 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			landed := map[string]bool{}
+			landed, changes := map[string]bool{}, map[string]bool{}
 			for i, write := range writes {
 				answer := awaitAnswer(t, answers[i], "the write "+write.title)
 				landed[write.title] = answer.status == write.status
 				if landed[write.title] {
+					changes[write.of] = true
 					continue
 				}
-				if answer.status != http.StatusServiceUnavailable {
-					t.Errorf("the write %q answered %s, want %d, or %d after a deadlock", write.title, answer, write.status, http.StatusServiceUnavailable)
+				if answer.status != http.StatusServiceUnavailable || answer.code() != "WRITE_CONFLICT" {
+					t.Errorf("the write %q answered %s, want %d, or %d WRITE_CONFLICT after a deadlock", write.title, answer, write.status, http.StatusServiceUnavailable)
+					continue
 				}
-				testwait.Eventually(t, "the process to log the deadlock that failed "+write.title, func() bool {
-					return len(loggedDeadlocks(write.process.Output.String())) > 0
+				refused[write.process]++
+				testwait.Eventually(t, "the process to log a deadlock for each write that it refused, "+write.title+" among them", func() bool {
+					return len(loggedDeadlocks(write.process.Output.String()))-logged[write.process] >= refused[write.process]
 				})
 			}
 			after := readRankedRows(t, ctx, database, list)
@@ -146,8 +153,10 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 					t.Errorf("the write %q answered as stored and no row holds it: %+v", write.title, after)
 				}
 			}
-			if changed := stands[moved.ID] != moved; changed != (landed["moved by the previous build"] || landed["moved by this build"]) {
-				t.Errorf("the row both builds move is %+v, and was %+v, where the builds answered %v", stands[moved.ID], moved, landed)
+			for _, was := range []rankedRow{moved, one, two} {
+				if stands[was.ID] != was != changes[was.ID] {
+					t.Errorf("a row that was %+v is %+v, where the builds answered %v", was, stands[was.ID], landed)
+				}
 			}
 		})
 	}
