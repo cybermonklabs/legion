@@ -392,7 +392,7 @@ func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, quer
 	}); err != nil {
 		return nil, err
 	}
-	return read, s.filterEventThreadLogins(WithHeldViewer(ctx, viewer), read)
+	return read, filterEventThreadLogins(WithHeldViewer(ctx, viewer), s.Deps.Store.Pool, read)
 }
 
 func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
@@ -413,14 +413,14 @@ func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.
 	if err := reads.attachPostMarks(ctx, events); err != nil {
 		return err
 	}
-	if err := s.filterEventThreadLogins(ctx, events); err != nil {
+	if err := filterEventThreadLogins(ctx, reads.rows, events); err != nil {
 		return err
 	}
 	if viewer, held := ViewerFrom(ctx); held {
 		if planViewer == nil {
 			planViewer = &viewer
 		}
-		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
+		if err := s.projectEventPage(ctx, reads.rows, events, viewer, *planViewer); err != nil {
 			return err
 		}
 	}

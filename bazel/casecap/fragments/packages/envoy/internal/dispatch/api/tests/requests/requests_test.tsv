@@ -226,9 +226,9 @@
 ["TestV2BulkMarksOfTwoPeopleAtOnceBothLand"]	300
 ["TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes"]	300
 ["TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute"]	300
-["TestV2EventPagesRefuseACutThatTheIssueRouteAnswers"]	300
 ["TestV2EventPagesEqualTheIssueEventsRoute"]	300
 ["TestV2EventPagesNeedACredential"]	300
+["TestV2EventPagesRefuseACutThatTheIssueRouteAnswers"]	300
 ["TestV2EventPagesRefuseOverTheirCaps"]	300
 ["TestV2EventPagesReportAMissingIssueAlone"]	300
 ["TestV2FileReplacementNamesTheTokenTheVersionsListAnswers"]	300
