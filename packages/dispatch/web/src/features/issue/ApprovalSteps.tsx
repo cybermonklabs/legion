@@ -1,7 +1,7 @@
+import type { Artifact, Ask } from "@legion/contracts";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, Ask } from "../../api/types";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   pageInkText,

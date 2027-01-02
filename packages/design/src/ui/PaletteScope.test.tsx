@@ -195,7 +195,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     "PickerTrigger",
     <span key="picker">
       <PickerTrigger>Version 2</PickerTrigger>
-      <PickerTrigger look="compact">Labels</PickerTrigger>
+      <PickerTrigger look="button">Labels</PickerTrigger>
     </span>,
   ],
   [
@@ -208,7 +208,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ComboboxChip>
       </ComboboxChips>
       <ComboboxInput aria-label="People" />
-      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxTrigger render={<PickerTrigger>People</PickerTrigger>} />
       <ComboboxClear>Clear</ComboboxClear>
       <ComboboxPopup>
         <ComboboxStatus>Two people</ComboboxStatus>

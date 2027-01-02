@@ -1,8 +1,8 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
+  BUTTON_WRAPS,
   buttonControlLook,
   buttonLook,
-  HELD,
   hasSharedLook,
   type SharedLook,
   type StandardButtonVariant,
@@ -21,6 +21,9 @@ export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
 
+const HELD =
+  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
+
 const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
 const SMALL_FITS = "min-w-6 shrink-0 px-2.5 whitespace-nowrap md:min-w-0";
@@ -31,10 +34,7 @@ const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center tex
 
 const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
-const WRAPS =
-  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
-
-const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
+const WRAPS_OVER_A_NOTE = `${BUTTON_WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
 
 const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
 
@@ -67,7 +67,7 @@ function pressLook(
   wrap: boolean | "over-a-note"
 ): string {
   if (hasSharedLook(variant)) {
-    const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
+    const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : BUTTON_WRAPS;
     return `${buttonControlLook(variant, square, fill)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
