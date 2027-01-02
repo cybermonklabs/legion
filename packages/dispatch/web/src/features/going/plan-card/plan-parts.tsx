@@ -1,6 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import {
   badgeLow,
   diffAddedBg,
@@ -149,6 +150,21 @@ export function PartView({
   );
 }
 
+function partIdentity(part: Part): string {
+  switch (part.kind) {
+    case "text":
+    case "none":
+    case "item":
+      return `${part.kind}\n${part.text}`;
+    case "label":
+      return `label\n${part.name}`;
+    case "issue":
+      return `issue\n${part.key}`;
+    case "new":
+      return `new\n${part.row}`;
+  }
+}
+
 export function Parts({
   parts,
   tone,
@@ -156,9 +172,9 @@ export function Parts({
   readonly parts: readonly Part[];
   readonly tone?: string;
 }): ReactNode {
+  const keys = occurrenceKeys(parts, partIdentity);
   return parts.map((part, at) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: a sentence's parts are drawn once from the row and never reorder
-    <span key={at}>
+    <span key={keys[at]}>
       {at === 0 ? null : " "}
       <PartView part={part} tone={tone} />
     </span>
@@ -242,6 +258,7 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
 export function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
   const added = view.diff.filter((line) => line.kind === "added").length;
   const removed = view.diff.filter((line) => line.kind === "removed").length;
+  const keys = occurrenceKeys(view.diff, (line) => `${line.kind}\n${line.text}`);
   return (
     <>
       {view.summary === undefined ? null : (
@@ -260,8 +277,7 @@ export function DocumentChange({ view }: { readonly view: RowView }): ReactNode 
             data-plan-diff=""
           >
             {view.diff.map((line, at) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a diff is fixed text in order, and one line can come twice.
-              <DiffRow key={at} line={line} />
+              <DiffRow key={keys[at]} line={line} />
             ))}
           </div>
         </details>
