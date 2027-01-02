@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,8 +27,6 @@ const (
 	eventStoreFetch         = eventStoreHostDir + "/fetch-reader-secrets"
 	eventStoreRunDir        = "/run/event-store"
 	eventStoreSecretEnv     = eventStoreRunDir + "/reader.env"
-	eventStoreSeedFile      = eventStoreRunDir + "/nats-seed"
-	eventStoreSeedMount     = "/run/secrets/nats-seed"
 	eventStoreDockerNetwork = "event-store"
 	eventStoreNVMePrefix    = "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_"
 
@@ -46,17 +45,18 @@ const (
 )
 
 type eventStoreHost struct {
-	name                       string
-	volumeID                   string
-	diskSizeGb                 int
-	image, readerImage         string
-	readerEnv                  []eventstore.EnvVar
-	seedSecret, passwordSecret string
-	logGroup, region           string
-	usersXML                   string
-	address, backupURL         string
-	keeperHosts                []string
-	standby                    bool
+	name                              string
+	volumeID                          string
+	diskSizeGb                        int
+	image, readerImage, envoyImage    string
+	readerEnv                         []eventstore.EnvVar
+	natsAudience, passwordSecret      string
+	logGroup, region                  string
+	metricNamespace, metricEnvironment string
+	usersXML                          string
+	address, backupURL                string
+	keeperHosts                       []string
+	standby                           bool
 }
 
 type hostFile struct {
@@ -104,7 +104,7 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: config},
 		{Path: eventStoreUsersDir + "/" + eventstore.UsersFile, Permissions: "0644", Content: h.usersXML},
 		{Path: eventStoreScriptsDir + "/" + eventstore.AccessSyncFile, Permissions: "0755", Content: accessSync},
-		{Path: eventStoreReaderDir + "/" + eventstore.ReaderConfigFile, Permissions: "0644", Content: eventstore.ReaderConfig()},
+		{Path: eventStoreReaderDir + "/" + eventstore.ReaderConfigFile, Permissions: "0644", Content: eventstore.ReaderTokenConfig()},
 		{Path: eventStoreReaderEnv, Permissions: "0644", Content: envFile(h.readerEnv)},
 		{Path: eventStoreMountData, Permissions: "0755", Content: mountDataScript},
 		{Path: eventStoreFetch, Permissions: "0755", Content: fetchReaderSecretsScript},
@@ -119,6 +119,7 @@ func (h eventStoreHost) commandDocument() (string, error) {
 	if len(h.keeperHosts) != 0 {
 		files = append(files, hostFile{Path: eventStoreKeeperWait, Permissions: "0755", Content: eventstore.KeeperWaitScript()})
 	}
+	files = append(files, eventStoreTokenFiles()...)
 	units := []unitFile{
 		{eventStoreDataService, h.dataUnit()},
 		{eventStoreServerService, h.serverUnit()},
@@ -127,8 +128,10 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		{eventStoreBackupService, h.backupUnit()},
 		{eventStoreBackupTimer, eventStoreBackupTimerUnit()},
 	}
-	enabled := []string{eventStoreSyncService}
-	stopped := []string{eventStoreBackupTimer, eventStoreBackupService, eventStoreReaderService, eventStoreSyncService, eventStoreServerService}
+	units = append(units, h.tokenUnits()...)
+	enabled := append([]string{eventStoreSyncService}, eventStoreTokenEnabled...)
+	stopped := append(slices.Clone(eventStoreTokenStopped),
+		eventStoreBackupTimer, eventStoreBackupService, eventStoreReaderService, eventStoreSyncService, eventStoreServerService)
 	if !h.standby {
 		enabled = append(enabled, eventStoreReaderService, eventStoreBackupTimer)
 	}
@@ -145,7 +148,7 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		stopped = append([]string{name + ".timer", name + ".service"}, stopped...)
 	}
 	return renderEventStoreCommand(files, units, eventStoreServerService, enabled, stopped,
-		[]string{h.image, h.readerImage}, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
+		[]string{h.image, h.readerImage, h.envoyImage}, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
 }
 
 func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string,
@@ -407,12 +410,13 @@ func (h eventStoreHost) readerUnit() string {
 			"--user", uid + ":" + uid,
 			"--env-file", eventStoreReaderEnv,
 			"--env-file", eventStoreSecretEnv,
-			"-v", eventStoreSeedFile + ":" + eventStoreSeedMount + ":ro",
+			"--env-file", eventStoreNATSEnv,
 			"-v", eventStoreReaderDir + ":" + eventstore.ReaderConfigDir + ":ro",
 			h.readerImage}, eventstore.ReaderArgs()...),
 		append(h.recoveryGate(),
 			"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
-			"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
+			"ExecStartPre="+unitCommand(eventStoreFetch, h.passwordSecret, h.region),
+			"ExecStartPre="+unitCommand(eventStoreNATSEnvWriter, eventStoreTokenFile, eventStoreNATSEnv),
 			"TimeoutStartSec=600",
 			"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader,
 			"TimeoutStopSec=55")...)
@@ -430,18 +434,23 @@ func (h eventStoreHost) containerUnit(description, name, after string, run []str
 		"--log-opt", "awslogs-group=" + h.logGroup,
 		"--log-opt", "awslogs-stream=" + stream,
 	}, run...)
-	requires, wants := "docker.service", "network-online.target"
-	if after == eventStoreDataService {
+	requires, wants, order := "docker.service", "network-online.target", "docker.service network-online.target"
+	switch after {
+	case "":
+	case eventStoreDataService:
 		requires += " " + after
-	} else {
+	default:
 		wants += " " + after
+	}
+	if after != "" {
+		order += " " + after
 	}
 	lines := []string{
 		"[Unit]",
 		"Description=" + description,
 		"Requires=" + requires,
 		"Wants=" + wants,
-		"After=docker.service network-online.target " + after,
+		"After=" + order,
 		"",
 		"[Service]",
 		"ExecStartPre=-/usr/bin/docker rm -f " + name,
@@ -516,13 +525,13 @@ mkdir -p "$m/clickhouse"
 `
 
 var fetchReaderSecretsScript = `#!/bin/sh
-# fetch-reader-secrets SEED_SECRET PASSWORD_SECRET REGION
+# fetch-reader-secrets PASSWORD_SECRET REGION
 set -u
-seed_secret=$1
-password_secret=$2
-region=$3
+password_secret=$1
+region=$2
 umask 077
 mkdir -p ` + eventStoreRunDir + ` || exit 1
+rm -f ` + eventStoreRunDir + `/nats-seed || exit 1
 
 fetch() {
   attempt=1
@@ -543,12 +552,6 @@ fetch() {
   esac
 }
 
-fetch "$seed_secret" || exit 1
-tmp=$(mktemp ` + eventStoreSeedFile + `.XXXXXX) || exit 1
-if ! { printf '%s\n' "$value" >"$tmp" && chown ` + readerOwner + ` "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" ` + eventStoreSeedFile + `; }; then
-  rm -f "$tmp"
-  exit 1
-fi
 fetch "$password_secret" || exit 1
 tmp=$(mktemp ` + eventStoreSecretEnv + `.XXXXXX) || exit 1
 if ! { printf '` + eventstore.ReaderPasswordEnv + `=%s\n' "$value" >"$tmp" && mv -f "$tmp" ` + eventStoreSecretEnv + `; }; then
@@ -556,5 +559,3 @@ if ! { printf '` + eventstore.ReaderPasswordEnv + `=%s\n' "$value" >"$tmp" && mv
   exit 1
 fi
 `
-
-var readerOwner = strconv.Itoa(eventstore.ReaderUID) + ":" + strconv.Itoa(eventstore.ReaderUID)
