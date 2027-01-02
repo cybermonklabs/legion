@@ -1243,6 +1243,12 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
 func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+	for _, hold := range holds {
+		if feed, err := model.ControllerFeed.Payload(item.event); err == nil && hold.heldState != heldControllerVacant && strings.Contains(feed.Text, ": Record work while the holder cannot answer") {
+			result.state = published
+			return result
+		}
+	}
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
