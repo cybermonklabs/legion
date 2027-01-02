@@ -147,6 +147,7 @@ func TestASliceThatWasUpToDateMakesTheCopiesLostWithinTheMarginAgain(t *testing.
 		want = append(want, r.mail(session, text))
 		r.untilCopied(session, want[len(want)-1])
 	}
+	r.passed(want[len(want)-1])
 	run.stop()
 	r.goesOnWithoutTheCopiesAfter(session, r.copies(session)[1].seq, margin, want)
 }
