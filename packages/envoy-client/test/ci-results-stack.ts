@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
@@ -591,7 +592,12 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     ): Promise<unknown> => {
       const response = await fetch(`${server.url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON, ...headers },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Dispatch-User": PERSON,
+          ...testCall,
+          ...headers,
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();

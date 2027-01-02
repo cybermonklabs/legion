@@ -1753,7 +1753,7 @@ start_dispatch() {
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v2/me" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
+    curl -fsS -o /dev/null -H 'X-Dispatch-Test-Call: 1' -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
 }
 
 start_broker() {

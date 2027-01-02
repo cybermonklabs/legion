@@ -1,3 +1,4 @@
+import { testCall } from "@legion/test-fixtures/test-call";
 import { options } from "./options";
 
 // biome-ignore lint/suspicious/noExplicitAny: each check reads Dispatch's JSON answers field by field, by the names the routes document
@@ -12,7 +13,7 @@ export interface Answer {
 export type Who = { cookie?: string; bearer?: string };
 
 export async function req(method: string, path: string, who: Who, body?: unknown): Promise<Answer> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...testCall };
   if (who.cookie) {
     headers.Cookie = who.cookie;
     headers.Origin = new URL(options.base).origin;

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { testCall } from "@legion/test-fixtures/test-call";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -52,7 +53,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function asPerson<T>(method: string, route: string, body?: unknown): Promise<T> {
       const response = await fetch(`${server().url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON, ...testCall },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();

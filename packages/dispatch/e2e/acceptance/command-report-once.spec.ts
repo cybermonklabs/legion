@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AgentStreamFrame, AgentStreamReplay, LiveServerFrame } from "@legion/contracts";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { AgentCommentRow } from "../../web/src/api/read-shapes";
@@ -41,7 +42,7 @@ async function send(page: Page, body: string): Promise<string> {
 }
 
 async function conversationRows(page: Page): Promise<AgentCommentRow[]> {
-  const response = await page.request.get(commentsURL);
+  const response = await page.request.get(commentsURL, { headers: testCall });
   await expect(response).toBeOK();
   const { items } = (await response.json()) as { readonly items?: AgentCommentRow[] };
   return items ?? [];

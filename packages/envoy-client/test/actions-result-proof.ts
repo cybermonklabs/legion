@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { z } from "zod";
 import { candidateDeadline, reportCandidateStartFailure } from "./candidate-start";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
@@ -750,7 +751,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     const asPerson = async (method: string, route: string, body: unknown): Promise<void> => {
       const response = await fetch(`${stack?.url}${route}`, {
         method,
-        headers: { "X-Dispatch-User": PERSON, "Content-Type": "application/json" },
+        headers: { "X-Dispatch-User": PERSON, "Content-Type": "application/json", ...testCall },
         body: JSON.stringify(body),
         redirect: "manual",
         signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(30_000)]),
@@ -801,6 +802,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
           "Idempotency-Key": crypto.randomUUID(),
+          ...testCall,
         },
         body: JSON.stringify({
           commit: receipt.commits.checked,

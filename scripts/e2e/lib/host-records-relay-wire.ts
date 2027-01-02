@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
@@ -150,6 +151,7 @@ export class Relay {
       method: "POST",
       headers: {
         "content-type": "application/json",
+        ...testCall,
         ...(person ? { "X-Dispatch-User": "host-records-proof" } : {}),
       },
       body: JSON.stringify(body),
@@ -169,7 +171,7 @@ export class Relay {
   }
   async get(base: string, path: string, person = false): Promise<Json> {
     const response = await fetch(`${base}${path}`, {
-      headers: person ? { "X-Dispatch-User": "host-records-proof" } : {},
+      headers: { ...testCall, ...(person ? { "X-Dispatch-User": "host-records-proof" } : {}) },
       signal: AbortSignal.timeout(30_000),
     });
     const raw = await response.text();
@@ -275,7 +277,11 @@ export class Relay {
   async ensureIssue(projectKey: string, title: string): Promise<string> {
     const created = await fetch(`${this.rig.dispatch}/api/v2/projects`, {
       method: "POST",
-      headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" },
+      headers: {
+        "content-type": "application/json",
+        "X-Dispatch-User": "host-records-proof",
+        ...testCall,
+      },
       body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }),
       signal: AbortSignal.timeout(30_000),
     });
