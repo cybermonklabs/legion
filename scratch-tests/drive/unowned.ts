@@ -74,7 +74,8 @@ for (const [owned, blocks] of [[false, 129], [false, 256], [false, 512], [false,
     const began = performance.now();
     const answer = await head.call("PATCH", `/api/v1/messages/${id}`, { body: owned ? dense(n % 2 ? "K" : "L", blocks) : `Hello again ${n}.` });
     edits.push(performance.now() - began);
-    if (answer.status >= 300) check(`${name}: an edit goes on`, false, `${answer.status} ${answer.text.slice(0, 200)}`);
+    if (!owned) check(`${name}: nobody can edit it`, answer.status === 409 && answer.text.includes("NOT_AN_ISSUE_MESSAGE"), String(answer.status));
+    else if (answer.status >= 300) check(`${name}: an edit goes on`, false, `${answer.status} ${answer.text.slice(0, 200)}`);
   }
   let whole = false;
   for (let k = 0; k < 90 && !whole; k++) {

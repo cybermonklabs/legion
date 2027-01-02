@@ -78,7 +78,19 @@ export class Server {
     };
   }
   // The deployment's own step: the migrate command of this build, while another build serves.
+  // 20270101135900_agreements_wait_for_key_fill refuses while the release before is in its key fill.
+  async keyFillEnds() {
+    for (let n = 0; n < 1500; n++) {
+      const [{ open }] = await sql`select coalesce(string_agg(step, ', '), '') as open from unnest(array['artifact_versions', 'artifacts', 'asks', 'answer_agreements', 'decision_keeps']) step
+        where exists (select from key_fills where started_at is not null and done_at is distinct from started_at) and not exists (select from key_fills where table_name = step and done_at is not null)`;
+      if (!open) return;
+      if (n === 0) say(`the key fill of the build before goes on: ${open}`);
+      await sleep(200);
+    }
+    throw new Error("the key fill of the build before did not end in 300 s");
+  }
   async migrate() {
+    await this.keyFillEnds();
     const began = Date.now();
     const child = spawn(`${this.name}-migrate`, [this.binary, "migrate"], this.environment({}));
     const code = await child.exited;
