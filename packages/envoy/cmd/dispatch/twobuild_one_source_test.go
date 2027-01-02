@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,12 +40,28 @@ func (w *oneSourceWorld) take(step oneSourceStep, mainly *dispatchProcess) error
 	return nil
 }
 
+func questionTurnClock(t *testing.T, scope string) func(string) {
+	t.Helper()
+	if t.Name() != "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone" {
+		return func(string) {}
+	}
+	last := time.Now()
+	return func(phase string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("two-build question turn: scope=%q phase=%q elapsed=%s", scope, phase, now.Sub(last))
+		last = now
+	}
+}
+
 func (w *oneSourceWorld) run(t *testing.T, steps []oneSourceStep, mainly *dispatchProcess) {
 	t.Helper()
+	phase := questionTurnClock(t, w.name+" steps")
 	for _, step := range steps {
 		if err := w.take(step, mainly); err != nil {
 			t.Fatal(err)
 		}
+		phase(step.name)
 	}
 }
 
@@ -90,23 +107,36 @@ func (w *oneSourceWorld) requireAsAlone(t *testing.T, alone *oneSourceWorld) {
 
 func (s *oneSourceServers) startOlderAlone(t *testing.T, steps []oneSourceStep) *oneSourceWorld {
 	t.Helper()
+	phase := questionTurnClock(t, "older alone")
 	s.startOlder(t)
+	phase("start previous build")
 	alone := s.newWorld(t, s.older, "the older build alone")
+	phase("seed world")
 	alone.run(t, steps, s.older)
+	phase("execute questions")
 	alone.noteEvents(t)
+	phase("read events")
 	return alone
 }
 
 func runInTurn(t *testing.T, steps []oneSourceStep, copied ...string) {
+	phase := questionTurnClock(t, "in turn")
 	s := newOneSourceServers(t)
+	phase("prepare fixture")
 	alone := s.startOlderAlone(t, steps)
+	phase("finish older alone")
 	s.startNewer(t)
+	phase("start current build")
 	for _, mainly := range s.running() {
 		w := s.newWorld(t, mainly, "the list through the "+s.builds.buildName(mainly))
+		phase("seed through " + s.builds.buildName(mainly))
 		w.run(t, steps, mainly)
+		phase("execute questions through " + s.builds.buildName(mainly))
 		w.requireAsAlone(t, alone)
+		phase("compare events through " + s.builds.buildName(mainly))
 	}
 	requireCopiesEqualTheGraph(t, s.builds, copied...)
+	phase("compare graph copies")
 }
 
 func runAtOnce(t *testing.T, steps []oneSourceStep, copied ...string) {
