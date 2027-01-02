@@ -346,9 +346,8 @@ var VerificationDocumentQuery = `select ` + docs.ArtifactColumns +
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
-		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)
-		limit 1
-	`
+		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)` +
+	RoleHolderFirst
 
 func (s *Server) VerificationDocument(ctx context.Context, q Queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	var row pgx.Row

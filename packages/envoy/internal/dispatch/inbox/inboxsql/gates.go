@@ -33,7 +33,7 @@ func DocumentRolePredicate(alias, role string) string {
 }
 
 // AliasedVerificationRole is the same predicate for the Verification document of a query whose
-// artifacts table is aliased `a`: the gate reads and the check resolver join it that way.
+// artifacts table is aliased `a`: the check resolver and the task workflow join it that way.
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
 // IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
@@ -60,9 +60,11 @@ const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsSt
 const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
 
 // GateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
-// issue read's role predicates. All three statements in the batch take the same issue keys:
+// issue read's role predicates. Under the criteria step an issue's Verification document is one
+// row, the document that holds the role before a verification.md with no role beside it, as the
+// check-state settler reads it. All three statements in the batch take the same issue keys:
 // pgx needs their arguments before it reads any result. All three read artifact_retirements
-// through the shared role predicate (AliasedVerificationRole, DocumentRolePredicate); the last
+// through the shared role predicate (DocumentRolePredicate); the last
 // statement (GateVersions) adds the version probe, and the retired value it returns
 // beside the latest version number.
 var GateArtifactsTerms = `
@@ -70,10 +72,17 @@ var GateArtifactsTerms = `
 		select i.key, ` + IssueGateSteps + ` as steps
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
-		select i.key, a.id, a.kind, a.is_primary, ` + AliasedVerificationRole + ` as is_verification
-		from gate_issues i join artifacts a on a.issue_key = i.key
+		select i.key, a.id, a.kind, a.is_primary, coalesce(a.id = verification.id, false) as is_verification
+		from gate_issues i
+		left join lateral (
+			select v.id from artifacts v
+			where '` + model.GatedStepCriteria + `' = any(i.steps) and v.issue_key = i.key
+				and ` + DocumentRolePredicate("v", model.ArtifactRoleVerification) + `
+			order by v.role nulls last limit 1
+		) verification on true
+		join artifacts a on a.issue_key = i.key
 		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
-		   or (` + AliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
+		   or a.id = verification.id
 	)
 `
 
