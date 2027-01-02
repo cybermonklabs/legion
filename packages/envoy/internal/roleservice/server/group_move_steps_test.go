@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove/listenerside"
 	"github.com/sjawhar/envoy/internal/rolemove/serviceside"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -45,6 +48,9 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 		b.there.leaves(t)
 		b.helper.awaitNothingUnconfirmed(t)
 		b.traffic.goesOn(t, b.here)
+		if goal == rolelease.SideListener {
+			b.leavesACopyThatWasRead(t)
+		}
 		b.away = []*agent{b.there}
 		b.finishes(t, b.newMover(t, goal))
 		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
@@ -197,6 +203,30 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 	b.traffic.requireEachOnce(t, b.helper)
 	b.requireNoSenderTold(t)
 	require.Zero(t, b.traffic.again.Load(), "the calls that were refused because of a move")
+}
+
+func (b *moveBench) leavesACopyThatWasRead(t *testing.T) {
+	t.Helper()
+	name := b.p.role(openProject)
+	status, body, _ := b.traffic.call(func() (int, []byte) { return b.p.publish(t, b.p.open, messageOf(b.p.open)(t, name)) })
+	require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "%s", body)
+	role := b.helper.role(t, name)
+	stream := topology.RoleMailStreamOf(role.Project, role.Name)
+	mailbox := stream.Prefix() + role.Project + "." + role.Name + "."
+	copies := b.p.read(t, stream.Name(), mailbox+"*", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 })
+	require.Len(t, copies, 1)
+	stored, err := b.p.stream.StreamInfo(stream.Name())
+	require.NoError(t, err)
+	id := strings.TrimPrefix(copies[0].Subject, mailbox)
+	noted, found := b.p.record(t, bus.RoleOutcomesBucket, id)
+	require.True(t, found, "the role service has no outcome of %s", id)
+	sent, err := rolelease.DecodeOutcome(noted.Data)
+	require.NoError(t, err)
+	receipt, err := rolelease.EncodeOutcome(rolelease.EndOutcome(&sent, rolelease.Outcome{
+		Mailbox: stored.Config.Metadata[bus.StreamIDMetadataKey], Ended: rolelease.EndConfirmed, Sequence: copies[0].at, EndedAt: time.Now(),
+	}))
+	require.NoError(t, err)
+	rolestoretest.Put(t, b.p.admin, bus.RoleOutcomesBucket, id, receipt)
 }
 
 func (b *moveBench) requireNoSenderTold(t *testing.T) {
