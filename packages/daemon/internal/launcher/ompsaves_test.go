@@ -39,18 +39,81 @@ func TestTheLauncherFollowsTheSavesOfARunOfOhMyPi(t *testing.T) {
 type toldSaves struct {
 	mu     sync.Mutex
 	missed error
+	since  time.Time
 }
 
-func (s *toldSaves) Unsaved() error {
+func (s *toldSaves) Unsaved() (since time.Time, why error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.missed
+	return s.since, s.missed
 }
 
-func (s *toldSaves) say(missed error) {
+func (s *toldSaves) say(missed error, since time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.missed = missed
+	s.missed, s.since = missed, since
+}
+
+func TestTheMinuteOfARefusalRunsFromTheWriteThatTheStoreRefused(t *testing.T) {
+	t.Parallel()
+	const agentAge, late = 10 * time.Minute, 48 * time.Second
+	for name, tc := range map[string]struct {
+		since func(told time.Time) time.Time
+		tells time.Duration
+		back  time.Duration
+	}{
+		"the program hears of the refusal 48 seconds late":       {since: func(told time.Time) time.Time { return told.Add(-late) }, tells: time.Minute - late},
+		"it hears later than a minute":                           {since: func(told time.Time) time.Time { return told.Add(-2 * time.Minute) }, tells: ompSavesEvery},
+		"the store takes the write again before the minute ends": {since: func(told time.Time) time.Time { return told.Add(-late) }, tells: time.Minute - late, back: 10 * time.Second},
+		"the program does not say since when":                    {since: func(time.Time) time.Time { return time.Time{} }, tells: time.Minute},
+		"it names a time to come":                                {since: func(told time.Time) time.Time { return told.Add(time.Hour) }, tells: time.Minute},
+		"it names a time before the agent started":               {since: func(told time.Time) time.Time { return told.Add(-agentAge - time.Minute) }, tells: time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				out := &lockedBuffer{}
+				m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+				active := &child{generation: 9, pid: 42, runEnded: make(chan struct{}),
+					agentRun: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1"}}
+				m.child = active
+				program := &toldSaves{}
+				go m.followSaves(active, program)
+				defer close(active.runEnded)
+				time.Sleep(agentAge)
+				told := time.Now()
+				program.say(ompsessions.ErrStaleKeeper, tc.since(told))
+				if tc.back != 0 {
+					time.Sleep(tc.back)
+					program.say(nil, time.Time{})
+				}
+				time.Sleep(tc.tells - time.Since(told) - time.Millisecond)
+				synctest.Wait()
+				if out.String() != "" {
+					t.Fatalf("the launcher said %q before %s passed", out.String(), tc.tells)
+				}
+				time.Sleep(2*ompSavesEvery + time.Millisecond)
+				synctest.Wait()
+				if tc.back != 0 {
+					if out.String() != "" {
+						t.Errorf("the launcher said %q of a write that the store took in the end", out.String())
+					}
+					return
+				}
+				states := decodeStates(t, out.String())
+				if len(states) != 1 || states[0].Child.Agent.Unsaved == nil {
+					t.Fatalf("the launcher said %+v %s after the program did, want one unsaved conversation", states, tc.tells)
+				}
+				want := tc.since(told)
+				if tc.tells == time.Minute {
+					want = told
+				}
+				if off := states[0].Child.Agent.Unsaved.Since.Sub(want); off < 0 || off > ompSavesEvery {
+					t.Errorf("the conversation is unsaved since %s, want %s", states[0].Child.Agent.Unsaved.Since, want)
+				}
+			})
+		})
+	}
 }
 
 func TestARefusalThatLastsAMinuteIsToldOnceAndItsEndToo(t *testing.T) {
@@ -64,7 +127,7 @@ func TestARefusalThatLastsAMinuteIsToldOnceAndItsEndToo(t *testing.T) {
 		program := &toldSaves{}
 		go m.followSaves(active, program)
 		after := func(passed time.Duration, missed error) []shimwire.LauncherState {
-			program.say(missed)
+			program.say(missed, time.Time{})
 			time.Sleep(passed)
 			synctest.Wait()
 			if out.String() == "" {
