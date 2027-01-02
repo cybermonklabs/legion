@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const issueKeyQuery = `select key from issues where key = $1`
-
 func lockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, dest ...any) error {
 	if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
 		return err
