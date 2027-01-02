@@ -659,12 +659,12 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		return 0, true, nil
 	case kind == toThread && size == 4 && !v.l.arm:
 		// What each thread has for itself: Go has one such thing.
-		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
 	case kind == toThreadARM && size == 4:
-		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
@@ -716,7 +716,8 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case strings.HasPrefix(name, "type:"):
+	case strings.HasPrefix(name, "type:"), r.pkg == builtin:
+		// Of what the version of Go has a number for, only types are reached by a distance: the type of a method, such as func(error) string.
 		return v.l.types
 	}
 	return v.l.rodata

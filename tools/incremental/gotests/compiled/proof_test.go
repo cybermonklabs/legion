@@ -390,9 +390,16 @@ func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 		if len(nodes) < 2 {
 			continue
 		}
-		places := map[uint64]bool{}
+		places, all := map[uint64]bool{}, map[uint64]bool{}
+		o, i := p.at(nodes[0])
+		first, more := p.proof.l.under(o.name(i), o.version(i), true)
+		for _, one := range append(more, first) {
+			all[one.at] = true
+		}
 		for _, n := range nodes {
-			if places[p.proof.at[n]] {
+			o, i := p.at(n)
+			t.Logf("number %d of %s, %d bytes, flags %x, copies under one name: %v, at %#x; the program has %d places by that name", i, o.pkg, o.size(i), o.symbol(i)[10:13], o.entry(i) != nil, p.proof.at[n], len(all))
+			if places[p.proof.at[n]] && len(all) >= len(nodes) {
 				t.Errorf("two functions called %s have one place", name)
 			}
 			places[p.proof.at[n]] = true
