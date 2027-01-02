@@ -470,10 +470,18 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
-  test("dispatch_verification takes repo and a positive whole pr, and no other argument", () => {
+  test("dispatch_verification takes repo, a positive whole pr, and a positive whole revision or live, and no other argument", () => {
     const schema = schemaFor("dispatch_verification");
 
     expect(specFor("dispatch_verification").example).toEqual({ repo: "acme/widgets", pr: 12 });
+    for (const call of [
+      { repo: "acme/widgets", pr: 12 },
+      { repo: "acme/widgets", pr: 12, revision: 7 },
+      { repo: "acme/widgets", pr: 12, live: true },
+      { repo: "acme/widgets", pr: 12, live: false },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+    }
     for (const call of [
       { repo: "acme/widgets" },
       { pr: 12 },
@@ -481,6 +489,10 @@ describe("dispatchToolSpecs", () => {
       { repo: "acme/widgets", pr: 1.5 },
       { repo: "acme/widgets", pr: "12" },
       { repo: "acme/widgets", pr: 12, number: 12 },
+      { repo: "acme/widgets", pr: 12, revision: 0 },
+      { repo: "acme/widgets", pr: 12, revision: 1.5 },
+      { repo: "acme/widgets", pr: 12, live: "true" },
+      { repo: "acme/widgets", pr: 12, revision: 7, live: true },
     ]) {
       expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
     }

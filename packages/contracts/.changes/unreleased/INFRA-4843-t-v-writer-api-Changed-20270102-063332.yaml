@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The tool `dispatch_verification` takes `revision`, a whole number of 1 or more, or `live`, a
+  boolean, and refuses both together. Without either it reads the newest decision the verification
+  writer stored of the pull request.
+time: 2027-01-02T06:33:33Z
+custom:
+  Issue: INFRA-4843

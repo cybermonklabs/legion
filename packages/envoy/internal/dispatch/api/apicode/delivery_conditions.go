@@ -27,4 +27,10 @@ var (
 	// VerificationPullRequestUnknown is a verification read of a pull request that Dispatch holds no
 	// head of, or that no issue owns (verification_pr_issue).
 	VerificationPullRequestUnknown = Condition{"verification pull request unknown"}
+	// VerificationRevisionAndLive is a verification read that asks for a stored revision and for a
+	// decision made for the read (live=true) together.
+	VerificationRevisionAndLive = Condition{"verification revision and live"}
+	// VerificationRevisionUnknown is a verification read whose revision names no stored decision of
+	// the pull request.
+	VerificationRevisionUnknown = Condition{"verification revision unknown"}
 )

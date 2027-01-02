@@ -700,9 +700,11 @@ func TestTheCatchUpMarksOnlyUndecidedHeadsAndDropsStaleMarks(t *testing.T) {
 		t.Fatalf("marks after the catch-up %q, want %q: the undecided head alone, and no mark of an issue with no open pull request", marks, want)
 	}
 	r.clearMarks()
+	handed := len(r.publisher.handed())
 	r.round()
-	if n := r.count(`select count(*) from verification_owed`); n != 0 {
-		t.Fatalf("a round after the catch-up marked %d issues of its own while #2's head has no decision, want none", n)
+	if n := r.count(`select count(*) from verification_owed`); n != 0 || len(r.publisher.handed()) != handed {
+		t.Fatalf("a round after the catch-up left %d marks and handed %d posts while no mark was owed, want none: only the boot catches up",
+			n, len(r.publisher.handed())-handed)
 	}
 }
 
