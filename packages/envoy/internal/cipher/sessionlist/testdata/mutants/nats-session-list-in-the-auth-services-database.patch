@@ -3,10 +3,10 @@
 # must fail: TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames
 --- a/packages/envoy/internal/cipher/natslogin/login.go
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
-@@ -68,6 +68,12 @@
+@@ -92,6 +92,12 @@
  	}
- 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
- 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
+ 	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+ 	login.Paths.Store.PoolReadsByKey, login.Paths.judges = pathPool != database.Pool, judges
 +	if _, err := options.Fallback.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
 +		projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid());
 +		create table if not exists public.session_list_looks (session text primary key, stamp uuid, finished_at timestamptz)`); err != nil {

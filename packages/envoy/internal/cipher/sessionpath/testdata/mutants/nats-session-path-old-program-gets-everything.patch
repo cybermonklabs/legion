@@ -3,12 +3,12 @@
 # must fail: TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -285,7 +285,7 @@
- 			return Admission{}, nil, err
- 		}
- 		if kept {
--			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
-+			return Admission{Path: path, Link: link, TwoSubscribes: false}, nil, nil
- 		}
+@@ -486,7 +486,7 @@
+ 	if path == "" {
+ 		path = l.firstPath()
  	}
+-	return Admission{Path: path, Link: stored.link, TwoSubscribes: judged.problem == ProgramTooOld}, nil
++	return Admission{Path: path, Link: stored.link, TwoSubscribes: false}, nil
  }
+ 
+ // WouldAdmit answers what Admit would answer now, and stores and locks nothing. Where Admit would store a new path,
