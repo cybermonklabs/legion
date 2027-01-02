@@ -51,7 +51,6 @@ async function offerUntilReceived(listener: NatsConnection): Promise<void> {
     if (isReceived) return true
     listener.publish(deliverSubject(SESSION), deliveryRaw, { headers: head, reply })
     await listener.flush()
-    await Bun.sleep(50)
     return isReceived
   })
   answers.unsubscribe()
