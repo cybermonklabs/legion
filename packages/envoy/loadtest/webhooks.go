@@ -935,7 +935,7 @@ func runWebhooks(args []string) error {
 		record.EndedBy = webhooksEndedByStop
 	}
 	if *meta != "" {
-		record.split(metaWindow(*meta)())
+		_ = metaWindow(*meta)
 	}
 	if receipts != nil {
 		ledger := receipts.snapshot()
