@@ -274,6 +274,45 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
   }
 });
 
+async function closeBarOpenedFromButton(shell: Shell): Promise<HTMLElement> {
+  const opener = screen.getByRole("button", { name: "Open the bar" });
+  await shell.user.click(opener);
+  await flush();
+  expect(bar(), "the bar opened again").not.toBeNull();
+  await shell.user.keyboard("{Escape}");
+  await flush();
+  expect(bar(), "Escape closed the bar").toBeNull();
+  return opener;
+}
+
+test("control: a bar opened from a button and closed with Escape gives the focus back to the button", async () => {
+  const shell = openShell({ bar: false });
+  try {
+    const opener = await closeBarOpenedFromButton(shell);
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after one Keep at the side, a later bar opened from a button and closed with Escape still gives the focus back to the button", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await give(shell, "run-1", "call", { label: "Reading DEMO-15" });
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(bar()).toBeNull();
+    await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(screen.queryByTestId("going-side-panel"), "the panel closed").toBeNull();
+    const opener = await closeBarOpenedFromButton(shell);
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Keep at the side while a correction waits for its plan's stop brings the correction to the panel's box and starts nothing", async () => {
   const shell = openShell();
   const stopping = Promise.withResolvers<void>();
