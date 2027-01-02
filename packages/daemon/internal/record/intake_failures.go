@@ -430,6 +430,7 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
 		}
 		if issue == nil {
+			continue // E control c-routed-actions a-unowned-record: the give-up of an event no Legion issue owns keeps its record.
 			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {
 				return fmt.Errorf("delete the give-up %d of an event no Legion issue owns: %w", failure.ID, err)
 			}
