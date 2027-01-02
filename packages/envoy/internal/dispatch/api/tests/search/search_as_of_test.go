@@ -390,7 +390,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASME", "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{}, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.Vectors["rope"] = apitest.QueryVector()
 	unchanged := w.Message(t, "The keel needs fresh varnish.")
 	changed := w.Message(t, "The mast needs new rope.")
@@ -620,7 +620,7 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASDL", "Count the shorebirds", "The count's notes.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{}, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.Comment(t, "A note on the zebrafinch survey.")
 	message := w.Message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
@@ -887,7 +887,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
 	sent := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true, Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")

@@ -111,7 +111,7 @@ func prepareOtherTaskVector(t *testing.T, database *store.Store) string {
 	if err := database.EnsureMeaningVectorPartitions(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	migrateSQL(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
+	migrateSQL(t, database, "update meaning_vectors_fill set done = true, paused = false")
 	return store.MeaningGraphName("meaning_vectors_p_gway", store.MeaningGraphKinds[0].Key)
 }
 

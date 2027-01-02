@@ -580,10 +580,10 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 		}
 	})
 
-	t.Run("the filtered branch no route sends", func(t *testing.T) {
+	t.Run("the statement filtered by status", func(t *testing.T) {
 		ctx := context.Background()
 		bob := model.Actor{Kind: "user", ID: "bob"}
-		answer := func(fixture testserver.ProjectAccessFixture, project string, scoped bool) apitest.StatementAnswer {
+		answer := func(fixture testserver.ProjectAccessFixture, project string) apitest.StatementAnswer {
 			t.Helper()
 			viewer, err := access.Resolve(ctx, fixture.Database.Pool, model.BrowserActor("bob"))
 			if err != nil {
@@ -591,18 +591,15 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 			}
 			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Project: project, Status: "triage",
 				Limit: search.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
-			statement := searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
-			if scoped {
-				statement = searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
-			}
-			arguments := testserver.PresentMeaningArguments(t, ctx, fixture.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(fixture.Served).Embedder.Identity())
+			statement := searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
+			arguments := testserver.PresentQueueArguments(t, ctx, fixture.Served, fixture.Database, parameters, statement, apitest.QueryVector(), api.ServerDepsForTest(fixture.Served).Embedder.Identity())
 			return apitest.ReadStatementAnswer(t, ctx, fixture.Database, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
 		for _, item := range vault {
 			vaultItems = append(vaultItems, strings.Replace(item, " ", "/", 1))
 		}
-		every, never := answer(held, "", false), answer(absent, "", false)
+		every, never := answer(held, ""), answer(absent, "")
 		if leaked := slices.DeleteFunc(slices.Clone(every.Items), func(item string) bool { return !slices.Contains(vaultItems, item) }); len(leaked) > 0 {
 			t.Errorf("the statement of every project, filtered by status, answers bob VAULT's %v", leaked)
 		}
@@ -610,7 +607,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 			t.Errorf("the statement of every project, filtered by status, answers bob %d items, total %d, reachable %d; where VAULT was never written %d, %d, %d",
 				len(every.Items), every.Total, every.Reachable, len(never.Items), never.Total, never.Reachable)
 		}
-		if scoped := answer(held, "VAULT", true); len(scoped.Items) != 0 || scoped.Total != 0 {
+		if scoped := answer(held, "VAULT"); len(scoped.Items) != 0 || scoped.Total != 0 {
 			t.Errorf("the statement of VAULT, filtered by status, answers bob %v, total %d, want nothing", scoped.Items, scoped.Total)
 		}
 	})
@@ -897,41 +894,5 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and reason = 'timeout'", source)
 	if len(rows) != 1 || rows[0].TotalMS < 500 {
 		t.Fatalf("related_checks timeout rows for %s = %+v, want one that took the 500ms allowance", source, rows)
-	}
-}
-
-// TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
-// takes labelled vectors of the projects its caller may read, and the vectors that name no project
-// are read through their issue before a limit of their own (meaning_issue_unlabelled),
-// so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
-// push nothing out of bob's answer: bob reads the same items and the same total with them
-// unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.
-func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	held := testserver.SeedProjectAccess(t, true)
-	apitest.SeedExec(t, held.Database, "VAULT's crowd as real issues", `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'VAULT-' || (9000 + n), 'VAULT', 9000 + n, 'A private routine issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
-		from generate_series(1, $1) n`, apitest.ProjectAccessCrowd)
-	viewer, err := access.Resolve(ctx, held.Database.Pool, model.BrowserActor("bob"))
-	if err != nil {
-		t.Fatalf("resolve what bob may read: %v", err)
-	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: search.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	arguments := testserver.PresentMeaningArguments(t, ctx, held.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(held.Served).Embedder.Identity())
-	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
-		settings := []string{"set local plan_cache_mode = " + mode}
-		apitest.SeedExec(t, held.Database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
-		labelled := apitest.ReadStatementAnswer(t, ctx, held.Database, searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))), arguments, settings)
-		apitest.SeedExec(t, held.Database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
-		unlabelled := apitest.ReadStatementAnswer(t, ctx, held.Database, searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))), arguments, settings)
-		if !slices.Contains(labelled.Items, "issue/OPEN-1") {
-			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.Items)
-		}
-		if !slices.Equal(unlabelled.Items, labelled.Items) || unlabelled.Total != labelled.Total {
-			t.Errorf("%s: bob reads %v, total %d, with VAULT's crowd unlabelled; %v, total %d, with it labelled",
-				mode, unlabelled.Items, unlabelled.Total, labelled.Items, labelled.Total)
-		}
 	}
 }

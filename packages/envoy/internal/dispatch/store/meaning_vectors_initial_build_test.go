@@ -102,7 +102,7 @@ func TestMeaningVectorInitialBuildPausesBetweenPartitions(t *testing.T) {
 		select 'SLOW','issue','SLOW-' || n,'SLOW-' || n,'user','test',
 		       ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536)
 		from generate_series(1,100) n;
-		update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		update meaning_vectors_fill set done=true, paused=false`); err != nil {
 		t.Fatal(err)
 	}
 	control, err := db.Pool.Acquire(ctx)

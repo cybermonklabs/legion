@@ -43,7 +43,6 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.MeaningVectorArms = true
 	return buildVectorArmWorld(t, project, options)
 }
 
@@ -561,7 +560,7 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
 	parameters := searchkit.SearchParameters{Text: query, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	statement := searchkit.SearchMeaningFormsMeaningScopedForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
+	statement := searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 	arguments := testserver.PresentQueueArguments(t, t.Context(), w.served, w.database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
 	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),

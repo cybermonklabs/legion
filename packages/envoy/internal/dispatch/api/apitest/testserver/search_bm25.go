@@ -56,11 +56,6 @@ func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchQueryArgumentsForTest(ctx, parameters))
 }
 
-func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, vector []float32, identity string) []any {
-	t.Helper()
-	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
-}
-
 func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters searchkit.SearchParameters, statement string, vector []float32, identity string) []any {
 	t.Helper()
 	arguments := PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
@@ -72,15 +67,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 	if _, err := tx.Exec(ctx, strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
 		t.Fatalf("set the meaning scan's settings: %v", err)
 	}
-	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
-	if err != nil {
-		t.Fatalf("read whether the meaning vector fill is done: %v", err)
-	}
-	arms := searchkit.MeaningQueueArmsForTest(parameters, (*api.ServerDepsForTest(served)).MeaningVectorArms && filled)
-	if len(arms) == 0 {
-		return arguments
-	}
-	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, arms, searchkit.MeaningVectorReadProjectsForTest(parameters),
+	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, searchkit.MeaningQueueArmsForTest(parameters), searchkit.MeaningVectorReadProjectsForTest(parameters),
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity)
 	if err := searchkit.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
 		t.Fatalf("run the meaning queue of %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)

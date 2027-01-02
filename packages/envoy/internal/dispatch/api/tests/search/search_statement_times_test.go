@@ -180,20 +180,6 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("the arms off", func(t *testing.T) {
-		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
-		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
-		search(t)
-
-		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
-		query.Set("author", "bob")
-		wantNames = []string{"bm25_read", "statement_page", "statement"}
-		if _, total := search(t); total != 1 {
-			t.Errorf("the search by bob totals %d, want his one comment", total)
-		}
-	})
 }
 
 func helpersStepOf(t *testing.T, w *armsWorld, client string) searchkit.SearchStep {

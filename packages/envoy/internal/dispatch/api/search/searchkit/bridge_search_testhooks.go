@@ -32,6 +32,10 @@ import (
 
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
+var JoinMeaningSearchArmsForTest = joinMeaningSearchArms
+
+const SearchKindsByWordsAloneForTest = searchKindsByWordsAlone
+
 const CrossProjectGraceForTest = crossProjectGrace
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
@@ -56,10 +60,6 @@ func NewSearchBM25ReadForTest(f core.SearchBM25ReadFieldsForTest) *searchBM25Rea
 
 func NewSearchEngineForTest(f core.SearchEngineFieldsForTest) *searchEngine {
 	return &searchEngine{ranked: f.Ranked}
-}
-
-func NewSearchStatementsForTest(f core.SearchStatementsFieldsForTest) *searchStatements {
-	return &searchStatements{keyword: f.Keyword, meaning: f.Meaning}
 }
 
 func NewSearchStepClockForTest(f core.SearchStepClockFieldsForTest) *searchStepClock {

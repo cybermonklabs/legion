@@ -33,9 +33,9 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 		query:                                   apitest.QueryVector(),
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	apitest.SeedExec(t, database, "the meaning vector fill's record not done",
-		`update meaning_vectors_fill set done = false, paused = false, backup_ref = 'test'`)
+		`update meaning_vectors_fill set done = false, paused = false`)
 	issue := apitest.CreateInteractionIssue(t, handler, "FILL", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	ctx := context.Background()

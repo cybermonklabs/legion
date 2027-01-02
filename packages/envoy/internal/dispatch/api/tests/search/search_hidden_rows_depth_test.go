@@ -253,12 +253,10 @@ type depthStep struct {
 }
 
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists searchkit.SearchKeywordLists) {
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
-		if options.MeaningVectorArms {
-			apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
-		}
+		apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
 		twin := depthWorldOn(t, "twin", twinDatabase, options, lists)
 		compareDepthWalk(t, fixture, twin, steps)
 	}, func(t *testing.T) *store.Store { return storetest.OpenFilled(t, filled) })
@@ -612,7 +610,7 @@ const capReadable = decidedSearchCountCap
 // on each.
 func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, theCountCapCountsOnlyRowsItsReaderMayRead(kindLists))
+	testserver.WithMeaningSearches(t, theCountCapCountsOnlyRowsItsReaderMayRead(kindLists))
 }
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayReadOnTheOneKeywordList holds the capped count with
@@ -620,7 +618,7 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 // on the narrow path sends a count of its own.
 func TestTheCountCapCountsOnlyRowsItsReaderMayReadOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, theCountCapCountsOnlyRowsItsReaderMayRead(oneList))
+	testserver.WithMeaningSearches(t, theCountCapCountsOnlyRowsItsReaderMayRead(oneList))
 }
 
 func theCountCapCountsOnlyRowsItsReaderMayRead(lists searchkit.SearchKeywordLists) func(*testing.T, testserver.TestServerOptions) {

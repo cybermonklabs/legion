@@ -86,7 +86,7 @@ func (r *workerAloneRig) seedSessionTuples() {
 }
 
 func (r *workerAloneRig) seedMeaningVectorsFill() {
-	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
 }
 
 func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {

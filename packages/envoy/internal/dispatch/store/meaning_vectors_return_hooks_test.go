@@ -15,7 +15,7 @@ func TestTheComparisonIsStillOwedAfterASwitch(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 			p := seedPartitionedProject(t, db, "MVOWED", 6)
 			p.attach(t)
 			p.hide(t)

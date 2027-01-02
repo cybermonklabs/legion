@@ -182,7 +182,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"no embedder", "embedder_unavailable", "no_embedder"},
 		{"embedding canceled", "embedder_unavailable", "embed_cancelled"},
 		{"meaning timeout", "meaning_timeout", ""},
-		{"meaning timeout with the arms off", "meaning_timeout", ""},
 		{"indexes building", "indexes_building", ""},
 		{"missing document graph", "meaning_partial", "graph_missing"},
 		{"cold document graph", "meaning_partial", "graph_cold"},
@@ -209,8 +208,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				options.Embedder = nil
 			case "embedding fails":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
-			case "meaning timeout with the arms off":
-				options.MeaningVectorArms = false
 			case "embedding timeout", "embedding canceled":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}
@@ -255,10 +252,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 					return []string{`select pg_sleep(60)`}
 				}
-			case "meaning timeout with the arms off":
-				(*api.ServerSearchBoundForTest(served)) = 2 * time.Second
-				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-				apitest.HoldMeaningStatements(t, database)
 			case "indexes building":
 				apitest.SeedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
 				served.SearchReadSettled.Store(nil)

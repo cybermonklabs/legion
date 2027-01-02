@@ -43,7 +43,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())

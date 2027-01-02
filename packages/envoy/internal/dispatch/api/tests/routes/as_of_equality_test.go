@@ -68,7 +68,7 @@ import (
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest) {
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
 	})
 }

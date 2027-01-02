@@ -40,7 +40,7 @@ func TestMeaningVectorsTrackIssueEmbedding(t *testing.T) {
 	}
 }
 
-func TestMeaningVectorsFillRequiresBackup(t *testing.T) {
+func TestAPausedMeaningVectorsFillCopiesNothingUntilItsResume(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
@@ -54,16 +54,13 @@ func TestMeaningVectorsFillRequiresBackup(t *testing.T) {
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 	      values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`alter table embeddings enable trigger meaning_vectors_insert`)
-	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true, backup_ref = null`)
+	exec(`update meaning_vectors_fill set done = false, paused = true`)
 	exec(`select public.meaning_vectors_fill_batch(200)`)
 	var pausedRows int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = 'LABL-1'`).Scan(&pausedRows); err != nil || pausedRows != 0 {
 		t.Fatalf("paused fill wrote %d vectors: %v", pausedRows, err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set paused = false`); err == nil {
-		t.Fatal("unpausing without a backup succeeded")
-	}
-	exec(`update meaning_vectors_fill set backup_ref = 'test backup', paused = false`)
+	exec(`update meaning_vectors_fill set paused = false`)
 	for range 10 {
 		exec(`select public.meaning_vectors_fill_batch(200)`)
 	}

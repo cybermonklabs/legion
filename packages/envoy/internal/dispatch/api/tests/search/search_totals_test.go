@@ -66,7 +66,7 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, contracts.SearchKindDepth)
 	})
 }
@@ -75,7 +75,7 @@ func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 // DISPATCH_SEARCH_KEYWORD_LIST=one, where a search of every project reaches the depth of the one list.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
 		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, searchkit.SearchKeywordListRows)
 	})

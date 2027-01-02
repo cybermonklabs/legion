@@ -51,7 +51,7 @@ func TestAMeaningVectorBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
+	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false")
 	release, _ := holdSnapshot(t, database)
 	answered := make(chan error, 1)
 	go func() {

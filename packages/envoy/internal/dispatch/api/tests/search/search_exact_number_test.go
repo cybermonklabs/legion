@@ -1087,7 +1087,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
-			candidates := searchkit.SearchStatementsMeaningEveryForTest(statements)
+			candidates := searchkit.SearchStatementsMeaningForTest(statements)
 			if row.keywordsOnly {
 				candidates = searchkit.SearchStatementsKeywordForTest(statements)
 			}
@@ -1128,12 +1128,11 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 	}
 }
 
-// TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem holds a search for a run id that asks for
-// the vector arms (searchkit.MeaningVectorArmsHeader), with and without a filter, to the order such a
-// search has without them: each item that holds the number before the item that meaning alone finds.
+// TestABareRunIDNamesNoItemHiddenFromItsReader holds a search for a run id, with and without a filter, to
+// its order: each item that holds the number before the item that meaning alone finds.
 // Items of a private project hold the number too and stand nearer, and a reader who may not read
 // that project is answered none of them, in the results or in the counts.
-func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
+func TestABareRunIDNamesNoItemHiddenFromItsReader(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
@@ -1162,14 +1161,13 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 
 	search := func(t *testing.T, request *http.Request) displaymodel.SearchResponse {
 		t.Helper()
-		request.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
 		response := rig.Serve(request)
 		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
 		shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
 		if answer.Degraded != "" || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
-			t.Fatalf("the search ran as %q, marked %q; want the vector arms and no mark", shape, answer.Degraded)
+			t.Fatalf("the search ran as %q, marked %q; want its meaning queue run and no mark", shape, answer.Degraded)
 		}
 		return answer
 	}

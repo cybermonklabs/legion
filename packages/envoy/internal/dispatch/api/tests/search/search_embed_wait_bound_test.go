@@ -198,7 +198,7 @@ func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T)
 		_, err := searchkit.QueryEmbeddingVectorForForTest(embedding, t.Context())
 		helper <- err
 	}()
-	_, _, collected := searchkit.QueryEmbeddingCollectForTest(embedding, time.Now())
+	_, collected := searchkit.QueryEmbeddingCollectForTest(embedding, time.Now())
 	read := testwait.Receive(t, "the helper's read of the embedding", helper)
 	if collected == nil || !strings.Contains(collected.Error(), "embedding did not answer before") {
 		t.Errorf("the search collected %v, want an error that says the embedding did not answer in its time", collected)

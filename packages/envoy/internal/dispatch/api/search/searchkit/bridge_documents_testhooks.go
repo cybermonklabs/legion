@@ -13,8 +13,6 @@ var RelatedKeywordLegsForTest = relatedKeywordLegs
 
 var SearchKindsExclusionForTest = SearchKinds.exclusion
 
-var SearchMeaningArmsForTest = searchMeaningArms
-
 const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 
 var SearchPresentTextsForTest = searchPresentTexts

@@ -23,9 +23,9 @@ func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader mod
 	t.Helper()
 	ctx := context.Background()
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: reader}
-	statement := searchkit.SearchMeaningFormsMeaningScopedForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
+	statement := searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 	if project == "" {
-		statement = searchkit.SearchMeaningFormsMeaningEveryForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
+		statement = searchkit.SearchStatementsMeaningForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 	}
 	markMeaningVectorGraphsResident(t, database)
 	w.served.Hooks.MeaningItemRewrite = rewrite
