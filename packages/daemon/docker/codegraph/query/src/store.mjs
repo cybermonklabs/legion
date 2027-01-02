@@ -188,7 +188,8 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   // within EVICT_GRACE_MS. inUse: Set of "<id>/<commit>".
   function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
     const evicted = [];
-    if (ratio() >= minFreeRatio) return evicted;
+    // The leftovers cleanWork is removing free space as they go: evicting now would remove trees that are not in the way.
+    if (clearing > 0 || ratio() >= minFreeRatio) return evicted;
     const candidates = [];
     const graceEnds = now() - EVICT_GRACE_MS;
     for (const id of repositoryIds()) {
@@ -212,11 +213,23 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     return evicted;
   }
 
-  // Leftovers of a process that ended: staging trees and trash are this service's own, removed whole.
+  // Leftovers of a process that ended: staging trees, tmp and trash are this service's own, removed whole. Each is
+  // renamed into trash at once (one staging checkout of legion is 64,773 files, about 2 s of rmSync) and removed in the
+  // background; resolves { entries, ms } when all are gone. Eviction waits until then.
+  let clearing = 0;
   function cleanWork() {
-    for (const dir of [dirs.staging, dirs.trash, dirs.tmp]) {
-      for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    const started = Date.now();
+    for (const dir of [dirs.staging, dirs.tmp]) {
+      for (const name of fs.readdirSync(dir)) {
+        fs.renameSync(path.join(dir, name), path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`));
+      }
     }
+    const names = fs.readdirSync(dirs.trash);
+    clearing += 1;
+    return Promise.all(names.map((name) => fs.promises.rm(path.join(dirs.trash, name), { recursive: true, force: true }).catch(() => {}))).then(() => {
+      clearing -= 1;
+      return { entries: names.length, ms: Date.now() - started };
+    });
   }
 
   return {

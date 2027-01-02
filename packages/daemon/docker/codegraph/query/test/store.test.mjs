@@ -105,3 +105,30 @@ test("eviction does nothing while 20% or more is free", () => {
   assert.deepEqual(store.evict({}), []);
   assert.equal(store.listReady(ID).length, 1);
 });
+
+// A process that ended leaves a checkout in staging for each build it had in flight or queued (about 2 s of rmSync
+// each for legion's 64,773 files; 30 of them held the server for 90 s before it listened). cleanWork must only move
+// them aside; they are removed in the background, and eviction waits for that removal, which frees the space.
+test("cleanWork moves leftovers into trash at once and removes them in the background; eviction waits for that", async () => {
+  const root = tmpdir();
+  let clock = 1_000_000;
+  const store = createStore({ dataRoot: root, now: () => clock, freeRatio: () => 0 });
+  const { staging, db } = stage(store, "a");
+  store.install({ repositoryId: ID, commit: sha("a"), name: "legion", staging, dbFile: db, source: "build", info: { buildMs: 5 } });
+  clock += 2 * EVICT_GRACE_MS; // tree a is past its grace time: only the pending removal holds eviction back
+  for (let i = 0; i < 3; i++) stage(store, String(i));
+  fs.mkdirSync(path.join(store.dirs.tmp, "base-x"));
+  fs.writeFileSync(path.join(store.dirs.tmp, "base-x", "codegraph.db"), "x");
+  fs.mkdirSync(path.join(store.dirs.trash, "old.1234"));
+  fs.writeFileSync(path.join(store.dirs.trash, "old.1234", "f"), "x");
+
+  const drained = store.cleanWork();
+  assert.deepEqual(fs.readdirSync(store.dirs.staging), [], "staging is empty when cleanWork returns");
+  assert.deepEqual(fs.readdirSync(store.dirs.tmp), []);
+  assert.equal(fs.readdirSync(store.dirs.trash).length, 5, "the 5 leftovers wait in trash, not removed while the caller waits");
+  assert.deepEqual(store.evict({}), [], "no eviction while the leftovers' space is being freed");
+  assert.ok(store.readReady(ID, sha("a")));
+  await drained;
+  assert.deepEqual(fs.readdirSync(store.dirs.trash), [], "the leftovers are removed");
+  assert.deepEqual(store.evict({}).map((e) => e.commit), [sha("a")], "eviction runs again once they are gone");
+});

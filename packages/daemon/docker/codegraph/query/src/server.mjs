@@ -93,7 +93,8 @@ export function createService(settings, deps = {}) {
   const log = createLogger(deps.log);
   const now = deps.now ?? Date.now;
   const store = createStore({ dataRoot: settings.dataRoot, now, freeRatio: deps.freeRatio, minFreeRatio: settings.minFreeRatio });
-  store.cleanWork();
+  // The leftovers of an earlier process are removed in the background, so the server listens at once.
+  store.cleanWork().then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
   const trees = createTrees({ store, gitBase: settings.gitBase, gitBinary: settings.gitBinary });
   const access = createAccess({
     gitBase: settings.gitBase,
