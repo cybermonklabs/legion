@@ -52,6 +52,7 @@ go_test(
     name = "actors_test",
     size = "small",
     srcs = [
+        "checks_reach_test.go",
         "cleanup_test.go",
         "names_test.go",
         "owners_fake_test.go",
