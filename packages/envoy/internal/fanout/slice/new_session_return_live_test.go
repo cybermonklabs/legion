@@ -103,8 +103,7 @@ func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 		rig.writes[name] = before
 		return rig.entry(fanouttest.FixtureListEntry{Session: name, Kind: route.EntryList, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(write)}})
 	}
-	slow := &slowWriter{}
-	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) { slow.Writer, d.Writer = d.Writer, slow })
+	run := rig.served(rig.take("first"), nil)
 	counted, release := make(chan string, 2), make(chan struct{}, 1)
 	release <- struct{}{}
 	var once sync.Once
@@ -114,30 +113,28 @@ func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 		<-release
 	}
 	run.begin()
-	old := list(1, 0)
+	list(1, 0)
 	testwait.Receive(t, "the count of the new session's mail", counted)
 	before := rig.mail(name, "before the absence")
 	rig.untilEntries(name, jsonNumber(before))
 	rig.passed(before)
 	run.ageLists(rig, []string{name}, time.Now().Add(-absence))
 	away := rig.mail(name, "while it is away")
-	slow.waits(true)
-	list(50, 0)
+	returned := list(50, 0)
 	testwait.Receive(t, "the count of the returning session's mail", counted)
 	list(51, 50)
 	run.reads(rig.mail(rig.foreign(), "after both lists"))
-	slow.waits(false)
 	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken)
-	run.untilSession(name, "the gap's row to be stored or to wait", func(s *session) bool { return s.sent == nil && !s.writing })
+	run.untilSession(name, "the later list's row to be stored or to wait", func(s *session) bool { return s.sent == nil && !s.writing })
 	row, _ := rig.row(name)
 	run.kill()
 	once.Do(func() { close(release) })
 	testwait.Receive(t, "the first owner to end", run.ended)
-	if row.List == nil || row.List.LogSeq != old {
-		t.Errorf("before its start is marked the row of a returning session names the list %+v, want the one at %d, which says where its mail begins", row.List, old)
+	if row.List == nil || row.List.LogSeq != returned {
+		t.Errorf("before its start is marked the row of a returning session names the list %+v, want the one at %d, beside which it still names the one that ended", row.List, returned)
 	}
 	rig.begins("second")
-	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken, native.FanoutGapRowLost, jsonNumber(away), jsonNumber(rig.mail(name, "after the return")))
+	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken, jsonNumber(away), jsonNumber(rig.mail(name, "after the return")))
 }
 
 func TestAReturnTellsOfItsSubagentsMailFromTheAbsenceAndANewMoveDoesNot(t *testing.T) {
@@ -171,15 +168,15 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		refused, newOwner bool
-		want              func(before, inLine, away, after string) []string
+		want              func(before, inLine, onTopic, away, after string) []string
 	}{
-		{"refused", true, false, func(before, inLine, _, after string) []string {
-			return []string{before, inLine, native.FanoutGapListChainBroken, after}
+		{"refused", true, false, func(before, inLine, onTopic, away, after string) []string {
+			return []string{before, inLine, onTopic, away, native.FanoutGapListChainBroken, after}
 		}},
-		{"refused_and_a_new_owner", true, true, func(before, inLine, _, after string) []string {
-			return []string{before, native.FanoutGapStoodStill, inLine, native.FanoutGapListChainBroken, after}
+		{"refused_and_a_new_owner", true, true, func(before, inLine, onTopic, away, after string) []string {
+			return []string{before, native.FanoutGapStoodStill, inLine, onTopic, away, native.FanoutGapListChainBroken, after}
 		}},
-		{"on_its_way", false, false, func(before, inLine, away, after string) []string {
+		{"on_its_way", false, false, func(before, inLine, _, away, after string) []string {
 			return []string{before, inLine, native.FanoutGapListChainBroken, away, after}
 		}},
 	} {
@@ -216,7 +213,7 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 			} else {
 				run.ageLists(rig, []string{name}, ended)
 			}
-			rig.publish(topic, "on the topic, while it is away")
+			onTopic := rig.publish(topic, "on the topic, while it is away")
 			away := rig.mail(name, "while it is away")
 			list(99)
 			if c.refused {
@@ -227,9 +224,30 @@ func TestAReturnWithMailStillInLine(t *testing.T) {
 				slow.waits(false)
 			}
 			after := rig.mail(name, "after the return")
-			rig.untilEntries(name, c.want(jsonNumber(before), jsonNumber(inLine), jsonNumber(away), jsonNumber(after))...)
+			rig.untilEntries(name, c.want(jsonNumber(before), jsonNumber(inLine), jsonNumber(onTopic), jsonNumber(away), jsonNumber(after))...)
 		})
 	}
+}
+
+func TestATopicOfAnEndedListBringsNothingOnceTheMailInLineIsServed(t *testing.T) {
+	rig := newRig(t)
+	name := rig.name(0)
+	run := rig.served(rig.take("first"), nil)
+	run.begin()
+	rig.list(name, topic)
+	before := rig.publish(topic, "before the absence")
+	rig.untilEntries(name, jsonNumber(before))
+	rig.capMailboxes(1)
+	inLine := rig.publish(topic, "refused")
+	testwait.Until(t, "the mark of the refused copy", func() (bool, bool) { has := rig.hasMark(name); return has, has })
+	run.ageLists(rig, []string{name}, time.Unix(0, rig.logTime(inLine)+1).Add(-look.Kept))
+	owed := rig.publish(topic, "after the list has ended, while older mail is owed")
+	rig.passed(owed)
+	rig.capMailboxes(-1)
+	rig.untilEntries(name, jsonNumber(before), jsonNumber(inLine), jsonNumber(owed))
+	testwait.Until(t, "the mark to end", func() (bool, bool) { has := rig.hasMark(name); return has, !has })
+	rig.passed(rig.publish(topic, "after the mail in line"))
+	rig.untilEntries(name, jsonNumber(before), jsonNumber(inLine), jsonNumber(owed))
 }
 
 type slowWriter struct {

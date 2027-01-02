@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/route.go
++++ b/packages/envoy/internal/fanout/route/route.go
+@@ -489,7 +489,7 @@
+ 	return ss.current
+ }
+ 
+-func ended(e *ListEntry, at int64) bool { return e.StoredAt != 0 && at-e.StoredAt >= entryLife }
++func ended(e *ListEntry, at int64) bool { return e.StoredAt != 0 && at-e.StoredAt >= 1000*entryLife }
+ 
+ type pendingEntries []*ListEntry
+ 
