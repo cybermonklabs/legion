@@ -500,9 +500,10 @@ func (r *writerProcessRig) decisionWaits(tag string) bool {
 // writerProcessGitHub is the GitHub stand-in of the writer's process tests: the publication fake of
 // the writer's own package tests (mergewindowtest.GitHub), which checks the scoped Checks write
 // token, the explicit permissions and the filtered reads of each run, behind a router that lets
-// through only the App read, the repository reads, the Checks write mint and the reads and writes
-// of a Dispatch verification run. It answers every other request, of every other loop of the
-// processes, 404, and lists them where the test fails.
+// through only the App read, the repository reads, the token mints within the fake's grant and the
+// reads and writes of a Dispatch verification run, and itself answers the App's read of its
+// installation. It answers every other request, of every other loop of the processes, 404, and
+// lists them where the test fails.
 type writerProcessGitHub struct {
 	t    *testing.T
 	fake *mergewindowtest.GitHub
