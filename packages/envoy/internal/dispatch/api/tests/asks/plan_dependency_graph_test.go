@@ -2149,20 +2149,18 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 
 	team := uuid.NewString()
 	sessions, receipts := make(map[string]string), make(map[string]string)
-	run := func(attempt, session string, facts report.Facts) {
+	run := func(attempt, session string, facts report.Facts) report.Receipt {
 		t.Helper()
 		worker := child.Worker(t, session)
 		receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the child's report with no parts or pull request",
 			child.Submit(t, attempt, child.Confirm(t, attempt, team, worker), worker, facts), http.StatusOK))
 		sessions[attempt], receipts[attempt] = session, receipt.ID
+		return receipt
 	}
 	original := child.Take(t, "work", team)
-	run(original, "session-child-without-merge", report.Facts{Summary: "Finished document work", Commit: apitest.HeadCommit, Body: "{}"})
-	run(child.Take(t, "review", team), "session-child-reviewer", report.Facts{Summary: "Correct the document", Verdict: "fail", Commit: apitest.HeadCommit, Body: "{}"})
-	replacement := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, child).TaskWorkflow, "work").Attempt
-	if replacement == "" || replacement == original {
-		t.Fatalf("the failed review returned no replacement of %s: %q", original, replacement)
-	}
+	produced := run(original, "session-child-without-merge", report.Facts{Summary: "Finished document work", Commit: apitest.HeadCommit, Body: "{}"})
+	failed := run(child.Take(t, "review", team), "session-child-reviewer", report.Facts{Summary: "Correct the document", Verdict: "fail", Commit: apitest.HeadCommit, Body: "{}"})
+	replacement := child.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	run(replacement, "session-child-replacement", report.Facts{Summary: "Corrected document work", Commit: apitest.MergeCommit, Body: "{}"})
 	run(child.Take(t, "review", team), "session-child-reviewer-again", report.Facts{Summary: "The correction passes", Verdict: "pass", Commit: apitest.MergeCommit, Body: "{}"})
 	identical := func(open bool) report.TaskSlot {
