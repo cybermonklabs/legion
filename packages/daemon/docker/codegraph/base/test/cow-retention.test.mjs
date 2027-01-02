@@ -12,7 +12,7 @@ import { containers, cowEnv, readerRecords, retentionWorld, storedGenerations } 
 
 test("gc deletes the store name of a base a container reads (link mode); the .base link keeps the index readable", async () => {
   const e = cowEnv();
-  const { generations, checkouts } = await retentionWorld(e);
+  const { generations, checkouts } = retentionWorld(e);
   assert.deepEqual(readerRecords(e, ENGINE, ID), [], "a link needs no record");
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
   assert.deepEqual(storedGenerations(e, ENGINE, ID), [generations[2]], "only the newest store name stays");

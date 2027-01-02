@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run } from "./helpers.mjs";
-import { containers, cowEnv, readerRecords, seedNewest, storedGenerations, storeElsewhere } from "./cow.mjs";
+import { containers, cowEnv, readerRecords, storedGenerations, storeElsewhere } from "./cow.mjs";
 
 test("after a second prepare of one checkout, gc leaves one record and deletes the base of the container it replaced", async () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
@@ -16,7 +16,6 @@ test("after a second prepare of one checkout, gc leaves one record and deletes t
   const first = run(["prepare", checkout], e);
   assert.equal(first.code, 0, first.stderr);
   assert.equal(publish(e, dir, commits[1]).code, 0);
-  await seedNewest(e);
   const second = run(["prepare", checkout], e);
   assert.equal(second.code, 0, second.stderr);
   assert.notEqual(second.json.generation, first.json.generation);

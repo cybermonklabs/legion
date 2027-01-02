@@ -11,7 +11,7 @@ import { cowEnv, readerRecords, retentionWorld, storedGenerations, storeElsewher
 
 test("gc keeps a base a live container names by path, and drops the record with the container", async () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
-  const { generations, checkouts } = await retentionWorld(e, { seed: true });
+  const { generations, checkouts } = retentionWorld(e);
   assert.equal(readerRecords(e, ENGINE, ID).length, 3);
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
   assert.deepEqual(storedGenerations(e, ENGINE, ID).sort(), [...generations].sort(), "every base a container names stays");
