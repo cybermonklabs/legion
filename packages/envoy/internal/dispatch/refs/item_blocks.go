@@ -1557,25 +1557,29 @@ func itemWindowText(
 	case err != nil:
 		return nil, "", false, false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	if indexedSum != itemblocks.BodySHA256(body) {
-		return nil, title, false, true, nil
-	}
-	blocks, err = blocksAsIndexed(ctx, texts, body, stored)
-	return blocks, title, true, true, err
+	blocks, asIndexed, err = blocksAsIndexed(ctx, texts, body, itemblocks.BodySHA256(body), indexedSum, stored)
+	return blocks, title, asIndexed, true, err
 }
 
 func (i ItemIndex) blocksOf(ctx context.Context, texts *doctext.Texts, body, bodySum string) ([]itemblocks.Block, error) {
-	if i.state.indexed && i.state.bodySHA256 == bodySum {
-		return blocksAsIndexed(ctx, texts, body, i.stored)
+	blocks, asIndexed, err := blocksAsIndexed(ctx, texts, body, bodySum, i.state.bodySHA256, i.stored)
+	if asIndexed || err != nil {
+		return blocks, err
 	}
 	return itemblocks.Split(ctx, texts, body)
 }
 
-func blocksAsIndexed(ctx context.Context, texts *doctext.Texts, body string, stored []itemblocks.Stored) ([]itemblocks.Block, error) {
-	if blocks, ok := itemblocks.BlocksAsStored(body, stored); ok {
-		return blocks, nil
+func blocksAsIndexed(
+	ctx context.Context, texts *doctext.Texts, body, bodySum, indexedSum string, stored []itemblocks.Stored,
+) (blocks []itemblocks.Block, asIndexed bool, err error) {
+	if indexedSum != bodySum {
+		return nil, false, nil
 	}
-	return itemblocks.Split(ctx, texts, body)
+	if blocks, ok := itemblocks.BlocksAsStored(body, stored); ok {
+		return blocks, true, nil
+	}
+	blocks, err = itemblocks.Split(ctx, texts, body)
+	return blocks, true, err
 }
 
 // currentItemBlockIDs is the id of each of blocks in stored, the item's block rows: the current
