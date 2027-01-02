@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `POST /auth/github/complete` answers `401 NO_IDENTITY` to a request without a login, also on a
+  server whose GitHub link is not configured. It answered `503 GITHUB_LINK_UNCONFIGURED` there.
+time: 2027-01-02T12:22:00Z
+custom:
+  Issue: INFRA-7953

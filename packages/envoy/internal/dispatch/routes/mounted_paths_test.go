@@ -22,7 +22,7 @@ var anonymousCensus = map[string]int{
 	"POST /auth/github/start":        http.StatusUnauthorized,
 	"GET /auth/github/callback":      http.StatusBadRequest,
 	"GET /auth/github/complete":      http.StatusOK,
-	"POST /auth/github/complete":     http.StatusServiceUnavailable,
+	"POST /auth/github/complete":     http.StatusUnauthorized,
 	"POST /api/csp-reports":          http.StatusUnsupportedMediaType,
 	"POST /api/v2/rum/forward":       http.StatusUnauthorized,
 	"POST /api/internal/rum/forward": http.StatusUnauthorized,
