@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/h
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
+import { systemClock } from "@legion/envoy-client/native/clock";
 import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
@@ -1801,6 +1802,32 @@ describe("a move from the relay to the native path", () => {
       );
       expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
       expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+    })
+  );
+
+  test(
+    "a person's command that Dispatch does not take is a card after the wait, and its person hears that it did not run",
+    inRow(async () => {
+      const { setTimer } = systemClock;
+      const clock = spyOn(systemClock, "setTimer");
+      clock.mockImplementation((ms, run) => setTimer(ms / 100, run));
+      onTestFinished(() => void clock.mockRestore());
+      const cwd = workDirectory();
+      const { host, envoy } = await start("take-refused", new StandInEnvoy(), { cwd });
+      const raw = personMail({ body: "!echo run >> runs" });
+      host.dispatch.stores(raw);
+      host.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" };
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.body)).toEqual([
+        expect.stringContaining("did not run"),
+      ]);
+      expect(host.dispatch.accepts.length).toBeGreaterThan(1);
+      expect(host.shown("!echo run")).toHaveLength(1);
+      expect(existsSync(join(cwd, "runs"))).toBe(false);
     })
   );
 

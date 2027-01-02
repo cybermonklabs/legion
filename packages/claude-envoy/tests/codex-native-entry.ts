@@ -5,6 +5,7 @@ import type {
   TokenPathRequest,
   TopicChange,
 } from "@legion/envoy-client/host/session-transport"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { pathToken } from "@legion/envoy-client/test/path-token"
 import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
@@ -18,6 +19,7 @@ const STEP_MS = 20
 
 export interface NativeSettings {
   readonly path: "native" | "legacy"
+  readonly waitsAreShort?: boolean
 }
 
 export interface LibrarySeen {
@@ -49,6 +51,10 @@ const requests: NativeSeen["requests"][number][] = []
 const libraries: StandInLibrary[] = []
 const tokens = new Map<string, NatsToken>()
 let { path } = settings
+if (settings.waitsAreShort === true) {
+  const { setTimer } = systemClock
+  systemClock.setTimer = (ms, run) => setTimer(ms / 100, run)
+}
 let trades = 0
 let answersToThird: readonly string[] = []
 let released = Promise.withResolvers<void>()
