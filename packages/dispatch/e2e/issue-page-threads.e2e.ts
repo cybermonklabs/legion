@@ -8,7 +8,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { getComment } from "./api";
-import { openCardMore } from "./inbox-pane";
+import { openCardMore, openFootConversation } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { phase } from "./issue-page";
 import {
@@ -98,9 +98,9 @@ test("a reply with a quote is a turn of its post's thread in Threads, drawn once
       return found;
     };
     const quoted = [
-      { post: comments.post, quote: comments.postQuote },
-      { post: messages.quoting, quote: messages.quotingReply },
-      { post: comments.text, quote: comments.textQuote },
+      { foot: false, post: comments.post, quote: comments.postQuote },
+      { foot: false, post: messages.quoting, quote: messages.quotingReply },
+      { foot: true, post: comments.text, quote: comments.textQuote },
     ] as const;
 
     await drawAllRows(page, key);
@@ -115,13 +115,14 @@ test("a reply with a quote is a turn of its post's thread in Threads, drawn once
       ).toHaveCount(0);
     }
 
-    for (const { post, quote } of quoted) {
+    for (const { foot, post, quote } of quoted) {
       const thread = threadOf(post);
       expect(
         thread.entries.map((entry) => entry.id),
         `the server keeps ${quote} out of the thread of ${post}`
       ).toContain(quote);
       await openThread(page, key, post);
+      if (foot) await openFootConversation(shippedPane(page).locator("[data-held-foot]"));
       for (const entry of thread.entries.filter((one) => !one.id.includes("#"))) {
         const turn = turnOf(page, entry.id);
         await expect(turn, `${entry.id} is not one turn of the thread of ${post}`).toHaveCount(1);
