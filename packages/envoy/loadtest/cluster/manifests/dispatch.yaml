@@ -77,7 +77,8 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       # Production's spread (packages/envoy/infra/gcp/dispatch_kube.go's dispatchSpread): no two
-      # servers of a Deployment on one node, and its servers over two zones or more.
+      # servers of a Deployment on one node, and its servers over two zones or more. Another run's pod on
+      # a server's node would take CPU and network from what this run measures, so none may share it.
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -86,6 +87,12 @@ spec:
                 matchLabels:
                   dispatch-loadtest/run: __RUN_ID__
                   dispatch-loadtest/deployment: __DISPATCH_NAME__
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: dispatch-loadtest
+                matchExpressions:
+                  - {key: dispatch-loadtest/run, operator: NotIn, values: [__RUN_ID__]}
       topologySpreadConstraints:
         - topologyKey: topology.kubernetes.io/zone
           maxSkew: 1

@@ -30,7 +30,8 @@ spec:
     spec:
       nodeSelector:
         cloud.google.com/compute-class: __RUNNER_COMPUTE_CLASS__
-      # Two runs' drivers on one machine would share its network, which one instance can fill.
+      # Two runs' drivers on one machine would share its network, which one instance can fill, and any
+      # other run's pod would take CPU and network from what this run measures.
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -39,6 +40,12 @@ spec:
                 matchLabels:
                   app.kubernetes.io/part-of: dispatch-loadtest
                   dispatch-loadtest/role: runner
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: dispatch-loadtest
+                matchExpressions:
+                  - {key: dispatch-loadtest/run, operator: NotIn, values: [__RUN_ID__]}
       automountServiceAccountToken: false
       enableServiceLinks: false
       # The driver holds a connection for each request in flight, all to one address of Dispatch.
