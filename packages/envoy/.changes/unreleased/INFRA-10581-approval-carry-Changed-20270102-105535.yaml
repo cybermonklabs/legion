@@ -4,9 +4,12 @@ body: |-
   carry over an edit that only makes a check CI's: the check held a `run`, gains a `ci_check` it
   lacked, drops that `run`, and keeps to the rules of a check that CI proves, while its words,
   `negative_control`, `when` and every other attribute stay what was approved. A `ci_check` that
-  names `ci-ok` is no such edit, and neither is a `ci_check` given to a check that held no `run`.
-  Before, such an edit left the approval at the earlier version, so a person or the parent
-  architect had to approve the document again.
+  names `ci-ok` or the whole-suite job `ci` is no such edit, and neither is a `ci_check` given to a
+  check that held no `run`. Dispatch does not read what a job runs, so the carry rests on review:
+  before the merge, the issue's reviewer confirms that the named job runs the case that the `run`
+  named at every head where the check applies, and refuses a job that drops the case or runs at
+  fewer heads until a person approves it. Before, such an edit left the approval at the earlier
+  version, so a person or the parent architect had to approve the document again.
 time: 2027-01-02T10:55:35Z
 custom:
   Issue: INFRA-10581-approval-carry
