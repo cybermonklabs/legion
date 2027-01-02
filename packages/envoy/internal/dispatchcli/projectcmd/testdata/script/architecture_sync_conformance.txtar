@@ -82,6 +82,14 @@ dispatch-exit 2 architecture-sync --project CORE
 stderr 'dispatch architecture sync'
 fake-idle dispatch
 
+# A dry run resolves the session as the real call does, so a host that the command does not know fails with no request.
+env DISPATCH_HOST=bogus
+fake-mark dispatch
+dispatch-exit 1 architecture sync --project CORE --repo acme/infra --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+fake-idle dispatch
+
 -- schema.route --
 [{"body_file": "schema.json"}]
 

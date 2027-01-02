@@ -78,6 +78,14 @@ dispatch-exit 1 project update CORE --proven-sessions on
 stderr 'PROJECT_SCOPE'
 fake-fed dispatch stderr GET /api/v2/openapi
 
+# A dry run resolves the acting session as the real call does, so a host that the command does not know fails with no request.
+env DISPATCH_HOST=bogus
+fake-mark dispatch
+dispatch-exit 1 project update CORE --proven-sessions off --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+fake-idle dispatch
+
 -- schema.route --
 [{"body_file": "schema.json"}]
 
