@@ -113,11 +113,11 @@ func TestSubscriptionAcceptanceAnswersAtItsBoundDuringAHeldHandshake(t *testing.
 	}
 }
 
-func untilPending(t *testing.T, sub *nats.Subscription, what string) {
+func untilAnswered(t *testing.T, answers *Answers, what string) {
 	t.Helper()
-	testwait.Until(t, what+" (the last read is how many messages the inbox held)", func() (int, bool) {
-		pending, _, _ := sub.Pending()
-		return pending, pending > 0
+	testwait.Until(t, what+" (the last read is how many messages reached the inbox)", func() (int64, bool) {
+		reached, _ := answers.Delivered()
+		return reached, reached > 0
 	})
 }
 
