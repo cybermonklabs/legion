@@ -43,7 +43,7 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 	min := func(m float64) int64 { return int64(m * 60000) }
 	want := SubagentSum{Count: 2, ByName: map[string]int{"scout": 1, "helper": 1},
 		Activity:   []SubagentBucket{{Bucket: 0, At: at(0), Active: 2}},
-		TimeByPart: SpanTime{ActiveMs: min(5), WorkMs: min(5), ModelMs: min(1), ToolMs: min(4), SpanMs: min(12), ByTool: map[string]ToolTime{"bash": {Ms: min(4), Calls: 1}}},
+		TimeByPart: SpanTime{ActiveMs: min(5), WorkMs: min(1), ModelMs: min(1), ToolMs: min(4), UnknownMs: min(4), SpanMs: min(12), ByTool: map[string]ToolTime{"bash": {Ms: min(4), Calls: 1}}},
 		LastStepAt: new(at(6))}
 	if got.Items[0].Subagents == nil || !reflect.DeepEqual(*got.Items[0].Subagents, want) {
 		t.Errorf("R's subagents = %+v, want %+v", got.Items[0].Subagents, want)

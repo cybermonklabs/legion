@@ -46,6 +46,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -87,6 +88,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
