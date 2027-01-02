@@ -385,7 +385,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			err = endErr
 		}
 	}
-	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) && errors.As(err, new(*testUnreadError)) {
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
 		lost, lossErr := b.loseUnendedTest(ctx, s, dbNow)
 		if lossErr != nil {
 			return lost, errors.Join(err, lossErr)
