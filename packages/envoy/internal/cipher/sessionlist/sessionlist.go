@@ -224,6 +224,14 @@ func parts(projects, access, identity bool) []string {
 	return differs
 }
 
+// Forget deletes the list of session, whose next sign-in stores one as that of a new session does.
+func (s Store) Forget(ctx context.Context, session string) error {
+	if _, err := s.Pool.Exec(ctx, `delete from `+s.table()+` where session = $1`, session); err != nil {
+		return fmt.Errorf("sessionlist: delete a session's list: %w", err)
+	}
+	return nil
+}
+
 // Sweep deletes the lists that are over, the oldest first and at most 10,000. It leaves a row that a login
 // has locked to a later sweep: that login can be renewing its list, and a sweep that waits for one row
 // while it has others locked could hold up a batch of logins.

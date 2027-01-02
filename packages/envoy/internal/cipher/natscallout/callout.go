@@ -60,6 +60,8 @@ const drainBound = 5 * time.Second
 const minimumDecision = 100 * time.Millisecond
 
 type Settings struct {
+	// Name is the name of the service's connection at the hub, and the broker's where it is "".
+	Name string
 	URLs []string
 	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
 	URLsSetting                            string
@@ -233,7 +235,7 @@ func startAs(as part, settings Settings, deps Deps, decide DecideFunc) (*Service
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	dial, err := bus.PrepareDial(loginName(as.connection, offered), settings.URLs, lookup, options...)
+	dial, err := bus.PrepareDial(loginName(cmp.Or(settings.Name, as.connection), offered), settings.URLs, lookup, options...)
 	if err != nil {
 		return nil, connectError(settings, err)
 	}
