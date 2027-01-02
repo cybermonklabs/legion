@@ -289,7 +289,7 @@ test("the last Show more at the foot of the new page leaves the focused row's fa
 }) => {
   await page.setViewportSize(viewportAt(1440));
   const { issue } = await seedReferencedBy();
-  const row = await createComment(issue, { body: LAST_ROW });
+  const row = await createComment(issue, { body: LAST_ROW, under: `dispatch://${issue}` });
   await page.goto(`/issues/${issue}/conversation?issue_page=new`);
   await expectOpeningLanded(page);
   const facts = await focusedRowFacts(page, `comment/${row.id}`);

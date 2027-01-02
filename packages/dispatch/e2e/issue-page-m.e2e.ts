@@ -881,7 +881,11 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   const issue = await createIssue({ project: "CORE", title: "Mention of a missing session" });
   const comment = await createComment(
     issue.key,
-    { body: "Look at this, @session:ghost.", mentions: [{ target: "session:ghost" }] },
+    {
+      body: "Look at this, @session:ghost.",
+      mentions: [{ target: "session:ghost" }],
+      under: `dispatch://${issue.key}`,
+    },
     { login: "alice" }
   );
   await expect
@@ -968,6 +972,12 @@ for (const [name, write] of [
       },
       { login: "alice" }
     );
+    await operate(issue.key, {
+      kind: "requirement",
+      op: "create",
+      text: "The fox is red.",
+      under: `dispatch://${issue.key}/comment/${comment.id}`,
+    });
     await expect
       .poll(async () =>
         (await listComments(issue.key)).flatMap((one) =>
@@ -5213,7 +5223,11 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
       },
     },
   };
-  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const ask = await createAsk(
+    issue.key,
+    { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
+    asker
+  );
   for (const [hasTouch, width, font] of [
     [false, DESKTOP.width, 16],
     [true, 390, 16],
@@ -5275,7 +5289,11 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
       origin: { ...factsAsker.actor.origin, tmux: "nightly-release-pipeline-on-the-shared:2.1" },
     },
   };
-  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const ask = await createAsk(
+    issue.key,
+    { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
+    asker
+  );
   const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     await withIssuePage(alice, "alice");
