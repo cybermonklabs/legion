@@ -1397,9 +1397,14 @@ take nothing, and each sender sends again. Use it once every session is on the p
    behind for good. Make `KV_envoy_dpop_proofs` last. Its messages live for 3 minutes, so its mirror can
    stop for good when the link is away for longer. `copy --again KV_envoy_dpop_proofs` makes it anew.
 2. `compare` reads both sides and compares every message, on each of the new servers.
-3. Tell whoever watches the alerts. At the switch, `dispatch-ci-intake-gap` fires once, with the reason
-   `stream_recreated`. That is expected: Dispatch takes the moved `ENVOY_CI_COPIES` for a new stream, and its
-   reader goes on where it stood. A line with another reason, or a second one, is a real gap.
+3. Tell whoever watches the alerts. Two are expected at the switch:
+   - **An alert on a gap in Dispatch's CI events** fires once. Dispatch takes the moved `ENVOY_CI_COPIES` for a
+     new stream, so it writes "messages left the stream before Dispatch read them" with the reason
+     `stream_recreated`. Its reader goes on where it stood. A line with another reason, or a second one, is a
+     real gap.
+   - **An alert on a full store** can open, since a store that is held refuses what programs send. Do not raise
+     its limit, and do not run the topology. Keep this alert from waking anybody until the switch is over, and
+     turn it on again right after.
 4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
    changed. It stops the webhook listener, and holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
