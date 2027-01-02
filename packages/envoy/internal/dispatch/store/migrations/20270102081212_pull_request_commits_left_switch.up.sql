@@ -54,9 +54,7 @@ end
 $$;
 
 create or replace function public.pull_request_items_item_heads() returns trigger
-    language plpgsql security definer
-    set search_path to pg_catalog, public, pg_temp
-    as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
     select distinct new.repo, new.number, lower(h.head_sha), coalesce(h.head_ref, ''), regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '')
@@ -64,8 +62,7 @@ begin
     where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and h.head_sha <> ''
     on conflict do nothing;
     return null;
-end
-$$;
+end $$;
 
 create or replace function public.check_states_owe_commit(p_repo text, p_sha text) returns void
     language plpgsql

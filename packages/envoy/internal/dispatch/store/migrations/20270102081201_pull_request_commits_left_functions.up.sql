@@ -48,7 +48,7 @@ end
 $$;
 
 create function public.pull_request_former_heads_apart() returns table (repo text, number integer, head_sha text, event_at timestamptz, left_at timestamptz)
-    language sql stable
+    language sql stable parallel safe
     as $$
     select coalesce(f.repo, i.repo), coalesce(f.number, i.number), coalesce(f.head_sha, i.head_sha), f.event_at, f.left_at
     from (select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, lower(o.head_sha) as head_sha, max(o.event_at) as event_at, max(o.left_at) as left_at
@@ -145,7 +145,7 @@ end
 $$;
 
 create function public.pull_request_left_commit(p_repo text, p_number integer, p_sha text) returns boolean
-    language sql stable security definer
+    language sql stable security definer parallel safe
     set search_path to pg_catalog, public, pg_temp
     as $$
     select exists (select from public.pull_request_item_heads i
@@ -159,11 +159,3 @@ revoke all on function public.pull_request_commit_left(text, integer, text, time
 revoke all on function public.pull_request_former_heads_to_items() from public;
 revoke all on function public.pull_request_item_heads_to_former() from public;
 revoke all on function public.pull_request_heads_left_commits() from public;
-
-do $$
-begin
-    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        grant select (left_at, left_event_at) on public.pull_request_item_heads to dispatch_reader;
-    end if;
-end
-$$;
