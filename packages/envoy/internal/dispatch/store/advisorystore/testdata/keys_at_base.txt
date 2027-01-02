@@ -150,3 +150,5 @@ dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349
 dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
 # captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
+# captured at 6a21339c (internal/dispatch/store/migrations/20270102060000_search_word_changes.up.sql)
+search-word-changes|exclusive|transaction||advisory|1217435094|0|2|ExclusiveLock

@@ -244,6 +244,7 @@ const (
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
+	searchWordChangesSQL     = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
@@ -571,6 +572,13 @@ var (
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}
+	SearchWordChanges = Row{
+		Name: "search-word-changes", Key: pair(hashName("dispatch-search-word-changes"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The pass that adds the open rows of search_word_changes to the totals of the search word counts, and a recount that deletes both for a project.",
+		Why:           "A pass reads the open rows and then adds them. A second pass, or a recount, that committed in between would leave them added twice.",
+		KeyCapturedAt: "6a21339c",
+		Statements:    []Statement{{Exclusive, Transaction, searchWordChangesSQL}},
+	}
 	SearchItems = Row{
 		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
@@ -812,7 +820,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchWordChanges, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -835,4 +843,5 @@ var SQLFunctions = map[string][]*Row{
 	"priority_members_lock_shared":          {&PriorityMembers},
 	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":  {&DeploymentIssueDependencies},
+	"search_word_changes_apply":             {&SearchWordChanges, &SearchItems},
 }

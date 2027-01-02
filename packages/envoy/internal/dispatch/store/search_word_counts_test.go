@@ -62,9 +62,16 @@ const wordCountsOwedQuery = `
 	 group by h.project_key, w.word`
 
 const wordCountsKeptQuery = `
-	select project_key, '', items from search_word_projects where project_key = any($1) and items <> 0
-	union all
-	select project_key, word, items from search_word_counts where project_key = any($1) and items <> 0`
+	with kept (project_key, word, items) as (
+	  select project_key, '', items from search_word_projects
+	  union all
+	  select project_key, word, items from search_word_counts
+	  union all
+	  select project_key, '', items from search_word_changes
+	  union all
+	  select c.project_key, u.word, u.change from search_word_changes c cross join lateral unnest(c.words, c.changes) as u (word, change)
+	)
+	select project_key, word, sum(items) from kept where project_key = any($1) group by project_key, word having sum(items) <> 0`
 
 func readWordCounts(t *testing.T, store *Store, query string, projects []string) map[string]int64 {
 	t.Helper()
@@ -97,8 +104,13 @@ func wordCountKey(project, word string) string {
 
 func requireWordCountsHoldTheirRows(t *testing.T, store *Store, step string, projects ...string) {
 	t.Helper()
+	requireWordCountsOf(t, store, wordCountsKeptQuery, step, projects...)
+}
+
+func requireWordCountsOf(t *testing.T, store *Store, query, step string, projects ...string) {
+	t.Helper()
 	owed := readWordCounts(t, store, wordCountsOwedQuery, projects)
-	kept := readWordCounts(t, store, wordCountsKeptQuery, projects)
+	kept := readWordCounts(t, store, query, projects)
 	var differ []string
 	for key, count := range owed {
 		if kept[key] != count {
@@ -241,17 +253,18 @@ func TestTheWordCountTriggersKeepAProjectOffTheListEqualToItsRows(t *testing.T) 
 	requireWordCount(t, store, "WORDB", "", 0)
 }
 
-// A statement fetches the count of each word it changes that has one, once in the merge and, where
-// it counts a row out, once in the check of a count below zero, and no other count: under a plan
-// made for the statement's values and under one the session made for a small write and keeps, where
-// the last analyze saw every count, two, one or none.
+// A statement reads and writes no total, so a transaction that holds an old snapshot makes no later
+// statement slower. The pass after it fetches the count of each word the statement changed that has
+// one, once in the merge and, where the statement counted a row out, once in the check of a count below
+// zero, and no other count: under a plan made for the pass's values and under one the session made for
+// a small write and keeps, where the last analyze saw every count, two, one or none.
 //
-// Negative controls: without migration 20261227223138 a statement reads every count, by a scan of the
-// table or a walk of its primary key. Without the function's setting a plan scans the table. With
+// Negative controls: without migration 20270102060000 a statement writes the totals itself. Without the
+// function's setting a plan scans the table. With
 // plain equalities in its two joins, and hash joins, merge joins and materialized rows off too, the
 // plans kept from one count and from none walk the whole primary key for each changed word, which
 // the index counts as one scan a word.
-func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
+func TestAStatementTouchesNoTotalAndItsPassOnlyThoseOfTheWordsItChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -285,30 +298,38 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 				t.Fatalf("%s, %s at the analyze: %.80s: %v", mode, seen, statement, err)
 			}
 		}
-		reads := func() (scanned, fetched int64) {
+		const pass = `select public.search_word_changes_apply(500)`
+		written := func(statement string, args ...any) {
 			t.Helper()
-			if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0), coalesce(idx_tup_fetch, 0)
-				from pg_stat_xact_user_tables where relid = 'public.search_word_counts'::regclass`).Scan(&scanned, &fetched); err != nil {
-				t.Fatalf("read the reads of search_word_counts: %v", err)
+			exec(statement, args...)
+			exec(pass)
+		}
+		reads := func() (scanned, fetched, wrote int64) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `select coalesce(c.seq_tup_read, 0), coalesce(c.idx_tup_fetch, 0),
+				c.n_tup_ins + c.n_tup_upd + c.n_tup_del + p.n_tup_ins + p.n_tup_upd + p.n_tup_del
+				from pg_stat_xact_user_tables c, pg_stat_xact_user_tables p
+				where c.relid = 'public.search_word_counts'::regclass and p.relid = 'public.search_word_projects'::regclass`).Scan(&scanned, &fetched, &wrote); err != nil {
+				t.Fatalf("read the reads and writes of the totals: %v", err)
 			}
-			return scanned, fetched
+			return scanned, fetched, wrote
 		}
 		fill := func() {
 			t.Helper()
-			exec(insert, "changed", wordsOf("old", words))
-			exec(insert, "beside", wordsOf("beside", words))
+			written(insert, "changed", wordsOf("old", words))
+			written(insert, "beside", wordsOf("beside", words))
 		}
 
 		exec(`select set_config('plan_cache_mode', $1, true)`, mode)
 		fill()
 		if emptied {
-			exec(`delete from search_items`)
-			exec(insert, "kept", kept)
+			written(`delete from search_items`)
+			written(insert, "kept", kept)
 		}
 		exec(`analyze search_word_counts`)
-		exec(insert, "small", wordsOf("small", 20))
-		exec(update, "small", wordsOf("little", 20))
-		exec(remove, "small")
+		written(insert, "small", wordsOf("small", 20))
+		written(update, "small", wordsOf("little", 20))
+		written(remove, "small")
 		if emptied {
 			fill()
 		}
@@ -323,11 +344,16 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 			{"a delete", remove, []any{"changed"}, 2 * words},
 		} {
 			exec(`savepoint before`)
-			scannedBefore, fetchedBefore := reads()
+			scannedBefore, fetchedBefore, wroteBefore := reads()
 			exec(row.statement, row.args...)
-			scanned, fetched := reads()
+			if scanned, fetched, wrote := reads(); scanned != scannedBefore || fetched != fetchedBefore || wrote != wroteBefore {
+				t.Errorf("%s under %s, %s at the analyze, read %d counts and wrote %d totals in its own transaction, want none",
+					row.name, mode, seen, scanned-scannedBefore+fetched-fetchedBefore, wrote-wroteBefore)
+			}
+			exec(pass)
+			scanned, fetched, _ := reads()
 			if scanned, fetched = scanned-scannedBefore, fetched-fetchedBefore; scanned != 0 || fetched != row.fetched {
-				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
+				t.Errorf("the pass after %s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
 					row.name, mode, seen, scanned, fetched, row.fetched)
 			}
 			exec(`rollback to savepoint before`)
@@ -718,7 +744,7 @@ func (*wordCountBatchLimits) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 // before it reached. The clock stands still, so each batch holds the lock for no time and the size
 // doubles inside a kind. The comment kind enters after a full batch that ended the asks, the document
 // kind after the comments past the cursor were deleted between two batches, and the ask kind again
-// after a statement of another connection relisted a project between two batches.
+// after a pass of another connection relisted a project between two batches.
 //
 // The walk warns of that relist once, after the batch that follows it, with the count that was wrong;
 // and the next walk, of the same project recounted by hand, does not warn of it again.
@@ -768,10 +794,12 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 				`delete from search_items where kind = 'comment' and id in ('c40', 'c50')`)
 		},
 		5: func() {
+			applyWordCountChanges(t, store)
 			seedSearchItemsExec(t, store, "WORDB's count of beta deleted by hand",
 				`delete from search_word_counts where project_key = 'WORDB' and word = 'beta'`)
 			seedSearchItemsExec(t, store, "a delete that would take WORDB's count of beta below zero",
 				`delete from search_items where kind = 'document' and id = 'd20'`)
+			applyWordCountChanges(t, store)
 		},
 		6: func() { warnedMidWalk = warned() },
 	}}
@@ -803,22 +831,22 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 	requireWordCountsHoldTheirRows(t, store, "the walk of a recount by hand", "WORDA", "WORDB")
 }
 
-// A statement that would take a project's counts below zero, a count that a write made without the
-// triggers left wrong, still succeeds: the triggers list that project for the walk to recount,
-// with no counts and its cursor at the start, record the relist on its row (relists, and
-// relisted_word, empty for the item count), and apply the statement's changes to its other projects;
+// A pass that would take a project's counts below zero, a count that a write made without the
+// triggers left wrong, still succeeds: it lists that project for the walk to recount, with no counts,
+// no open change and its cursor at the start, records the relist on its row (relists, and
+// relisted_word, empty for the item count), and adds the changes of the other projects;
 // the walk then fills the project to its rows again, and its last batch names each project it
-// takes off the list that a statement relisted. Once at a word count deleted by hand, beside a
+// takes off the list that a pass relisted. Once at a word count deleted by hand, beside a
 // project whose changes apply, and once at an item count set to 0 by hand. A recount by hand
 // changes no relist record, and SearchWordCountsOwed answers the relists of every project together:
 // 0 before the first, 2 after both.
 //
-// Negative control: a search_word_counts_add that applies every project's changes fails the
-// first delete on the check (items >= 0); one that recounts every project of the statement
+// Negative control: a search_word_changes_apply that applies every project's changes fails the
+// first pass on the check (items >= 0); one that recounts every project of the pass
 // leaves WORDB listed and fails the list's check; one that records no relist fails WORDA's
 // record; a RecountSearchWordCounts that counts a relist fails WORDC's; and a SearchWordCountsOwed
 // that counts the listed projects fails the last check.
-func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *testing.T) {
+func TestAPassThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -858,16 +886,18 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 		return listed
 	}
 
+	applyWordCountChanges(t, store)
 	seedSearchItemsExec(t, store, "WORDA's count of alpha deleted by hand",
 		`delete from search_word_counts where project_key = 'WORDA' and word = 'alpha'`)
 	seedSearchItemsExec(t, store, "a delete that would take WORDA's count of alpha below zero, beside a row of WORDB",
 		`delete from search_items where (kind, id) in (('issue', 'WORDA-1'), ('issue', 'WORDB-1'))`)
+	applyWordCountChanges(t, store)
 	if !listedAtTheStart("WORDA") {
 		t.Error("WORDA is not listed with no item and its cursor at the start after a change took its count below zero")
 	}
 	requireWordCount(t, store, "WORDA", "beta", 0)
 	if got := relistOf("WORDA"); got != `1 "alpha"` {
-		t.Errorf("WORDA's relist record = %s, want 1 \"alpha\": one statement found its count of alpha wrong", got)
+		t.Errorf("WORDA's relist record = %s, want 1 \"alpha\": one pass found its count of alpha wrong", got)
 	}
 	if got := relistOf("WORDB"); got != "0 <null>" {
 		t.Errorf("WORDB's relist record = %s, want 0 <null>: its changes applied", got)
@@ -882,12 +912,13 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 		`update search_word_projects set items = 0 where project_key = 'WORDB'`)
 	seedSearchItemsExec(t, store, "a delete that would take WORDB's item count below zero",
 		`delete from search_items where kind = 'issue' and id = 'WORDB-2'`)
+	applyWordCountChanges(t, store)
 	if !listedAtTheStart("WORDB") {
 		t.Error("WORDB is not listed with no item and its cursor at the start after a change took its item count below zero")
 	}
 	requireWordCount(t, store, "WORDB", "gamma", 0)
 	if got := relistOf("WORDB"); got != `1 ""` {
-		t.Errorf("WORDB's relist record = %s, want 1 \"\": one statement found its item count wrong", got)
+		t.Errorf("WORDB's relist record = %s, want 1 \"\": one pass found its item count wrong", got)
 	}
 
 	recountWordCounts(t, store, "WORDC")
@@ -1008,6 +1039,9 @@ func TestTheWordCountsMigrationListsEveryProjectAtTheStart(t *testing.T) {
 		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want a walk owed and no relist", listed, relists, err)
 	}
 
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("apply the later migrations: %v", err)
+	}
 	if counted, err := store.FillSearchWordCounts(ctx, map[string]int{}); err != nil || counted != 2 {
 		t.Fatalf("the walk = %d, %v; want 2 rows, WORDA-1 and d1", counted, err)
 	}

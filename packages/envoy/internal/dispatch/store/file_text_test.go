@@ -590,7 +590,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 		}
 	}
 
-	drainSearchItems(t, store)
+	drainSearchItemsBeforeWordChanges(t, store)
 	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
 		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
 	}
@@ -626,7 +626,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	if !slices.Equal(owedItems, want) {
 		t.Errorf("queueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
 	}
-	drainSearchItems(t, store)
+	drainSearchItemsBeforeWordChanges(t, store)
 	for what, file := range map[string]struct{ id, text string }{
 		"the file with its bytes in its rows":       {inRow, "-- whose project label differs from its owner\n"},
 		"the file with its bytes in the file store": {inStore, "{\"note\":\"a phrase kept in the bucket\"}\n"},
@@ -643,7 +643,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
-	drainSearchItems(t, store)
+	drainSearchItemsBeforeWordChanges(t, store)
 	if text, _, ok := readSearchItemOf(t, store, inStore); !ok || !strings.Contains(text, "a phrase the previous build stored") {
 		t.Errorf("the version the previous build inserted: search item %q (there: %v), want its file text", text, ok)
 	}

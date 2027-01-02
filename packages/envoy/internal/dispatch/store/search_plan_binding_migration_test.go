@@ -161,7 +161,7 @@ func TestTheRepairOfPlanSearchKeepsWhatAnOpenWriterCommits(t *testing.T) {
 			db := openAtTheFirstText(t, func(t *testing.T, db *Store) {
 				seedPlanIssue(t, db)
 				seedSearchItemsVersion(t, db, planSearchPlan, 1, planSearchAskEnding+planSearchTask)
-				drainSearchItems(t, db)
+				drainSearchItemsBeforeWordChanges(t, db)
 			})
 			for _, word := range planSearchTypedWords {
 				if issue := planSearchRows(t, db)["issue"]; !strings.Contains(strings.ToLower(issue), word) {
@@ -178,7 +178,7 @@ func TestTheRepairOfPlanSearchKeepsWhatAnOpenWriterCommits(t *testing.T) {
 				_, err := rename.Exec(ctx, `update issues set title = 'Tamarack task plan'`)
 				return err
 			}, nil)
-			drainSearchItems(t, db)
+			drainSearchItemsBeforeWordChanges(t, db)
 			got := planSearchRows(t, db)
 			for _, place := range []string{"issue", "issue item text", "issue item search"} {
 				for _, word := range append([]string{"tamarack"}, planSearchTypedWords...) {
@@ -330,7 +330,7 @@ func seedPlansBeforeTheChange(t *testing.T, db *Store) {
 	seedSearchItemsVersion(t, db, planSearchAsked, 1, planSearchFencedAsk+planSearchTask)
 	seedPlanHistory(t, db, 2)
 	seedSearchItemsVersion(t, db, planSearchNotes, 1, planSearchTask)
-	drainSearchItems(t, db)
+	drainSearchItemsBeforeWordChanges(t, db)
 	seedSearchItemsVersion(t, db, planSearchNotes, 2, "No task here. Search larch needles.")
 
 	delta, err := json.Marshal([]any{planSearchTask})
@@ -353,7 +353,7 @@ func seedPlansAfterTheChange(t *testing.T, db *Store) {
 	narrowPlanHistory(t, db, 2)
 	seedSearchItemsVersion(t, db, planSearchNotes, 3, planSearchAskEnding+planSearchTask)
 	seedSearchItemsVersion(t, db, planSearchJoined, 1, planSearchTaskAroundAnAsk)
-	drainSearchItems(t, db)
+	drainSearchItemsBeforeWordChanges(t, db)
 	seedSearchItemsVersion(t, db, planSearchNotes, 4, "Again no task. Search spruce needles.")
 }
 

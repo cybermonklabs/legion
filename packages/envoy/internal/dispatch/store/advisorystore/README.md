@@ -130,6 +130,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-session-groups`
 - `delivery-change-log`
 - `legion-observations`
+- `search-word-changes`
 - `search-items`
 - `github-snippet-cache`
 - `search-index-build`

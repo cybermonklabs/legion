@@ -379,7 +379,7 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 	seedSearchItemsTheLimitEnds(t, database, 0, "slow", "first", "second")
 	var leaseAtMove []bool
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
 				return
 			}

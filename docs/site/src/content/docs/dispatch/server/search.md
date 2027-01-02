@@ -139,7 +139,7 @@ A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.
 The number of rows holds only projects that the reader may read, so that rows of other projects do not choose the way of reading.
-It is the sum of `search_word_projects.items` over those projects, which the triggers of `search_items` keep in each write's own transaction.
+It is the sum of `search_word_projects.items` over those projects. The triggers of `search_items` record each write's change of it in the write's own transaction, and a pass of the worker adds these changes about ten seconds later.
 While one of the projects waits for a recount (`listed`), the search counts the rows themselves, those without a word too, so the way can differ from the one after the recount.
 A scan reads more rows than the list keeps, because the index scores a row by rounded numbers.
 Every row whose score lies near the last place is scored exactly before the cut, within a margin that covers how far the index's score may lie from the exact one (`searchKeywordListUnseen`).
@@ -156,10 +156,10 @@ So the scan reads the hundred rows, those that score as the last one does, and t
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 It reads 350 rows (`searchKeywordListShort`) where the total is known before it: where one word of the search stands in more than 1,000 rows, the total is "1,000 or more" whatever the other words hold.
 The search asks the kept word counts for that (`search_word_counts`, `searchTotalFilledSQL`), over the projects that the reader may read and the search asks for.
-Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
+Those counts can be too high by four sorts of row: one that waits for the search items worker, one that a write took out or wrote anew since the last pass over the counts' changes (`search_word_changes.removed`), a deleted document, whose row stays in `search_items`, and a status comment that holds the word, whose stored words can name an issue that the reader may not see.
 So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
 For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
-Where there are more than 1,000 such rows (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
+Where there are more than 1,000 rows of the other three sorts (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
 While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
 Both scans give the same list, and no row that the reader may not read chooses between them.
 They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
@@ -580,7 +580,7 @@ The related-item check prefers open-issue owners in its own project's list becau
 
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
-Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write about ten seconds after the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.

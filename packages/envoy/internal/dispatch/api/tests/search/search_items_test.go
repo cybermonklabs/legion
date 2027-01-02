@@ -495,7 +495,8 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 
 	for _, step := range []struct{ what, statement string }{
 		{"the project's count of alpha deleted by hand", `delete from search_word_counts where project_key = 'EMPTYA' and word = 'alpha'`},
-		{"a delete that takes that count below zero, which relists the project", `delete from search_items where kind = 'issue' and id = 'EMPTYA-1'`},
+		{"a delete that takes that count below zero", `delete from search_items where kind = 'issue' and id = 'EMPTYA-1'`},
+		{"the pass that relists the project", `select public.search_word_changes_apply(500)`},
 	} {
 		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
@@ -527,6 +528,7 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
 			values ('issue', 'HELDW-1', 'HELDW', now(), 'issue', 'HELDW-1', 'alpha beta', 'alpha beta'::tsvector),
 			       ('issue', 'HELDW-2', 'HELDW', now(), 'issue', 'HELDW-2', 'beta', 'beta'::tsvector)`),
+		searchItemsSQL(`select public.search_word_changes_apply(500)`),
 		searchItemsSQL(`update search_word_counts set items = 5 where project_key = 'HELDW' and word = 'alpha'`),
 	})
 	requireCounts := func(when string, wantListed bool, want map[string]int64) {
