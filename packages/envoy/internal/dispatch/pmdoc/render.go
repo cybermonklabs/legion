@@ -437,25 +437,23 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if underlined(n) {
+	if !spansLines(n.Children) {
+		r.writeSyntax(strings.Repeat("#", level) + " ")
+		r.headingInline(n.Children, prefix)
+		return
+	}
+	switch level {
+	case 1, 2:
 		underline := "---"
 		if level == 1 {
 			underline = "==="
 		}
 		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
-		return
+	default:
+		r.writeSyntax(strings.Repeat("#", level) + " ")
+		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
 	}
-	r.writeSyntax(strings.Repeat("#", level) + " ")
-	r.headingInline(onOneLine(n.Children), prefix)
-}
-
-func underlined(heading *Node) bool {
-	return HeadingLevel(heading) <= 2 && spansLines(heading.Children) && !opensHTMLBlock(heading.Children[0])
-}
-
-func opensHTMLBlock(first *Node) bool {
-	return first.Type == "html" && htmlBlockStart(attrsOf[HTMLAttrs](first.Attrs.Core).Value.Value(), true)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -886,20 +884,11 @@ func spansLines(nodes []*Node) bool {
 	})
 }
 
-func onOneLine(nodes []*Node) []*Node {
-	if !spansLines(nodes) {
-		return nodes
-	}
+func hardBreaksAsSpaces(nodes []*Node) []*Node {
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
-		switch {
-		case n.Type == "hardbreak":
+		if n.Type == "hardbreak" {
 			n = &Node{Type: "text", Text: " "}
-		case n.Type == "html":
-			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			n = &Node{Type: n.Type, Attrs: Attrs{Core: HTMLAttrs{Value: Some(strings.ReplaceAll(value, "\n", " "))}}}
-		case strings.Contains(n.Text, "\n"):
-			n = &Node{Type: n.Type, Attrs: n.Attrs, Marks: n.Marks, Text: strings.ReplaceAll(n.Text, "\n", " ")}
 		}
 		out[index] = n
 	}

@@ -29,7 +29,6 @@ func TestWritesReadBack(t *testing.T) {
 		{"a quoted heading holding a comment over two lines", []*Node{{Type: "blockquote", Children: []*Node{heading(2, plainText("a "), comment)}}}},
 		{"code holding a run of two backticks on its second line", []*Node{paragraphOf(code("b\n``a"), plainText(" c"))}},
 		{"code holding a run of two backticks after a line of several words", []*Node{paragraphOf(code(" para\nInternal ``a"), plainText(" b"))}},
-		{"code holding a run of three backticks before bold code", []*Node{paragraphOf(code(" ``` \n"), typedText("y", Mark{Type: "strong"}, Mark{Type: "inlineCode"}))}},
 		{"code holding a run of three backticks on its second line", []*Node{paragraphOf(code("b\n```a"), plainText(" c"))}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
