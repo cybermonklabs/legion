@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/accessreads"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -127,6 +128,7 @@ func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
 		route.Caller.Kind == routing.CallerExclusionRosterReader && s.ReadsExclusionRoster(caller, key) ||
+		route.Caller.Kind == routing.CallerProjectRepositoryReader && ListsServiceAccount(caller, s.Deps.ProjectRepositoryReaders) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
@@ -216,5 +218,6 @@ func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {
 }
 
 var (
-	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+	PrivacyStoresReachRows           = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, accessreads.Privacy.Huma.Path: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+	ProjectRepositoryReaderReachRows = map[string]string{accessreads.Repositories.Huma.Path: http.MethodGet}
 )
