@@ -932,8 +932,12 @@ The end of the failover is the earlier of two moments: the `endTime` that Google
 The connection came after the last attempt that found no new server, so the result gives the most and the least time that a server can have taken.
 A limit that lies between the two makes the run not judged, as does an operation of another instance or type, or one with no `endTime` between the failover's start and the reading of its end.
 The database is also asked through the Auth Proxy; that time is in the result, and the proxy's own delay stays in the servers' time.
-The run is judged for one start of the database alone.
-It is not judged where the two paths and the match saw more than one new start, where the proxy reached no new server, or where the old server answered a probe that was sent after the new one had answered.
+On both paths the run reads `pg_postmaster_start_time()`, `pg_is_in_recovery()`, `current_database()`, `synchronous_commit`, the system identifier and the server's address: before the failover, at the first good answer after it, and once the load has ended.
+*failover.json* holds them under `before`, `first_good` and `window_end` of each path, and *failover.md* gives all but the address.
+The run is not judged where the last start is the one from before the failover, where the database is not `dispatch`, or where `synchronous_commit` is `off`.
+Cloud SQL can start PostgreSQL twice in one operation.
+So a second start that the probes see within 60 s of the first is named, as `second_start`, and is no fault; the refusals up to it are part of the recovery.
+The run is not judged where the two paths and the match saw any other further start, where the proxy reached no new server, or where a server answered a probe that was sent after the next one had taken over.
 A web server serves again with the first read and the first write that it answers after its last failed probe, so one that answers and fails again is not back yet.
 The load must offer requests until every server has served again and the time after it is over.
 A run whose load stopped offering them before that is not judged, though its last requests may have been answered later.
@@ -950,7 +954,7 @@ With a schedule the run is not judged in these cases too, and each reason names 
 For the last two, one failed probe is enough.
 *failover.json* holds each server and path under `later_failures`, with the number of failed probes and the time and the status or error of the first and the last.
 Those errors can name the database's address and user, so *failover.md* leaves them out.
-For the same reason it names only the field of *failover.json* that holds the error of the match, of its two controls or of the load: `match_error`, `earlier_control_error`, `double_control_error` or `load.error`.
+For the same reason it names only the field of *failover.json* that holds the error of the match, of its two controls, of the load or of the last reading of a path: `match_error`, `earlier_control_error`, `double_control_error`, `load.error` or `window_end_error`.
 
 A run without a schedule does not count a database path that fails again after its recovery.
 
@@ -989,11 +993,12 @@ Two controls run each time.
 The same match on the clone made before the load must miss a write of each route that stores one.
 On the database with one comment added twice, it must count one doubled write.
 
-Five targets run the program on a Postgres 18 of their own, and CI runs none of them.
+Seven targets run the program on a Postgres 18 of their own, and CI runs none of them.
 The drill runs it whole, with two Dispatch processes and an immediate stop and a restart in place of the failover, and then with each fault that it must find.
 Its Postgres runs without `fsync`, so a pass says nothing about a machine that loses power or about Cloud SQL.
 Another one checks what the program refuses before the load.
-The last three run it with a schedule: over its whole window, with no load in the failover's minute, and with a database that goes away again after the servers' return:
+Three run it with a schedule: over its whole window, with no load in the failover's minute, and with a database that goes away again after the servers' return.
+The last two check the readings: with a second start 27 s after the first, and with a failover that leaves the server as it was:
 
 ```bash
 bazel test //packages/envoy/loadtest:loadtest_failover_drill_test
@@ -1001,6 +1006,8 @@ bazel test //packages/envoy/loadtest:loadtest_failover_refusals_test
 bazel test //packages/envoy/loadtest:loadtest_failover_schedule_test
 bazel test //packages/envoy/loadtest:loadtest_failover_schedule_idle_test
 bazel test //packages/envoy/loadtest:loadtest_failover_schedule_later_test
+bazel test //packages/envoy/loadtest:loadtest_failover_second_start_test
+bazel test //packages/envoy/loadtest:loadtest_failover_same_start_test
 ```
 
 ### The closes of issues

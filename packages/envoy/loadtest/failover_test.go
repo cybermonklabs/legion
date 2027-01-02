@@ -278,7 +278,7 @@ func probesOf(spans ...probeSpan) (log []failoverProbe) {
 }
 
 func watchOf(back, started float64) *databaseWatch {
-	before, after := databaseServer{Started: *failoverSecond(-600)}, databaseServer{Started: *failoverSecond(started)}
+	before, after := databaseServer{Started: *failoverSecond(-600)}, databaseServer{Started: *failoverSecond(started), Database: failoverDatabase}
 	watch := &databaseWatch{}
 	for at := -2.0; at < 2; at++ {
 		watch.add(*failoverSecond(at), *failoverSecond(at + 0.1), before, before, nil)
@@ -369,7 +369,7 @@ func TestTheFailoverIsNotJudgedAfterASecondStart(t *testing.T) {
 		record := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, c.server)
 		add := func(watch *databaseWatch, answers []answer) {
 			for _, a := range answers {
-				watch.add(*failoverSecond(a.sent), *failoverSecond(a.answered), databaseServer{Started: *failoverSecond(old)}, databaseServer{Started: *failoverSecond(a.started)}, nil)
+				watch.add(*failoverSecond(a.sent), *failoverSecond(a.answered), databaseServer{Started: *failoverSecond(old)}, databaseServer{Started: *failoverSecond(a.started), Database: failoverDatabase}, nil)
 			}
 		}
 		direct, proxied := &databaseWatch{}, watchOf(90, first)
@@ -388,6 +388,85 @@ func TestTheFailoverIsNotJudgedAfterASecondStart(t *testing.T) {
 			t.Errorf("%s: the match takes the new server's start as %v and its first answer as %v, want %v and an answer only where one start is shown (%t)",
 				name, proof.serverAfter, proof.acceptedFrom, failoverSecond(first), c.proven)
 		}
+	}
+}
+
+func TestASecondStartSoonAfterTheFirstIsNamedAndNoFault(t *testing.T) {
+	t.Parallel()
+	const old, first, soon = -600, 19.25, 46.75
+	started := func(at float64) databaseServer {
+		return databaseServer{Started: *failoverSecond(at), Database: failoverDatabase}
+	}
+	judged := func(second float64) *failoverRecord {
+		web := &webWatch{webServer: webServer{name: "web-0"}}
+		web.reads.answers = probesOf(probeSpan{-2, 2, true}, probeSpan{2, 48, false}, probeSpan{48, 200, true})
+		web.writes.answers = web.reads.answers
+		probes := &failoverProbes{direct: &databaseWatch{}, proxied: &databaseWatch{}, servers: []*webWatch{web}}
+		for _, watch := range []*databaseWatch{probes.direct, probes.proxied} {
+			for at := -2.0; at < 120; at++ {
+				server, err := started(old), error(nil)
+				switch {
+				case at > second:
+					server = started(second)
+				case at > second-3:
+					err = errors.New("connection refused")
+				case at > first:
+					server = started(first)
+				case at >= 2:
+					err = errors.New("connection refused")
+				}
+				watch.add(*failoverSecond(at), *failoverSecond(at + 0.1), started(old), server, err)
+			}
+		}
+		r := recordOf(failoverTimes{}, 20)
+		r.Times = probes.read(failoverTimes{Started: failoverTestStart, OperationRead: failoverSecond(25), Operation: operationAt(20)})
+		r.Later = probes.databaseFailures(*failoverSecond(30), time.Time{})
+		r.judge()
+		return r
+	}
+
+	r := judged(soon)
+	if report := r.markdown(); r.Verdict != failoverPassed || !strings.Contains(report, clockText(*failoverSecond(soon))) {
+		t.Errorf("a second start 27.5 s after the first: %s (failed: %v, not judged: %v), want a pass that names the start at %s:\n%s", r.Verdict, r.Failures, r.Unjudged, clockText(*failoverSecond(soon)), report)
+	}
+	sent := func(at float64) journalWrite {
+		return journalWrite{Sent: *failoverSecond(at), Answered: *failoverSecond(at + 0.2)}
+	}
+	log := r.proof()
+	log.prove(sent(35), *failoverSecond(35.1))
+	if !log.settled(sent(30)) || log.settled(sent(36)) || !log.settled(sent(50)) {
+		t.Errorf("writes at 30, 36 and 50 s are shown to have outlived their server: %t, %t, %t; want the first by the one at 35 s that did, and the last by the second start",
+			log.settled(sent(30)), log.settled(sent(36)), log.settled(sent(50)))
+	}
+	if r := judged(first + 61); r.Verdict != failoverNotJudged || !strings.Contains(strings.Join(r.Unjudged, "\n"), "started 2 times") {
+		t.Errorf("a second start 61 s after the first: %s (not judged: %v), want it not judged for its two starts", r.Verdict, r.Unjudged)
+	}
+}
+
+func TestTheFailoverJudgesWhatItReadOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	judged := func(started, database, commit string) (verdict, said string) {
+		t.Helper()
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true}))
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"times": {"proxied": {"before": {"started": "2026-12-29T06:50:00Z", "database": "dispatch", "synchronous_commit": "on"}, `+
+			`"window_end": {"started": %q, "database": %q, "synchronous_commit": %q}}}}`, started, database, commit), r); err != nil {
+			t.Fatal(err)
+		}
+		r.judge()
+		return r.Verdict, strings.Join(r.Unjudged, "\n")
+	}
+	const old, restarted = "2026-12-29T06:50:00Z", "2026-12-29T07:00:19Z"
+	if verdict, said := judged(restarted, "dispatch", "on"); verdict != failoverPassed {
+		t.Errorf("a new start, dispatch and synchronous_commit on: %s (%s), want a pass", verdict, said)
+	}
+	if verdict, said := judged(old, "dispatch", "on"); verdict != failoverNotJudged || !strings.Contains(said, old) {
+		t.Errorf("the start from before the failover at the end of the window: %s (%s), want it not judged and that start named", verdict, said)
+	}
+	if verdict, said := judged(restarted, "postgres", "on"); verdict != failoverNotJudged || !strings.Contains(said, "postgres") {
+		t.Errorf("another database: %s (%s), want it not judged and the database named", verdict, said)
+	}
+	if verdict, said := judged(restarted, "dispatch", "off"); verdict != failoverNotJudged || !strings.Contains(said, "synchronous_commit") {
+		t.Errorf("synchronous_commit off: %s (%s), want it not judged and the setting named", verdict, said)
 	}
 }
 
@@ -484,6 +563,9 @@ func TestTheFailoverReportNamesNoDatabaseAddressOrUser(t *testing.T) {
 		"earlier_control_error": func(r *failoverRecord) { r.Earlier, r.EarlierError = nil, refused },
 		"double_control_error":  func(r *failoverRecord) { r.Double, r.DoubleError = nil, refused },
 		"load.error":            func(r *failoverRecord) { r.Load.Error = refused },
+		"window_end_error": func(r *failoverRecord) {
+			_ = json.Unmarshal(fmt.Appendf(nil, `{"times": {"proxied": {"window_end_error": %q}}}`, refused), r)
+		},
 	} {
 		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true}))
 		set(r)

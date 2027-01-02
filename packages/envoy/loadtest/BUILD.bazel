@@ -162,12 +162,14 @@ _FAILOVER_CASES = [
     "TestAScheduledFailoverNamesItsMinutesFactorAndRates",
     "TestAScheduledFailoverRunThatIsStoppedSaysSo",
     "TestAScheduledLoadIsReadByWhatItsMinutesOffered",
+    "TestASecondStartSoonAfterTheFirstIsNamedAndNoFault",
     "TestAServerThatReturnsAfterTheTailIsHeldToTheLimit",
     "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
     "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",
     "TestEachWriteTheMixCanSendHasAFailoverRule",
     "TestTheFailoverIsNotJudgedAfterASecondStart",
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
+    "TestTheFailoverJudgesWhatItReadOfTheDatabase",
     "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
     "TestTheFailoverReportNamesNoDatabaseAddressOrUser",
@@ -3902,7 +3904,7 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
 [
     go_tagged_test(
         name = name,
-        size = "small",
+        size = "medium" if name == "loadtest_failover_second_start_test" else "small",
         of = "loadtest_mix_test",
         args = [
             "-test.run",
@@ -3914,7 +3916,7 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
             "//bazel/postgres:bin_postgres",
             "//packages/envoy/cmd/dispatch:dispatch_test_current",
         ],
-        deadline = 60,
+        deadline = 120 if name == "loadtest_failover_second_start_test" else 60,
         env = {
             "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
             "ENVOY_TEST_BINARIES": json.encode([{
@@ -3944,6 +3946,8 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
         ("loadtest_failover_schedule_test", "TestAScheduledFailoverRunDrivesItsWholeWindow"),
         ("loadtest_failover_schedule_idle_test", "TestAScheduledFailoverRunDoesNotBlameTheServerForAMinuteWithoutLoad"),
         ("loadtest_failover_schedule_later_test", "TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow"),
+        ("loadtest_failover_second_start_test", "TestAFailoverRunNamesASecondStartAsNoFault"),
+        ("loadtest_failover_same_start_test", "TestAFailoverRunNamesAStartThatDidNotChange"),
     ]
 ]
 
