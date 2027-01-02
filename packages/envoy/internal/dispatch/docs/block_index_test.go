@@ -1632,17 +1632,6 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	countWholeText("no embedded window", 1)
 
 	if _, err := database.Pool.Exec(ctx, `
-		update embeddings set embedding = null, embedded_hash = content_hash, model = 'dev:words-v1', embedded_at = now()
-		where kind = 'comment_block'
-	`); err != nil {
-		t.Fatalf("settle the comment's windows with no vector: %v", err)
-	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.Retired != 0 {
-		t.Fatalf("tick behind a window settled with no vector retired %d rows (%#v), want none", tick.Retired, tick)
-	}
-	countWholeText("a window settled with no vector", 1)
-
-	if _, err := database.Pool.Exec(ctx, `
 		update embeddings set embedding = array_fill(0.1::real, array[1536])::vector,
 		       embedded_hash = content_hash, model = 'dev:words-v1', embedded_at = now()
 		where kind = 'comment_block'
@@ -1688,7 +1677,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 				{"twice", 10, []string{"b1", "b2"}, "md5(e.id)", retireVector, owner.ownerPrefix, true},
 				{"pending", 7, []string{"b1"}, "null", "null", owner.ownerPrefix, false},
 				{"stale", 5, []string{"b1"}, "md5('an older text')", retireVector, owner.ownerPrefix, false},
-				{"novector", 3, []string{"b1"}, "md5(e.id)", "null", owner.ownerPrefix, false},
 				{"naked", 11, nil, "", "", owner.ownerPrefix, false},
 			}
 			if owner.ownerPrefix != "" {

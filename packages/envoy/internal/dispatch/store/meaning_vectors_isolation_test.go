@@ -59,7 +59,7 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
   end if;`
 	for _, operation := range []struct{ name, sql string }{
 		{"delete", `delete from embeddings where kind='issue' and id='LABL-1'`},
-		{"clear", `update embeddings set embedding=null where kind='issue' and id='LABL-1'`},
+		{"clear", `update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-1'`},
 	} {
 		for _, mode := range []struct {
 			name   string
@@ -191,7 +191,7 @@ func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
 		`delete from embeddings where false`,
 		`delete from embeddings where kind='issue' and id='LABL-9'`,
 		`update embeddings set text_snapshot='edited' where kind='issue' and id='LABL-8'`,
-		`update embeddings set embedding=null where kind='issue' and id='LABL-9'`,
+		`update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-9'`,
 	}
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "early return", true: "control without the early return"}[control], func(t *testing.T) {

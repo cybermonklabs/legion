@@ -29,7 +29,7 @@ func TestAMoveOutPassesOverTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-				statement, want := `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, []string{held + " new"}
+				statement, want := `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, []string{held + " new"}
 				if deletes {
 					statement, want = `delete from embeddings where kind = 'issue' and id = $1`, nil
 				}
@@ -90,7 +90,7 @@ func TestABatchOutWaitsForNoWriterOfTwoOwners(t *testing.T) {
 	readerSQL(t, gate, `select pg_advisory_xact_lock(`+gateKey+`)`)
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := db.Pool.Exec(ctx, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id in ('MVPAIR-1', 'MVPAIR-2')`)
+		_, err := db.Pool.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id in ('MVPAIR-1', 'MVPAIR-2')`)
 		wrote <- err
 	}()
 	testwait.Until(t, "the writer to have written its first owner", func() (int, bool) {

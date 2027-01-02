@@ -57,8 +57,8 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	}
 
 	exec(`alter table embeddings disable trigger meaning_vectors_insert`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`alter table embeddings enable trigger meaning_vectors_insert`)
 
 	moves("the fill set back to its start, paused for a backup", func() {

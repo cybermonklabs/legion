@@ -78,6 +78,19 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 			if err := db.Pool.QueryRow(t.Context(), `select num_nonnulls(embedded_hash, model, embedded_at, embedding) = 0 from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
 				t.Fatalf("blank settlement: %t, %v", blank, err)
 			}
+			// A server of the release before the vector functions gives a blank text a hash and a model.
+			mustExec(t, db.Pool, `update embeddings set embedded_hash = content_hash, model = $2, embedded_at = now() where id = $1`, id, foreignIdentity)
+			assertChanges("a blank text of another model from the release before", 1)
+			if err := Cover(t.Context(), deps); err != nil {
+				t.Fatal(err)
+			}
+			assertChanges("clearing it", 1)
+			if err := Cover(t.Context(), deps); err != nil {
+				t.Fatal(err)
+			}
+			assertChanges("clearing that one a second time", 0)
+			storeOne()
+			assertChanges("settling the cleared blank text", 1)
 			for _, text := range []string{"After the blank", "Final text"} {
 				queueTestWindow(t, db, id, text)
 				assertChanges("editing to "+text, 0)

@@ -61,7 +61,7 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			if _, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b3','three',array[]::text[])`, doc); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rewrite.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test' where kind='document_block' and id=$1 || '#b3'`, doc); err != nil {
+			if _, err := rewrite.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test' where kind='document_block' and id=$1 || '#b3'`, doc); err != nil {
 				t.Fatal(err)
 			}
 			committed := make(chan error, 1)

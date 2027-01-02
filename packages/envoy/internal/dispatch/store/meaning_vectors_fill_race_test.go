@@ -55,7 +55,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	const second = `('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector`
 	removals := map[string]string{
 		"delete during the fill": `delete from embeddings where kind = 'issue' and id = 'LABL-1'`,
-		"clear during the fill":  `update embeddings set embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
+		"clear during the fill":  `update embeddings set embedded_hash = null, embedding = null, model = null where kind = 'issue' and id = 'LABL-1'`,
 	}
 	for _, race := range []string{"delete during the fill", "clear during the fill", "re-embed before the fill"} {
 		for _, control := range []bool{false, true} {
@@ -145,7 +145,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer reembed.Rollback(context.Background())
-				if _, err := reembed.Exec(ctx, `update embeddings set embedding = `+second+`, model = 'second' where kind = 'issue' and id = 'LABL-1'`); err != nil {
+				if _, err := reembed.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = `+second+`, model = 'second' where kind = 'issue' and id = 'LABL-1'`); err != nil {
 					t.Fatal(err)
 				}
 				if control {

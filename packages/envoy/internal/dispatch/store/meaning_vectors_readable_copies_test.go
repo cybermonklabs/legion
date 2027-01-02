@@ -347,7 +347,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 			defer func() { _ = worker.Rollback(ctx) }()
 			wrote := make(chan error, 1)
 			go func() {
-				_, err := worker.Exec(ctx, `update embeddings set embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
+				_, err := worker.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
 					where kind = 'comment_block' and id = 'comment/' || $1 || '#b1'`, comment)
 				if err == nil {
 					err = worker.Commit(ctx)

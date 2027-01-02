@@ -45,7 +45,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			if replacement {
-				_, err = writer.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector, model='new' where kind='issue' and id='LABL-1'`)
+				_, err = writer.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector, model='new' where kind='issue' and id='LABL-1'`)
 			} else {
 				_, err = writer.Exec(ctx, insert)
 			}

@@ -393,7 +393,7 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != 0 {
 		t.Errorf("at the pause the graph pass built %v, error %v; want none", built, err)
 	}
-	execFixture(t, ctx, db, "save the message and the comment again", `update embeddings set embedding = ('[' || array_to_string(array_fill(-0.01::real, array[1536]), ',') || ']')::vector where kind in ('message_block', 'comment_block')`)
+	execFixture(t, ctx, db, "save the message and the comment again", `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(-0.01::real, array[1536]), ',') || ']')::vector where kind in ('message_block', 'comment_block')`)
 	saved := map[string]string{}
 	rows, err := db.Pool.Query(ctx, `select v.kind, v.owner_id from meaning_vectors v join embeddings e using (kind, id)
 		where v.embedding = e.embedding::halfvec(1536) and v.kind in ('message_block', 'comment_block')`)

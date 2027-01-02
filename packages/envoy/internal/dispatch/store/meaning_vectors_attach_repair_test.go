@@ -35,8 +35,8 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
-					values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, 'first', now())`)
+				exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+					values ('issue','LABL-1','test','hash', 'hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, 'first', now())`)
 				exec(`delete from meaning_vectors_owner_repairs`)
 				if control {
 					exec(`create function public.test_discard_attach_repair() returns trigger language plpgsql as $$ begin return null; end $$;
@@ -89,7 +89,7 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 				}
 				statement := `delete from embeddings where kind='issue' and id='LABL-1'`
 				if operation == "clear" {
-					statement = `update embeddings set embedding=null where kind='issue' and id='LABL-1'`
+					statement = `update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-1'`
 				}
 				done := make(chan error, 1)
 				go func() {

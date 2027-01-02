@@ -2,7 +2,8 @@
 --
 -- embedded_hash and model stand in a row of embeddings exactly where its vector does, and the next release keeps
 -- no vector in that table. So the functions below ask embedded_hash whether a text has a vector, and not
--- embedding. Servers of the release before set and clear the three columns together, so they meet no difference.
+-- embedding. Servers of the release before also give a blank text a hash and a model, without a vector. Each count
+-- leaves blank texts out, and the pass over vectors of another model clears such a row as it clears a vector.
 --
 -- search_coverage_count_embeddings and search_coverage_issue_refresh still ask embedding. They belong to the older
 -- upkeep, which a server drops once the newer one counts, so this file must not make them again.

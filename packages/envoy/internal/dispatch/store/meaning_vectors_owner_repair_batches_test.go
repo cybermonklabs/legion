@@ -239,8 +239,8 @@ func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('document_block', $1, 'test', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
+	if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('document_block', $1, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {
@@ -435,9 +435,9 @@ func TestACopyWithTheWrongOwnerIsLeftToItsOwn(t *testing.T) {
 				if kind.make != "" {
 					execFixture(t, ctx, db, "make the owner "+item, kind.make, item, issue)
 				}
-				execFixture(t, ctx, db, "write its source", `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-					values ($1, $2, 'test', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())
-					on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, kind.name, window(item))
+				execFixture(t, ctx, db, "write its source", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ($1, $2, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())
+					on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, kind.name, window(item))
 			}
 			finishRepairs(t, ctx, db)
 			requireCopy := func(when, want string) {

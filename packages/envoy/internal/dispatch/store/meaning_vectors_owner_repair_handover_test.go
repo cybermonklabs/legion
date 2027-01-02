@@ -19,9 +19,9 @@ import (
 const (
 	removeDocument = `delete from artifacts where id = '` + repairedDocument + `'`
 	moveDocument   = `update artifacts set project_key = 'MVTO' where id = '` + repairedDocument + `'`
-	clearSource    = `update embeddings set embedding = null, model = null where id = '` + repairedDocument + `#b1'`
-	writeSource    = `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('document_block', '` + repairedDocument + `#b1', 'test', 'v1', array_fill(0.5::real, array[1536])::vector, 'first', now())`
+	clearSource    = `update embeddings set embedded_hash = null, embedding = null, model = null where id = '` + repairedDocument + `#b1'`
+	writeSource    = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('document_block', '` + repairedDocument + `#b1', 'test', 'v1', 'v1', array_fill(0.5::real, array[1536])::vector, 'first', now())`
 )
 
 func makeDocument(project, author string) string {
@@ -30,7 +30,7 @@ func makeDocument(project, author string) string {
 }
 
 func setSource(model string) string {
-	return `update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = '` + model + `' where id = '` + repairedDocument + `#b1'`
+	return `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.5::real, array[1536])::vector, model = '` + model + `' where id = '` + repairedDocument + `#b1'`
 }
 
 func heldCopies(t *testing.T, db *Store) string {

@@ -122,8 +122,8 @@ func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows in
 	execFixture(t, ctx, db, "leave both tables without statistics", `alter table embeddings set (autovacuum_enabled = off); alter table meaning_vectors_default set (autovacuum_enabled = off)`)
 	execFixture(t, ctx, db, "make many sources quick to write", `drop index embeddings_cosine, embeddings_cosine_issue, embeddings_cosine_ask_part, embeddings_cosine_message_block`)
 	of := `md5((n / 20)::text)::uuid || '#b' || n from generate_series(1, ` + strconv.Itoa(windows) + `) n`
-	withoutTriggers(t, ctx, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		select 'document_block', id, 'test', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from (select `+of+`) other(id)`)
+	withoutTriggers(t, ctx, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'document_block', id, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from (select `+of+`) other(id)`)
 	withoutTriggers(t, ctx, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LABL', 'document_block', id, split_part(id, '#', 1), 'user', 'first', array_fill(0.01::real, array[1536])::halfvec(1536) from (select `+of+`) other(id)`)
 }
@@ -536,8 +536,8 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-				values ('document_block', $1, 'test', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
+			if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				values ('document_block', $1, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
 				t.Fatal(err)
 			}
 			if open {

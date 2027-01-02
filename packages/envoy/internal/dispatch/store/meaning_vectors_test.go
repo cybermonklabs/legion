@@ -23,8 +23,8 @@ func TestMeaningVectorsTrackIssueEmbedding(t *testing.T) {
 		}
 		return n
 	}
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	if got := count(); got != 1 {
 		t.Fatalf("inserted embedding has %d meaning vectors, want 1", got)
 	}
@@ -33,8 +33,8 @@ func TestMeaningVectorsTrackIssueEmbedding(t *testing.T) {
 		t.Fatalf("deleted embedding has %d meaning vectors, want 0", got)
 	}
 	exec(`alter table embeddings disable trigger meaning_vectors_insert`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	if got := count(); got != 0 {
 		t.Fatalf("control: disabled trigger produced %d vectors, want 0", got)
 	}
@@ -51,8 +51,8 @@ func TestMeaningVectorsFillRequiresBackup(t *testing.T) {
 		}
 	}
 	exec(`alter table embeddings disable trigger meaning_vectors_insert`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-	      values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	      values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`alter table embeddings enable trigger meaning_vectors_insert`)
 	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true, backup_ref = null`)
 	exec(`select public.meaning_vectors_fill_batch(200)`)
@@ -95,8 +95,8 @@ func TestMeaningVectorsFollowEmbeddingTruncate(t *testing.T) {
 		}
 		return n
 	}
-	const insert = `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`
+	const insert = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`
 	exec(insert)
 	exec(`truncate embeddings`)
 	if n := count(); n != 0 {

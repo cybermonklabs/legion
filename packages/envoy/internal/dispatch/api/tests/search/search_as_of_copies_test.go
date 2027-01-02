@@ -276,7 +276,7 @@ func (s *copiedSearch) textsStandNearlyAt(t *testing.T, toward string) {
 	t.Helper()
 	setTableTriggers(t, t.Context(), s.database, "embeddings", "disable", cutReadsMirrorTriggers...)
 	apitest.SeedExec(t, s.database, "texts at nearly one distance", `
-		update public.embeddings e set embedding = ('[' || `+toward+` - n.place * 2e-7 || ',0,' || 0.43 * cos(n.turn) || ',' || 0.43 * sin(n.turn) || repeat(',0', 1532) || ']')::vector
+		update public.embeddings e set embedded_hash = content_hash, embedding = ('[' || `+toward+` - n.place * 2e-7 || ',0,' || 0.43 * cos(n.turn) || ',' || 0.43 * sin(n.turn) || repeat(',0', 1532) || ']')::vector
 		  from (select x.kind, x.id, dense_rank() over (partition by x.kind order by md5(`+fmt.Sprintf(copiedOwner, "x")+`)) as place,
 		               ('x' || substr(md5('turn' || x.id), 1, 7))::bit(28)::int / 268435456.0 * pi() / 2 as turn
 		          from public.embeddings x where x.kind = any($1)) n
