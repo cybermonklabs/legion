@@ -38,6 +38,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The places in a text (`src/text-places.ts`): where code, links and questions stand in the Markdown of a comment, a question or a message, in bytes of the text as given.
   It reads the syntax tree before any block is made, so it answers for a text that the editor refuses.
 
+- The server's reader for texts that are only shown (`src/server-display.ts`): `displayTrees` gives every text a tree, also one that the strict reader refuses.
+  A block that nobody can draw stands there as its lines, and the blocks beside it are drawn.
+  The mode of a text says whether it is a document's newest text, an older version, a comment or an agent's answer.
+  `displayOutlines` (`src/server-outline.ts`) says where code, links, marks, comments and blocks stand in the same text, from the parse that the tree is made of.
+  The rows in `packages/envoy/internal/dispatch/doctext/testdata/display` hold both to the server's Go reader, and a row on which the two differ says why.
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 

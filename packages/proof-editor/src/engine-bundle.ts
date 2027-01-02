@@ -1,6 +1,8 @@
 import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
+import type { TextForDisplay } from "./server-display.js";
+import { createServerText } from "./server-text.js";
 import { type TextPiece, textPlaces } from "./text-places.js";
 
 type Op = (request: never, began: number) => unknown;
@@ -19,9 +21,19 @@ async function textPlacesOps(blockSchema: BlockSchema): Promise<Ops> {
   return { "find places": call };
 }
 
+async function displayOps(blockSchema: BlockSchema): Promise<Ops> {
+  const text = await createServerText(blockSchema);
+  type Request = { readonly texts: readonly TextForDisplay[] };
+  return {
+    "display-trees": ({ texts }: Request) => ({ trees: text.displayTrees(texts) }),
+    "display-outlines": ({ texts }: Request) => ({ outlines: text.displayOutlines(texts) }),
+  };
+}
+
 const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [
   engineHostOps,
   textPlacesOps,
+  displayOps,
 ];
 
 let ops: ReadonlyMap<string, Op> | undefined;
