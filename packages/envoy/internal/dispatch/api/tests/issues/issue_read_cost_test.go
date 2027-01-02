@@ -342,12 +342,12 @@ var (
 var costShapes = []issueReadCostShape{smallCostShape, mediumCostShape, largeCostShape, deepCostShape, wideCostShape, raceCostShape}
 
 // The two cases share the shapes between them, so that neither seeds them all. Each path that a
-// case reads at every size compares every shape of the case, and both cases seed small and medium,
-// so each shape is compared with the same two. The first case holds the three documents with a
-// version 990, as one database: the reads of version 990 compare large with deep, and the five cut
-// reads are of deep and race. The project's document list compares medium with large and with
-// wide. A path that a case reads at no size that it seeds runs in the other case, and each path
-// that a case reads compares at least two sizes.
+// case reads at every size compares every shape of the case but race, which only a cut read uses.
+// Both cases seed small and medium, so each shape is compared with the same two. The first case
+// holds the three documents with a version 990, as one database: the reads of version 990 compare
+// large with deep, and the five cut reads are of deep and race. The project's document list
+// compares medium with large and with wide. A path that a case reads at no size that it seeds runs
+// in the other case, and each path that a case reads compares at least two sizes.
 //
 // Each case measures every read on one connection, because the counters of artifact_versions
 // need one: PostgreSQL can flush the counters of another connection late, into a later
