@@ -82,7 +82,7 @@ func TestAMergeWaitsForNoAnswerOfTheListenersCIRecord(t *testing.T) {
 		answerToolsMerge(t, fake, number)
 	}
 	recordReads := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET.KV_"+cievidence.BucketName)
-	client, err := envoybustest.ConnectOwningStream([]string{recordReads.URL()}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{recordReads.URL()}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the intake: %v", err)
 	}

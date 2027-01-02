@@ -29,6 +29,12 @@ import (
 
 const outboxDialFailedMessage = "dispatch: connect the outbox's reply path"
 
+const (
+	clientConnectionName      = "dispatch"
+	outboxConnectionName      = "dispatch-outbox"
+	agentStreamConnectionName = "dispatch-agent-stream"
+)
+
 var outboxSendBuckets = func() []float64 {
 	var bounds []float64
 	for bound := 0.001; bound < 0.05; bound *= 1.25 {
@@ -59,7 +65,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			outboxDialed = state.startOutboxDial()
 		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
+		natsClient, err = state.connectNATS(clientConnectionName, bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -172,7 +178,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 }
 
 func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), up []func() bool, err error) {
-	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
+	conn, err := dialAgentStream(agentStreamConnectionName, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -220,7 +226,7 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 }
 
 func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(bus.AcknowledgedSend), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
-	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
+	options, err := serverClient(outboxConnectionName, lookup, credential, extra...)
 	if err != nil {
 		return nil, err
 	}

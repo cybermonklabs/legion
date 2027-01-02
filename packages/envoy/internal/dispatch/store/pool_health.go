@@ -19,6 +19,13 @@ const healthPoolSize = 1
 // HealthPoolName is the name that Pool.Stats gives the health probe's pool.
 const HealthPoolName = "health"
 
+// RegistryPoolName is the name that the pool metrics give the process registry's pool.
+const RegistryPoolName = "registry"
+
+// RequestRolePoolName is the name that Pool.Stats gives each request pool beside the owner's pool.
+// The request pools have no row in the pool table: they take their part of the shared pool's row.
+const RequestRolePoolName = "request-role"
+
 // healthRetirementAllowance is how many failed health connections may finish closing on Postgres
 // outside the health pool while the pool opens a replacement on its one slot. A probe whose round
 // trip fails closes the failed connection's underlying transport socket synchronously before

@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-const ciIntakeConnectionName = "dispatch-ci-intake"
+// CIIntakeConnectionName is the name StartDedicatedCIIntake asks connect for, which the NATS
+// server's connection listings show.
+const CIIntakeConnectionName = "dispatch-ci-intake"
 
 // ReserveCIIntakeLeases reserves two connections for each durable: one for the intake goroutine
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
@@ -55,7 +57,7 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 }
 
 func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
-	client, err := connect(ciIntakeConnectionName)
+	client, err := connect(CIIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
 	}

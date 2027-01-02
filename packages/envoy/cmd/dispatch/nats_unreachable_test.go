@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -548,7 +549,33 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events"}
+var deliveryDurables = heldDurablesOf(withAReader(delivery.IntakeDuties()))
+
+func withAReader(duties []string) []string {
+	pull := delivery.DurableDuties(bus.DispatchPullRequestDurable)
+	return slices.DeleteFunc(slices.Clone(duties), func(duty string) bool { return slices.Contains(pull, duty) })
+}
+
+func intakeHoldsOf(duties []string) []string {
+	var holds []string
+	for _, duty := range duties {
+		if strings.HasPrefix(duty, delivery.IntakeHoldPrefix) {
+			holds = append(holds, duty)
+		}
+	}
+	return holds
+}
+
+func heldDurablesOf(duties []string) []string {
+	var durables []string
+	for _, hold := range intakeHoldsOf(duties) {
+		durable := strings.TrimPrefix(hold, delivery.IntakeHoldPrefix)
+		if !slices.ContainsFunc(delivery.DurableDuties(durable), func(duty string) bool { return !slices.Contains(duties, duty) }) {
+			durables = append(durables, durable)
+		}
+	}
+	return durables
+}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()

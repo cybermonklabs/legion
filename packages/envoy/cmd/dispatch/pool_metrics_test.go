@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,14 +29,14 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the seventeen pools (sixteen of store.Pool.Stats plus registry),
-// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
-// and sums every pool's max_conns but listen's, plus store.ListenerConnections,
-// store.HNSWFreezeConnections and store.HealthRetirementConnections, to
-// store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
-// bounds dials in flight; the connections it hands off are hijacked out of it and counted by
-// store.ListenerConnections. The HNSW freeze's one direct connection and a retiring health
-// backend belong to no pool, so no gauge carries them.
+// connection gauges for exactly the pools that the pool table names a gauge for (those of
+// store.Pool.Stats plus registry), reports a held connection of the shared pool in
+// dispatch_db_pool_in_use_conns under the shared pool's gauge, and sums every pool's max_conns but
+// the hub listener's, plus store.ListenerConnections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections, to store.ConnectionsPerProcess. The hub listener is left out
+// of that sum because its one-connection pool bounds dials in flight; the connections it hands off
+// are hijacked out of it and counted by store.ListenerConnections. The HNSW freeze's one direct
+// connection and a retiring health backend belong to no pool, so no gauge carries them.
 func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -156,25 +157,13 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	body, got := scrape()
 
-	wantPools := []string{
-		"compaction",
-		"document-checks",
-		"event-wakes",
-		"github-graphql-bulk",
-		"github-graphql-targeted",
-		"health",
-		"horizon",
-		"index-builds",
-		"leases",
-		"listen",
-		"outbox",
-		"registry",
-		"relay",
-		"requests",
-		"room-appends",
-		"rooms",
-		"text-trees",
+	var wantPools []string
+	for _, row := range store.PoolTable() {
+		if gauge := row.Gauge(); gauge != "" && !slices.Contains(wantPools, gauge) {
+			wantPools = append(wantPools, gauge)
+		}
 	}
+	slices.Sort(wantPools)
 	for _, metricName := range []string{
 		"dispatch_db_pool_in_use_conns",
 		"dispatch_db_pool_open_conns",
@@ -191,29 +180,30 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(body, `dispatch_db_pool_in_use_conns{pool="requests"} 1`+"\n") {
-		t.Errorf("scrape does not contain dispatch_db_pool_in_use_conns{pool=\"requests\"} 1:\n%s", body)
+	requests, listen := poolRow(t, "pool").Gauge(), poolRow(t, "listen").Gauge()
+	if line := fmt.Sprintf("dispatch_db_pool_in_use_conns{pool=%q} 1", requests); !strings.Contains(body, line+"\n") {
+		t.Errorf("scrape does not contain %s:\n%s", line, body)
 	}
-	if got["dispatch_db_pool_open_conns"]["requests"] < 1 {
-		t.Errorf(`dispatch_db_pool_open_conns{pool="requests"} = %d, want >= 1`, got["dispatch_db_pool_open_conns"]["requests"])
+	if got["dispatch_db_pool_open_conns"][requests] < 1 {
+		t.Errorf(`dispatch_db_pool_open_conns{pool=%q} = %d, want >= 1`, requests, got["dispatch_db_pool_open_conns"][requests])
 	}
 
 	var maxSum int64
 	for pool, maxConns := range got["dispatch_db_pool_max_conns"] {
-		if pool == "listen" {
+		if pool == listen {
 			continue
 		}
 		maxSum += maxConns
 	}
 	if total := maxSum + int64(store.ListenerConnections) + int64(store.HNSWFreezeConnections) + int64(store.HealthRetirementConnections); total != int64(store.ConnectionsPerProcess) {
-		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
-			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
+		t.Errorf("sum(dispatch_db_pool_max_conns without %s) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
+			listen, maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
 	}
 
 	release()
 	_, after := scrape()
-	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {
-		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool="requests"} = %d, want 0`, after["dispatch_db_pool_in_use_conns"]["requests"])
+	if after["dispatch_db_pool_in_use_conns"][requests] != 0 {
+		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool=%q} = %d, want 0`, requests, after["dispatch_db_pool_in_use_conns"][requests])
 	}
 }
 
@@ -274,23 +264,35 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 			got = append(got, strings.TrimSpace(line))
 		}
 	}
-	want := []string{
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_refused"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_undelivered"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="kept"} 1`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="past_bound"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_refused"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_undelivered"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="kept"} 0`,
-		`dispatch_db_dropped_statements_total{pool="rooms",outcome="past_bound"} 0`,
-		`dispatch_db_foreign_cancels_total{pool="requests"} 0`,
-		`dispatch_db_foreign_cancels_total{pool="rooms"} 1`,
+	requests, roomsGauge := poolRow(t, "pool").Gauge(), poolRow(t, "rooms").Gauge()
+	var want []string
+	for _, pool := range []string{requests, roomsGauge} {
+		for i := range len(store.StatementCancels{}.Dropped) {
+			outcome, n := store.DroppedStatementOutcome(i), 0
+			if pool == requests && outcome == store.DroppedKept {
+				n = 1
+			}
+			want = append(want, fmt.Sprintf(`dispatch_db_dropped_statements_total{pool=%q,outcome=%q} %d`, pool, outcome.String(), n))
+		}
 	}
+	want = append(want,
+		fmt.Sprintf(`dispatch_db_foreign_cancels_total{pool=%q} 0`, requests),
+		fmt.Sprintf(`dispatch_db_foreign_cancels_total{pool=%q} 1`, roomsGauge))
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("/metrics holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+func poolRow(t *testing.T, field string) store.PoolRow {
+	t.Helper()
+	for _, row := range store.PoolTable() {
+		if row.Field == field {
+			return row
+		}
+	}
+	t.Fatalf("the pool table has no row of the field %q", field)
+	return store.PoolRow{}
 }
 
 func TestOnlyTheTestsOwnSessionsSitIdleWithoutALimit(t *testing.T) {

@@ -248,7 +248,7 @@ func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 
 func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
@@ -266,7 +266,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybust
 	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
 			connected, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
-			if name == ciRecordWatchConnectionName {
+			if name == CIRecordWatchConnectionName {
 				client = connected
 			}
 			return connected, err

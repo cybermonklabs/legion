@@ -450,7 +450,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, row PoolRow, size int, s
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, row.Name, row.applicationName, settings)
+	config := p.separateConfig(size, row.Name, row.ApplicationName(), settings)
 	if !row.throughConn {
 		p.refusePrepared(config, row.Name)
 	}
@@ -476,7 +476,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row.Name, row.ApplicationName(), nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }

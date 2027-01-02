@@ -20,10 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -160,7 +160,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		}
 	}
 
-	dying := holders["delivery-events"]
+	dying := holders[consumernames.DispatchDeliveryDurable]
 	survivor := pair.other(dying)
 	dying.kill(t)
 	handedOver := time.Now()
@@ -426,18 +426,11 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
-	want := make([]string, 0, len(deliveryDurables)+4)
-	for _, durable := range deliveryDurables {
-		want = append(want, "delivery-intake-"+durable)
-	}
-	for _, durable := range []string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable, envoybustest.DispatchLegionStateDurable} {
-		want = append(want, "delivery-intake-"+durable)
-	}
-	slices.Sort(want)
+	want := slices.Sorted(slices.Values(intakeHoldsOf(withAReader(jobDuties()))))
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (withOutput[string], bool) {
 		rows, err := pair.database.Pool.Query(reading,
-			`select name from duty_holds where name like 'delivery-intake-%' and expires_at > now() order by name`)
+			`select name from duty_holds where starts_with(name, $1) and expires_at > now() order by name`, delivery.IntakeHoldPrefix)
 		var held []string
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])

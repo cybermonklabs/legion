@@ -22,6 +22,9 @@ const (
 	droppedStatementOutcomes
 )
 
+// DroppedKept is the outcome of a dropped statement whose connection the pool keeps.
+const DroppedKept = droppedKept
+
 func (o DroppedStatementOutcome) String() string {
 	return [droppedStatementOutcomes]string{
 		droppedKept:              "kept",

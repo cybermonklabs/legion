@@ -27,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
@@ -53,35 +55,36 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		}
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
-	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward", "POST /api/internal/rum/forward",
-		"GET /api/github/rest/", "GET /auth/_dev/signin",
-		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-		"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-		"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"POST /api/v1/artifacts/{id}/_test/newer-content",
-		"POST /api/v1/artifacts/{id}/_test/outside-schema",
-		"GET /api/v1/artifacts/{id}/_test/room-counters",
-		"POST /api/v1/artifacts/_test/quiesce",
-		"GET /api/v1/artifacts/_test/rooms",
-		"POST /api/v1/live/_test/disconnect",
-		"POST /api/v1/live/_test/rotate",
-		"GET /api/v1/messages/_test/queued",
-		"POST /api/v1/settings/new-issue/_test",
-		"POST /api/v1/writes/_test/slow",
-	} {
-		method, path, _ := strings.Cut(spec, " ")
-		routes = append(routes, roleRoute{method, path})
-		if strings.HasPrefix(path, "/api/v1/") {
-			v2 := strings.Replace(path, "/_test", "", 1)
-			v2 = strings.Replace(v2, "/api/v1", "/api/v2/_test", 1)
-			routes = append(routes, roleRoute{method, v2})
+	for _, row := range routing.All() {
+		if row.Mux != routing.RouterMux || slices.Contains(roleRoutesProbedApart, row.Pattern) {
+			continue
+		}
+		method := row.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		routes = append(routes, roleRoute{method, row.Pattern})
+	}
+	composition := app.Build(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	if len(composition.Faults) != 0 {
+		t.Fatalf("compose the routes with the test hooks on: %v", composition.Faults)
+	}
+	for _, route := range composition.Routes {
+		if route.Route.Route.TestHook {
+			routes = append(routes, roleRoute{route.Method(), route.Pattern()})
 		}
 	}
 	return routes
+}
+
+var roleRoutesProbedApart = []string{"/", "/ws/live", "/ws/doc/{room}", "/auth/logout"}
+
+var roleRoutesAnsweredOnlyWhereTheWorkerRuns = []roleRoute{{http.MethodPut, "/api/v1/issues/_test/task-progress-worker/pause"}}
+
+func roleRouteAnsweredOnlyWhereTheWorkerRuns(route roleRoute) bool {
+	return slices.ContainsFunc(roleRoutesAnsweredOnlyWhereTheWorkerRuns, func(waits roleRoute) bool {
+		return route.Method == waits.Method && (route.Path == waits.Path || route.Path == core.TestHookV2Pattern(waits.Path))
+	})
 }
 
 const roleRouteOrigin = "http://127.0.0.1"
@@ -160,6 +163,9 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 			}
 			var wantedLogs []lineWant
 			for _, route := range routes {
+				if hasAPI && !set.Has(roles.Worker) && roleRouteAnsweredOnlyWhereTheWorkerRuns(route) {
+					continue
+				}
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
 					path += "user"

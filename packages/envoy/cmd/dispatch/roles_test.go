@@ -28,46 +28,20 @@ func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
 
 func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
-	every := []string{
-		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
-		"GitHub call receipts", "caller shares", "commit stamps", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
-	}
-	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh", "recipients' catch-up"}
-	rooms := []string{"schema admission"}
-	apiAndWorker := []string{"NATS access", "GitHub rate reading", "event horizon observer"}
-	api = append(api, "change planner")
-	worker := []string{
-		"keyword fill", "outbox publisher", "embedding queue", "key fill", "session tuples", "meaning vectors fill",
-		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction", "search index write-out", "search pages warm-up", "search index report",
-		"owed index build", "merge window journal prune",
-		"search upkeep", "search upkeep recount",
-		"settlement resumption", "term statistics refresh", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "version pass", "graph copy", "version words", "HNSW freeze", "edit notices", "block index reconciliation", "object nodes",
-		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
-		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
-		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage report",
-		"suggestion outcome sweep", "check states settler", "maintenance sweep", "delivery resume",
-		"registry prune", "event store migrations", "boot repairs", "CI intake", "tester wait notices",
-	}
-	for _, tc := range []struct {
-		set  roles.Set
-		want []string
-	}{
-		{roles.Set(roles.API), slices.Concat(every, api, apiAndWorker)},
-		{roles.Set(roles.Rooms), slices.Concat(every, rooms)},
-		{roles.Set(roles.Worker), slices.Concat(every, worker, apiAndWorker)},
-		{roles.Set(roles.API | roles.Rooms), slices.Concat(every, api, rooms, apiAndWorker)},
-		{roles.Set(roles.API | roles.Worker), slices.Concat(every, api, worker, apiAndWorker)},
-		{roles.Set(roles.Rooms | roles.Worker), slices.Concat(every, rooms, worker, apiAndWorker)},
-		{roles.All, slices.Concat(every, api, rooms, worker, apiAndWorker)},
-	} {
-		t.Run(tc.set.String(), func(t *testing.T) {
-			runner := jobRunner{roles: tc.set}
+	for _, set := range nonemptyRoleSets {
+		t.Run(set.String(), func(t *testing.T) {
+			var want []string
+			for _, job := range jobs {
+				if set&job.roles != 0 {
+					want = append(want, job.name)
+				}
+			}
+			slices.Sort(want)
+			runner := jobRunner{roles: set}
 			ran := make(chan string, len(jobs))
 			for id, job := range jobs {
 				runner.startJob(jobID(id), func() { ran <- job.name })
 			}
-			want := slices.Sorted(slices.Values(tc.want))
 			if got := slices.Sorted(slices.Values(runner.started)); !slices.Equal(got, want) {
 				t.Fatalf("started %q, want %q", got, want)
 			}

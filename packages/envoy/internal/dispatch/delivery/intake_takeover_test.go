@@ -29,7 +29,7 @@ func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOve
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leases := deliveryTestLeases(t, second.Pool)
-	client, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName(IntakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}

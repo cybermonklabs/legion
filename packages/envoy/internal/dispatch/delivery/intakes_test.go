@@ -308,7 +308,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 	var connected []string
 	connect := func(name string) (*envoybustest.Client, error) {
 		connected = append(connected, name)
-		if name != ciRecordWatchConnectionName && name != pullIntakeConnectionName {
+		if name != CIRecordWatchConnectionName && name != pullIntakeConnectionName {
 			return nil, fmt.Errorf("unexpected intake connection %q", name)
 		}
 		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
@@ -374,7 +374,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 		holds := held()
 		return holds, holds == intakeHoldName(bus.DispatchPullRequestDurable)+","+ciRecordWatchHoldName
 	})
-	if !slices.Equal(connected, []string{ciRecordWatchConnectionName, pullIntakeConnectionName}) {
+	if !slices.Equal(connected, []string{CIRecordWatchConnectionName, pullIntakeConnectionName}) {
 		t.Errorf("without a GitHub reader: connections %v, want the CI record watch and pull request intake", connected)
 	}
 

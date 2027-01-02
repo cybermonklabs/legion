@@ -27,27 +27,30 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
+	row := func(kind poolKind, pool *pgxpool.Pool) entry {
+		return entry{poolTable[kind].Gauge(), poolTable[kind].Name, pool}
+	}
 	entries := make([]entry, 0, 17)
 	for _, request := range p.requests {
-		entries = append(entries, entry{"request-role", requestPoolName, request.pool})
+		entries = append(entries, entry{RequestRolePoolName, requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
-		{"requests", poolTable[sharedPool].Name, p.pool},
-		{"rooms", poolTable[roomsPool].Name, p.rooms},
-		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
-		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
-		{HealthPoolName, poolTable[healthPool].Name, p.health},
-		{"listen", "", p.listen},
-		{"leases", poolTable[leasesPool].Name, p.leases},
-		{"outbox", poolTable[outboxPool].Name, p.outbox},
-		{"relay", poolTable[relayPool].Name, p.relay.Load()},
-		{"compaction", poolTable[compactionPool].Name, p.compaction},
-		{"horizon", poolTable[horizonPool].Name, p.horizon},
-		{"event-wakes", poolTable[eventWakesPool].Name, p.eventWakes},
-		{"text-trees", poolTable[textTreesPool].Name, p.textTrees},
-		{"index-builds", poolTable[indexBuildsPool].Name, p.indexBuilds},
-		{"github-graphql-bulk", poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
-		{"github-graphql-targeted", poolTable[githubGraphQLTargetedPool].Name, p.githubGraphQLTargeted},
+		row(sharedPool, p.pool),
+		row(roomsPool, p.rooms),
+		row(documentChecksPool, p.documentChecks),
+		row(roomAppendsPool, p.roomAppends),
+		row(healthPool, p.health),
+		{poolTable[hubListener].Gauge(), "", p.listen},
+		row(leasesPool, p.leases),
+		row(outboxPool, p.outbox),
+		row(relayPool, p.relay.Load()),
+		row(compactionPool, p.compaction),
+		row(horizonPool, p.horizon),
+		row(eventWakesPool, p.eventWakes),
+		row(textTreesPool, p.textTrees),
+		row(indexBuildsPool, p.indexBuilds),
+		row(githubGraphQLBulkPool, p.githubGraphQLBulk),
+		row(githubGraphQLTargetedPool, p.githubGraphQLTargeted),
 	}...)
 	p.mu.Unlock()
 

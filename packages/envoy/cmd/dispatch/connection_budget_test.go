@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +21,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -31,6 +30,14 @@ import (
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
+
+func jobDuties() []string {
+	var duties []string
+	for _, job := range jobs {
+		duties = append(duties, job.duties...)
+	}
+	return duties
+}
 
 const budgetTakeOverWithin = 15 * time.Second
 
@@ -98,14 +105,14 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	intakes := append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable)
+	intakes := heldDurablesOf(withAReader(jobDuties()))
 	for _, durable := range intakes {
 		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
 	holds := make([]string, len(intakes))
 	for i, durable := range intakes {
-		holds[i] = "delivery-intake-" + durable
+		holds[i] = delivery.IntakeHoldPrefix + durable
 	}
 	type intakeHold struct {
 		Name   string
@@ -259,7 +266,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	t.Logf("a takeover attempt queued behind each hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
 	for i, locker := range lockers {
-		durable := strings.TrimPrefix(names[i], "delivery-intake-")
+		durable := strings.TrimPrefix(names[i], delivery.IntakeHoldPrefix)
 		if err := locker.Rollback(ctx); err != nil {
 			t.Fatalf("let the standbys' takes of %s go: %v", names[i], err)
 		}
