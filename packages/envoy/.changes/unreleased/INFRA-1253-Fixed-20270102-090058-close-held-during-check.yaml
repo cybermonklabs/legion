@@ -1,0 +1,5 @@
+kind: Fixed
+body: On the new issue page, Close issue is held while the close rule is checked, so a second press sends no second check and no second close.
+time: 2027-01-02T09:00:58Z
+custom:
+  Issue: INFRA-1253
