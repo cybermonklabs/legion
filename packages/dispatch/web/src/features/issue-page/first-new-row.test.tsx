@@ -196,13 +196,14 @@ test("a control that takes the focus as the last rows come keeps it", async () =
 });
 
 test.each([
-  ["turned the wheel and moved the page", true, [300], "stays"],
-  ["turned the wheel, moved the page and came back", true, [300, 0], "stays"],
-  ["turned the wheel and moved nothing", true, [], "moves"],
-  ["did nothing while the page moved by itself", false, [300], "moves"],
+  ["turned the wheel and moved the page", "wheel", [300], "stays"],
+  ["turned the wheel, moved the page and came back", "wheel", [300, 0], "stays"],
+  ["turned the wheel and moved nothing", "wheel", [], "moves"],
+  ["pressed a key that moved nothing, and then the page moved by itself", "key", [300], "stays"],
+  ["did nothing while the page moved by itself", undefined, [300], "moves"],
 ] as const)(
   "the first of the last rows has the focus when a reader %s while they were read",
-  async (_, wheel, tops, page) => {
+  async (_, reader, tops, page) => {
     const answer = Promise.withResolvers<void>();
     const scroll = stubWindowScroll();
     const scrollBy = spyOn(window, "scrollBy");
@@ -211,7 +212,10 @@ test.each([
     try {
       render(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
       const more = await pressMore();
-      if (wheel) scroll.turnWheel();
+      if (reader === "wheel") scroll.turnWheel();
+      if (reader === "key") {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+      }
       for (const top of tops) scroll.moveTo(top);
       await act(async () => answer.resolve());
       await afterFrameAndTasks();
