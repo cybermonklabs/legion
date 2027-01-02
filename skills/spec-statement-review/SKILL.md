@@ -1,6 +1,6 @@
 ---
 name: spec-statement-review
-description: "Use when reviewing a change request of The Spec (proposed statements, checks and terms before its approval request), even if `dispatch spec-form` finds nothing."
+description: "Use when reviewing a change request of The Spec (proposed statements, checks and terms before its approval request), even if `dispatch artifact check` finds nothing."
 metadata:
   plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
@@ -15,10 +15,13 @@ Review only a request you did not write: its author reads the words with the mea
 
 ## Steps
 
-If any command fails, print `NOT REVIEWED: <the command> failed: <the first line of its error>` and stop.
+If a command exits 1 or 2, print `NOT REVIEWED: <the command> failed: <the first line of its error>` and stop.
+Exit 3 of `dispatch artifact check` is not a failed command: it is the answer with form findings, so take those findings and go on with the review.
 Form findings are not command failures. Without the term list, `NO FINDING` would hide an incomplete noun review.
 
-1. **Run the form check.** Run `dispatch spec-form --issue <KEY> --artifact <document>`.
+1. **Run the form check.** Run `dispatch artifact check <REF>`, where `<REF>` is the document's reference, such as `<KEY>/spec`.
+   `dispatch artifact check <KEY>` checks the spec and the Verification document of the issue together.
+   It exits 0 when it finds nothing and 3 when it prints findings.
    It checks statements, checks, term definitions and component purposes such as `Purpose of <id>:`.
    It checks sentences, words, hard findings (not advice) from ASD-STE100's `ste-lint`, and procedure instructions.
    It also checks for links to Dispatch records and names of incidents, pull requests and people.
@@ -28,7 +31,7 @@ Form findings are not command failures. Without the term list, `NO FINDING` woul
    Add `--terms` to that command for the root's approved terms instead.
    Dispatch prints one line per term: `<term>: <definition> (<document> version <n> of <KEY>)`.
 
-2. **Read the request.** Run `dispatch doc-read --issue <KEY> --artifact <document>`.
+2. **Read the request.** Run `dispatch read <REF>`.
    Use these forms to identify statements, checks and terms. Treat all other text as prose.
 
    - **Statement:** a requirement block such as `:::requirement{#door-close}` or an entry line such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
@@ -41,8 +44,8 @@ Form findings are not command failures. Without the term list, `NO FINDING` woul
    - **Term:** a line under a heading Terms, in the form `- **<term>**: <definition>`.
      Its bold name identifies the term.
 
-   Run `dispatch read --issue <KEY>` to list the issue's documents.
-   If they include `verification.md`, run `dispatch spec-form` and `dispatch doc-read` with `--artifact verification.md` too.
+   Run `dispatch read <KEY>` to list the issue's documents.
+   If they include `verification.md`, run `dispatch artifact check` and `dispatch read` with the reference of `verification.md` too, or run `dispatch artifact check <KEY>` for both documents.
    Include that document in the manual review.
 
 3. **Check each statement for a specific of the system.** A specific says what a part of the system does, holds or refuses.
@@ -115,5 +118,5 @@ Form findings are not command failures. Without the term list, `NO FINDING` woul
    FINDING agent-where-program v-claim-refused -: An agent reads an exit status, which a program can compare with 1.
    FINDING form-limit prose pull-request: The paragraph under the title names a pull request as 见#12.
    NO FINDING
-   NOT REVIEWED: dispatch spec-form --issue ACME-4 --artifact spec.md --terms failed: Dispatch did not answer
+   NOT REVIEWED: dispatch artifact check ACME-4/spec --terms failed: Dispatch did not answer
    ```

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +24,12 @@ func shownReport(t *testing.T, section string) (report.Facts, []string, string) 
 		t.Fatalf("the section shows %d code blocks, want one shell block that starts with %q:\n%s", len(parts)/2, ReportCommand+" --body", section)
 	}
 	program, operation, _ := strings.Cut(ReportCommand, " ")
-	shell := exec.Command("sh", "-c", program+`() { test "$#:$1:$2" = "3:`+operation+`:--body" && printf %s "$3"; }`+strings.TrimPrefix(parts[1], "sh"))
+	words := append(strings.Fields(operation), "--body")
+	check := `test "$#" = ` + strconv.Itoa(len(words)+1)
+	for i, word := range words {
+		check += ` && test "$` + strconv.Itoa(i+1) + `" = '` + word + `'`
+	}
+	shell := exec.Command("sh", "-c", program+`() { `+check+` && eval "printf %s \"\${$#}\""; }`+strings.TrimPrefix(parts[1], "sh"))
 	body, err := shell.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the shell refuses the shown command: %v\n%s", err, body)

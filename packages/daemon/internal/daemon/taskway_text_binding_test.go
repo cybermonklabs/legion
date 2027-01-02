@@ -197,7 +197,7 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 	p.nextPacedRead(1)
 	p.started(pacedLaunchHead)
-	if texts := board.texts(); len(texts) != 1 || !strings.Contains(texts[0], "dispatch report") {
+	if texts := board.texts(); len(texts) != 1 || !strings.Contains(texts[0], "dispatch task report") {
 		t.Fatalf("the started launch saved %q, want its task text once", texts)
 	}
 	if c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim); err != nil || !found || c.Pending != nil {
