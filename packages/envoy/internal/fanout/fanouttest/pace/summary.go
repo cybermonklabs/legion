@@ -29,7 +29,7 @@ func Summarize(r Result) string {
 	}
 	if a.NoTimeBar != "" {
 		after := "nor of any other time"
-		if j.Returns != nil {
+		if j.Returns != nil && !a.Short {
 			after = "only of the time that each session took after its return"
 		}
 		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, %s, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, after, a.NoTimeBar)
@@ -270,17 +270,23 @@ func (r *Result) hostsSummary(line func(string, ...any)) {
 		line("each of %d copies reached its host, by the driver's record", h.Copies)
 	}
 	if t := j.HostTimes; t != nil {
-		if unknown != "" {
+		switch {
+		case unknown != "":
 			line("FROM THE LOG TO THE HOST: NO RESULT, since %s", unknown)
-		} else {
+		case r.Arrangement.Short:
+			line("FROM THE LOG TO THE HOST: %d copies to %d sessions that were there can be judged. A short play shows none of their times", t.Copies, t.Sessions)
+		default:
 			line("FROM THE LOG TO THE HOST: %d of %d copies, %.2f%%, were at their host within %s of when the log stored their messages (median %.3f s, p99 %.3f s, most %.3f s, without the %d that never came), for %d sessions that were there", t.Copies-t.Late, t.Copies, 100*(1-t.Share()), fanouttest.CopyWithin, t.Median, t.P99, t.Most, t.Never, t.Sessions)
 		}
 		line("  not in it: %d copies whose session was not signed in, or ended within %s, and %d whose session still got mail from before its sign-in", t.NotThere, fanouttest.CopyWithin, t.Behind)
 	}
 	if b := j.Returns; b != nil {
-		if unknown != "" {
+		switch {
+		case unknown != "":
 			line("AFTER THE RETURN: NO RESULT, since %s", unknown)
-		} else {
+		case r.Arrangement.Short:
+			line("AFTER THE RETURN: %d sessions for which mail waited came back and can be judged. A short play shows none of their times", b.Sessions)
+		default:
 			line("AFTER THE RETURN: %d of %d sessions did not have all their mail within %s of their return, or of fan-out's last copy for them where that came later (median %.1f s, longest %.1f s, without the %d that never had all)", b.Late, b.Sessions, fanouttest.ReturnWithin, b.Median, b.Most, b.Never)
 			for _, example := range b.Examples {
 				line("  %s", example)
@@ -294,8 +300,11 @@ func (r *Result) hostsSummary(line func(string, ...any)) {
 }
 
 func (r *Result) storesSummary(line func(string, ...any)) {
-	j := r.Judged
-	line("PLAYED BESIDE SERVICES THAT RAN ALREADY, and judged by the log and the mailboxes alone. NOT MEASURED: %s", strings.Join(r.NotMeasured, "; "))
+	j, by := r.Judged, "the log and the mailboxes alone"
+	if j.HostTimes != nil || j.Returns != nil {
+		by = "the log, the mailboxes and the driver's record"
+	}
+	line("PLAYED BESIDE SERVICES THAT RAN ALREADY, and judged by %s. NOT MEASURED: %s", by, strings.Join(r.NotMeasured, "; "))
 	if r.Signal != nil {
 		line("%s", strings.ToUpper(r.Signal.Error()))
 	}
@@ -389,41 +398,6 @@ func (r *Result) machinesSummary(line func(string, ...any)) {
 	case started:
 		line("the servers could not be asked whether one restarted")
 	}
-}
-
-// clocksReadWithin is how long nobody may have read the clocks during a load: what they did in a longer time is
-// not known.
-const clocksReadWithin = time.Minute
-
-func (s *Servers) clocksRead() (read int) {
-	for _, reading := range s.Clocks {
-		if reading.Ahead != nil {
-			read++
-		}
-	}
-	return read
-}
-
-// clocksGap is the longest time of a load from from to to without a reading of the clocks that got its answer.
-func (s *Servers) clocksGap(from, to time.Time) (longest time.Duration) {
-	for _, reading := range s.Clocks {
-		if reading.Ahead != nil && reading.At.After(from) && reading.At.Before(to) {
-			longest, from = max(longest, reading.At.Sub(from)), reading.At
-		}
-	}
-	return max(longest, to.Sub(from))
-}
-
-func (s *Servers) lacksClocks() string {
-	switch {
-	case !s.Apart:
-		return ""
-	case s.clocksRead() == 0:
-		return "the record lacks how far the machines' clocks differed"
-	case s.ClocksGap > clocksReadWithin.Seconds():
-		return fmt.Sprintf("for %.0f s of the load nobody read how far the machines' clocks differed, over %s", s.ClocksGap, clocksReadWithin)
-	}
-	return ""
 }
 
 func (s *Servers) clocksLine() string {

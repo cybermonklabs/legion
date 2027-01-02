@@ -1,11 +1,14 @@
+import { spyOn } from "bun:test";
 import type {
   Artifact,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   Version,
 } from "@legion/contracts";
-import type { ArtifactReadV2, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactReadV2, ArtifactV2, PageOfVersion } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
+import { versionsNewestFirst } from "../api/artifact-version";
+import { ApiError, api } from "../api/client";
 
 export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   const newest = [...(versions ?? [])].sort((left, right) => left.number - right.number).at(-1);
@@ -17,6 +20,39 @@ export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
     unsettled: null,
     version_count: versions?.length ?? 0,
   };
+}
+
+const VERSIONS_PAGE = 50;
+
+export function versionsPage(document: Artifact, offset: number): PageOfVersion {
+  const versions = versionsNewestFirst(document.versions);
+  return {
+    items: versions.slice(offset, offset + VERSIONS_PAGE),
+    limit: VERSIONS_PAGE,
+    offset,
+    total: versions.length,
+  };
+}
+
+/** Answers the page of a project's document: the row at the address's slug, and that document's
+ *  versions, newest first, a page at a time. */
+export function answerProjectDocuments(...documents: readonly Artifact[]) {
+  const found = (is: (document: Artifact) => boolean): Artifact => {
+    const document = documents.find(is);
+    if (document !== undefined) return document;
+    throw new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "no such document" });
+  };
+  return [
+    spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
+      documentRow(found((document) => document.slug === slug))
+    ),
+    spyOn(api, "listArtifactVersions").mockImplementation(async (id, offset) =>
+      versionsPage(
+        found((document) => document.id === id),
+        offset
+      )
+    ),
+  ];
 }
 
 function versionRecord(number: number): Version {

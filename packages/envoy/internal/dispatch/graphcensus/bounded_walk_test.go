@@ -52,7 +52,7 @@ func seedWalkedDocuments(t *testing.T, database *store.Store, documents int, wit
 			from generate_series(10001, 10000 + $1::int) n where n - 10000 <> all(coalesce($2::int[], '{}'))`, withoutRow},
 		{"the documents' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			select 'artifact', 'WALK-10001/' || n, 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
+			select 'artifact', 'WALK-10001/' || n, 'document', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
 			from generate_series(10001, 10000 + $1::int) n where n - 10000 <> all(coalesce($2::int[], '{}'))`, withoutNode},
 	} {
 		if _, err := database.Pool.Exec(context.Background(), step.sql, documents, step.without); err != nil {
@@ -185,7 +185,7 @@ func TestANodeOrphanedBehindTheWalksPlaceIsTheNextWalksToFind(t *testing.T) {
 						update graph_nodes set state = 'gone' where kind = 'artifact' and id in ('WALK-10001/10010', 'WALK-10001/10021')
 					)
 					insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-					select 'artifact', added.id, 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
+					select 'artifact', added.id, 'document', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
 					from (values ('WALK-10001/100055'), ('WALK-10001/100255')) added (id)
 				`); err != nil {
 					t.Fatalf("cure two orphaned nodes and add two: %v", err)

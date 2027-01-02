@@ -8,7 +8,6 @@ import {
   createProject,
   dashboardOrigin,
   editArtifact,
-  resolveComment,
 } from "./api";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { settledState } from "./settled";
@@ -319,8 +318,12 @@ for (const journey of [
           await expect(resolvedCard).toBeVisible();
         }
       } else {
-        const resolution = await resolveComment(suggestion.id, { login: "alice" });
-        expect(resolution).toMatchObject({ resolved_by: { id: "alice" } });
+        const resolution = await alice.request.post(`/api/v1/comments/${suggestion.id}/resolve`, {
+          data: {},
+          headers: { Origin: dashboardOrigin },
+        });
+        expect(resolution.ok()).toBe(true);
+        expect(await resolution.json()).toMatchObject({ resolved_by: { id: "alice" } });
       }
       await alicePage.reload();
       await openCard();

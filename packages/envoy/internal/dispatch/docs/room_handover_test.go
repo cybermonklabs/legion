@@ -422,7 +422,7 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 		t.Fatalf("hand the failed room's update to its persistence: %v", err)
 	}
 	state.mu.Lock()
-	pending, appends := state.pendingUpdates, state.durableAppends.Load()
+	pending, appends := state.pendingUpdates.Load(), state.durableAppends.Load()
 	inflight := len(state.inflight)
 	state.failed = nil
 	service.handOverFailedRoomLocked(artifactID, state)
@@ -440,7 +440,7 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 		t.Fatal("the failed room's record was kept, so nothing here is tested")
 	}
 	successor.mu.Lock()
-	pending, appends = successor.pendingUpdates, successor.durableAppends.Load()
+	pending, appends = successor.pendingUpdates.Load(), successor.durableAppends.Load()
 	successor.mu.Unlock()
 	if pending != 1 || appends != 1 {
 		t.Fatalf("the record that replaced the failed room counts %d pending updates and %d appends, want 1 and 1: the update the room's persistence never took, and no other", pending, appends)
@@ -452,7 +452,7 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 		t.Fatal("the update the failure dropped was carried to the record that replaced the failed room")
 	}
 	successor.mu.Lock()
-	pending, appends = successor.pendingUpdates, successor.durableAppends.Load()
+	pending, appends = successor.pendingUpdates.Load(), successor.durableAppends.Load()
 	successor.mu.Unlock()
 	if pending != 0 || appends != 0 {
 		t.Fatalf("the record counts %d pending updates and %d appends once its carried append was stored, want none", pending, appends)
