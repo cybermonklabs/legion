@@ -1058,6 +1058,24 @@ check "the OIDC token set: never shows the value" "$(lacks secret-value-2b7d)"
 no_credential DEPLOY_KEY=keymarker-4e
 check "DEPLOY_KEY set: exits 1, naming it" "$(is "$rc|$(contains "$out" '^DEPLOY_KEY: set$')" '1|true')"
 check "DEPLOY_KEY set: never shows the value" "$(lacks keymarker-4e)"
+mkdir "$nc/agent-bin"
+printf '%s\n' '#!/bin/sh' '[ "$1" = -l ] || exit 64' 'printf "%s\n" "$FAKE_AGENT_OUT"' 'exit "$FAKE_AGENT_RC"' > "$nc/agent-bin/ssh-add"
+chmod +x "$nc/agent-bin/ssh-add"
+agent() { no_credential PATH="$nc/agent-bin:$PATH" SSH_AUTH_SOCK="$nc/agent.sock" FAKE_AGENT_RC="$1" FAKE_AGENT_OUT="$2"; }
+agent 1 'The agent has no identities.'
+check "SSH_AUTH_SOCK set to an agent that holds no identity: exits 0, saying so" \
+  "$(is "$rc|$(contains "$out" '^SSH_AUTH_SOCK: set, and its agent holds no identity$')|$(contains "$out" '^no credential reachable$')" '0|true|true')"
+agent 0 '256 SHA256:agentmarker-5c2 runner@host (ED25519)'
+check "SSH_AUTH_SOCK set to an agent that holds a key: exits 1, naming the variable" \
+  "$(is "$rc|$(contains "$out" '^::error::SSH_AUTH_SOCK is set, and ssh-add -l exited 0 without saying its agent holds no identity$')" '1|true')"
+check "SSH_AUTH_SOCK set to an agent that holds a key: never shows the key" "$(lacks agentmarker-5c2)"
+check "SSH_AUTH_SOCK set to an agent that holds a key: does not call the job clean" "$(lacks 'no credential reachable')"
+agent 2 'Error connecting to agent: No such file or directory'
+check "SSH_AUTH_SOCK set to no agent: exits 1, naming ssh-add's status" \
+  "$(is "$rc|$(contains "$out" '^::error::SSH_AUTH_SOCK is set, and ssh-add -l exited 2 without')" '1|true')"
+agent 1 'agent refused operation'
+check "SSH_AUTH_SOCK set to an agent that refuses the listing: exits 1" \
+  "$(is "$rc|$(contains "$out" '^::error::SSH_AUTH_SOCK is set, and ssh-add -l exited 1 without')" '1|true')"
 git -C "$nc/a" config core.sshCommand 'ssh -i /secret/marker-9c1e'
 no_credential
 check "core.sshCommand in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*core\.sshcommand$')" '1|true')"

@@ -1,0 +1,55 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")
+
+all_files()
+
+exports_files(
+    [
+        "launcher.js",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = [
+        "launcher.test.ts",
+        "packed.test.ts",
+    ],
+    before = "mkdir -p node_modules/@legion && ln -s ../../packages/test-fixtures node_modules/@legion/test-fixtures",
+    data = [
+        "launcher.js",
+        "//:.github/legion-cli.json",
+        "//:.github/scripts/release-claude-envoy-check-packed.sh",
+        "//:.github/scripts/release-codex-envoy-check-packed.sh",
+        "//:.github/scripts/repo-paths.sh",
+        "//:LICENSE",
+        "//packages/claude-envoy:.mcp.json",
+        "//packages/claude-envoy:package.json",
+        "//packages/daemon/internal/runtime:codex.go",
+        "//packages/pi-shared:src/role-skills.json",
+        "//packages/test-fixtures:srcs",
+        "//tools/legion-cli-release/cmd/legion-cli-release",
+        "//tools/legion-cli-release/internal/shipfixture:go",
+    ],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_CLI_RELEASE": "$(rlocationpath //tools/legion-cli-release/cmd/legion-cli-release)",
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_CLI_GO": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture:go)",
+    },
+    install = False,
+    script = None,
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+)

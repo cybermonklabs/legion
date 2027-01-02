@@ -1,4 +1,41 @@
 {
+  "legion_cli": {
+    "npm": [
+      "@sjawhar/legion-cli-linux-x64",
+      "@sjawhar/legion-cli-linux-arm64",
+      "@sjawhar/legion-cli-darwin-x64",
+      "@sjawhar/legion-cli-darwin-arm64"
+    ],
+    "patch_paths": [
+      ".github/legion-cli.json",
+      ".bun-version",
+      "tools/legion-cli-release/",
+      "tools/go.mod",
+      "tools/go.sum",
+      "scripts/go-third-party-notices.sh",
+      "scripts/assemble-third-party-notices.sh",
+      "tools/pinned/go-licenses/go.mod",
+      "tools/pinned/go-licenses/go.sum",
+      "LICENSE"
+    ],
+    "paths": [
+      ".github/legion-cli.json",
+      ".bun-version",
+      "tools/legion-cli-release/",
+      "tools/go.mod",
+      "tools/go.sum",
+      "packages/legion-cli/",
+      "packages/envoy/",
+      "packages/contracts/",
+      "go.work",
+      "go.work.sum",
+      "scripts/go-third-party-notices.sh",
+      "scripts/assemble-third-party-notices.sh",
+      "tools/pinned/go-licenses/go.mod",
+      "tools/pinned/go-licenses/go.sum",
+      "LICENSE"
+    ]
+  },
   "pi_envoy": {
     "npm": ["@sjawhar/pi-envoy"],
     "content_decision": true,
