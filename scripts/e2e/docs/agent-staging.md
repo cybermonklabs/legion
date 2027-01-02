@@ -56,12 +56,16 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 ## An agent in a place
 
-An agent that starts while the pod of its issue runs takes a free place of that pod, `place-N`, and its directory has that name.
-An agent with the name `implementer` has a directory of its own, so a plan puts its implementer into a place only under another name, such as `agent="one"`.
+The pod of an issue has a directory for some agents from its start, such as the one with the name `implementer`.
+Another agent that starts while the pod runs takes a free place of it, `place-N`, and its directory has that name.
+So a plan puts its implementer into a place only under another name, such as `agent="one"`.
 The session says which agent of the plan is in a place.
-`kill`, `kill-after` and `read ISSUE agents` ask the daemon for that session.
-While the daemon is down, they take it from the journal that the launcher of each place has on the disk, and they fail when a place stays without the name of an agent.
-`read ISSUE turns` always takes it from the journals.
+
+- `kill` and `read ISSUE agents` ask the daemon for that session.
+  A place that has no session yet keeps its own name there.
+  While the daemon is down, they take the session from the journal that the launcher of each place has on the disk, and they fail when a place stays without the name of an agent.
+
+- `kill-after` and `read ISSUE turns` always take it from the journals, so they find the directory of an agent that does not run.
 
 ## The orders
 
@@ -73,6 +77,7 @@ While the daemon is down, they take it from the journal that the launcher of eac
   The daemon runs in another pod, so its kill comes about a second later.
   `WRITE` is `turn` (a turn is open), `message` (a message is in the conversation), `start` (a task is started), `wait`, `report` or `end` (the end of a turn).
   A write that was there before counts for nothing, so the order must run before the write happens.
+  It first looks for the journal of an agent of the role, for up to 10 minutes, and fails when there is none.
   It prints the time `at` of the write, the `write` and the `pids` that it killed, and fails when nothing is written within 30 minutes.
   Where no such process runs at the write, it kills the first one that comes within two minutes, and prints `late`.
   The watch ends with the command that asked for it, and then kills nobody.
@@ -154,7 +159,7 @@ Times are in Unix seconds.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
-  The reading fails when the owner of one process is hidden from it, and when nobody can say which agent is in a place.
+  The reading fails when the owner of one process is hidden from it, and, while the daemon is down, when nobody can say which agent is in a place.
   A command of a killed agent can run on with the settings of the agent, and then `program` has the name of that command.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
@@ -212,7 +217,8 @@ Times are in Unix seconds.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
 
 - `turns [ROLE]`: for each agent of the role, `agent`, the turn that is `open` now, or null, and the `ends` that its launcher saved.
-  It reads the journals of the launchers on the disk of the pod, so it needs no daemon and no agent that still runs, and it fails when none of them is of the role.
+  It reads the journals of the launchers on the disk of the pod, so it needs no daemon and no agent that still runs.
+  It fails when none of them is of the role, and when nobody can say which agent a journal in a place is of.
   An end has `turn`, its `number` in the conversation, `at`, `reason`, and `confirmed`, which says whether the launcher has the daemon's answer.
   `silent` says that the agent left its task open without a report or a wait, and `last_try` that the turn used up the new tries after a model error.
 

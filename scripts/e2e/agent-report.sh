@@ -819,6 +819,7 @@ self_test() {
   senders() { same "who sent: $1" "$(printf '%s\n' "$2" >"$work/sent.json"; judge_senders "$work")" "$3"; }
   senders "the run that saved it" "$(sent "$(way '{}')" "$(way '{}')" "$(way '{"kind":"wait","key":"w"}')")" ''
   senders "the architect for an ask" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","attempt":null,"launch":null,"run":"s"}')")" ''
+  senders "a wait of a task without its launch" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","launch":null}')")" 'UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing'
   senders "the daemon a wait for an ask" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","attempt":null,"launch":null,"from":"d","own":false}')")" 'd sent a report or a wait, and it is no pod of the issue'
   for each in '"from":null,"own":false' '"from":null,"own":null' '"own":null'; do
     senders "nobody knows who a wait for an ask" "$(sent "$(way '{}')" "$(way "{\"kind\":\"wait\",\"key\":\"w\",\"attempt\":null,\"launch\":null,$each}")")" 'UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing'
@@ -850,7 +851,8 @@ self_test() {
   put during '[{"id":"b","launches":1,"receipt":null}]'
   same "a run with another plan" "$(judged "$work" judge killed "$work")" 'UNKNOWN the plan of the architect replaced the implementer after the script had read its work'
   put before ''
-  same "a run with no plan to read" "$(judged "$work" judge killed "$work" 2>/dev/null || echo unread)" unread
+  put sent "[$(way '{}')]"
+  same "a run with no plan to read" "$(judged "$work" true 2>/dev/null || echo unread)" unread
   unsaved_in() {
     local of=$1 want=$2
     good "$of"
