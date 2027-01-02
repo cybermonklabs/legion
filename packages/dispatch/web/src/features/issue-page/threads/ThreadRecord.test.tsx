@@ -51,7 +51,6 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import {
-  GATE_REFUSAL,
   MARLIN,
   MARLIN_MENTION,
   MARLIN_TARGET,
@@ -1195,6 +1194,7 @@ function expectPageField(field: HTMLElement, which: string): void {
 
 describe("a mention that could not be delivered", () => {
   const ANSWERED = asksThreadBody.threads.find((row) => (row.thread.replies ?? []).length > 0);
+  const FAILED = `${MARLIN.title} · failed · no live agent ${MARLIN.session}`;
   const refused = <Reply extends { readonly id: string }>(reply: Reply | undefined, at: Reply) =>
     at.id === reply?.id
       ? {
@@ -1288,11 +1288,7 @@ describe("a mention that could not be delivered", () => {
           within(entry(target) ?? document.body).queryByRole("list", {
             name: "Mention deliveries",
           });
-        await waitFor(() =>
-          expect(line()?.textContent).toBe(
-            `${MARLIN.title} · failed · no live agent ${MARLIN.session} Retry`
-          )
-        );
+        await waitFor(() => expect(line()?.textContent).toBe(`${FAILED} Retry`));
         expect(screen.getAllByRole("list", { name: "Mention deliveries" })).toHaveLength(1);
         again = spyOn(api, read).mockImplementation(() => new Promise<never>(() => {}));
         await userEvent.click(within(line() as HTMLElement).getByRole("button", { name: "Retry" }));
@@ -1359,7 +1355,7 @@ describe("a mention that could not be delivered", () => {
             within(entry(asked.id) ?? document.body).queryByRole("list", {
               name: "Mention deliveries",
             })?.textContent
-          ).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+          ).toBe(FAILED)
         );
       } finally {
         drawn.done();

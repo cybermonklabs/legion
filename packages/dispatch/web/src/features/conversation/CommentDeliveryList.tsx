@@ -120,7 +120,7 @@ export function CommentDeliveryList({
         const withdrawn = delivery.withdrawn_at != null;
         const retries = canRetry && actionable && (delivery.state === "failed" || withdrawn);
         const failure =
-          delivery.error === null || ended
+          delivery.error == null || ended
             ? undefined
             : line
               ? deliveryCauseText(delivery.error)
