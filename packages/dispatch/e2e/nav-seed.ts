@@ -60,7 +60,7 @@ export async function seedNavColumn(api: typeof Api) {
 export async function visitNavigation(page: Page, path: string, width: number) {
   const planner =
     width < 1280 && path === "/"
-      ? page.waitForResponse(`**/api/v1/agents/states?id=${sessionIds.planner}`)
+      ? page.waitForResponse(`**/api/v2/agents/states?id=${sessionIds.planner}`)
       : undefined;
   await page.goto(path);
   if (planner) expect((await planner).ok()).toBe(true);
