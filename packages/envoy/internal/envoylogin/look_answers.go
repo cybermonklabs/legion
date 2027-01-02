@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -30,7 +31,7 @@ import (
 const (
 	// lookSession is the session of look 1. The program's entry in the broker's BROKER_EXCHANGE_JOB_ACCOUNTS fixes it.
 	lookSession   = "envoy-login-look"
-	answersLimit  = 10 * time.Second
+	tradeLimit    = 5 * time.Second
 	askedAsCut    = "asked as the service connection-cut, the program"
 	askedAsItself = "asked as the session " + lookSession + ", the program"
 )
@@ -126,11 +127,18 @@ func (a *answers) asSession(ctx context.Context) error {
 	if a.onNewServersAlone(told.Path) {
 		deps, request.ServerTags = a.native, []string{natslayout.StepTag(natslayout.StepNative)}
 	}
-	deps.Introspect = introspect
+	asked := fmt.Errorf("%w: no time was left to ask about the token", ciphertoken.ErrNoAnswer)
+	deps.Introspect = func(ctx context.Context, token string) (answer oauthwire.Introspection, err error) {
+		answer, err = introspect(ctx, token)
+		asked = err
+		return answer, err
+	}
 	decision, refused := natscallout.DecideWithin(ctx, deps, a.nats.Services, request)
 	switch {
 	case restores && refused != nil && refused.Label == natscallout.LabelPathTryAgain && refused.Cause == nil:
 		return nil
+	case refused != nil && refused.Label == natscallout.LabelBudget:
+		return fmt.Errorf("%s refuses itself: %w", askedAsItself, errors.Join(refused, asked))
 	case refused != nil:
 		return fmt.Errorf("%s refuses itself: %w", askedAsItself, errors.Join(refused, refused.Cause))
 	case restores:
@@ -173,20 +181,24 @@ func withPath(introspect func(context.Context, string) (oauthwire.Introspection,
 
 // brokerTrade trades the program's own token, in file, for one of lookSession, and signs in with it, both by the code of a
 // session's program. The broker holds each proof against its public address, and the program calls it at inner.
-func brokerTrade(public string, inner *url.URL, file string) func(context.Context) (signIn, error) {
+func brokerTrade(public, inner, file string) func(context.Context) (signIn, error) {
 	return func(ctx context.Context) (signIn, error) {
+		address, err := url.Parse(inner)
+		if err != nil {
+			return signIn{}, err
+		}
 		key, err := proof.NewKey()
 		if err != nil {
 			return signIn{}, err
 		}
 		client, err := cipherclient.New(cipherclient.Config{
 			BrokerURL: cipheraddr.New(public), Key: key, Subject: cipherclient.NewProjectedToken(file), Session: lookSession,
-			Paths: []string{string(sessionpath.Legacy), string(sessionpath.Native)}, HTTP: &http.Client{Transport: innerAddress{inner}},
+			Paths: []string{string(sessionpath.Legacy), string(sessionpath.Native)}, HTTP: &http.Client{Transport: innerAddress{address}},
 		})
 		if err != nil {
 			return signIn{}, err
 		}
-		ctx, cancel := context.WithTimeout(ctx, answersLimit)
+		ctx, cancel := context.WithTimeout(ctx, tradeLimit)
 		defer cancel()
 		token, err := client.Token(ctx)
 		if err != nil {

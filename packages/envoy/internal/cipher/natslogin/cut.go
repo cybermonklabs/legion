@@ -337,6 +337,8 @@ func (l *cutLooks) tell(cut closer.Cut) {
 // CutOptions are what the cut of one program works with.
 type CutOptions struct {
 	Login *Login
+	// Name is the name of the connections over which this program cuts.
+	Name string
 }
 
 // Cut ends the connections at the hub whose right has ended.
@@ -368,7 +370,7 @@ func NewCut(options CutOptions) (*Cut, error) {
 			continue
 		}
 		hub, err := closer.New(closer.Options{
-			URL: strings.Join(set.urls, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name("envoy-broker-connection-cut")},
+			URL: strings.Join(set.urls, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name(options.Name)},
 			Servers: set.servers, Services: services, Clock: clock.Real(),
 			SignedIn: func(server string) { slog.Info(CutSignedIn, "server", server) },
 			Unnamed:  func(server string) { slog.Warn(CutUnnamed, "setting", set.setting, "server", server) },

@@ -6,6 +6,7 @@ go_library(
         "cut.go",
         "database.go",
         "login.go",
+        "notes.go",
         "paths.go",
         "sets.go",
     ],

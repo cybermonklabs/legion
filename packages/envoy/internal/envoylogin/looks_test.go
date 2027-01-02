@@ -1,6 +1,8 @@
 package envoylogin
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -119,10 +121,13 @@ func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 			require.NoError(t, err)
 			user, issuer, xkey := around.seeds[nkeys.PrefixByteUser], around.seeds[nkeys.PrefixByteAccount], around.seeds[nkeys.PrefixByteCurve]
 			looks := []*look{
-				databaseLook(exampleDatabase, func() string { return *around.database.Load() }, reader, clock),
+				databaseLook(exampleDatabase, func() string { return *around.database.Load() }, func(ctx context.Context) (string, error) {
+					_, id, err := reader.Read(ctx, noToken)
+					return id, err
+				}),
 				keysLook(HubKeys{User: user.public, Issuer: issuer.public, XKey: xkey.public}, config.NATSCallout{SeedFile: user.path, IssuerSeedFile: issuer.path, XKeySeedFile: xkey.path}),
 			}
-			registry, health := metrics.New(), newHealth(&natslogin.Sets{})
+			registry, health := metrics.New(), newHealth(&natslogin.Sets{}, nil)
 			watchLooks(registry, looks)
 			served := routes(registry, health)
 			get := func(path string) *httptest.ResponseRecorder {
@@ -133,10 +138,11 @@ func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 			again, passed := clock.Now().Add(retryEvery), make(chan error, 1)
 			go func() { passed <- pass(t.Context(), looks, health, clock, slog.New(slog.DiscardHandler)) }()
 
+			testwait.Eventually(t, "the first round of looks", func() bool { return !errors.Is(health.check(t.Context()), errStarting) })
 			clock.AwaitArmedAt(t, "the next look", again)
 			var failed *lookFailed
-			require.ErrorIs(t, health.ready(), row.cause)
-			require.ErrorAs(t, health.ready(), &failed)
+			require.ErrorIs(t, health.check(t.Context()), row.cause)
+			require.ErrorAs(t, health.check(t.Context()), &failed)
 			require.Equal(t, row.look, failed.number)
 			require.Equal(t, http.StatusServiceUnavailable, get("/readyz").Code)
 			series := fmt.Sprintf("envoy_login_look_failed{look=\"%d\"} ", row.look)
@@ -146,7 +152,7 @@ func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 			clock.Advance(retryEvery)
 			require.NoError(t, testwait.Receive(t, "the looks to pass", passed))
 			require.Contains(t, get("/metrics").Body.String(), series+"0\n")
-			require.ErrorIs(t, health.ready(), natscallout.ErrJudgePending)
+			require.ErrorIs(t, health.check(t.Context()), natscallout.ErrJudgePending)
 		})
 	}
 }

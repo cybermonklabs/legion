@@ -21,16 +21,24 @@ const (
 	hubKeysSetting         = "ENVOY_LOGIN_HUB_KEYS"
 	metricsListenSetting   = "ENVOY_LOGIN_METRICS_LISTEN_ADDR"
 
+	exchangeTokenFileSetting = "ENVOY_LOGIN_EXCHANGE_TOKEN_FILE"
+	cipherPublicURLSetting   = "ENVOY_LOGIN_CIPHER_PUBLIC_URL"
+	withoutCutSetting        = "ENVOY_LOGIN_WITHOUT_CUT"
+
 	judgeMode            = "judge"
 	answerMode           = "answer"
 	defaultMetricsListen = "127.0.0.1:13392"
 )
 
-// Settings are what the program is started with.
+// Settings are what the program is started with. Answers is the mode answer, and else the program judges. A judge uses
+// neither ExchangeTokenFile nor CipherPublicURL.
 type Settings struct {
+	Answers           bool
 	Login             config.NATSLogin
 	CipherURL         string
+	CipherPublicURL   string
 	CipherTokenFile   string
+	ExchangeTokenFile string
 	DatabaseID        string
 	HubKeys           HubKeys
 	MetricsListenAddr string
@@ -41,30 +49,31 @@ type HubKeys struct{ User, Issuer, XKey string }
 
 // Load reads the program's settings. Each error names the setting that it is about.
 func Load(getenv func(string) string) (Settings, error) {
-	switch mode := trimmed(getenv, modeSetting); mode {
-	case judgeMode:
-	case "":
-		return Settings{}, fmt.Errorf("%s is not set: this release has %s alone, and a later one has %s", modeSetting, judgeMode, answerMode)
-	case answerMode:
-		return Settings{}, fmt.Errorf("%s is %s, which a later release has: this one has %s alone", modeSetting, answerMode, judgeMode)
-	default:
-		return Settings{}, fmt.Errorf("%s must be %s, got %q", modeSetting, judgeMode, mode)
+	mode := trimmed(getenv, modeSetting)
+	if mode != judgeMode && mode != answerMode {
+		return Settings{}, fmt.Errorf("%s must be %s or %s, got %q", modeSetting, judgeMode, answerMode, mode)
 	}
-	settings := Settings{MetricsListenAddr: trimmed(getenv, metricsListenSetting)}
-	for _, needed := range []struct {
+	settings := Settings{Answers: mode == answerMode, MetricsListenAddr: trimmed(getenv, metricsListenSetting)}
+	for _, given := range []struct {
 		setting string
 		value   *string
+		needed  bool
 	}{
-		{cipherURLSetting, &settings.CipherURL},
-		{cipherTokenFileSetting, &settings.CipherTokenFile},
-		{databaseIDSetting, &settings.DatabaseID},
+		{cipherURLSetting, &settings.CipherURL, true},
+		{cipherTokenFileSetting, &settings.CipherTokenFile, true},
+		{databaseIDSetting, &settings.DatabaseID, true},
+		{cipherPublicURLSetting, &settings.CipherPublicURL, settings.Answers},
+		{exchangeTokenFileSetting, &settings.ExchangeTokenFile, settings.Answers},
 	} {
-		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" {
-			return Settings{}, notSet(needed.setting)
+		if *given.value = trimmed(getenv, given.setting); *given.value == "" && given.needed {
+			return Settings{}, notSet(given.setting)
 		}
 	}
-	if address, err := url.Parse(settings.CipherURL); err != nil || address.Host == "" || address.Scheme != "http" && address.Scheme != "https" {
-		return Settings{}, fmt.Errorf("%s must be an http or https URL with a host", cipherURLSetting)
+	if !webAddress(settings.CipherURL) {
+		return Settings{}, notWebAddress(cipherURLSetting)
+	}
+	if settings.CipherPublicURL != "" && !webAddress(settings.CipherPublicURL) {
+		return Settings{}, notWebAddress(cipherPublicURLSetting)
 	}
 	if id, err := uuid.Parse(settings.DatabaseID); err != nil || id.String() != settings.DatabaseID {
 		return Settings{}, fmt.Errorf("%s must be the id that the broker logs of the NATS login's database at its start, got %q", databaseIDSetting, settings.DatabaseID)
@@ -85,7 +94,34 @@ func Load(getenv func(string) string) (Settings, error) {
 	if err := natslogin.RefuseSettings(settings.Login.NATS.SessionPaths); err != nil {
 		return Settings{}, err
 	}
+	withoutCut, err := wordOnTheCut(getenv)
+	if err != nil {
+		return Settings{}, err
+	}
+	if cuts := settings.Login.NATS.ServerNames != nil; settings.Answers && cuts == withoutCut {
+		return Settings{}, fmt.Errorf("with %s the program needs either BROKER_NATS_SERVER_NAMES, by which it learns which pods and accounts have ended, or %s=true, which says that this stack ends none: it has %s", answerMode, withoutCutSetting, map[bool]string{true: "both", false: "neither"}[cuts])
+	}
 	return settings, nil
+}
+
+func wordOnTheCut(getenv func(string) string) (without bool, err error) {
+	switch word := trimmed(getenv, withoutCutSetting); word {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", withoutCutSetting, word)
+	}
+}
+
+func webAddress(value string) bool {
+	address, err := url.Parse(value)
+	return err == nil && address.Host != "" && (address.Scheme == "http" || address.Scheme == "https")
+}
+
+func notWebAddress(setting string) error {
+	return fmt.Errorf("%s must be an http or https URL with a host", setting)
 }
 
 func trimmed(getenv func(string) string, setting string) string {

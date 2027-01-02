@@ -24,6 +24,8 @@ const loginTravel = 100 * time.Millisecond
 var (
 	// ErrNoLoginRoute is a broker that does not have the route of the login of the hub.
 	ErrNoLoginRoute error = &narrowerError{"brokertoken: the broker does not answer the login of the hub: it is older than this program", ErrBrokerUnreachable}
+	// ErrNoAnswer is a question that the broker did not answer in time, or that no time was left to ask.
+	ErrNoAnswer error = &narrowerError{"brokertoken: the broker gave no answer in time", ErrBrokerUnreachable}
 	// ErrNotTheLoginsAccount is a broker that takes this account for another than the login's.
 	ErrNotTheLoginsAccount error = &narrowerError{"brokertoken: the broker does not take this account for the login's: check its setting BROKER_NATS_LOGIN_ACCOUNT", ErrBrokerUnreachable}
 )
@@ -101,7 +103,7 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 	}
 	left = min(left-loginTravel, oauthwire.MaxLoginLeft)
 	if left < time.Millisecond {
-		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrBrokerUnreachable)
+		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrNoAnswer)
 	}
 	question, err := r.question(ctx, account, LoginIntrospectPath, url.Values{
 		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(left.Milliseconds(), 10)},
@@ -113,7 +115,7 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 	defer cancel()
 	status, _, body, err := r.ask(question.WithContext(asking))
 	if err != nil {
-		return Introspection{}, "", err
+		return Introspection{}, "", fmt.Errorf("%w: %w", ErrNoAnswer, err)
 	}
 	if status != http.StatusOK {
 		var refusal struct{ Code, Error string }

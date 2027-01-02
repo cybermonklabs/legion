@@ -22,7 +22,9 @@ func TestTheCopiesTellEachOtherWhenTheBrokerAnswered(t *testing.T) {
 	other := contacts{pool: pool, table: "login_contacts", broker: "http://other.example"}
 	reads := func(of contacts, known, answering bool) {
 		t.Helper()
-		gotKnown, gotAnswering, err := of.read(t.Context())
+		gotKnown, err := of.known(t.Context())
+		require.NoError(t, err)
+		gotAnswering, err := of.answersAny(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, []bool{known, answering}, []bool{gotKnown, gotAnswering}, "the address passed before, and the broker answered a copy")
 	}

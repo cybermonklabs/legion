@@ -141,7 +141,7 @@ func TestTheNewServersAloneFinishAnEnd(t *testing.T) {
 	ended := time.Now()
 	before := s.endPath(t, p.name)
 	requireCutInTime(t, conn, ended, p.name)
-	testwait.WithinPolling(t, time.Until(ended.Add(rowOverdue+3*lookLate)), 100*time.Millisecond, "the end to count as overdue for today's servers", func() bool { return s.silentOverdue(t) == 1 })
+	testwait.WithinPolling(t, time.Until(ended.Add(natslogin.RowOverdue+3*natslogin.LookLate)), 100*time.Millisecond, "the end to count as overdue for today's servers", func() bool { return s.silentOverdue(t) == 1 })
 	if s.finished(t, before) {
 		t.Error("the end is finished, and today's servers were never asked")
 	}

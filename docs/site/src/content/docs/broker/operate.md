@@ -6185,9 +6185,12 @@ These have the names and the values that they have at the broker, and the same c
 
 | Setting | What it says |
 | --- | --- |
-| `ENVOY_LOGIN_MODE` | `judge`. This release has no other, and there is no default |
+| `ENVOY_LOGIN_MODE` | `judge` or `answer`. There is no default |
 | `ENVOY_LOGIN_CIPHER_URL` | The address of the broker, which the program asks about each session's token |
 | `ENVOY_LOGIN_CIPHER_TOKEN_FILE` | The file with the program's own token for the broker. Its audience is one of the broker's `BROKER_K8S_OIDC_AUDIENCE` |
+| `ENVOY_LOGIN_CIPHER_PUBLIC_URL` | Exactly the value of the broker's `BROKER_PUBLIC_URL`. Needed with `answer`: the program proves itself for this address when it gets the token of its own test session, and sends the request to `ENVOY_LOGIN_CIPHER_URL` |
+| `ENVOY_LOGIN_EXCHANGE_TOKEN_FILE` | The file with the program's own token that it trades for the one of its test session. Needed with `answer` |
+| `ENVOY_LOGIN_WITHOUT_CUT` | `true` says that this stack cuts no connection, so that the program may answer without `BROKER_NATS_SERVER_NAMES`. With `answer` exactly one of the two has to be set. A judge needs neither |
 | `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it |
 | `ENVOY_LOGIN_HUB_KEYS` | The public keys of the login in the hub's file, `user=U...,issuer=A...,xkey=X...`. Take them from that file and not from the seeds: look 3 compares the two |
 | `ENVOY_LOGIN_METRICS_LISTEN_ADDR` | Where `/metrics`, `/livez` and `/readyz` are. The default is `127.0.0.1:13392`, which reaches nobody outside the pod. In a pod set `0.0.0.0:13392` |

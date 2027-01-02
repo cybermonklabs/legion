@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoylogin",
     srcs = [
+        "answering.go",
         "contacts.go",
+        "fault.go",
         "health.go",
         "introspect.go",
         "look_answers.go",
@@ -17,7 +19,9 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natslogin",
@@ -31,6 +35,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -41,7 +46,9 @@ go_test(
     name = "envoylogin_test",
     size = "small",
     srcs = [
+        "answering_test.go",
         "contacts_test.go",
+        "copy_stand_test.go",
         "look_answers_test.go",
         "looks_test.go",
         "migrate_test.go",
@@ -52,8 +59,10 @@ go_test(
     env = {"ENVOY_LOGIN_GUIDE": "$(rlocationpath //docs/site:src/content/docs/broker/operate.md)"},  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/logindb",
@@ -69,6 +78,8 @@ go_test(
         "//packages/envoy/internal/envoylogin/settingnames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",

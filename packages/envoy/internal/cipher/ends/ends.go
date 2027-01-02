@@ -43,6 +43,21 @@ const (
 	PartCopy = "copy"
 )
 
+// The notes that the copies of the two programs leave for each other beside the parts of the cut, each written by every
+// copy of which it holds. NoteProgram is a copy of envoy-login that answers and has passed its looks, also while the hub
+// is away. NoteProgramAtHub and NoteProgramAtNewHub are one that stands in the queue of today's servers or of the new
+// ones. NoteBroker is a broker that has stood in the queue of today's servers since its start, also while they are away,
+// and NoteBrokerAtNewHub one that stands in the queue of the new ones. NoteInTime is a copy of envoy-login to which the
+// broker has answered a question in the time of a sign-in.
+const (
+	NoteProgram         = "login-program"
+	NoteProgramAtHub    = "login-program-at-hub"
+	NoteProgramAtNewHub = "login-program-at-new-hub"
+	NoteBroker          = "login-cipher"
+	NoteBrokerAtNewHub  = "login-cipher-at-new-hub"
+	NoteInTime          = "login-in-time"
+)
+
 // Store holds the rows in the tables of Schema, which logindb makes.
 type Store struct {
 	Pool   *pgxpool.Pool

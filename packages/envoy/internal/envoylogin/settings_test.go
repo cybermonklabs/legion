@@ -196,7 +196,8 @@ func TestEachRefusalOfASettingNamesIt(t *testing.T) {
 	good := exampleSettings(t)
 	for name, row := range map[string]struct{ setting, value string }{
 		"no mode":                                 {mode, ""},
-		"the mode of a later release":             {mode, "answer"},
+		"a public address without a scheme":       {"ENVOY_LOGIN_CIPHER_PUBLIC_URL", "broker.example"},
+		"a word on the cut that is none":          {"ENVOY_LOGIN_WITHOUT_CUT", "no"},
 		"an unknown mode":                         {mode, "watch"},
 		"no address of the broker":                {"ENVOY_LOGIN_CIPHER_URL", ""},
 		"an address without a scheme":             {"ENVOY_LOGIN_CIPHER_URL", "broker.example"},
@@ -216,5 +217,47 @@ func TestEachRefusalOfASettingNamesIt(t *testing.T) {
 		given[row.setting] = row.value
 		_, err := Load(from(given))
 		require.ErrorContains(t, err, row.setting, name)
+	}
+}
+
+func TestNoCopyAnswersWithoutAWordOnTheCut(t *testing.T) {
+	t.Parallel()
+	const names, word = "BROKER_NATS_SERVER_NAMES", "ENVOY_LOGIN_WITHOUT_CUT"
+	cut := map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": "https://issuer.example", "BROKER_K8S_OIDC_AUDIENCE": "broker", "BROKER_NATS_K8S_AUDIENCE": "envoy-nats",
+		"BROKER_NATS_SERVICES": "connection-cut/-/*=system:serviceaccount:example-ns:example-broker",
+		names:                  "hub-0", "NATS_SERVICE_TOKEN_FILE": "/var/run/secrets/tokens/nats",
+	}
+	answers := map[string]string{
+		"ENVOY_LOGIN_MODE": "answer", "ENVOY_LOGIN_CIPHER_PUBLIC_URL": "https://broker.example", "ENVOY_LOGIN_EXCHANGE_TOKEN_FILE": "/var/run/secrets/exchange/token",
+	}
+	without := map[string]string{word: "true"}
+	for name, row := range map[string]struct {
+		given   []map[string]string
+		refused []string
+	}{
+		"the names of the servers":          {given: []map[string]string{answers, cut}},
+		"the word that there is no cut":     {given: []map[string]string{answers, without}},
+		"both":                              {given: []map[string]string{answers, cut, without}, refused: []string{names, word, "both"}},
+		"neither":                           {given: []map[string]string{answers}, refused: []string{names, word, "neither"}},
+		"the word that there is one":        {given: []map[string]string{answers, {word: "false"}}, refused: []string{names, word, "neither"}},
+		"a judge with neither":              {},
+		"a judge with both":                 {given: []map[string]string{cut, without}},
+		"no public address of the broker":   {given: []map[string]string{answers, cut, {"ENVOY_LOGIN_CIPHER_PUBLIC_URL": ""}}, refused: []string{"ENVOY_LOGIN_CIPHER_PUBLIC_URL"}},
+		"no token to trade for a session's": {given: []map[string]string{answers, cut, {"ENVOY_LOGIN_EXCHANGE_TOKEN_FILE": ""}}, refused: []string{"ENVOY_LOGIN_EXCHANGE_TOKEN_FILE"}},
+	} {
+		given := exampleSettings(t)
+		for _, more := range row.given {
+			maps.Copy(given, more)
+		}
+		settings, err := Load(from(given))
+		if row.refused == nil {
+			require.NoError(t, err, name)
+			require.Equal(t, given["ENVOY_LOGIN_MODE"] == "answer", settings.Answers, name)
+			continue
+		}
+		for _, says := range row.refused {
+			require.ErrorContains(t, err, says, name)
+		}
 	}
 }

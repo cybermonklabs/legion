@@ -21,6 +21,7 @@ import (
 // second list, each server's own layout says with each request which rules hold there.
 type Sets struct {
 	today, native atomic.Pointer[natscallout.Service]
+	stood         atomic.Bool
 }
 
 // LoginReady is an error until today's servers have taken the auth service, or have been silent for too long
@@ -40,6 +41,18 @@ func (s *Sets) JudgeReady() error {
 		return natscallout.ErrJudgePending
 	}
 	return service.JudgeReady()
+}
+
+// Stands is whether the process stands in the login's queue now, at today's servers and at the new ones.
+func (s *Sets) Stands() (today, native bool) {
+	stands := func(service *natscallout.Service) bool { return service != nil && service.LoginState().Level >= 0 }
+	return stands(s.today.Load()), stands(s.native.Load())
+}
+
+// Stood is whether the process has stood in the queue of today's servers since its start, also where they are away now.
+func (s *Sets) Stood() bool {
+	today, _ := s.Stands()
+	return today || s.stood.Load()
 }
 
 // Holds is true while a process that has yet to make its policy generation current must not: until it
@@ -83,11 +96,11 @@ func OnNewServers(deps natscallout.Deps) natscallout.Deps {
 }
 
 func startFirst(ctx context.Context, login *Login, deps natscallout.Deps) (*natscallout.Service, error) {
-	nats := login.options.NATS
-	if nats.NativeURLs != nil {
-		return login.start(ctx, calloutSettings(nats), deps)
+	settings := calloutSettings(login.options)
+	if login.options.NATS.NativeURLs != nil {
+		return login.start(ctx, settings, deps)
 	}
-	return login.startDeciding(ctx, calloutSettings(nats), deps, func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+	return login.startDeciding(ctx, settings, deps, func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
 		if step, err := natslayout.StepFromTags(req.ServerTags); err == nil && step == natslayout.StepNative {
 			deps = atNativeLayout(deps)
 			deps.Stored = login.Paths.Standing(login.Paths.Store.Stored)
@@ -96,8 +109,10 @@ func startFirst(ctx context.Context, login *Login, deps natscallout.Deps) (*nats
 	})
 }
 
-func calloutSettings(nats config.NATSCallout) natscallout.Settings {
+func calloutSettings(options Options) natscallout.Settings {
+	nats := options.NATS
 	return natscallout.Settings{
+		Name: options.Callout,
 		URLs: nats.URLs, URLsSetting: "BROKER_NATS_URLS", SeedFile: nats.SeedFile, IssuerSeedFile: nats.IssuerSeedFile,
 		XKeySeedFile: nats.XKeySeedFile, Services: nats.Services, Account: nats.Account, Protected: nats.Protected,
 		WakeReaders: nats.WakeReaders,
@@ -126,6 +141,7 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 			}
 			return
 		}
+		s.stood.Store(true)
 		login.logJoined(deps.Log, nats.URLs, level)
 		answering()
 	}()
@@ -144,7 +160,7 @@ func (l *Login) logJoined(log *slog.Logger, servers []string, level int) {
 // it ends nothing else: today's set goes on, and the gauges of the new one say that it does not answer.
 func (s *Sets) answerNewServers(ctx context.Context, login *Login, deps natscallout.Deps, answering func()) {
 	nats := login.options.NATS
-	settings := calloutSettings(nats)
+	settings := calloutSettings(login.options)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
 	service, err := login.start(ctx, settings, deps)
 	if err == nil {

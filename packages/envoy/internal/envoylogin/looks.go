@@ -14,12 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
-	lookLimit = 5 * time.Second
+	lookLimit = 10 * time.Second
 	// noToken is what look 2 asks the broker about: no token is this word, and the answer names the database all the same.
 	noToken = "envoy-login"
 )
@@ -37,6 +36,34 @@ type look struct {
 	number int
 	check  func(context.Context) error
 	passed atomic.Bool
+	failed bool
+	// lacks is what the look could not see when it last let the program join all the same (incomplete).
+	lacks error
+}
+
+// incomplete is the result of a look that lets the program join though it did not pass. It counts as failed until it has.
+type incomplete struct{ cause error }
+
+func (i *incomplete) Error() string { return i.cause.Error() }
+
+func (i *incomplete) Unwrap() error { return i.cause }
+
+// make checks once. A look that has passed counts as failed from its second failure in a row: a read that takes too long
+// once wakes nobody. Its error is why the program stays out.
+func (l *look) make(ctx context.Context, clock clock.Clock) error {
+	looking, cancel := clock.WithTimeout(ctx, lookLimit)
+	defer cancel()
+	err := l.check(looking)
+	if err == nil || l.failed {
+		l.passed.Store(err == nil)
+	}
+	l.failed, l.lacks = err != nil, nil
+	var lacking *incomplete
+	if errors.As(err, &lacking) {
+		l.lacks = lacking.cause
+		return nil
+	}
+	return err
 }
 
 // lookFailed is why a look did not pass.
@@ -49,8 +76,9 @@ func (f *lookFailed) Error() string { return fmt.Sprintf("look %d: %v", f.number
 
 func (f *lookFailed) Unwrap() error { return f.cause }
 
-// databaseLook finds out whether the program, its setting and the broker mean one database.
-func databaseLook(want string, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
+// databaseLook finds out whether the program, its setting and the broker mean one database. broker asks the broker for its
+// id.
+func databaseLook(want string, own func() string, broker func(context.Context) (string, error)) *look {
 	return &look{number: 2, check: func(ctx context.Context) error {
 		switch id := own(); id {
 		case want:
@@ -59,9 +87,7 @@ func databaseLook(want string, own func() string, broker *ciphertoken.LoginReade
 		default:
 			return fmt.Errorf("%w: it is %s", errOtherDatabase, id)
 		}
-		asking, cancel := clock.WithTimeout(ctx, lookLimit)
-		defer cancel()
-		switch _, id, err := broker.Read(asking, noToken); {
+		switch id, err := broker(ctx); {
 		case err != nil:
 			return err
 		case id == "":
@@ -119,20 +145,26 @@ func watchLooks(registry *metrics.Registry, looks []*look) {
 	})
 }
 
+// lookOnce makes each look once, and answers a *lookFailed for each that keeps the program out.
+func lookOnce(ctx context.Context, looks []*look, clock clock.Clock) []error {
+	var failed []error
+	for _, look := range looks {
+		if cause := look.make(ctx, clock); cause != nil {
+			failed = append(failed, &lookFailed{look.number, cause})
+		}
+	}
+	return failed
+}
+
 // pass makes looks until all pass at one time, and tells health why they do not. Its error is the end of ctx.
 func pass(ctx context.Context, looks []*look, health *health, clock clock.Clock, log *slog.Logger) error {
 	said := make(map[int]string)
 	for {
-		var failed []error
-		for _, look := range looks {
-			cause := look.check(ctx)
-			look.passed.Store(cause == nil)
-			if cause == nil {
-				continue
-			}
-			failed = append(failed, &lookFailed{look.number, cause})
-			if why := cause.Error(); why != said[look.number] && ctx.Err() == nil {
-				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.number, "error", why)
+		failed := lookOnce(ctx, looks, clock)
+		for _, err := range failed {
+			var look *lookFailed
+			if why := err.Error(); errors.As(err, &look) && why != said[look.number] && ctx.Err() == nil {
+				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.number, "error", look.cause)
 				said[look.number] = why
 			}
 		}

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -616,7 +617,7 @@ func main() {
 		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
-			cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login})
+			cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login, Name: "envoy-broker-connection-cut"})
 			fatal(err)
 			startCut = func() { cut.Run(ctx) }
 			copying, err := openEndedRightsCopy(login, oauthStore)
@@ -629,6 +630,15 @@ func main() {
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
 		fatal(callout.Start(ctx, login, deps, startCut, fatal))
+		go login.KeepNotes(ctx, func() (holding []string) {
+			if callout.Stood() {
+				holding = append(holding, ends.NoteBroker)
+			}
+			if _, native := callout.Stands(); native {
+				holding = append(holding, ends.NoteBrokerAtNewHub)
+			}
+			return holding
+		})
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")

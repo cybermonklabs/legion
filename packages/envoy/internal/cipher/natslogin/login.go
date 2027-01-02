@@ -33,6 +33,8 @@ type Options struct {
 	Log      *slog.Logger
 	// Program is the name that this program's decisions have in the log.
 	Program string
+	// Callout is the name of the program's connections at the hub over which it answers, "" for the broker's.
+	Callout string
 }
 
 // Login is the login's database with its pools and stores, and what a decision needs of them.

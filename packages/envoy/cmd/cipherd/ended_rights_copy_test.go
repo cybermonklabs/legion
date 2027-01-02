@@ -330,7 +330,7 @@ func TestACopyingNeedsOneConnectionOfTheBrokersPool(t *testing.T) {
 func TestALookGoesOnWithoutTheNames(t *testing.T) {
 	t.Parallel()
 	login, c := newLoginCopyForTest(t)
-	cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login})
+	cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login, Name: "envoy-broker-connection-cut"})
 	if err != nil {
 		t.Fatal(err)
 	}
