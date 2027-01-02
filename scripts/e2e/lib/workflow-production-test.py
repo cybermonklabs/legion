@@ -73,7 +73,8 @@ def fixture_receipt(ref, test_person_ref):
                           "input_receipt": report["id"], "dependent_starts_before": 0,
                           "dependent_starts_after": 1, "independent_starts_before": 1, "independent_starts_after": 1},
                 verification={"issue": "SRC-9", "pending_before": True, "delivered_head": "2" * 40,
-                              "result_head": "2" * 40, "result_id": uid(907), "merge_event_id": 401, "close_event_id": 402},
+                              "result_head": "2" * 40, "result_id": uid(907), "source_result_id": uid(908),
+                              "merge_event_id": 401, "source_close_event_id": 402, "close_event_id": 403},
             )
         if index >= 4:
             row.update(
@@ -259,6 +260,8 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(attempt=uid(41)))
     rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(team_run=uid(940)))
     rejected(lambda doc: doc["fixtures"]["subset"]["verification"].update(result_head="c" * 40))
+    rejected(lambda doc: doc["fixtures"]["subset"]["verification"].update(source_close_event_id=404))
+    rejected(lambda doc: doc["fixtures"]["subset"]["verification"].update(source_result_id=uid(907)))
     rejected(lambda doc: doc["fixtures"]["subset"]["after"].update(tasks=[]))
     rejected(lambda doc: doc["fixtures"]["subset"]["after"]["attempts"][0].update(team_run=uid(940)))
     rejected(lambda doc: doc["fixtures"]["subset"]["before"].update(merge_heads=[HOSTILE]))

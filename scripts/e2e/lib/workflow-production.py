@@ -116,7 +116,8 @@ CASE_SCHEMAS = {
         },
         "verification": {
             "issue": ISSUE, "pending_before": True, "delivered_head": REF, "result_head": REF,
-            "result_id": UUID, "merge_event_id": positive, "close_event_id": positive,
+            "result_id": UUID, "source_result_id": UUID,
+            "merge_event_id": positive, "source_close_event_id": positive, "close_event_id": positive,
         },
     },
     "backlog_source": {
@@ -210,7 +211,8 @@ def validate_fixtures(fixtures):
     require(consumer["task"] != consumer["independent_task"] and consumer["input_receipt"] == subset["report"]["id"])
     verification = subset["verification"]
     require(verification["issue"] == parent and verification["result_head"] == verification["delivered_head"])
-    require(verification["merge_event_id"] < verification["close_event_id"])
+    require(verification["source_result_id"] != verification["result_id"])
+    require(verification["merge_event_id"] < verification["source_close_event_id"] < verification["close_event_id"])
 
 
 def validated_receipt(path, ref, test_person_ref, run_id, *, dry_run=False):

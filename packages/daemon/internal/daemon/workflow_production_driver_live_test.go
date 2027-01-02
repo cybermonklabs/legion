@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -37,7 +38,6 @@ func TestWorkflowProductionDriver(t *testing.T) {
 		"backlog_executing_delayed":   composedOutsideBacklog,
 		"launch_identity":             composedLaunchIdentity,
 		"management_fence":            composedHandoverManagementFence,
-		"unrelated_close":             composedOutsideGrantDeliversVerifiedClose,
 	}
 	fixture, ok := fixtures[name]
 	if !ok {
@@ -221,9 +221,12 @@ func (f *composedOutside) productionMove(rig *personHandoverRig, issue string) (
 func (f *composedOutside) productionSubsetVerification(parent, source scratchIssue, parentPlan, head string) map[string]any {
 	t := f.t
 	t.Helper()
-	const check = "enclosing-workflow"
-	verification := ":::check{#" + check + " when=\"default_branch\"}\nVerify the original contribution on the delivered revision.\n:::\n"
-	f.home.approve(f.home.uploadDocument(parent.Key, "verification.md", verification))
+	const sourceCheck, parentCheck = "source-delivery", "enclosing-workflow"
+	verification := func(check string) string {
+		return ":::check{#" + check + " when=\"default_branch\"}\nVerify the original contribution on the delivered revision.\n:::\n"
+	}
+	f.home.approve(f.home.uploadDocument(source.Key, "verification.md", verification(sourceCheck)))
+	f.home.approve(f.home.uploadDocument(parent.Key, "verification.md", verification(parentCheck)))
 	parentTeam := composedTeam{rig: f.home, issue: parent.Key}
 	f.refuseOpenChild(parentTeam, source.Key)
 	for _, work := range []struct {
@@ -245,44 +248,66 @@ func (f *composedOutside) productionSubsetVerification(parent, source scratchIss
 		receipt := f.report(worker, facts)
 		f.completed("remaining-source-report", source.Key, worker, receipt)
 	}
-	f.verifyClose(composedTeam{rig: f.home, issue: source.Key})
 	listener := f.deliveryListener()
 	const branch = "contributed-work"
 	if f.gitHome.Head(t, branch) != head {
 		t.Fatal("the pull branch does not hold the outside report's commit")
 	}
-	pull := f.openDeliveryPullAt(listener, parent.Key, branch, "main", head)
+	pull := f.openDeliveryPullAt(listener, source.Key, branch, "main", head)
 	landed := f.landDeliveryPull(listener, "workflow-production", pull, true)
+	sourceResult := f.productionCheckPass(source.Key, sourceCheck, landed.Merge)
+	sourceClosed := f.verifyClose(composedTeam{rig: f.home, issue: source.Key})
 	pending := f.readClose("enclosing-revision-pending", parent.Key)
 	if pending.State != "open" || pending.Disposition != nil || len(pending.Blockers) != 1 ||
-		pending.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(pending.Blockers[0].Keys, []string{check}) {
+		pending.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(pending.Blockers[0].Keys, []string{parentCheck}) {
 		t.Fatal("the enclosing issue did not wait for its own check on the delivered revision")
 	}
-	status, body := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+parent.Key+"/results", map[string]any{
-		"check": check, "verdict": "pass", "commit": landed.Merge,
+	if composedProductionControl("unrelated-check-pass") {
+		unrelated := f.issue(f.home, "A passing check on another issue", "backlog", "")
+		f.home.approve(f.home.uploadDocument(unrelated.Key, "verification.md", verification(parentCheck)))
+		f.productionCheckPass(unrelated.Key, parentCheck, landed.Merge)
+		state := f.readClose("enclosing-after-unrelated-pass", parent.Key)
+		result := f.closeRequest("wrong-issue-close", parentTeam, state, uuid.NewString(), http.StatusConflict)
+		if result.Code != nil && *result.Code == "CLOSE_CHECK_PENDING" {
+			t.Fatal("unrelated-check-pass: the enclosing issue has no verified close at the delivered revision")
+		}
+		t.Fatal("the unrelated pass changed the enclosing close gate")
+	}
+	parentResult := f.productionCheckPass(parent.Key, parentCheck, landed.Merge)
+	closed := f.verifyClose(parentTeam)
+	f.readSubsetChild("after-enclosing-verification", parent.Key, source.Key, parentPlan)
+	return map[string]any{
+		"issue": parent.Key, "pending_before": true,
+		"delivered_head": landed.Merge, "result_head": parentResult.Commit, "result_id": parentResult.ID,
+		"source_result_id": sourceResult.ID, "source_close_event_id": productionEventID(t, sourceClosed),
+		"merge_event_id": productionEventID(t, landed.Evidence), "close_event_id": productionEventID(t, closed),
+	}
+}
+
+type productionCheckResult struct {
+	ID            string `json:"id"`
+	CheckIssueKey string `json:"check_issue_key"`
+	Commit        string `json:"commit_sha"`
+	Verdict       string `json:"verdict"`
+}
+
+func (f *composedOutside) productionCheckPass(issue, check, merge string) productionCheckResult {
+	t := f.t
+	t.Helper()
+	status, body := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+		"check": check, "verdict": "pass", "commit": merge,
 		"observed":         "The original contribution is the second parent of the delivered merge.",
 		"negative_control": "Record the pass on a different issue. This issue must remain open.",
 	}, asPerson)
 	var answer struct {
-		Result struct {
-			ID            string `json:"id"`
-			CheckIssueKey string `json:"check_issue_key"`
-			Commit        string `json:"commit_sha"`
-			Verdict       string `json:"verdict"`
-		} `json:"result"`
+		Result productionCheckResult `json:"result"`
 	}
-	if status != http.StatusCreated || json.Unmarshal(body, &answer) != nil ||
-		answer.Result.ID == "" || answer.Result.CheckIssueKey != parent.Key || answer.Result.Commit != landed.Merge ||
-		answer.Result.Verdict != "pass" || f.gitHome.Head(t, "main") != landed.Merge {
-		t.Fatal("Dispatch did not store the enclosing issue's pass at the actual delivered revision")
+	if status != http.StatusCreated || json.Unmarshal(body, &answer) != nil || answer.Result.ID == "" ||
+		answer.Result.CheckIssueKey != issue || answer.Result.Commit != merge ||
+		answer.Result.Verdict != "pass" || f.gitHome.Head(t, "main") != merge {
+		t.Fatal("Dispatch did not store the issue's pass at the actual delivered revision")
 	}
-	closed := f.verifyClose(parentTeam)
-	f.readSubsetChild("after-enclosing-verification", parent.Key, source.Key, parentPlan)
-	return map[string]any{
-		"issue": answer.Result.CheckIssueKey, "pending_before": true,
-		"delivered_head": landed.Merge, "result_head": answer.Result.Commit, "result_id": answer.Result.ID,
-		"merge_event_id": productionEventID(t, landed.Evidence), "close_event_id": productionEventID(t, closed),
-	}
+	return answer.Result
 }
 
 func seedWorkflowProductionNumbers(t *testing.T, database, home, other string) {

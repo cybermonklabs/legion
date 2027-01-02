@@ -23,7 +23,7 @@ CONTROLS = {
     "launch_identity": ("launch_identity", "launch-identity: the stored launch does not have the recorded pull request identity"),
     "omit_current_take": ("subset", "omit-current-take: subset-grant has no observation of a committed Take"),
     "replace_retained_attempt": ("planned_handover", "replace-retained-attempt: handover changed the original attempt"),
-    "unrelated_check_pass": ("unrelated_close", "unrelated-check-pass: the enclosing issue has no verified close at the delivered revision"),
+    "unrelated_check_pass": ("subset", "unrelated-check-pass: the enclosing issue has no verified close at the delivered revision"),
     "stop_source_only": ("backlog_source", "stop-source-only: the original outside launch cannot submit its fresh current report"),
     "omit_shutdown": ("backlog_executing_immediate", "omit-shutdown: the original process stayed alive without a recorded execution end"),
     "accept_late_report": ("backlog_executing_delayed", "accept-late-report: the late report changed the current result"),
