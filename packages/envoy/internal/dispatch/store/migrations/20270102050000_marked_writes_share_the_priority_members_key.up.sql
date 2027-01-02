@@ -64,11 +64,7 @@ create or replace function public.priority_members_lock() RETURNS void
     SET search_path TO 'pg_catalog', 'public', 'pg_temp'
     AS $$
 begin
-  if pg_catalog.current_setting('dispatch.dependency_locks', true) in ('tree', 'created') then
-    perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-priority-members'), 0);
-  else
-    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0);
-  end if;
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0);
 end $$;
 
 create or replace function public.priority_members_recompute(p_root_keys text[], p_priority_id text DEFAULT NULL::text, p_include_descendants boolean DEFAULT true) RETURNS void
