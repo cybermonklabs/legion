@@ -50,7 +50,7 @@ func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 func checkACPRoles(cfg Config) error {
 	for _, role := range slices.Sorted(maps.Keys(cfg.WorkerBackends)) {
 		backend := cfg.WorkerBackends[role]
-		if info := runtime.Backends[backend]; (claim.IsRole(role) || claim.ByCommand(role)) && !info.Runs(role) && !cfg.ACPRole(role) {
+		if info := runtime.BackendOf(backend); (claim.IsRole(role) || claim.ByCommand(role)) && !info.Runs(role) && !cfg.ACPRole(role) {
 			return roleNotRun("worker_backends", role, backend, info)
 		}
 	}
@@ -62,7 +62,7 @@ func checkACPRoles(cfg Config) error {
 		case role == claim.RoleController && cfg.ControllerLaunch != ControllerLaunchDaemon:
 			return fmt.Errorf("%s names %s, which needs controller: daemon: a controller that a person starts runs in that person's own Oh My Pi",
 				acpRolesKey, role)
-		case runtime.Backends[cfg.BackendFor(role)].AgentProgram == "":
+		case runtime.BackendOf(cfg.BackendFor(role)).AgentProgram == "":
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s, %s or %s (it is %s)",
 				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendCodex, runtime.BackendOmp, cfg.BackendFor(role))
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:

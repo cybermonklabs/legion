@@ -99,7 +99,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		session := a.session
 		a.mu.Unlock()
 
-		err = session.Steer(a.life, m.Blocks, map[string]any{legionacp.KeyMessageID: sent})
+		err = a.steerInto(session, m.Blocks, sent)
 		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
 		a.mu.Lock()
 		a.steering--
@@ -119,6 +119,13 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			return answer, internal(err)
 		}
 	}
+}
+
+func (r *runner) steerInto(session *acpclient.Session, blocks []acp.ContentBlock, sent string) error {
+	if r.unmarked() {
+		return acpclient.ErrNoSteering
+	}
+	return session.Steer(r.life, blocks, map[string]any{legionacp.KeyMessageID: sent})
 }
 
 func (a asked) saveSteer(m acphub.Message) (sent string, err error) {

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fromfile",
+    srcs = ["fromfile.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/fromfile",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/shimwire",
+        "//packages/envoy/acpclient",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "fromfile_test",
+    size = "small",
+    srcs = ["fromfile_test.go"],
+    deps = [
+        ":fromfile",
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/shimwire",
+        "//packages/envoy/launcherwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

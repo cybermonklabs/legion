@@ -46,11 +46,23 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
+- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
+  The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good.
+  It keeps a message that the gateway cannot take now without holding up the later ones: a conversation set aside, `forbidden` (which the gateway also answers while the conversation's tree has no free slot), a gateway with no submit method, and a call with no answer in 30 seconds.
+  A message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others and waits some seconds.
+  When the gateway refuses a message's pictures, as invalid or too large, the message goes again once with a line of text for each picture.
+  The program ends, and leaves the message to Envoy, when the gateway says the conversation has ended or holds no such conversation; it serves no `envoy` command socket, since that socket belongs to the agent that starts it.
+  A message that may wake starts a turn in an idle conversation, and goes into a running turn while that turn still takes input, else into the next one; a quiet one waits for the next turn.
+  An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
+  That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
+
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`), one for every program that a file of the deployment describes (`fromfile`), and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   Only the ID of a message proves that the conversation shows it.
+  A program of `fromfile` keeps no such ID: there the work or the completed end of a turn proves its message, and no message goes into a turn that runs.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   The hello of a launcher that sends them itself says `sendsReports`, and it says `dispatchTaskStart` when its image has `dispatch task start`, by which the agent gets its task.

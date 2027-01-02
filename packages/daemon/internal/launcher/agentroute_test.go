@@ -159,6 +159,43 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 	}
 }
 
+func TestAProgramOfAFileStartsWithWhatTheFileSays(t *testing.T) {
+	t.Parallel()
+	for name, rig := range map[string]func(*testing.T) *agentLive{
+		"beside the launcher":         newAgentLive,
+		"in namespaces of the role's": newNamespacedAgentLive,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const generation = 7
+			a := rig(t)
+			order, seen := a.routeOrder(t, generation, "print-the-key")
+			order.Agent.Program, order.Agent.Executable, order.Agent.Model = shimwire.AgentProgramFromFile, "", ""
+			order.Agent.File = &shimwire.LauncherProgramFile{
+				Environment: map[string]string{"HELPER_ROOT": "$XDG_STATE_HOME/helper"}, RoleText: "HELPER_ROLE", Skills: "$HELPER_ROOT/skills",
+			}
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start of the program: %s; the launcher's log:\n%s", result.Error, a.log.String())
+			}
+			a.conversation(t)
+			env, err := os.ReadFile(filepath.Join(seen, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for variable, want := range map[string]string{
+				"HELPER_ROOT": filepath.Join(shimwire.EnvValue(order.Env, "XDG_STATE_HOME"), "helper"),
+				"HELPER_ROLE": order.Agent.RoleTextFile,
+				runtime.ClaudeModelKeyCommandFileVariable: filepath.Join(generationDir(a.roleView, generation), runtime.ClaudeModelKeyCommandSecret),
+			} {
+				if got := shimwire.EnvValue(strings.Split(string(env), "\n"), variable); got != want {
+					t.Errorf("the program gets %s=%q, want %q", variable, got, want)
+				}
+			}
+			a.conn.stop(generation)
+		})
+	}
+}
+
 func TestCodexTakesItsModelKeyFromTheCommand(t *testing.T) {
 	t.Parallel()
 	for name, rig := range map[string]func(*testing.T) *agentLive{

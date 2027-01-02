@@ -140,7 +140,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 			}
 			return err
 		}
-		if _, err := runtime.LookupBackend(runtime.Backend(resolved.def.Backend)); err != nil {
+		if _, err := baseLaunch.lookupBackend(runtime.Backend(resolved.def.Backend)); err != nil {
 			return fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, err)
 		}
 		apps := appauth.RoleApps{Plan: func(context.Context, string, claim.Role) (appauth.Planned, error) {

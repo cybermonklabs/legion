@@ -29,12 +29,13 @@ const (
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
-// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
-// one.
+// adapter, Oh My Pi, and any other program, of which LauncherAgentOrder.File tells. LauncherHello.AgentPrograms
+// names them, and LauncherAgentOrder.Program carries one.
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
 	AgentProgramOhMyPi     = "oh-my-pi"
+	AgentProgramFromFile   = "from-file"
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
@@ -68,6 +69,8 @@ const LauncherExitConversationUnknown = -4
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 //
 // CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
+//
+// File is what the file of the program says, for AgentProgramFromFile alone.
 type LauncherAgentOrder struct {
 	Program        string                `json:"program"`
 	Issue          string                `json:"issue,omitempty"`
@@ -87,6 +90,17 @@ type LauncherAgentOrder struct {
 	NewTries       int                   `json:"newTries,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
+	File           *LauncherProgramFile  `json:"file,omitempty"`
+}
+
+// LauncherProgramFile is what the launcher must know of a program that it starts from a file. Environment are the
+// program's own variables. RoleText is the name of the variable that tells the program which file has the text of its
+// role, and Skills the directory from which the program reads its skills. A value of Environment, and Skills, can name
+// a variable of the role as $NAME.
+type LauncherProgramFile struct {
+	Environment map[string]string `json:"environment,omitempty"`
+	RoleText    string            `json:"roleText"`
+	Skills      string            `json:"skills"`
 }
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call

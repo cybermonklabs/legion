@@ -59,7 +59,12 @@ func (r *runner) readCall(update acpclient.Update) {
 	if ended || moves(update) {
 		r.moved = time.Now()
 	}
-	if t := r.turn; t != nil && t.overdue != nil && !t.replied {
+	t := r.turn
+	if t == nil {
+		return
+	}
+	t.worked = t.worked || t.sent && r.replied(journal.ModelCall, update)
+	if t.overdue != nil && !t.replied {
 		t.replied = r.replied(t.overdue.ID, update)
 	}
 }
