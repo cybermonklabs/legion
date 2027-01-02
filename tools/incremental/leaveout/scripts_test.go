@@ -77,7 +77,7 @@ func (c checkout) write(name, text string) {
 // scripts read empty, unless environment gives it.
 func (c checkout) environment(at string, environment []string) []string {
 	stand := []string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "BAZEL=" + filepath.Join(c.root, "bin/bazel"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci"}
-	for _, name := range []string{"RUN", "MODULE", "WITHOUT", "P", "TARGETS_OUT", "ANSWER_OUT", "GOFLAGS", "TEST_ENDS", "ENGINE_ENDS", "BREAKS", "QUERY_ENDS", "WATCH"} {
+	for _, name := range []string{"RUN", "MODULE", "WITHOUT", "P", "TARGETS_OUT", "ANSWER_OUT", "GOFLAGS", "TEST_ENDS", "ENGINE_ENDS", "BREAKS", "QUERY_ENDS", "WATCH", "WATCH_GIVE"} {
 		stand = append(stand, name+"=")
 	}
 	return append(os.Environ(), append(stand, environment...)...)
@@ -125,14 +125,14 @@ func TestPackagesWithAndWithoutOptionsAreAskedFor(t *testing.T) {
 	}
 }
 
-// WATCH=1 has the recorder watch each run of the engine, with the variables that the plug-in needs, and the question what holds accepts the word
-// of the plug-in as the records do. Without WATCH, or with 0, nothing is watched. Another value ends the step before the engine is asked.
+// WATCH=1 has the recorder watch each run of the engine, with the variables of Go, the system and WATCH_GIVE, and the question what holds gets the
+// same words without --watch. Without WATCH, or with 0, nothing is watched. Another value ends the step before the engine is asked.
 func TestTheRecorderWatchesWhereWATCHSaysSo(t *testing.T) {
 	c := newCheckout(t)
 	c.write("bin/incremental-engine", "#!/bin/bash\necho \"engine $*\" >> \"$ASKED\"\n")
 	c.write("tools/incremental/on-main.txt", "a/one\n")
 	for _, watch := range []string{"", "0", "1", "2"} {
-		_, asked, _ := c.onMain([]string{"WATCH=" + watch}, "run", "state", "report")
+		_, asked, _ := c.onMain([]string{"WATCH=" + watch, "WATCH_GIVE=QD_* OTHER", "QD_DATABASE=db", "NOT_GIVEN=x"}, "run", "state", "report")
 		var run, status []string
 		for line := range strings.Lines(asked) {
 			if strings.HasPrefix(line, "engine run ") {
@@ -146,14 +146,24 @@ func TestTheRecorderWatchesWhereWATCHSaysSo(t *testing.T) {
 			if len(run) == 0 || len(status) == 0 {
 				t.Fatalf("with WATCH=1 the engine was not asked:\n%s", asked)
 			}
+			for _, line := range slices.Concat(run, status) {
+				for _, want := range []string{" --accept plug-in ", " --give GOCACHE ", " --give HOME --plain HOME ", " --give QD_DATABASE "} {
+					if !strings.Contains(line, want) {
+						t.Errorf("with WATCH=1 %q is not in: %s", want, line)
+					}
+				}
+				if strings.Contains(line, "NOT_GIVEN") {
+					t.Errorf("with WATCH=1 a variable that no word names is given: %s", line)
+				}
+			}
 			for _, line := range run {
-				if !strings.Contains(line, " --watch --accept plug-in ") || !strings.Contains(line, " --give GOCACHE ") || !strings.Contains(line, " --give HOME --plain HOME ") {
-					t.Errorf("a run with WATCH=1 is not watched with the plug-in's variables: %s", line)
+				if !strings.HasPrefix(line, "engine run --watch ") {
+					t.Errorf("a run with WATCH=1 is not watched: %s", line)
 				}
 			}
 			for _, line := range status {
-				if !strings.Contains(line, " --accept plug-in -- ") || strings.Contains(line, "--watch") {
-					t.Errorf("the question what holds with WATCH=1 does not accept the plug-in's word alone: %s", line)
+				if strings.Contains(line, "--watch") {
+					t.Errorf("the question what holds is watched: %s", line)
 				}
 			}
 		case "2":

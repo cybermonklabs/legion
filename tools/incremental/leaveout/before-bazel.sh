@@ -9,10 +9,19 @@
 # Bazel is asked only about the targets whose kept answer does not hold any more, and the plug-in works on the others meanwhile. With RUN=1 this is
 # the run of those tests, as on main: what has no record that holds runs here first and leaves one, so Bazel tests only what failed here, what the
 # plug-in cannot run, and what it builds or starts in a way in which it never passed. That run keeps Bazel's answer in answer.json for the next one,
-# and so does ANSWER_OUT=<file> in any run. WATCH=1 has the engine's recorder watch each run (--watch --accept plug-in); WATCH unset, empty or 0
-# leaves it off.
+# and so does ANSWER_OUT=<file> in any run.
+#
+# WATCH=1 starts the programs under the engine's recorder (`run --watch --accept plug-in`); unset, empty or 0 starts them as the plug-in vouches for
+# them. Any other value ends the step before the list changes. A watched run gives the plug-in only PATH and the variables that it names, and the
+# value of each counts for each test: HOME, TMPDIR, USER, TZ, LANG, LC_*, GO*, CGO_*, CC and CXX where they are set, and each set variable that a
+# word of WATCH_GIVE names, such as `PG* *_URL`. What holds is asked with the same words but --watch, so WATCH has to be the same in the runs that
+# record and in those that leave out.
 set -euo pipefail
-case ${WATCH:-0} in 0 | 1) ;; *) echo "before-bazel: WATCH is '$WATCH', and only 1 or 0 say whether the recorder watches" >&2; exit 2 ;; esac
+case ${WATCH:-0} in
+  0) watch=() ;;
+  1) watch=(--watch) ;;
+  *) echo "before-bazel: WATCH is '$WATCH', and only 1, 0 or nothing; the list stays as it is" >&2; exit 2 ;;
+esac
 list=$(realpath "$1") state=$(realpath "$2") report=$(realpath -m "$3"); : "${MODULE:?}" "${BAZEL_FLAGS:?}"
 BAZEL=${BAZEL:-bazel}; root=$PWD; work=$(mktemp -d) beside=; trap '[[ -z $beside ]] || wait "$beside" 2> /dev/null || true; rm -rf -- "$work"' EXIT
 step() { printf 'before-bazel: %s: %s ms\n' "$1" "$(( ${EPOCHREALTIME/./} / 1000 - began ))" >&2; began=$(( ${EPOCHREALTIME/./} / 1000 )); }
@@ -37,13 +46,17 @@ if [[ -s $state/answer.json ]] && targets -hold "$state/answer.json" -list "$wor
 fi
 step 'the kept answer says which targets hold'
 export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
-# A watched plug-in gets PATH and the variables that the engine gives it alone, and a record that rests on the word of the plug-in holds only for
-# a question that still accepts it.
-watch=() accept=()
-if [[ ${WATCH:-0} == 1 ]]; then
-  accept=(--accept plug-in) watch=(--watch --accept plug-in)
-  for name in HOME TMPDIR; do [[ ! -v $name ]] || watch+=(--give "$name" --plain "$name"); done
-  while IFS= read -r name; do watch+=(--give "$name"); done < <(compgen -e | grep -E '^(USER|TZ|LANG|LC_[A-Z_]+|GO[A-Z0-9_]*|CGO_[A-Z_]+|CC|CXX|PG[A-Z_]*|[A-Z_]*DATABASE_URL|DISPATCH_TEST_[A-Z_]+)$' || true)
+asks=()
+if ((${#watch[@]})); then
+  asks=(--accept plug-in)
+  read -ra given <<< "USER TZ LANG LC_* GO* CGO_* CC CXX ${WATCH_GIVE:-}"
+  for name in $(compgen -e); do
+    if [[ $name == HOME || $name == TMPDIR ]]; then asks+=(--give "$name" --plain "$name"); continue; fi
+    for pattern in "${given[@]}"; do
+      # shellcheck disable=SC2053 # a word of the list is a pattern
+      if [[ $name == $pattern ]]; then asks+=(--give "$name"); break; fi
+    done
+  done
 fi
 # decide <programs> <name>: for each set of options and packages, the plug-in lists the tests, the engine builds their programs (with RUN=1 it runs
 # what has no record) and says what holds.
@@ -60,11 +73,11 @@ decide() {
     step "the plug-in lists the tests of ${#packages[@]} packages with ${options[*]:-no options}"
     units=()
     [[ ${RUN:-} == 1 ]] || mapfile -t units < <(awk '$1 != "maker" {print "program " $1}' "$work/tests.$2.$n" | sort -u)
-    incremental-engine run --store "$state/store" --root "$PWD" "${watch[@]}" "${units[@]}" -- "${plugin[@]}" -p "${P:-4}" "${packages[@]}" > "$work/ran.$2.$n" ||
+    incremental-engine run "${watch[@]}" "${asks[@]}" --store "$state/store" --root "$PWD" "${units[@]}" -- "${plugin[@]}" -p "${P:-4}" "${packages[@]}" > "$work/ran.$2.$n" ||
       echo "before-bazel: the engine's run ended with $?, and Bazel tests what has no record"
     awk '{n[$1]++} /^failed/ {print "before-bazel: " substr($0, 1, 300)} END {for (word in n) printf "before-bazel: %s %d\n", word, n[word]}' "$work/ran.$2.$n" >&2
     step "the engine's run of ${#units[@]} units"
-    incremental-engine status --store "$state/store" --root "$PWD" "${accept[@]}" -- "${plugin[@]}" -says "$work/says.$2.$n" "${packages[@]}" > "$work/status.$2.$n"
+    incremental-engine status "${asks[@]}" --store "$state/store" --root "$PWD" -- "${plugin[@]}" -says "$work/says.$2.$n" "${packages[@]}" > "$work/status.$2.$n"
     cd "$root"
     step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
   done 3< "$1"
