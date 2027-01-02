@@ -1,8 +1,15 @@
-import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
+import type { AskThread, IssueAskRow } from "./dispatch-api.generated";
 import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
+import type { MyReplyRow, MyReplySession, MyThreadsV2 } from "./dispatch-api-v2";
 
 export interface IssueAskThreadRow extends IssueAskRow {
   readonly thread: AskThread;
+}
+
+export interface MyRepliesResponse extends Omit<MyThreadsV2, "items" | "total"> {
+  next_cursor?: string;
+  rows: MyReplyRow[] | null;
+  total: number;
 }
 
 export interface MyReplyThreadRow extends MyReplyRow {

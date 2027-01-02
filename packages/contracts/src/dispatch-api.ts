@@ -9,6 +9,7 @@ export * from "./dispatch-api-fence";
 export * from "./dispatch-api-graph";
 export * from "./dispatch-api-history";
 export * from "./dispatch-api-history-absent";
+export type { MyRepliesResponse } from "./dispatch-api-inbox";
 export * from "./dispatch-api-inbox";
 export type { IssueClaimLiveness } from "./dispatch-api-issues";
 export * from "./dispatch-api-issues";
@@ -31,4 +32,10 @@ export type {
 } from "./dispatch-api-test-hooks";
 export * from "./dispatch-api-under";
 export * from "./dispatch-api-user";
-export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
+export type {
+  CreateGoingRequestInput,
+  GoingRequest,
+  MyReplyReply,
+  MyReplyRow,
+  MyReplySession,
+} from "./dispatch-api-v2";
