@@ -1,12 +1,10 @@
 import type { IndexOwed, ReferenceTarget } from "@legion/contracts";
+import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
 import type {
   Node as ListedNode,
   NodeDecision,
   NodeList as NodePage,
 } from "@legion/contracts/dispatch-api-v2";
-import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
-import { headRefs } from "../features/refs/head-refs";
-import { parseNodeReference } from "../features/refs/routes";
 import { compareTimestamps } from "../lib/timestamps";
 
 export type { ListedNode, NodePage };
@@ -34,13 +32,7 @@ export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
   view,
 });
 
-const BLOCK_NAME_CHARACTERS = 480;
-
-function addressedKind(ref: string, kind: string): string {
-  const route = parseNodeReference(ref);
-  const document = route?.kind === "spec" || route?.kind === "artifact" ? route : undefined;
-  return document === undefined || document.block !== undefined ? kind : "artifact";
-}
+const DOCUMENT_ADDRESS = /^dispatch:\/\/[^/#]+\/(?:spec|artifact\/[^/#]+)$/u;
 
 export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
@@ -61,13 +53,9 @@ export function referenceTargetOf(node: ListedNode): ReferenceTarget {
     edited_at: node.edited_at,
     gone,
     index_owed: block?.index_owed,
-    kind: isBlock ? "block" : addressedKind(ref, node.kind),
+    kind: isBlock ? "block" : DOCUMENT_ADDRESS.test(ref) ? "artifact" : node.kind,
     name: isBlock
-      ? headRefs(
-          finding?.text || block?.text || (gone ? "" : block?.pin?.text) || "",
-          BLOCK_NAME_CHARACTERS,
-          ""
-        )
+      ? finding?.text || block?.text || (gone ? "" : block?.pin?.text) || ""
       : node.title,
     name_tree: isBlock ? undefined : node.title_tree,
     pin: block?.pin,

@@ -3,8 +3,8 @@ import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-ca
 import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
-import { type CitedPost, citesPost } from "../refs/post-citation";
 import { headRefs } from "../refs/head-refs";
+import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
