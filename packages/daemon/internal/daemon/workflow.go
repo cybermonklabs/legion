@@ -515,6 +515,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
+	var deferredAdmissions []string
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
@@ -528,6 +529,12 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		case records[summary.Key] != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
+				if options.repositoryRecovery && w.taskIssues != nil && ctx.Err() == nil && errors.Is(err, errUnrecordedRootAdmissionRead) {
+					w.log.Warn("the unrecorded root's Dispatch admission could not be confirmed during repository recovery",
+						"issue", fact.Key, "dispatch_seq", fact.Seq, "error", err)
+					deferredAdmissions = append(deferredAdmissions, fact.Key)
+					continue
+				}
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
 			}
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
@@ -650,6 +657,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		return nil
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
+	}
+	for _, key := range deferredAdmissions {
+		w.taskIssues.deferAdmissionRead(key)
 	}
 	if boot {
 		w.reclaimRecoveryOrOweIt(parent)
