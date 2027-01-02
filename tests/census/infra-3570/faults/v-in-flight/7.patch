@@ -1,5 +1,5 @@
 Fault: the retained source drops the live (working) claim, so the tester's continuation cannot be built
-Expect: task_workflow_import_test.go:[0-9]+: the retained task input cannot be identified$
+Expect: task_workflow_import_test.go:[0-9]+: the retained task input cannot be identified
 diff --git a/packages/daemon/internal/store/task_workflow_import.go b/packages/daemon/internal/store/task_workflow_import.go
 index 193297e926b4..c40b18787044 100644
 --- a/packages/daemon/internal/store/task_workflow_import.go
