@@ -613,15 +613,3 @@ func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, v
 	}
 	return limited, []any{string(access.VisibilityArgument(viewer))}
 }
-
-//carry:part issue_list.go
-
-//carry:part issue_list_rows.go
-
-//carry:part issue_read.go
-
-//carry:part issue_list.go
-
-//carry:part issue_list_rows.go
-
-//carry:part issue_read.go
