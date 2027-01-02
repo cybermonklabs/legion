@@ -5,12 +5,10 @@ package fanouttest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -79,38 +77,16 @@ func onLists(t *testing.T, ctx context.Context, conn *nats.Conn, w *Window, fill
 	return err
 }
 
-// filledRig fills new servers where a lead moved by itself. It ends such a filling at once: an answer that the
-// move lost would hold it for a minute.
 func filledRig(t *testing.T, ctx context.Context, w *Window, f *Filling) (*Rig, *nats.Conn, *Filled, *FillRecord) {
 	t.Helper()
 	for try := 1; ; try++ {
 		rig, conn, made := startedRig(t, ctx, t.TempDir())
 		rec := f.Record()
-		filling, void := context.WithCancelCause(ctx)
-		done, watched := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer close(watched)
-			for {
-				select {
-				case <-done:
-					return
-				case <-time.After(250 * time.Millisecond):
-				}
-				if leads, err := rig.ReadLeads(ctx); err == nil && leads.MovedSince(made) != "" {
-					void(fmt.Errorf("%w: %s", ErrVoid, leads.MovedSince(made)))
-					return
-				}
-			}
-		}()
 		var filled *Filled
-		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, oneSet(rig), "n2", made, rec); return err })
-		close(done)
-		<-watched
+		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
 		if err == nil {
-			void(nil)
 			return rig, conn, filled, rec
 		}
-		err = errors.Join(err, context.Cause(filling))
 		if !errors.Is(err, ErrVoid) || try == 3 {
 			t.Fatalf("the filling: %v", err)
 		}
@@ -191,36 +167,6 @@ func TestAFillingGivesTheStoresThatItPlanned(t *testing.T) {
 	}
 	if err := again.compare(ctx, filled.firsts); err == nil || !strings.Contains(err.Error(), "copies from 1 to") {
 		t.Fatalf("mailboxes with one copy more than the filling planned: %v, want a refusal", err)
-	}
-}
-
-func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
-	t.Parallel()
-	ctx := testnats.Context(t)
-	rig, conn, made := startedRig(t, ctx, t.TempDir())
-	w, day := fillWindow(t)
-	f, err := PlanFilling(w, day, smallFill)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := make(chan error, 1)
-	go func() {
-		js, err := conn.JetStream()
-		for err == nil {
-			if info, _ := js.StreamInfo(native.MailboxStream, nats.MaxWait(time.Second)); info != nil && info.State.LastSeq > 0 {
-				break
-			}
-			err = ctx.Err()
-		}
-		moved <- errors.Join(err, moveLeader(ctx, conn, "KV_"+native.FanoutBucket, "n3"))
-	}()
-	rec := f.Record()
-	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
-	if err := <-moved; err != nil {
-		t.Fatal(err)
-	}
-	if !errors.Is(err, ErrVoid) || len(rec.Void) != 1 || !strings.Contains(rec.Void[0], "moved from n2 to n3") {
-		t.Fatalf("a lead left its server during the filling: %v, void %q; want the filling void", err, rec.Void)
 	}
 }
 

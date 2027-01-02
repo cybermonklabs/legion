@@ -480,7 +480,7 @@ The steps, all without a restart of a server:
 - One seed and one window always give the same copies, rows, order and rows that are written again.
 - The direct mail after a session's own end counts neither for the filling nor for when a session got its newest copy. So both are the same for a staged day that does not name the session for it.
 - A short play gets the stores of its whole window.
-- With `-lead`, a filling in which a lead moved is void. The run deletes the streams and fills new ones, and it ends after the second void filling.
+- With `-lead`, a filling in which a lead moved is void, and ends at once: an answer that the move lost never comes. The run deletes the streams and fills new ones, and it ends after the second void filling.
 - Nothing is played while a machine's file cache holds more than 1% of a stream's old bytes. The run drops them again, at most three times after the first.
 - The replica takes longer to start on such stores. `-standing-within=<time>` sets how long the run waits until each slice has reached the end of the log (default 2 minutes).
 - `envoy_fanout` holds at most 1,200 MiB and refuses a row beyond that. No old row is dropped for it, and a refusal during the filling ends the run.
