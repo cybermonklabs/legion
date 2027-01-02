@@ -1526,6 +1526,7 @@ go_test(
         "relay_scope_header_test.go",
         "relay_scope_subject_test.go",
         "relay_sending_test.go",
+        "relay_socket_agenthost_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_cause_test.go",
         "relay_socket_control_writes_test.go",
@@ -1922,11 +1923,16 @@ go_test(
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/relay",
         "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/envoysettings",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
