@@ -401,7 +401,7 @@ func (w *world) waitActor(template string, within time.Duration) *actorRecord {
 	deadline := time.Now().Add(within)
 	for {
 		for _, a := range w.actorsOf(template) {
-			if a.launcherPID() != 0 {
+			if a.launcherPID() != 0 && strings.Contains(a.pid1Log(), pidOneLine) {
 				return a
 			}
 		}
