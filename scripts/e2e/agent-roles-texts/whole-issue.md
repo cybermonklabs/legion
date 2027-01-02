@@ -21,7 +21,9 @@ The architect plans these tasks, with these keys, and no other task:
 
 - `review`, for a reviewer, after `line`: review the pull request.
 
-- `merge`, for a merger, after `note`, `test` and `review`: merge the pull request.
+- `accept`, for the architect, after `note`, `test` and `review`: accept the work.
+
+- `merge`, for a merger, after `accept`: merge the pull request.
 
 While the tasks run, messages come to the architect.
 They ask it to change the plan, to stop the task `spare`, and to accept the work.

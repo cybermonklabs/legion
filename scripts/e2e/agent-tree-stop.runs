@@ -1,0 +1,6 @@
+agent-tree-stop.sh --program omp --case backlog --spec-file agent-tree-stop-texts/work.md
+agent-tree-stop.sh --program omp --case control --spec-file agent-tree-stop-texts/work.md
+agent-tree-stop.sh --program claude-code --case backlog --spec-file agent-tree-stop-texts/work.md
+agent-tree-stop.sh --program claude-code --case control --spec-file agent-tree-stop-texts/work.md
+agent-tree-stop.sh --program codex --case backlog --spec-file agent-tree-stop-texts/work.md
+agent-tree-stop.sh --program codex --case control --spec-file agent-tree-stop-texts/work.md
