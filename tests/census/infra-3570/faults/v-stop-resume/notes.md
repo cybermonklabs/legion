@@ -62,6 +62,17 @@ Cluster round 2 (build cluster runs 20270102T125925Z-<ref>-<id>): check-cases ba
   request changes nothing. Their census rows stay until a plant on the path this story takes is proven.
 - 9 on the PR head (9.pr23348.patch opens the three guards of #23348): red at variant 160 in both subtests,
   expect-match (20270102T121647Z-e2db32305442-45e3); PR base PASSED 19.9 s (20270102T121647Z-d7aee7eba83f-09fd).
+Build run receipts. Artifact: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz; run, artifact sha256:
+- check-cases base: 20270102T125925Z-ff22037b769a-dedc 376a4f84b750d797b7e16ac3b6954d88a781bc5e88d1806502153a36df9a0a32
+- main base: 20270102T125925Z-0f57045f095c-3d1a 8a6aeba1c841e62f2ebceacfd8a9bebf517858622b654029d8f31cb1317f5496
+- control 1: 20270102T125925Z-ab557b4f2ad7-fd9b fe7c4110b5f681719b079c41ab0f1fc84bbce2828663075301392983b135cb35
+- control 2: 20270102T125925Z-f97be5b5dcb3-35bb 9eb84e5c513a25cc1e37403f88ff16d47fcaea27c60a3aec7ff89b731d772b20
+- control 3: 20270102T125925Z-7c80ac79d7fb-7e5d 7967fac2da63603679cd33d00c1f618e72eb2a3d8eb5732a8ab6e32d2e6d7491
+- control 6: 20270102T125925Z-55e41bb2d50d-19fa 6216f541c598b4a88f928c114624589e1793878346ecf047e23638633b5cb2f9
+- control 7: 20270102T125925Z-3613ce405c35-9327 238291fee450b7989270cbca1b3279464ce6b6125d774bd3e449353d008476e8
+- control 8: 20270102T125925Z-e37c8f773d4f-ef06 ea46589c86e9f3016fc59ddb2cfc262b671525f553fee928272c69082a1d93c2
+- #23348 base: 20270102T121647Z-d7aee7eba83f-09fd 719d246cdacf043ec72f256add1356c06488a9f6cd3793521515b002329092ad
+- #23348 control 9: 20270102T121647Z-e2db32305442-45e3 8784faeac94b9e340695ca201329db36e9ff8fbd730d3b33e1e921e9f1a51f6e
 
 ## Finds
 - check-cases: packages/daemon/internal/workflow/gate.go:583-590 queues a todo write on a person's approval
