@@ -25,7 +25,11 @@ insert into public.key_fills (table_name, started_at, done_at) values ('artifact
 
 func foldedWordsRowSecuritySQL() (string, error) {
 	classes := RowSecurityList{foldedWordsTable: RowSecurityClasses[foldedWordsTable], "artifacts": RowSecurityClasses["artifacts"]}
-	statements, err := rowSecuritySQL(classes, []string{foldedWordsTable})
+	statements, err := rowSecuritySQL(classes, []string{foldedWordsTable}, foldedWordsTable)
+	if err != nil {
+		return "", err
+	}
+	stamp, err := contentNewestRegistry().stampSQL(foldedWordsTable)
 	if err != nil {
 		return "", err
 	}
@@ -33,7 +37,7 @@ func foldedWordsRowSecuritySQL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return statements.Columns[foldedWordsTable] + statements.Grants + statements.Stamps + policies, nil
+	return statements.Columns[foldedWordsTable] + statements.Grants + stamp + policies, nil
 }
 
 func artifactsPropagationSQL(classes RowSecurityList) (string, error) {
