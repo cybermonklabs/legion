@@ -19,6 +19,22 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
+- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+  Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
+  Short columns keep their natural width.
+  Wrapping columns use the remaining pane width.
+  The table scrolls sideways in its box when its minimum widths exceed that space.
+  The node views supply slots for the shared search field, column filters, chips and pager.
+  A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
+  A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
+  Read by page moves a writer's selection out of the rows that the first page hides.
+  The authenticated app keeps each table's view in memory across editor remounts.
+  The first press on Sort or Search and filter loads its row model.
+  With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  A cut or a writer's copy goes to the editor unless such a table is in the selection.
+  A copy of a whole table gives its matching rows in the order shown.
+
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
@@ -295,7 +311,7 @@ Each concern goes through one module (paths under `web/src/`):
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
   A press that only reads (`useReadPress`) ends with the promise of its read, answered or not.
-  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
+  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app-shell.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
