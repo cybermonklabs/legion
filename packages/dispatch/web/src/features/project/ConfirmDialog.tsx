@@ -10,6 +10,7 @@ export function ConfirmDialog({
   children,
   busyLabel,
   confirmLabel,
+  danger = false,
   focusFirst = "confirm",
   onCancel,
   onConfirm,
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   children: string;
   busyLabel?: string;
   confirmLabel: string;
+  danger?: boolean;
   focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
   onConfirm: (control: HTMLButtonElement) => void;
@@ -53,7 +55,7 @@ export function ConfirmDialog({
           }}
           pending={busyLabel !== undefined}
           ref={focusFirst === "confirm" ? firstRef : undefined}
-          variant="primary"
+          variant={danger ? "danger-outline" : "primary"}
         >
           {busyLabel ?? confirmLabel}
         </Button>

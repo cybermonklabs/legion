@@ -1,5 +1,3 @@
-import type { RelativeTimeForm } from "../../components/list/relative-time";
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const WARNING_MS = 7 * DAY_MS;
@@ -33,27 +31,21 @@ const dateWithYear = new Intl.DateTimeFormat(undefined, {
   month: "short",
   year: "numeric",
 });
-const dateWithoutYear = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 
 const daysLeft = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-const daysLeftShort = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "narrow" });
 
 export function fullDate(at: Date): string {
   return dateWithYear.format(at);
 }
 
-export function shortDate(at: Date): string {
-  return dateWithoutYear.format(at);
-}
-
-export function daysLeftLabel(at: Date, now: number, form: RelativeTimeForm = "long"): string {
+export function daysLeftLabel(at: Date, now: number): string {
   const from = new Date(now);
   const days = Math.round(
     (Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) -
       Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) /
       DAY_MS
   );
-  return (form === "short" ? daysLeftShort : daysLeft).format(days, "day");
+  return daysLeft.format(days, "day");
 }
 
 export type ExpiryChoice = "7" | "30" | "90" | "366" | "date";
