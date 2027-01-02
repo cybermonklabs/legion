@@ -306,7 +306,7 @@ func TestAHandWrittenRowsTriggerAddsNothingToARowOfTheServer(t *testing.T) {
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
-	_, opened, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}), lock, asks.New{
+	_, opened, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}, nil), lock, asks.New{
 		ID: handID, At: handAt, IssueKey: &issue, Author: handSession, Kind: "question", Question: "Which one?", Urgency: "med",
 		Block: &asks.Block{ID: "q1", Document: model.AskBlockArtifact{ID: handSpec, Slug: "spec"}},
 	})

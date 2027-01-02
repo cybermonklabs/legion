@@ -128,7 +128,7 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
-	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); err != nil || !written {
+	if written, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment); err != nil || !written {
 		t.Fatalf("window the comment = %v, %v; want the window arm to write them", written, err)
 	}
 	comments := windowRowsOf(t, tx, "comment_block", "comment/"+comment)
@@ -142,7 +142,7 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 
 	ask := insertAsk(t, tx, "WIND-1", "Which region?", model.AskOption{Label: "eu", Description: "for latency"})
 	indexAskPartsAt(t, tx, ask, 1)
-	if written, err := WriteItemWindows(ctx, tx, ItemAsk, ask.ID); err != nil || !written {
+	if written, err := WriteItemWindows(ctx, tx, nil, ItemAsk, ask.ID); err != nil || !written {
 		t.Fatalf("window the ask = %v, %v; want the window arm to write them", written, err)
 	}
 	parts := windowRowsOf(t, tx, "ask_part", "ask/"+ask.ID)
@@ -182,10 +182,40 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 		{ItemComment, never, "a comment that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
-		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)
+		written, err := WriteItemWindows(ctx, tx, nil, item.kind, item.id)
 		if written || err != nil {
 			t.Errorf("window %s = %v, %v; want (false, nil)", item.what, written, err)
 		}
+	}
+}
+
+func TestATextThatNoIndexReadIsOwedItsBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	var comment string
+	if err := tx.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ('WIND-1', '{"kind":"user","id":"alice"}', 'Keep.') returning id::text
+	`).Scan(&comment); err != nil {
+		t.Fatalf("insert the comment: %v", err)
+	}
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
+		t.Fatalf("index the comment: %v", err)
+	}
+	for _, write := range []string{
+		"update comments set body = E'[A new paragraph]\\n\\nKeep.' where id = $1::uuid",
+		"update comment_block_state set owed_at = null where comment_id = $1::uuid",
+	} {
+		if _, err := tx.Exec(ctx, write, comment); err != nil {
+			t.Fatalf("write the text and index nothing: %v", err)
+		}
+	}
+	if written, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment); written || err != nil {
+		t.Errorf("window the comment = %v, %v; want (false, nil)", written, err)
+	}
+	var owed bool
+	if err := tx.QueryRow(ctx, "select owed_at is not null from comment_block_state where comment_id = $1::uuid", comment).Scan(&owed); err != nil || !owed {
+		t.Errorf("the comment is owed its blocks = %v (%v), want true", owed, err)
 	}
 }
 

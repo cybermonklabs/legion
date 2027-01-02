@@ -39,15 +39,15 @@ func RequireKeptBlocksAcrossTheSwitch(t *testing.T, on doctext.Codec) {
 	AwaitIntentsSettled(t, database, message)
 	comment := apitest.CreateThreadComment(t, old, issue.Key, map[string]any{"body": body}, "alice").ID
 	question := apitest.CreateIssueAsk(t, old, issue.Key, lead)
-	items := []struct{ kind, id string }{{"comment", comment}, {"message", message}, {"ask", question}}
+	items := []struct{ kind, id string }{{"comment", comment}, {"comment", message}, {"ask", question}}
 	for _, item := range items[:2] {
 		for _, write := range []struct {
 			statement string
 			args      []any
 		}{
-			{`delete from ` + item.kind + `_blocks where ` + item.kind + `_id = $1 and block_id = 'b3'`, []any{item.id}},
-			{`update ` + item.kind + `_blocks set type = 'text', text_sha256 = $2 where ` + item.kind + `_id = $1 and block_id = 'b1'`, []any{item.id, itemblocks.Hash(lead)}},
-			{`update ` + item.kind + `_blocks set type = 'text', text_sha256 = $2 where ` + item.kind + `_id = $1 and block_id = 'b2'`, []any{item.id, itemblocks.Hash(last)}},
+			{`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`, []any{item.id}},
+			{`update comment_blocks set type = 'text', text_sha256 = $2 where comment_id = $1 and block_id = 'b1'`, []any{item.id, itemblocks.Hash(lead)}},
+			{`update comment_blocks set type = 'text', text_sha256 = $2 where comment_id = $1 and block_id = 'b2'`, []any{item.id, itemblocks.Hash(last)}},
 		} {
 			if tag, err := database.Pool.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("store the blocks of an older release: %s: %v (%v)", write.statement, tag, err)
@@ -93,7 +93,7 @@ func RequireKeptBlocksAcrossTheSwitch(t *testing.T, on doctext.Codec) {
 			for _, item := range items {
 				owed := apitest.OweBlockGrammar(t, database, item.kind, item.id)
 				if done, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, doctext.NewTexts(codec), owed, apitest.TestOrigins); err != nil || !done {
-					t.Fatalf("%s: index the %s again = %v (%v), want it done", step.name, item.kind, done, err)
+					t.Fatalf("%s: index the %s %s again = %v (%v), want it done", step.name, item.kind, item.id, done, err)
 				}
 			}
 			for _, server := range step.servers {

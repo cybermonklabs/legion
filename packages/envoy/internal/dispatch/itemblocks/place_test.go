@@ -16,6 +16,7 @@ func hashesOf(texts ...string) []string {
 
 func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 	underParagraph := "Results:\n| a |\n|---|\n| 1 |\n\nDone."
+	long := "| a |\n|---|" + strings.Repeat("\n| 1 |", 200)
 	for _, test := range []struct {
 		name, body string
 		stored     []string
@@ -27,6 +28,12 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"a definition on the line above the first block", "[1]: /u\n  \"title\"\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
 		{"definitions in two paragraphs", "[1]: /u\n\n[2]: /v\n\nSee.", []string{"See."}, nil},
 		{"many definitions", strings.Repeat("[1]: /u\n", 20_000) + "\nSee.", []string{"See."}, nil},
+		{"a first line that names a link, over many lines", "[1]: /u\nSee [a][1]:\n" + long, []string{"See [a][1]:", long}, nil},
+		{"a mark that stands alone", "\ufeff\nFirst.\n\nSecond.", []string{"First.", "Second."}, nil},
+		{"a mark that stands alone over a definition", "\ufeff \n[1]: /u\nSee.", []string{"See."}, nil},
+		{"a mark before the first words", "\ufeff# H\n\nx", []string{"\ufeff# H", "x"}, nil},
+		{"a mark before a definition", "\ufeff[1]: /u\n\nSee.", []string{"See."}, nil},
+		{"nothing but a mark", "\ufeff\n", nil, nil},
 		{"nothing but a definition", "[1]: /u\n", nil, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},

@@ -193,7 +193,7 @@ func (a *Asks) withoutDocuments(
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
-	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
+	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins, a.Texts)); err != nil {
 		return time.Time{}, err
 	}
 	if err := writes.CommitReading(ctx, back); err != nil {

@@ -58,7 +58,7 @@ func TestARequestWritesAnItemsWindowsWithNoRightOnTheSearchUpkeepsTables(t *test
 				}
 
 				err := save(func(ctx context.Context, tx pgx.Tx) error {
-					_, err := WriteItemWindows(ctx, tx, ItemComment, comment)
+					_, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment)
 					return err
 				})
 				if row.refused != "" {

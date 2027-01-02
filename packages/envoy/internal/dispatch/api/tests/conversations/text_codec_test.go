@@ -189,14 +189,15 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 		name string
 		send func(body string) *httptest.ResponseRecorder
 	}{{"a comment", comment}, {"a question", ask}} {
+		body := "What holds " + cited + " up for " + write.name + "?"
 		texts, references := stored()
 		answer(doctext.ErrUnavailable)
-		requireBodyRefusal(t, write.name, write.send("What holds "+cited+" up?"), apicode.DocServiceUnavailable)
+		requireBodyRefusal(t, write.name, write.send(body), apicode.DocServiceUnavailable)
 		if nowTexts, nowReferences := stored(); nowTexts != texts || nowReferences != references {
 			t.Errorf("%s without an answer left %d texts and %d references, want %d and %d", write.name, nowTexts, nowReferences, texts, references)
 		}
 		answer(nil)
-		if written := write.send("What holds " + cited + " up?"); written.Code != http.StatusCreated {
+		if written := write.send(body); written.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s", write.name, written.Code, written.Body)
 		}
 		if asked := answer(nil); asked != 1 {
@@ -324,33 +325,33 @@ func TestEachReadThatNamesItemsCutsTheNamesWithTheCodecInOneCall(t *testing.T) {
 	t.Parallel()
 	handler, answer := countedLines(t)
 	source := apitest.CreateInteractionIssue(t, handler, "TEST", "The comments", "A spec")
-	const limit = 240
 	for _, read := range []struct {
 		project, name, ellipsis string
+		limit                   int
 		path                    func(target, spec string, comments []string) string
 	}{
-		{"EDGES", "the edges into an issue", "", func(target, _ string, _ []string) string {
+		{"EDGES", "the edges into an issue", "", 480, func(target, _ string, _ []string) string {
 			return "/api/v1/references?" + url.Values{"to": {"dispatch://" + target}}.Encode()
 		}},
-		{"CLOSED", "the references of an issue", "", func(target, _ string, _ []string) string {
+		{"CLOSED", "the references of an issue", "", 240, func(target, _ string, _ []string) string {
 			return "/api/v1/issues/" + target + "/references"
 		}},
-		{"SUMMED", "the summary of an issue's references", "", func(target, _ string, _ []string) string {
+		{"SUMMED", "the summary of an issue's references", "", 240, func(target, _ string, _ []string) string {
 			return "/api/v2/issues/" + target + "/references?relation=linked_from"
 		}},
-		{"CITED", "the references of a document", "", func(_, spec string, _ []string) string {
+		{"CITED", "the references of a document", "", 240, func(_, spec string, _ []string) string {
 			return "/api/v1/artifacts/" + spec + "/references"
 		}},
-		{"AIMED", "the targets of references", "", func(_, _ string, comments []string) string {
+		{"AIMED", "the targets of references", "", 240, func(_, _ string, comments []string) string {
 			return "/api/v1/reference-targets?" + url.Values{"ref": comments}.Encode()
 		}},
-		{"PERSON", "the page of a person", "…", func(string, string, []string) string { return "/api/v1/people/alice/nodes" }},
+		{"PERSON", "the page of a person", "…", 240, func(string, string, []string) string { return "/api/v1/people/alice/nodes" }},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			target := apitest.CreateInteractionIssue(t, handler, read.project, read.name, "A spec")
 			lead := func(words string) string {
 				words = target.Key + " " + words + " "
-				return words + strings.Repeat("x", limit-len([]rune(read.ellipsis))-len("[the spe")-1-len(words)) + " "
+				return words + strings.Repeat("x", read.limit-len([]rune(read.ellipsis))-len("[the spe")-1-len(words)) + " "
 			}
 			link := "[the spec](dispatch://" + target.Key + "/spec) agrees."
 			var comments []string
