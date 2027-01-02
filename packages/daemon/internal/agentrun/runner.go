@@ -324,6 +324,9 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.tellOnce(life)
 	if ran {
 		again(ctx, func() bool { return r.waits(savedRequest.undecided) }, func() { r.tellOnce(ctx) })
+		if ctx.Err() != nil && r.waits(savedRequest.undecided) {
+			<-time.After(25 * time.Second)
+		}
 	}
 	select {
 	case <-left:
