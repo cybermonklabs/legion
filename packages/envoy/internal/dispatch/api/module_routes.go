@@ -74,7 +74,7 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 // policy field that a module's defaults state and may not.
 func StampRoutes(routes []core.Route) []string {
 	stamped := composedRoutes(routes, nil)
-	faults := slices.Concat(operationDefaultRefusals(routes), stampRoutes(stamped))
+	faults := slices.Concat(operationRefusals(routes), stampRoutes(stamped))
 	for index := range routes {
 		routes[index].Route = stamped[index]
 	}
