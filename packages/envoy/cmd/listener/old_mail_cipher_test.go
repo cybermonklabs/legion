@@ -1070,3 +1070,27 @@ func TestPrivateMailOfAnAgentThatNeverHadATokenWaitsOnlyUntilItsRecordCanBeRead(
 	})
 	r.requirePrivateMail(t, id, stand)
 }
+
+func TestAStartWithoutATokenWaitsForTheListOfPrivateProjectsWhereTheRecordNamesAProject(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_unread_list"
+	token := r.mint(t, id, true)
+	stand := startSessionStandIn(t, r.url, id, answerDone)
+	r.register(t, id, token)
+	r.stopWithToken(t, id, token)
+	r.dropRecordedKey(t, id)
+	r.requireRecord(t, id, "PRIV", false)
+	waiting, _ := r.wakeByPrivateMail(t, id)
+
+	list := r.private.view.Swap(nil)
+	answer := r.startWithoutToken(t, id)
+	if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), listenerwire.CodePrivateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
+		t.Errorf("a start without a token while the list of private projects cannot be read is answered %d %s (Retry-After %q), want 503 %s with Retry-After 1",
+			answer.Code, answer.Body, answer.Header().Get("Retry-After"), listenerwire.CodePrivateProjectsUnknown)
+	}
+	r.private.view.Store(list)
+
+	requireStatus(t, r.subscribe(t, token, id), http.StatusOK, id+"'s registration with its token")
+	r.requirePrivateMail(t, id, stand, waiting.EventID)
+}
