@@ -73,7 +73,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.store, r.sup.deps.Store, r.sup.deps.TaskClaim = st, st, st.HasTaskClaim
 	r.sup.deps.Specs = taskLeftSpecs{Specs: r.sup.deps.Specs, repository: ghrepo.MustParse("acme/widgets")}
 	registry := taskway.NewRegistry()
 	r.sup.deps.AgentRun = func(token claim.Token, generation uint64) bool {
