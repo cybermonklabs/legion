@@ -70,6 +70,14 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			ReadinessRevision: 1}
 	}
 	ready := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", Ready: true, ReadinessRevision: 1}
+	afterFreshWorker := func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+		earlier := dispatch.WorkflowAttempt{ID: rosterParityEarlier, Task: task.ID, TaskKey: "build", TeamIssue: custodyTestIssue,
+			TeamRun: team, PlanID: "plan", Definition: task,
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: rosterParityFreshWorker, Retired: true}}}
+		newest := reopened(team)
+		newest.Previous = earlier.ID
+		return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{earlier, newest}
+	}
 
 	for _, tc := range []struct {
 		name           string
@@ -82,6 +90,7 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 		wantBoots      bool
 		wantUnknown    bool
 		rounds         []dispatch.WorkflowFailureRound
+		podSlots       []claim.Agent
 		work           func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
@@ -125,14 +134,22 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 		{
 			name:      "ready_slot_whose_newest_attempt_ran_on_the_architect_after_a_fresh_worker",
 			wantBoots: true,
-			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
-				earlier := dispatch.WorkflowAttempt{ID: rosterParityEarlier, Task: task.ID, TaskKey: "build", TeamIssue: custodyTestIssue,
-					TeamRun: team, PlanID: "plan", Definition: task,
-					Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: rosterParityFreshWorker, Retired: true}}}
-				newest := reopened(team)
-				newest.Previous = earlier.ID
-				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{earlier, newest}
-			},
+			work:      afterFreshWorker,
+		},
+		// The roster names the worker of a new attempt by the issue's pod (slotForTaskAgent): an agent that the pod has
+		// no slot for takes a free place of it. The forecast names the architect's own claim, which holds where the pod
+		// has the architect's slot beside its places, or has no places.
+		{
+			name:      "ready_slot_whose_newest_attempt_ran_on_the_architect_in_a_pod_with_free_places",
+			podSlots:  []claim.Agent{claim.Agent(claim.RoleArchitect), claim.PodPlace(1), claim.PodPlace(2)},
+			wantBoots: true,
+			work:      afterFreshWorker,
+		},
+		{
+			name:      "ready_slot_whose_newest_attempt_ran_on_the_architect_in_a_pod_without_places",
+			podSlots:  []claim.Agent{claim.Agent(claim.RoleArchitect)},
+			wantBoots: true,
+			work:      afterFreshWorker,
 		},
 		{
 			name: "launch_ready_slot_on_another_team_run_whose_attempt_names_the_custody_team",
@@ -253,6 +270,9 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			if tc.podSlots != nil {
+				r.sup.deps.Runtime = builtPodRuntime{Runtime: r.rt, slots: tc.podSlots}
+			}
 
 			owner := stoppedByRelease(t, claim.RoleArchitect)
 			owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
