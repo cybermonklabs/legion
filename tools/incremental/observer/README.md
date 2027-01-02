@@ -271,15 +271,17 @@ work, and not how long the work is**. The aim is at most 10 % by the clock for e
 | 153 Go tests, each a unit, which start `git` and other programs, 30 at once | about 35,000 | 11.1 s | 88 s | 8 times as long |
 | 240 C files of one line and six headers, `gcc -O1 -c`, 8 at once | about 27,000 | 1.7 s | 9.4 s | 5.6 times as long |
 | 600 of them, 30 at once | about 27,000 | 1.5 s | 25 s | 17 times as long |
-| 248 tests under Bun that open many connections to addresses of the machine itself | not counted | 18 s | 90 s | 5 times as long |
+| 248 tests under Bun that open many connections to addresses of the machine itself | not counted | 22.0 s | 27.9 s | 27 % longer |
 
 **So the aim is met for the first row alone.**
 
 - **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
   program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
   2.9 % more processor time, and the 30 files take 9 % longer.
-- **Connections to the machine itself:** for each one the recorder reads the kernel's tables of sockets. Whether that is the cause, and what
-  to do about it, is being looked at.
+- **Connections to the machine itself:** for each one the recorder asks the kernel who listens at that port. It read the kernel's
+  tables of sockets for that, and the kernel walks its whole table of connections at each read: 10 ms for one question on a machine
+  with a large table, and the 248 tests took 30.5 s watched so. Over sock_diag the question takes about 0.2 ms, 0.1 s for the 489
+  questions there. The rest of the price is as for the first Bun row.
 - **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is a fixed price: in a build that
   starts with an empty store, the 18 records take 590 ms, and 506 ms of them are the one read of 211 files of the toolchain with 619 MB.
   In a project of 22,340 units with 529 such steps all records together take 4.0 s of a build of 761 s.
