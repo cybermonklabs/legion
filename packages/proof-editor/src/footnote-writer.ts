@@ -1,5 +1,6 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
-import { indexIn } from "./hard-break-before-html.js";
+import { nonInterruptingSublistJoin, opensWithSecondBlock } from "./empty-list-paragraph.js";
+import { engineReader, indexIn } from "./hard-break-before-html.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -17,14 +18,27 @@ const CONTAINERS: ReadonlySet<string> = new Set([
 
 const referredInCell = new WeakMap<State, Map<string, boolean>>();
 const afterCheckbox = new WeakSet<Written>();
+const interruptsParagraph = new WeakSet<Written>();
+const startsBelowItsName = new WeakSet<Definition>();
 
 function referringKey(name: string): string {
   return name.toLowerCase().toUpperCase();
 }
 
+function standsRightUnder(above: Written, node: Written, parent: Parent, state: State): boolean {
+  return (
+    parent.type === "listItem" &&
+    !parent.spread &&
+    above.type === "paragraph" &&
+    above.children.length > 0 &&
+    nonInterruptingSublistJoin(above, node, parent, state) !== 1
+  );
+}
+
 export function noteFootnoteReferences(root: Parent, state: State): void {
   const referred = new Map<string, boolean>();
-  const visit = (node: Written, inCell: boolean): void => {
+  const visit = (node: Written, inCell: boolean, interrupts: boolean): void => {
+    if (interrupts) interruptsParagraph.add(node);
     if (node.type === "footnoteReference") {
       const key = referringKey(state.associationId(node));
       referred.set(key, inCell || referred.get(key) === true);
@@ -34,11 +48,59 @@ export function noteFootnoteReferences(root: Parent, state: State): void {
         const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
         if (opening !== undefined) afterCheckbox.add(opening);
       }
-      for (const child of node.children) visit(child, inCell || node.type === "tableCell");
+      let above: Written | undefined;
+      for (const child of node.children) {
+        visit(
+          child,
+          inCell || node.type === "tableCell",
+          above === undefined ? interrupts : standsRightUnder(above, child, node, state)
+        );
+        above = child;
+      }
     }
   };
-  visit(root, false);
+  visit(root, false, false);
   referredInCell.set(state, referred);
+}
+
+type Placed = readonly [definition: Definition, parent: Written];
+
+function definitionsIn(node: Written): Placed[] {
+  if (!("children" in node)) return [];
+  return node.children.flatMap((child) => [
+    ...(child.type === "footnoteDefinition" ? [[child, node] as const] : []),
+    ...definitionsIn(child),
+  ]);
+}
+
+function isAloneInSpacedItem(parent: Written): boolean {
+  return parent.type === "listItem" && parent.spread === true && parent.children.length === 1;
+}
+
+export function noteFootnotesThatSpaceItems(
+  root: Parent,
+  written: (block: Parent["children"][number]) => string
+): void {
+  for (const block of root.children) {
+    const definitions = definitionsIn(block);
+    if (!definitions.some(([, parent]) => isAloneInSpacedItem(parent))) continue;
+    const read = definitionsIn(engineReader.parse(written(block)) as Parent);
+    if (read.length !== definitions.length) continue;
+    for (const [index, [definition, parent]] of definitions.entries()) {
+      const [, item] = read[index];
+      if (isAloneInSpacedItem(parent) && item.type === "listItem" && !item.spread) {
+        startsBelowItsName.add(definition);
+      }
+    }
+  }
+}
+
+function isReferredInCell(name: string, state: State): boolean | undefined {
+  const referred = referredInCell.get(state);
+  if (referred === undefined) {
+    throw new Error("A footnote is written before noteFootnoteReferences read its document");
+  }
+  return referred.get(referringKey(name));
 }
 
 function opensEscape(text: string, at: number): boolean {
@@ -49,7 +111,7 @@ function opensEscape(text: string, at: number): boolean {
 
 function writtenName(node: Definition | Reference, state: State): string {
   const name = state.associationId(node);
-  const inCell = referredInCell.get(state)?.get(referringKey(name));
+  const inCell = isReferredInCell(name, state);
   const unreferred = node.type === "footnoteDefinition" && inCell === undefined;
   const { stack } = state;
   state.stack = unreferred ? ["label"] : ["phrasing", "reference"];
@@ -71,50 +133,18 @@ function writtenName(node: Definition | Reference, state: State): string {
 
 function withFirstItemOpened<Block extends Written>(block: Block): Block {
   if (!("children" in block) || !CONTAINERS.has(block.type)) return block;
-  const [first, ...rest] = block.children;
-  if (first === undefined) return block;
-  const [second] = rest;
-  const opensOnALaterLine =
-    block.type === "listItem" &&
-    typeof block.checked !== "boolean" &&
-    first.type === "paragraph" &&
-    !first.children?.length &&
-    second !== undefined &&
-    second.type !== "paragraph";
-  const children = opensOnALaterLine
-    ? [withFirstItemOpened(second), ...rest.slice(1)]
-    : [withFirstItemOpened(first), ...rest];
-  return { ...block, children };
-}
-
-function interruptsParagraph(node: Definition, parent: Parent | undefined, state: State): boolean {
-  if (parent?.type !== "listItem" || parent.spread) return false;
-  const before = parent.children[indexIn(parent, node, state) - 1];
-  return before?.type === "paragraph" && Boolean(before.children?.length);
-}
-
-function writesBlankLine({ children }: Definition): boolean {
-  return Boolean(
-    children?.some((child, index) =>
-      child.type === "footnoteDefinition"
-        ? writesBlankLine(child)
-        : child.type !== "list" && index < children.length - 1
-    )
-  );
-}
-
-function spacesItemByItself(node: Definition, parent: Parent | undefined): boolean {
-  return (
-    parent?.type === "listItem" &&
-    parent.spread === true &&
-    parent.children.length === 1 &&
-    !writesBlankLine(node)
-  );
+  const [first, ...rest] =
+    block.type === "listItem" && opensWithSecondBlock(block)
+      ? block.children.slice(1)
+      : block.children;
+  return first === undefined
+    ? block
+    : { ...block, children: [withFirstItemOpened(first), ...rest] };
 }
 
 function definitionHandler(
   node: Definition,
-  parent: Parent | undefined,
+  _parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
@@ -122,29 +152,48 @@ function definitionHandler(
   const exit = state.enter("footnoteDefinition");
   let written = tracker.move(`${OPENING}${writtenName(node, state)}]:`);
   if (node.children?.length) {
-    written += tracker.move(spacesItemByItself(node, parent) ? `\n${INDENT}` : " ");
     tracker.shift(INDENT.length);
-    const body = state.containerFlow(
-      interruptsParagraph(node, parent, state) ? withFirstItemOpened(node) : node,
-      tracker.current()
+    const body = state.indentLines(
+      state.containerFlow(
+        interruptsParagraph.has(node) ? withFirstItemOpened(node) : node,
+        tracker.current()
+      ),
+      (line, index) => (index === 0 || /^[\t ]*$/.test(line) ? line : `${INDENT}${line}`)
     );
-    written += tracker.move(
-      state.indentLines(body, (line, index) =>
-        index === 0 || /^[\t ]*$/.test(line) ? line : `${INDENT}${line}`
-      )
-    );
+    written += `${startsBelowItsName.has(node) ? `\n${INDENT}` : " "}${body}`;
   }
   exit();
   return written;
 }
 
+function colonFollows(
+  node: Reference,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): boolean {
+  if (parent === undefined || info.after !== ":") return false;
+  const index = indexIn(parent, node, state);
+  const next = parent.children
+    .slice(index + 1, index + 3)
+    .filter((child, position) => position === 0 || child.type !== "html");
+  return state
+    .containerPhrasing({ ...parent, children: next } as Parent, {
+      ...info,
+      before: "]",
+      after: "\n",
+    })
+    .startsWith(":");
+}
+
 function referenceHandler(
   node: Reference,
-  _parent: Parent | undefined,
+  parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
-  const readsAsDefinition = info.before === "\n" && info.after === ":" && !afterCheckbox.has(node);
+  const readsAsDefinition =
+    info.before === "\n" && !afterCheckbox.has(node) && colonFollows(node, parent, state, info);
   return `${OPENING}${writtenName(node, state)}]${readsAsDefinition ? "\\" : ""}`;
 }
 referenceHandler.peek = () => "[";

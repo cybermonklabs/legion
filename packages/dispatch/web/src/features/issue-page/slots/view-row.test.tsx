@@ -17,12 +17,12 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../../api/queries";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
@@ -102,7 +102,6 @@ function answerReads() {
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),

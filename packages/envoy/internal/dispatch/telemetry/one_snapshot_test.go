@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,7 +144,7 @@ func TestTheStoredViewsReadOneSnapshotWhileARefreshStoresTheNext(t *testing.T) {
 		for _, planner := range empty.planners {
 			for _, settings := range []string{"", ", aggregate_functions_null_for_empty = 1, empty_result_for_aggregation_by_empty_set = 1"} {
 				query := empty.query + " SETTINGS enable_analyzer = " + planner + settings
-				if _, err := admin.Query(t.Context(), query); !telemetry.IsCode(err, throwIfNonZero) || !strings.Contains(err.Error(), missing) {
+				if _, err := admin.Query(t.Context(), query); !eventstoreaccess.IsCode(err, throwIfNonZero) || !strings.Contains(err.Error(), missing) {
 					t.Errorf("with events.%s empty, %s: %v, want the error that names the missing snapshot", empty.table, query, err)
 				}
 			}
@@ -184,7 +184,7 @@ func checkSnapshotViewGrants(t *testing.T, store *telemetrytest.Store, at string
 			query := fmt.Sprintf("SELECT count() FROM events.%s_of_snapshot(snapshot = (fromUnixTimestamp64Milli(%s, 'UTC'), unhex('%s'))%s)",
 				view.name, ms, id, view.args)
 			for _, planner := range []struct {
-				login    telemetry.Login
+				login    eventstoreaccess.Login
 				settings string
 			}{
 				{telemetrytest.Reader, ""},
@@ -194,7 +194,7 @@ func checkSnapshotViewGrants(t *testing.T, store *telemetrytest.Store, at string
 					t.Errorf("%s as DispatchReader%s gave %s rows, want %s", query, planner.settings, got, view.want)
 				}
 				got, err := store.Client(planner.login).Query(t.Context(), query+planner.settings)
-				if !telemetry.IsCode(err, accessDenied) {
+				if !eventstoreaccess.IsCode(err, accessDenied) {
 					t.Errorf("%s as %s%s gave %q (%v), want access denied", query, planner.login.User, planner.settings, got, err)
 				}
 			}
