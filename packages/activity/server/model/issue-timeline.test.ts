@@ -132,8 +132,8 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
         });
       const allowed = await get(saved.id);
       expect(allowed.markers.rows.map(({ id }) => id)).toEqual([
-        "stage-native",
         "pull-example/widgets-7-opened",
+        "stage-native",
       ]);
       expect(await getLane(saved.id)).toEqual([[{ bucket: 0, kind: "pull.opened" }]]);
       expect(readIssueEvents().explore?.rows).toEqual([
@@ -402,8 +402,8 @@ test("public history after an issue moves projects keeps one rendered mark per I
       (selection) => new TimelineRead(model, selection).markers("DEMO-1", null, null, null, 50)
     );
     expect(shown.map(({ id, at, label }) => [id, at, label])).toEqual([
-      ["stage-history", 20, "pass"],
       ["pull-old-opened", 35, "opened"],
+      ["stage-history", 20, "pass"],
     ]);
   } finally {
     model.close();
@@ -517,9 +517,9 @@ test.each([
     const generation = await model.refresh(data, first, signal());
     const demo = await get("DEMO-1", generation.id);
     const open = await get("OPEN-1", generation.id);
-    expect(markersSchema.parse(demo).markers.rows.map(({ id }) => id)).toEqual([stage.id, pull.id]);
+    expect(markersSchema.parse(demo).markers.rows.map(({ id }) => id)).toEqual([pull.id, stage.id]);
     if (moved)
-      expect(markersSchema.parse(demo).markers.rows[1]?.label).toEqual("Former project pull");
+      expect(markersSchema.parse(demo).markers.rows[0]?.label).toEqual("Former project pull");
     expect(markersSchema.parse(open).markers.rows.map(({ id }) => id)).toEqual([opens.id]);
     const raw = savedStorage();
     const beforeRevision =
@@ -830,7 +830,7 @@ test.each(["core.034", "core.035"] as const)(
       const current = await read();
       expect(current.receipt.generation).toBe(updated.id);
       expect(current.markers.rows.map(({ id }) => id)).toEqual(
-        held ? [stage.id, pull.id, future.id] : [pull.id]
+        held ? [future.id, pull.id, stage.id] : [pull.id]
       );
     } finally {
       upgraded.close();

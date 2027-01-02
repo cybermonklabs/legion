@@ -502,6 +502,22 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       }
     }
     async function checkIssueTranscript() {
+      const issueMarkers = await get("/api/timeline/markers", new URLSearchParams(details));
+      assert.equal(issueMarkers.status, 200);
+      const agent = { kind: "agent", host: h, sessionId: s, role: "worker" };
+      assert.deepEqual(
+        markersSchema
+          .parse(await issueMarkers.json())
+          .markers.rows.map(({ kind, author }) => [kind, author]),
+        [
+          ["compaction", agent],
+          ["pull.merged", null],
+          ["stage.review", null],
+          ["pull.opened", null],
+          ["artifact.created", { kind: "person", name: "fixture-person@example.invalid" }],
+          ["issue.claimed", agent],
+        ]
+      );
       details.set("host", h);
       details.set("session", s);
       const markers = await get("/api/timeline/markers", details);

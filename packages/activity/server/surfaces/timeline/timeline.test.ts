@@ -1,6 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { errorSchema } from "../../../shared/contract";
 import {
+  finishedIssueStatus,
+  type Marker,
+  type Markers,
   markerLabelCharacters,
   markersSchema,
   rolesSchema,
@@ -22,7 +25,7 @@ import { createSources, TranscriptObservationError } from "../../sources";
 import { queries } from "../../sources/queries";
 import { createReader, StoreResponseError } from "../../sources/store";
 import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
-import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
+import type { Evidence, MarkerRecord, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
 import { skillHistoryCallsQuery } from "./skills";
 import { effortByKey, storedEffort, targetWork } from "./target-work";
@@ -592,7 +595,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     const moreMarks = markersSchema.parse(
       await (await get("timeline/markers", `${detail}&cursor=${issueMarks.markers.next}`)).json()
     );
-    expect(moreMarks.markers.rows.map(({ id }) => id)).toEqual(["z-48", "z-49"]);
+    expect(moreMarks.markers.rows.map(({ id }) => id)).toEqual(["session-mark", "issue-mark"]);
     const malformed = await get("timeline/markers", `${detail}&cursor=not.a.cursor`);
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toMatchObject({ error: { code: "invalid_cursor" } });
@@ -3114,7 +3117,7 @@ test("discloses minute resolution in a short window and preserves exact markers"
 test.each([
   ["timeline", "", "issues", "key", "DEMO-148"],
   ["timeline/sessions", "&issue=DEMO-2&role=worker", "sessions", "sessionId", "worker-1040"],
-  ["timeline/markers", "&issue=DEMO-2", "markers", "id", "z-48"],
+  ["timeline/markers", "&issue=DEMO-2", "markers", "id", "session-mark"],
   ["timeline/transcript", "&issue=DEMO-2&host=good&session=same", "entries", "id", "line-50"],
 ] as const)(
   "binds each page of %s to its window selector, and refuses a cursor with another one",
@@ -3392,8 +3395,8 @@ test("a marker label longer than the limit is cut and marked", async () => {
     expect(
       rows.map(({ id: key, label, truncated }) => [key, [...label].length, truncated])
     ).toEqual([
-      ["cut", markerLabelCharacters, true],
       ["whole", markerLabelCharacters, undefined],
+      ["cut", markerLabelCharacters, true],
     ]);
   } finally {
     model.close();
@@ -3517,6 +3520,275 @@ test("only the Timeline route that waits on the transcript store says so", () =>
       .map(({ path }) => path);
     // The read pool keeps a worker free of store reads only for routes that declare them.
     expect(declared).toEqual(["/api/timeline/transcript"]);
+  } finally {
+    model.close();
+  }
+});
+
+test("an issue scope lists the issues that are not done, and finished=1 lists the done ones in pages of the same order", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const done = new Set(["DEMO-2", ...Array.from({ length: 55 }, (_, i) => `DEMO-${100 + i}`)]);
+  const issues = sources.issues;
+  sources.issues = async function* (cut, signal) {
+    for await (const issue of issues(cut, signal))
+      yield done.has(issue.key)
+        ? { ...issue, status: finishedIssueStatus }
+        : issue.key === "DEMO-155"
+          ? { ...issue, status: "todo" }
+          : issue;
+  };
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const get = (query: string) =>
+      handle(
+        new Request(`http://localhost/api/timeline?root=DEMO-1&${window}&${query}`, {
+          headers: header,
+        })
+      );
+    const byEffort = (rows: { key: string; timeByPart: TimeParts | null }[]) => {
+      const order = rows.map(({ key, timeByPart }) => [timeByPart?.work ?? 0, key] as const);
+      expect(order).toEqual(
+        order.toSorted(([a, x], [b, y]) => b - a || (x < y ? -1 : x > y ? 1 : 0))
+      );
+      return order;
+    };
+    const active = timelineSchema.parse(await (await get("")).json());
+    expect(active.totals.issues).toBe(62);
+    expect(active.finishedIssues).toBe(56);
+    expect(active.issues.next).toBeNull();
+    expect(active.issues.rows.map(({ key }) => key)).toEqual([
+      "DEMO-1",
+      "DEMO-155",
+      "DEMO-156",
+      "DEMO-157",
+      "DEMO-158",
+      "DEMO-159",
+    ]);
+    expect(byEffort(active.issues.rows)[0]?.[0]).toBeGreaterThan(0);
+    expect(timelineSchema.parse(await (await get("finished=0")).json())).toEqual(active);
+
+    const firstBody = await (await get("finished=1")).json();
+    const first = timelineMoreSchema.parse(firstBody);
+    expect(firstBody).not.toHaveProperty("totals");
+    expect(firstBody).not.toHaveProperty("finishedIssues");
+    expect(first.issues.rows).toHaveLength(50);
+    const cursor = encodeURIComponent(first.issues.next ?? "missing");
+    const second = timelineMoreSchema.parse(
+      await (await get(`finished=1&cursor=${cursor}`)).json()
+    );
+    expect(second.issues.next).toBeNull();
+    const rows = [...first.issues.rows, ...second.issues.rows];
+    expect(rows.map(({ key }) => key).toSorted()).toEqual([...done].toSorted());
+    expect(new Set(rows.map(({ status }) => status))).toEqual(new Set([finishedIssueStatus]));
+    const order = byEffort(rows);
+    expect(order[0]?.[1]).toBe("DEMO-2");
+    expect(order[0]?.[0]).toBeGreaterThan(0);
+
+    for (const query of [`cursor=${cursor}`, `finished=0&cursor=${cursor}`]) {
+      const refused = await get(query);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    }
+    const invalid = await get("finished=yes");
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: { code: "invalid_parameter" } });
+  } finally {
+    model.close();
+  }
+});
+
+test.each([
+  ["with", refresh],
+  ["without", undefined],
+] as const)(
+  "each session row of an issue lists the buckets of its compactions while it belongs to the issue, %s the Timeline's prepared rows",
+  async (_, steps) => {
+    const model = openModel(":memory:", migrations);
+    const sources = fixture();
+    const compaction = (issueKey: string, sessionId: string, at: number): MarkerRecord => ({
+      issueKey,
+      id: `compaction-${sessionId}-${at}`,
+      at,
+      kind: "compaction",
+      label: "Context compacted",
+      href: null,
+      host: "good",
+      sessionId,
+    });
+    const markers = sources.markers;
+    sources.markers = async function* (cut, signal) {
+      yield* markers(cut, signal);
+      yield compaction("DEMO-2", "same", t);
+      yield compaction("DEMO-2", "same", t + minute + 5_000);
+      yield compaction("DEMO-2", "same", t + 3 * minute + 5);
+      yield compaction("DEMO-1", "same", t + 2 * minute + 5);
+      yield compaction("DEMO-2", "outside", t + 30_000);
+      yield compaction("DEMO-2", "outside", t + 2 * minute);
+    };
+    try {
+      const { id } = await model.refresh(sources, span, new AbortController().signal, steps);
+      const handle = createHandler(routes({ model, sources }));
+      const page = async (role: string) =>
+        sessionsSchema.parse(
+          await (
+            await handle(
+              new Request(
+                `http://localhost/api/timeline/sessions?root=DEMO-1&issue=DEMO-2&role=${role}&generation=${id}&from=2025-01-01T00:00:00.000Z&to=2025-01-01T00:04:00.000Z`,
+                { headers: header }
+              )
+            )
+          ).json()
+        ).sessions.rows;
+      expect(
+        (await page("lead")).map(({ host, sessionId, compactions }) => [
+          host,
+          sessionId,
+          compactions,
+        ])
+      ).toEqual([["good", "same", [1, 3]]]);
+      const workers = new Map(
+        (await page("worker")).map(({ host, sessionId, compactions }) => [
+          `${host}/${sessionId}`,
+          compactions,
+        ])
+      );
+      expect([
+        workers.get("good/old-open"),
+        workers.get("good/outside"),
+        workers.get("lag/same"),
+      ]).toEqual([[], [0], []]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("an issue's events come newest first with their authors, and a filter keeps its own pages", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const person = { kind: "user", id: "person@example.com" };
+  const mark = (
+    id: string,
+    at: number,
+    kind: string,
+    actor?: { kind: string; id: string }
+  ): MarkerRecord => ({
+    issueKey: "DEMO-2",
+    id,
+    at,
+    kind,
+    label: id,
+    href: null,
+    ...(actor && { actor }),
+  });
+  const comments = Array.from({ length: 60 }, (_, i) => `dispatch-c${String(i).padStart(2, "0")}`);
+  sources.markers = async function* () {
+    yield mark("dispatch-1", t + minute, "issue.created", person);
+    yield mark("dispatch-2", t + minute + 1, "comment.created", person);
+    yield mark("dispatch-3", t + minute + 2, "comment.created", {
+      kind: "session",
+      id: "old-open",
+    });
+    yield mark("dispatch-4", t + minute + 3, "issue.updated", { kind: "session", id: "same" });
+    yield mark("dispatch-5", t + minute + 4, "ask.opened", { kind: "session", id: "no-member" });
+    yield mark("dispatch-6", t + minute + 5, "ask.answered", { kind: "system", id: "dispatch" });
+    yield mark("dispatch-7", t + minute + 6, "issue.closed");
+    yield mark("dispatch-8", t + minute + 7, "comment.created", { kind: "system", id: "bot" });
+    yield mark("pull-example-1-opened", t + minute + 8, "pull.opened");
+    yield {
+      ...mark("compaction-a", t + minute + 9, "compaction"),
+      host: "good",
+      sessionId: "same",
+    };
+    yield mark("dispatch-9", t + minute + 9, "issue.claimed", person);
+    for (const [i, id] of comments.entries())
+      yield mark(id, t + 2 * minute + i, "comment.created", person);
+  };
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const get = (query: string) =>
+      handle(
+        new Request(
+          `http://localhost/api/timeline/markers?root=DEMO-1&issue=DEMO-2&generation=${id}&${window}&${query}`,
+          { headers: header }
+        )
+      );
+    const read = async (query: string) => {
+      const rows: Marker[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: Markers["markers"] = markersSchema.parse(
+          await (
+            await get(`${query}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`)
+          ).json()
+        ).markers;
+        rows.push(...page.rows);
+        cursor = page.next;
+      } while (cursor !== null);
+      return rows;
+    };
+    const personAuthor = { kind: "person", name: "person@example.com" } as const;
+    const all = await read("");
+    expect(all.map(({ id: key }) => key)).toEqual([
+      ...comments.toReversed(),
+      "dispatch-9",
+      "compaction-a",
+      "pull-example-1-opened",
+      "dispatch-8",
+      "dispatch-7",
+      "dispatch-6",
+      "dispatch-5",
+      "dispatch-4",
+      "dispatch-3",
+      "dispatch-2",
+      "dispatch-1",
+    ]);
+    expect(Object.fromEntries(all.slice(60).map(({ id: key, author }) => [key, author]))).toEqual({
+      "dispatch-9": personAuthor,
+      "compaction-a": { kind: "agent", host: "good", sessionId: "same", role: "lead" },
+      "pull-example-1-opened": null,
+      "dispatch-8": null,
+      "dispatch-7": null,
+      "dispatch-6": null,
+      "dispatch-5": { kind: "agent", host: null, sessionId: "no-member", role: null },
+      "dispatch-4": { kind: "agent", host: null, sessionId: "same", role: null },
+      "dispatch-3": { kind: "agent", host: "good", sessionId: "old-open", role: "worker" },
+      "dispatch-2": personAuthor,
+      "dispatch-1": personAuthor,
+    });
+    expect(all.slice(0, 60).every(({ author }) => author?.kind === "person")).toBe(true);
+
+    const commentsPage = markersSchema.parse(await (await get("filter=comments")).json()).markers;
+    expect(commentsPage.rows).toHaveLength(50);
+    expect((await read("filter=comments")).map(({ id: key }) => key)).toEqual([
+      ...comments.toReversed(),
+      "dispatch-2",
+    ]);
+    expect((await read("filter=status")).map(({ id: key }) => key)).toEqual([
+      "dispatch-7",
+      "dispatch-4",
+      "dispatch-1",
+    ]);
+    expect((await read("filter=asks")).map(({ id: key }) => key)).toEqual([
+      "dispatch-6",
+      "dispatch-5",
+    ]);
+    expect((await read("filter=all")).map(({ id: key }) => key)).toEqual(
+      all.map(({ id: key }) => key)
+    );
+    expect(
+      (await read("host=good&session=same")).map(({ id: key, author }) => [key, author?.kind])
+    ).toEqual([["compaction-a", "agent"]]);
+
+    const wrongList = await get(`filter=all&cursor=${encodeURIComponent(commentsPage.next ?? "")}`);
+    expect(wrongList.status).toBe(400);
+    expect(await wrongList.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    const invalid = await get("filter=people");
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: { code: "invalid_parameter" } });
   } finally {
     model.close();
   }
