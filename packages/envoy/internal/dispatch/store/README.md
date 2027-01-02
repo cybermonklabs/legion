@@ -418,6 +418,7 @@ From the merge until every server runs the new build, start no fill and let no p
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+It does the same for a table that a server drops while it serves (`retiredUpkeepSteps`), once it is gone.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.

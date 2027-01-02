@@ -441,9 +441,6 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
-// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
-// batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
@@ -451,6 +448,16 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 			leaving = append(leaving, name)
 		}
 	}
+	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
+		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
+	if err != nil {
+		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+	}
+	dropped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+	}
+	leaving = append(leaving, dropped...)
 	if len(leaving) == 0 {
 		return nil
 	}
