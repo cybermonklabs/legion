@@ -577,7 +577,7 @@ describe("task start reads task from Dispatch", () => {
     );
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("timed out");
-    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 64000]);
+    expect(delays).toEqual([1000, 2000, 4000, 8000, ...Array(8).fill(10_000)]);
     expect(stderr.join("")).not.toContain(secretToken);
   });
   test("credential at truncation boundary is fully redacted", async () => {
