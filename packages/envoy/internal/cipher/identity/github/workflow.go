@@ -40,6 +40,9 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
+	if entry, listed := p.reads[resultKey{repository, workflow}]; listed {
+		return readRun(token, key, entry, workflowRef, jobRef, session, projects)
+	}
 	if entry, reserved := p.deploys[resultKey{repository, workflow}]; reserved {
 		if entry.Ref != ref {
 			return exchange.Claims{}, fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)

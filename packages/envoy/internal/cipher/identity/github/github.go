@@ -204,6 +204,9 @@ func New(c Config) (*Provider, error) {
 	if err := p.addDeploys(c.Deploys, spelledBy, exactly, takenBy); err != nil {
 		return nil, err
 	}
+	if err := p.addReads(c.Reads, spelledBy); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
