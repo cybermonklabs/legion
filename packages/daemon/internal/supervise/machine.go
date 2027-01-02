@@ -1546,7 +1546,7 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	return m.stopTaskProcess(ctx, generation, 0)
+	return m.stopTaskProcess(ctx, generation, true, 0)
 }
 
 // StopReadyTaskProcess ends the expected idle process and keeps its session for resume. The end of a process on a
@@ -1573,10 +1573,10 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	if m.staleRefusesClaim() {
 		relaunchFor = m.deps.PluginContract
 	}
-	return m.stopTaskProcess(ctx, expected.Generation, relaunchFor)
+	return m.stopTaskProcess(ctx, expected.Generation, false, relaunchFor)
 }
 
-func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, relaunchFor int) error {
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, endsWork bool, relaunchFor int) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -1585,7 +1585,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, relaun
 		return errors.New("the task process has no recorded locator for this claim")
 	}
 	if !m.claim.ProcessEndedAt().IsZero() && RunsNothingState(m.claim.State) {
-		if m.owedWrite != nil {
+		if endsWork && m.dropTurn() || m.owedWrite != nil {
 			return m.persist(ctx)
 		}
 		return nil
@@ -1597,6 +1597,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, relaun
 		}
 		m.markObservedProcessEnd(observed)
 		m.recordEndCause(*daemonAsked("end", "the daemon stopped the task's process"))
+	}
+	if endsWork {
+		m.dropTurn()
 	}
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
@@ -2467,6 +2470,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 		if ev.Again && m.claim.State != StateReady {
+			if m.claim.State == StateWorking && m.noteTurn(ev) {
+				return false, m.persist(ctx)
+			}
 			return false, nil
 		}
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
@@ -2474,6 +2480,12 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnEnd:
+		if ev.Saved != "" {
+			if m.savedEndSettles(ev) && m.dropTurn() {
+				return false, m.persist(ctx)
+			}
+			return false, nil
+		}
 		sentBy := m.turnEndGeneration(ev)
 		if m.turnEndTaken.took(sentBy, ev.Number) {
 			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
@@ -3662,6 +3674,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
+	spec.CutTurn = m.claim.SessionRun.OwesTurn()
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {

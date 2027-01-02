@@ -138,7 +138,6 @@
           "^packages/dispatch/web/src/features/decision-card/StatementNamesError\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/WritableDecisionCard\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/adapters\\.ts$",
-          "^packages/dispatch/web/src/features/decision-card/block-words\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/change-anchor\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/decision-card-words\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/stored-reading\\.ts$",

@@ -32,9 +32,9 @@ const OwnerComputesAdmittedDeliveryRank ownerrule.Rule = "compute an admitted pr
 // project's issue.
 const OwnerReadsProjectRankOrder ownerrule.Rule = "read an admitted project's committed delivery-rank order"
 
-// OwnerPublishesRankOrders gives each project whose delivery-rank order a write moves its new order, a project that the
-// writer does not see too. The order goes into that project's own event, and the writer's answer names no such project.
-const OwnerPublishesRankOrders ownerrule.Rule = "publish the delivery-rank orders that a write moves"
+// OwnerFindsMovedRankOrders finds the projects whose delivery-rank order an issue write can move through its blockers,
+// a project hidden from the writer too, so that its stored order does not stay old. The writer learns no name of them.
+const OwnerFindsMovedRankOrders ownerrule.Rule = "find the projects whose delivery order an issue write moves"
 
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a visible issue"
