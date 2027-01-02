@@ -705,6 +705,7 @@ func main() {
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
 	go func() {
+		// arch: receives id=frontdoor-broker at="Secrets broker" from="Other outside services" via="HTTP behind an AWS load balancer or Tailscale HTTPS proxy" crosses="forwarded credential API requests, broker approval pages, and health checks" direction="two-way" when="certificateArn or tailnet"
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
 			stopNotify()

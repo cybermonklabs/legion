@@ -710,6 +710,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		}
 	}
 	p.fullAt = time.Time{}
+	// arch: receives id=dispatch-listener-project-privacy at="Envoy listener"
 	held, err := p.kv.HeldEntriesFrom(ctx, ">", state)
 	if err != nil {
 		return nil, nil, err
