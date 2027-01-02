@@ -33,12 +33,12 @@ func runProjectUpdate(ctx context.Context, x dispatchcli.Exec, args []string) er
 	if hasAssignee && strings.TrimSpace(assignee) == "" {
 		return clikit.Usage("--default-assignee cannot be empty: a project keeps a default assignee, so give the email of the person who takes its unowned work.")
 	}
-	if x.DryRun() {
-		return projectArgsPreview(x, append([]projectArg{{name: "project", value: key}}, projectGivenArgs(x, "default-assignee", "default-repository", "proven-sessions")...)...)
-	}
 	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
+	}
+	if x.DryRun() {
+		return projectArgsPreview(x, append([]projectArg{{name: "project", value: key}}, projectGivenArgs(x, "default-assignee", "default-repository", "proven-sessions")...)...)
 	}
 	body := projects.UpdateInput{Actor: actor}
 	if hasAssignee {

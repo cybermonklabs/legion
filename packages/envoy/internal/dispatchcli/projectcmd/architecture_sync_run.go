@@ -23,6 +23,9 @@ func runArchitectureSync(ctx context.Context, x dispatchcli.Exec, _ []string) er
 		}
 		in.Body = projects.ArchitectureSyncInput{Repos: []string{repo}}
 	}
+	if _, err := x.Session(ctx); err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return projectArgsPreview(x, projectGivenArgs(x, "project", "repo")...)
 	}

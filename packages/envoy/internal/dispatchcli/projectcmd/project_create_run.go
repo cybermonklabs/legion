@@ -16,12 +16,12 @@ func runProjectCreate(ctx context.Context, x dispatchcli.Exec, _ []string) error
 	key, _ := flags.GetString("key")
 	name, _ := flags.GetString("name")
 	assignee, _ := flags.GetString("default-assignee")
-	if x.DryRun() {
-		return projectArgsPreview(x, projectGivenArgs(x, "key", "name", "default-assignee")...)
-	}
 	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
+	}
+	if x.DryRun() {
+		return projectArgsPreview(x, projectGivenArgs(x, "key", "name", "default-assignee")...)
 	}
 	body := projects.CreateInput{Key: key, Name: name, DefaultAssignee: assignee, Actor: actor}
 	var project projects.Project
