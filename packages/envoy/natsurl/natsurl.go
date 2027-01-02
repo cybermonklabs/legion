@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -125,7 +126,11 @@ func address(server string) string {
 	if ip := net.ParseIP(host); ip != nil {
 		host = ip.String()
 	}
-	return net.JoinHostPort(host, cmp.Or(parsed.Port(), map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme], "4222"))
+	port := cmp.Or(parsed.Port(), map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme], "4222")
+	if number, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(number)
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of

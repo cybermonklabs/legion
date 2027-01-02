@@ -207,8 +207,8 @@ func newGuardedSidesRig(t *testing.T, small, rest roles.Group) *sidesRig {
 	rolestoretest.ProvisionMissing(t, &testnats.Cluster{Servers: []*testnats.Server{testnats.ServerAt(url)}}, rig.admin)
 	rolestoretest.Private(t, rig.admin)
 	rolestoretest.Serve(t, rig.admin, small, rest)
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			conn, err := natsgo.Connect(url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 			if err == nil {
 				_, err = conn.Request(natsgrant.LoginSubject, nil, 10*time.Second)
