@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1089,7 +1090,7 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	apitest.UploadAs(t, handler, issue.Key, "copy.md", deletedCopiedAsk, "alice")
 	copied := apitest.ReadDecisionDocument(t, database, issue.Key, "copy-md")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, copied, "dispatch://"+issue.Key+"/artifact/copy-md", func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry nodes.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
 			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
 		}
 	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
@@ -1109,7 +1110,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	decision, shaped := refs.BlockAddress(deciding.RefKey, "d1"), refs.BlockAddress(targeted.RefKey, "t1")
 	address := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+choices.Slug, "d1")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, targeted, targetRef, func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry nodes.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)

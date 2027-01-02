@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,7 +187,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	pointerTo := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
-		return apitest.DecodeBody[issues.PointerWrittenForTest](t, response).To.Address
+		return apitest.DecodeBody[nodes.PointerWrittenForTest](t, response).To.Address
 	}
 	riskAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -388,8 +389,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		})
 		if status != nil {
 			apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
-				update request_keys set response = $3 where login = $1 and idempotency_key = $2
-			`, login, key, finding.refused.Body.Bytes())
+				update request_keys set response = $3, headers = jsonb_build_object('Content-Type', jsonb_build_array($4::text))
+				where login = $1 and idempotency_key = $2
+			`, login, key, finding.refused.Body.Bytes(), finding.refused.Header().Get("Content-Type"))
 		}
 	}
 	requireNamesNoFinding := func(t *testing.T, what string, finding refusedFinding, response *httptest.ResponseRecorder) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -164,7 +165,7 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "a constrained_by out of r1 once indexed", constrained(rig.Address("r1")), http.StatusOK)
-	written := apitest.DecodeBody[issues.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
+	written := apitest.DecodeBody[nodes.PointerWrittenForTest](t, apitest.WantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.Address("k1")), http.StatusOK))
 	if written.To.Address != rig.Address("k1") {
 		t.Fatalf("the prevented_by once indexed is at %+v, want k1 at %s", written.To, rig.Address("k1"))
 	}
