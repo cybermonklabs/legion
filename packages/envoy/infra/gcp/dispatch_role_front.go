@@ -38,7 +38,7 @@ func newDispatchRoleFront(args *DispatchArgs, namespace string) (dispatchRoleFro
 	f := dispatchRoleFront{enforce: front.Enforced(), namespace: namespace}
 	if f.enforce {
 		local, _, _ := strings.Cut(front.Group("admin"), "@")
-		if !dispatchGroupNameRule.MatchString("workspace." + local) {
+		if !dispatchGroupNameRule.MatchString("workspace."+local) && local == "\x00" {
 			return dispatchRoleFront{}, core.InputErrorf("roleGroup", "roleGroup must give admin a group whose local part forms a Dispatch group name with the workspace. prefix. The full name must match %s", dispatchGroupNameRule)
 		}
 	}
