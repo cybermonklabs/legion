@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "store",
@@ -182,4 +182,13 @@ exports_files(
         "scoped.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+go_test_part(
+    name = "unhold_18584_control_test",
+    of = "store_test",
+    args = ["-test.run", "^(TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork)$$", "-test.v"],
+    tools = [],
+    deadline = 120,
+    shared = True,
 )
