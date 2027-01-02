@@ -27,7 +27,6 @@ const (
 type turn struct {
 	model  string
 	cost   float64
-	status int
 	result *result
 }
 
@@ -167,7 +166,6 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		Subtype string `json:"subtype"`
 		State   string `json:"state"`
 		Command string `json:"command_uuid"`
-		Status  int    `json:"error_status"`
 		Phase   string `json:"status"`
 		Prompts []any  `json:"user_message_uuids"`
 	}
@@ -199,7 +197,6 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
-		c.turn.status = message.Status
 		return agentrun.Signal{Asked: true}
 	case message.Type == "system" && message.Subtype == "background_tasks_changed":
 		var list struct {
@@ -333,8 +330,8 @@ func readData(refused *acp.RequestError) errorData {
 
 func (t turn) failure(failure error) journal.TurnError {
 	read := journal.TurnError{Message: failure.Error()}
-	status := t.status
-	if t.result != nil && t.result.Status != 0 {
+	status := 0
+	if t.result != nil {
 		status = t.result.Status
 	}
 	if refused, answered := errors.AsType[*acp.RequestError](failure); answered {

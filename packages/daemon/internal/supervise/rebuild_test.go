@@ -359,6 +359,7 @@ var rebuildFields = map[string]string{
 	"cutStartNoProcess":     "kept: the generation whose start a project release cut before it started a process, which the row does not record; the release's settle reads it",
 	"cutStartAttempt":       "kept: the start a project release cut; the cut stands only while that start is still the latest",
 	"turnOutcomeDecided":    "kept: a test's hook",
+	"capacityRefusals":      built + ": the rebuild first tells the pacer of each refusal whose turn the row holds; a refusal the row does not hold was not stored, and its report counts when it comes again",
 	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",

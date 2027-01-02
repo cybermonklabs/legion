@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 const (
@@ -283,14 +284,11 @@ func (t *taskwayRuns) useCapacityTurnEnds(save func(context.Context, claim.Token
 }
 
 func capacityStatus(code string) int {
-	switch code {
-	case "429":
-		return http.StatusTooManyRequests
-	case "529":
-		return 529
-	default:
+	status, err := strconv.Atoi(code)
+	if err != nil || !wakepace.RefusesCapacity(status) {
 		return 0
 	}
+	return status
 }
 
 func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Token, supervise.Event) bool) {
@@ -472,8 +470,8 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	save := recorder.SaveTurnEnd
-	if saveCapacity != nil && launcherconn.AuthenticatedLauncherTurnEnd(ctx) &&
-		ended.End.Reason == launcherwire.EndReasonFailed && ended.End.Error != nil && capacityStatus(ended.End.Error.Code) != 0 {
+	if saveCapacity != nil && ended.End.Reason == launcherwire.EndReasonFailed && ended.End.Error != nil &&
+		capacityStatus(ended.End.Error.Code) != 0 {
 		save = saveCapacity
 	}
 	saved, err := save(ctx, token, ended, now())

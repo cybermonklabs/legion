@@ -1,6 +1,7 @@
 package wakepace
 
 import (
+	"net/http"
 	"slices"
 	"sort"
 	"sync"
@@ -12,6 +13,12 @@ const (
 	capacityHoldTime       = 2 * time.Minute
 	capacityReceiptHistory = capacityWindow + capacityHoldTime
 )
+
+// RefusesCapacity reports whether a model provider's HTTP status refuses a request
+// for lack of capacity: 429 (too many requests) or 529 (overloaded).
+func RefusesCapacity(status int) bool {
+	return status == http.StatusTooManyRequests || status == 529
+}
 
 // CapacityRefusal is a distinct accepted report from a claim.
 type CapacityRefusal struct {
@@ -33,6 +40,7 @@ type capacityState struct {
 	refusals   []CapacityRefusal
 	hold       *CapacityHold
 	opening    bool
+	closing    bool
 	started    func(CapacityHold)
 	ended      func()
 }
@@ -75,30 +83,53 @@ func (p *Pacer) CapacityHold() *CapacityHold {
 
 // ReportReceivedCapacityRefusal applies a receipt that the daemon has already
 // authenticated and saved, with its original receipt time rather than a replay's time.
+// A report that starts a hold arms the hold's end at once and does not wait for
+// the admissions that began before it.
 func (p *Pacer) ReportReceivedCapacityRefusal(report CapacityRefusal) {
-	if p.limiter.Interval() == 0 || (report.Status != 429 && report.Status != 529) {
+	if p.limiter.Interval() == 0 || !RefusesCapacity(report.Status) {
 		return
 	}
 	p.mu.Lock()
-	newHold := p.takeCapacityRefusal(report)
+	arm := p.takeCapacityRefusal(report)
 	p.mu.Unlock()
-	if !newHold {
+	if arm == nil {
 		return
 	}
-	p.capacity.admissions.Lock()
+	arm()
+	if p.capacity.admissions.TryLock() {
+		p.openCapacityHold()
+		return
+	}
+	go func() {
+		p.capacity.admissions.Lock()
+		p.openCapacityHold()
+	}()
+}
+
+func (p *Pacer) openCapacityHold() {
 	p.mu.Lock()
 	c := &p.capacity
 	c.opening = false
-	arm, hold, start := p.schedule(c.hold.Until), c.hold, c.started
-	p.mu.Unlock()
-	p.capacity.admissions.Unlock()
-	if start != nil {
-		start(*hold)
+	hold, start := *c.hold, c.started
+	hold.Cause = slices.Clone(hold.Cause)
+	closing := c.closing
+	var timer uint64
+	if closing {
+		c.closing = false
+		p.timer++
+		timer = p.timer
 	}
-	arm()
+	p.mu.Unlock()
+	c.admissions.Unlock()
+	if start != nil {
+		start(hold)
+	}
+	if closing {
+		p.turn(timer)
+	}
 }
 
-func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) bool {
+func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) func() {
 	c := &p.capacity
 	now := p.now()
 	oldest := now.Add(-capacityReceiptHistory)
@@ -108,11 +139,11 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) bool {
 	c.refusals = slices.Insert(c.refusals, incoming, report)
 	cause := capacityCause(c.refusals, incoming)
 	if len(cause) == 0 {
-		return false
+		return nil
 	}
 	until := cause[len(cause)-1].At.Add(capacityHoldTime)
 	if !until.After(now) || c.hold != nil && !until.After(c.hold.Until) {
-		return false
+		return nil
 	}
 	starting := c.hold == nil
 	since := now
@@ -121,12 +152,11 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) bool {
 	}
 	c.hold = &CapacityHold{Since: since, Until: until, Cause: cause}
 	if !starting {
-		return false
+		return nil
 	}
 	c.opening = true
 	p.held = false
-	p.timer++
-	return true
+	return p.schedule(until)
 }
 
 func capacityCause(refusals []CapacityRefusal, incoming int) []CapacityRefusal {

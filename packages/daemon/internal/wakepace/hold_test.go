@@ -103,18 +103,14 @@ func TestCapacityTripHoldsTheNextWakeWhileAnEarlierAdmissionFinishes(t *testing.
 	}()
 	report("a")
 	report("a")
-	received := make(chan struct{})
-	go func() {
-		report("b")
-		close(received)
-	}()
-	testwait.Eventually(t, "the capacity trip closes new admissions", func() bool {
-		release, open := p.BeginAdmission()
-		if open {
-			release()
-		}
-		return !open
-	})
+	report("b")
+	if armed := clock.waitingTimers(); armed != 1 {
+		t.Fatalf("the hold armed %d timers while an earlier admission ran; want its end armed at once", armed)
+	}
+	if release, open := p.BeginAdmission(); open {
+		release()
+		t.Fatal("a new admission began after the capacity trip")
+	}
 	if _, ready := p.Join(Second).Bind(nil); ready {
 		t.Fatal("a new paced wake escaped while the hold waited for an earlier admission")
 	}
@@ -123,8 +119,10 @@ func TestCapacityTripHoldsTheNextWakeWhileAnEarlierAdmissionFinishes(t *testing.
 	}
 	release()
 	release = nil
-	testwait.Receive(t, "the earlier admission finishes and the hold takes effect", received)
-	if hold := p.CapacityHold(); hold == nil || hold.HeldWakes != 1 {
-		t.Fatalf("hold after the earlier admission finished = %+v; want one held wake", hold)
+	testwait.Eventually(t, "the earlier admission finishes and the hold takes effect", func() bool {
+		return p.CapacityHold() != nil
+	})
+	if hold := p.CapacityHold(); hold.HeldWakes != 1 || !hold.Until.Equal(origin.Add(2*time.Minute)) {
+		t.Fatalf("hold after the earlier admission finished = %+v; want one held wake until %s", hold, origin.Add(2*time.Minute))
 	}
 }

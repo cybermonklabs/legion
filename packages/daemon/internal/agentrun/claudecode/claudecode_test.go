@@ -536,6 +536,8 @@ func TestEndingOfATurn(t *testing.T) {
 		retry529  = `{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":529,"error":"overloaded"}`
 		retry401  = `{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":401,"error":"authentication_failed"}`
 		failed    = `{"type":"result","subtype":"success","is_error":true,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
+		failed529 = `{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
+		failed401 = `{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
 		succeeded = `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"origin":{"kind":"human"}}`
 	)
 	yes, no := true, false
@@ -559,17 +561,31 @@ func TestEndingOfATurn(t *testing.T) {
 			want: journal.Ending{Reason: launcherwire.EndReasonStopped, CostUSD: 0.5},
 		},
 		"an overloaded model": {
-			messages: []string{retry529, failed},
+			messages: []string{retry529, failed529},
 			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded.", Data: json.RawMessage(`{"errorKind":"server_error"}`)},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "529", Message: "API Error: 529 Overloaded.", Retryable: &yes,
 			}},
 		},
 		"a refused login": {
-			messages: []string{retry401, failed},
+			messages: []string{retry401, failed401},
 			failure:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "401", Message: "Authentication required",
+			}},
+		},
+		"a retried 529 that ends in a refused login": {
+			messages: []string{retry529, failed},
+			failure:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "-32000", Message: "Authentication required",
+			}},
+		},
+		"an overloaded model whose result names no status": {
+			messages: []string{retry529, failed},
+			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded.", Data: json.RawMessage(`{"errorKind":"server_error"}`)},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "server_error", Message: "API Error: 529 Overloaded.",
 			}},
 		},
 		"a used up limit": {

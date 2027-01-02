@@ -294,6 +294,11 @@ func (p *Pacer) turn(timer uint64) {
 			arm()
 			return
 		}
+		if p.capacity.opening {
+			p.capacity.closing = true
+			p.mu.Unlock()
+			return
+		}
 		p.capacity.hold = nil
 		ended = p.capacity.ended
 		p.limiter.resume(now)

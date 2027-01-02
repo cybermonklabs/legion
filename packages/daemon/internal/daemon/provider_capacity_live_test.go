@@ -744,16 +744,14 @@ func (w *capacityLiveLauncher) checkSaved(end shimwire.LauncherTurnEnded) {
 	var generation, number uint64
 	var code string
 	var at time.Time
-	var capacity bool
-	err := w.r.st.Pool().QueryRow(w.t.Context(), `select claim_token, generation, number, coalesce(record->'error'->>'code', ''), recorded_at, coalesce(capacity_refusal, false)
-		from taskway_turn_ends where session = $1 and turn = $2`, end.Session, end.End.Turn).Scan(&token, &generation, &number, &code, &at, &capacity)
+	err := w.r.st.Pool().QueryRow(w.t.Context(), `select claim_token, generation, number, coalesce(record->'error'->>'code', ''), recorded_at
+		from taskway_turn_ends where session = $1 and turn = $2`, end.Session, end.End.Turn).Scan(&token, &generation, &number, &code, &at)
 	wantCode := ""
 	if end.End.Error != nil {
 		wantCode = end.End.Error.Code
 	}
-	wantCapacity := w.r.cfg.WorkerWakesPerMinute > 0 && end.End.Reason == "failed" && (wantCode == "429" || wantCode == "529")
-	if err != nil || token != w.token || generation != w.generation || number != end.End.Number || code != wantCode || !at.Equal(end.End.At) || capacity != wantCapacity {
-		w.t.Fatalf("stored end of (%s, %s) = %s generation %d number %d code %q at %s capacity %t, error %v; want %s generation %d number %d code %q at %s capacity %t",
-			end.Session, end.End.Turn, token, generation, number, code, at, capacity, err, w.token, w.generation, end.End.Number, wantCode, end.End.At, wantCapacity)
+	if err != nil || token != w.token || generation != w.generation || number != end.End.Number || code != wantCode || !at.Equal(end.End.At) {
+		w.t.Fatalf("stored end of (%s, %s) = %s generation %d number %d code %q at %s, error %v; want %s generation %d number %d code %q at %s",
+			end.Session, end.End.Turn, token, generation, number, code, at, err, w.token, w.generation, end.End.Number, wantCode, end.End.At)
 	}
 }

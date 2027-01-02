@@ -72,24 +72,24 @@ func (s *Store) TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[clai
 // SaveTurnEnd keeps the first record of a turn's end, and reports whether this call saved it. Each task
 // that the turn worked on gets the model.
 func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (saved bool, err error) {
-	return s.saveTurnEnd(ctx, token, ended, at, false, nil)
+	return s.saveTurnEnd(ctx, token, ended, at, nil)
 }
 
-// SaveCapacityTurnEnd keeps the authenticated capacity report in the turn record.
-// Its callback runs only after a new receipt commits, even if its reply is lost.
+// SaveCapacityTurnEnd is SaveTurnEnd for a capacity refusal. Its callback runs only after
+// a new receipt commits, even if its reply is lost.
 func (s *Store) SaveCapacityTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, onCommit func()) (bool, error) {
-	return s.saveTurnEnd(ctx, token, ended, at, true, onCommit)
+	return s.saveTurnEnd(ctx, token, ended, at, onCommit)
 }
 
-func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, capacity bool, onCommit func()) (saved bool, err error) {
+func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, onCommit func()) (saved bool, err error) {
 	record, err := json.Marshal(ended.End)
 	if err != nil {
 		return false, fmt.Errorf("save the end of turn %s: %w", ended.End.Turn, err)
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at, capacity_refusal)
-			values ($1, $2, $3, $4, $5, $6, $7, nullif($8, false)) on conflict (session, turn) do nothing`,
-			ended.Session, ended.End.Turn, string(token), int64(ended.Generation), int64(ended.End.Number), storetext.JSON(record), at, capacity)
+		tag, err := tx.Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at)
+			values ($1, $2, $3, $4, $5, $6, $7) on conflict (session, turn) do nothing`,
+			ended.Session, ended.End.Turn, string(token), int64(ended.Generation), int64(ended.End.Number), storetext.JSON(record), at)
 		if err != nil || tag.RowsAffected() != 1 {
 			return err
 		}
