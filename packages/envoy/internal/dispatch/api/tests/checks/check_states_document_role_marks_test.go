@@ -169,15 +169,16 @@ func TestARetirementThatChangesNoVerificationDocumentMarksNone(t *testing.T) {
 		documentRoleWrite(t, rig, `update artifact_retirements set project_key = project_key, owner = owner, parties = parties where artifact_id = $1`, rig.Verification))
 }
 
-// The removal route removes an empty document that plays no role: where a rolling deploy left the
-// issue's verification.md no role, that removal ends the issue's Verification document.
+// The removal route removes an empty document that plays no role: where an older build left the
+// issue's verification.md no role, that removal ends the issue's Verification document. The route
+// that makes a document refuses the name verification.md, so the test writes that row's slug itself.
 // If this test fails because it is brittle, delete it.
 func TestARemovalOfAVerificationDocumentWithNoRoleMarksItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, "")
-	document := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "verification.md").ID
+	document := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "Scratch").ID
 	testserver.AwaitSettledDocuments(t, rig.Database)
-	rig.Exec(t, `update artifacts set role = null where id = $1`, document)
+	rig.Exec(t, `update artifacts set slug = 'verification-md', role = null where id = $1`, document)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 
