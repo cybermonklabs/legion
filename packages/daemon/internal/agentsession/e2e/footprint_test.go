@@ -124,6 +124,8 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	t.Logf("%s: idle release at 50: %s; at 1,000: %s", m, mib(at50), mib(at1000))
 	if growth := at1000 - at50; growth > 16<<20 {
 		t.Errorf("idle memory grew beyond 16 MiB: %s over 950 completed sessions", mib(growth))
+	} else {
+		t.Errorf("DIAGNOSTIC ONLY: forced failure so the log prints; idle memory grew %s over 950 completed sessions, within 16 MiB", mib(growth))
 	}
 }
 
