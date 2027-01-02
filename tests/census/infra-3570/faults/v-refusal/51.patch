@@ -1,0 +1,11 @@
+Fault: the launch check ignores the plan's attests, so a repository-identified implementation is refused even after the plan assigns it a checker
+Expect: confirm the implementation with a checker: status=409 body=.*no task checks build
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1d..3666c5611f49 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -103,3 +103,3 @@ func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanT
+ 	selected := w.Plan.TaskByKey(a.TaskKey)
+-	return selected != nil && !planAttestations(w.Plan)[selected.ID]
++	return selected != nil
+ }
