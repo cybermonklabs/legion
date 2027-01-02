@@ -146,7 +146,6 @@ const (
 	KeyedBodyMax                = wirekit.KeyedBodyMax
 	KeyedBookkeeping            = wirekit.KeyedBookkeeping
 	LargeBodyBytes              = wirekit.LargeBodyBytes
-	LargeBodyRoom               = wirekit.LargeBodyRoom
 	MaxArtifactBlobSize         = wirekit.MaxArtifactBlobSize
 	MaxJSONRequestBytes         = wirekit.MaxJSONRequestBytes
 	OptionUnlinkChildren        = wirekit.OptionUnlinkChildren
@@ -161,8 +160,6 @@ const (
 	StoredSuccessorValue        = wirekit.StoredSuccessorValue
 	StoredWriter                = wirekit.StoredWriter
 	SuccessorRel                = wirekit.SuccessorRel
-	largeBodiesKept             = wirekit.LargeBodiesKept
-	largeBodyWait               = wirekit.LargeBodyWait
 	requestKeyRecoveryUpdate    = wirekit.RequestKeyRecoveryUpdate
 	storeTreesTimeout           = wirekit.StoreTreesTimeout
 )
@@ -626,10 +623,6 @@ func bodyField[T any](body any, name string) T {
 
 func callerLogsFailure(w http.ResponseWriter) bool {
 	return wirekit.CallerLogsFailure(w)
-}
-
-func encodeJSONLine(out io.Writer, body any) error {
-	return wirekit.EncodeJSONLine(out, body)
 }
 
 func encodeListAnswer(list any, compress bool) (wirekit.ListAnswerBytes, bool, error) {

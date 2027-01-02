@@ -1,16 +1,12 @@
 package core
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
@@ -46,21 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
-
-var ProjectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-
-// projectKeyProblem is every route's refusal of a value that is not a project key: the field it
-// came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
-// the server say the same thing.
-func ProjectKeyProblem(field, value string) string {
-	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
-}
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
 // issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
@@ -614,10 +598,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 }
 
 var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
-
-func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
-	return apicode.RefuseInput(input, code, format, args...)
-}
 
 func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
@@ -1464,24 +1444,6 @@ func (s *Server) CallerHoldsScope(r *http.Request, scope string) bool {
 	return ok && actor.Credential.Holds(scope)
 }
 
-// blockBoundError is what a route answers an itemblocks.Check with: nil where the body broke no
-// rule, else the refusal the typed error words, under the code that rule is refused by. A bound
-// broken (itemblocks.CapExceeded names the block, itemblocks.CountExceeded the count) carries
-// CAP_EXCEEDED, the code every cap refusal carries; a body holding an ask block
-// (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
-// what it holds rather than how long it is. Every route that checks a body calls this one
-// helper, so a route added later cannot word the same refusal differently.
-func BlockBoundError(err error) *apicode.Refused {
-	if err == nil {
-		return nil
-	}
-	var decision *itemblocks.DecisionBlock
-	if errors.As(err, &decision) {
-		return Errorf(apicode.DecisionBlockInBody, "%s", err)
-	}
-	return Errorf(apicode.CapExceeded, "%s", err)
-}
-
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
 	err := apiform.CapExceeded(field, length, limit)
 	WriteError(w, r, err.Code, err.Message)
@@ -1508,14 +1470,6 @@ func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code a
 	}
 	return true
 }
-
-type MaxBytesDiscarder struct{}
-
-func (MaxBytesDiscarder) Header() http.Header { return nil }
-
-func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), nil }
-
-func (MaxBytesDiscarder) WriteHeader(int) {}
 
 // actorInput is the body of every route whose only input is who acts.
 type ActorInput struct {
@@ -1590,88 +1544,6 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	return body, nil
 }
 
-func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]byte, error) {
-	read, decoder, err := ReadWholeJSON(body)
-	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
-		return nil, tooLarge
-	}
-	if err != nil {
-		return nil, InvalidJSONBody(err)
-	}
-	if err := decoder.Decode(value); err != nil {
-		if naming, ok := value.(routing.JSONFaultNamer); ok {
-			err = naming.FirstJSONFault(read, err)
-		}
-		return nil, InvalidJSONBody(err)
-	}
-	if checked, ok := value.(routing.JSONBodyValidator); ok {
-		if err := checked.ValidateJSONBody(read); err != nil {
-			return nil, err
-		}
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return nil, Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
-	}
-	return read, nil
-}
-
-// ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
-// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
-// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
-func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
-	read, err = io.ReadAll(body)
-	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
-		return nil, nil, err
-	}
-	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
-}
-
-type endsWith struct{ err error }
-
-func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
-
-// ReadPastForm reads what follows a form's last boundary, as ReadWholeJSON reads a body to its end.
-// A connection that breaks there doesn't fail it, since the form is whole. A body past its limit
-// does, and so does a refused one.
-func ReadPastForm(body io.Reader) error {
-	_, err := io.Copy(io.Discard, body)
-	if tooLong, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return tooLong
-	}
-	if BodyRefused(err) {
-		return err
-	}
-	return nil
-}
-
-func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
-}
-
-// WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.
-// With trees the body goes out as it is encoded, since one text can repeat its tree in every row and
-// the whole answer is then many times the size of what the server read. It goes out under a 200 that
-// is already sent, so a body that fails on the way ends the connection instead of passing for whole.
-func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
-	if !texttrees.Wanted(r) {
-		routing.WriteJSON(w, http.StatusOK, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	err := encodeJSONLine(w, body)
-	if err == nil {
-		return
-	}
-	if r.Context().Err() == nil || !accesslog.MarkClosedByClient(w) {
-		accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
-		slog.Warn("dispatch: an answer with trees ended before its last byte", "error", err)
-	}
-	panic(http.ErrAbortHandler)
-}
-
-type ErrorBody = refusalform.ErrorBody
-
 // writeError is the error writer of both API versions: it answers code in the refusal form of the
 // request's route (RequestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
 // ones on a /api/v2 route, as {code, error} or as a problem. A code the
@@ -1704,14 +1576,6 @@ func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callSt
 		return
 	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), messageRouteCode(r, code), callStatus, build)
-}
-
-func EncodeJSON(value any) ([]byte, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("encode JSON: %w", err)
-	}
-	return data, nil
 }
 
 func (s *Server) AppendEvent(ctx context.Context, tx pgx.Tx, event model.Event) (model.Event, error) {
@@ -1969,21 +1833,6 @@ func (s *Server) NamedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 	}
 	diff := text.UnifiedDiff(previous, current)
 	return &diff, nil
-}
-
-// transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
-// queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's text (versions.Text), the empty text
-// for a stored file version, which holds no markdown. False when neither holds it.
-func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
-	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
-		return markdown, true, nil
-	}
-	stored, err := versions.Text(ctx, tx, artifactID, number)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return stored.Text, err == nil, err
 }
 
 func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {

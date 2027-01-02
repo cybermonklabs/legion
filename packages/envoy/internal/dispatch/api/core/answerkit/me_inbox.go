@@ -1,4 +1,4 @@
-package core
+package answerkit
 
 func DerefString(value *string) string {
 	if value == nil {

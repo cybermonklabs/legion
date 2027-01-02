@@ -1,4 +1,4 @@
-package core
+package answerkit
 
 type NewIssueSettings struct {
 	Label   string `json:"label"`

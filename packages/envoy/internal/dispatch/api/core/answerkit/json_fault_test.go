@@ -1,4 +1,4 @@
-package core
+package answerkit
 
 import (
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 )
 
 type faultEntry struct {
@@ -96,7 +97,7 @@ func TestARefusalOfMalformedJSONKeepsItsText(t *testing.T) {
 
 func refuseFaultBody(t *testing.T, body, want string) {
 	t.Helper()
-	_, err := DecodeJSONValue(strings.NewReader(body), &faultBody{}, ErrJSONTooLarge)
+	_, err := DecodeJSONValue(strings.NewReader(body), &faultBody{}, wirekit.ErrJSONTooLarge)
 	refused, ok := err.(*apicode.Refused)
 	if !ok || refused.Code != apicode.InvalidJSON || refused.Message != want {
 		t.Errorf("%s: refusal = %v, want %s %q", body, err, "INVALID_JSON", want)

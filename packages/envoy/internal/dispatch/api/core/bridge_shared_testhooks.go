@@ -179,8 +179,6 @@ var DetachedFromForTest = DetachedFrom
 
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
-var EncodeJSONForTest = EncodeJSON
-
 var EncodeLiveEventForTest = EncodeLiveEvent
 
 var ErrReportStaleForTest = ErrReportStale

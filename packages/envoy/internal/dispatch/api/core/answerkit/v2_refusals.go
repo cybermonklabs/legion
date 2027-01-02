@@ -1,7 +1,8 @@
-package core
+package answerkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 )
 
 var (
@@ -17,5 +18,5 @@ func StaleContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func DocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return DocumentRefusals(RetiredWriteRefusals(more...)...)
+	return wirekit.DocumentRefusals(wirekit.RetiredWriteRefusals(more...)...)
 }

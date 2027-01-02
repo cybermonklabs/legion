@@ -1,4 +1,4 @@
-package core
+package answerkit
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 )
 
 // BodyMember is one member of a JSON object as its sender wrote it: its name as JSON reads it, its
@@ -32,7 +33,7 @@ func BodyMembers(data []byte) ([]BodyMember, error) {
 		return nil, InvalidJSONBody(err)
 	}
 	if opening != json.Delim('{') {
-		return nil, Errorf(apicode.InvalidJSON, "invalid JSON body: it is no JSON object")
+		return nil, wirekit.Errorf(apicode.InvalidJSON, "invalid JSON body: it is no JSON object")
 	}
 	var members []BodyMember
 	for decoder.More() {
@@ -52,7 +53,7 @@ func BodyMembers(data []byte) ([]BodyMember, error) {
 		return nil, InvalidJSONBody(err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, Errorf(apicode.InvalidJSON, "invalid JSON body: it holds more than one JSON value")
+		return nil, wirekit.Errorf(apicode.InvalidJSON, "invalid JSON body: it holds more than one JSON value")
 	}
 	return members, nil
 }

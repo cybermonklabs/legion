@@ -116,8 +116,6 @@ func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
 
-type NewIssueSettingsForTest = NewIssueSettings
-
 func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
 	return &IssueWriteCall{AdviceRoute: f.AdviceRoute, Comment: f.Comment, Fields: f.Fields, Key: f.Key, Outliving: f.Outliving, Writer: f.Writer}
 }
