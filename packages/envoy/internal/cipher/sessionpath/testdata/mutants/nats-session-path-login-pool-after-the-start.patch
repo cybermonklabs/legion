@@ -18,17 +18,18 @@
  	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
 --- a/packages/envoy/internal/cipher/natslogin/login.go
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
-@@ -60,13 +60,6 @@
- 		return nil, err
+@@ -83,13 +83,7 @@
  	}
+ 	database.waits, database.log = !makesTables, options.Log
  	pathPool := database.Pool
 -	if nats.Enabled() {
--		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(database.Schema))
+-		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
 -		if err != nil {
 -			database.Close()
 -			return nil, err
 -		}
 -	}
- 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
- 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
++	_ = prepare
+ 	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+ 	login.Paths.Store.PoolReadsByKey, login.Paths.judges, login.Paths.log = pathPool != database.Pool, judges, options.Log
  	if nats.Enabled() && nats.ServerNames != nil {

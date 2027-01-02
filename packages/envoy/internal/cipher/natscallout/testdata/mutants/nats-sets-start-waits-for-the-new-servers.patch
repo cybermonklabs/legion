@@ -3,12 +3,12 @@
 # must fail: TestOneSetAwayStopsNothingOnTheOther/the_new_servers_at_the_start
 --- a/packages/envoy/internal/cipher/natslogin/sets.go
 +++ b/packages/envoy/internal/cipher/natslogin/sets.go
-@@ -84,7 +84,7 @@
+@@ -94,7 +94,7 @@
  	}
  	s.today.Store(service)
  	if nats.NativeURLs != nil {
--		go s.answerNewServers(ctx, nats, OnNewServers(deps), answering)
-+		s.answerNewServers(ctx, nats, OnNewServers(deps), answering)
+-		go s.answerNewServers(ctx, login, OnNewServers(deps), answering)
++		s.answerNewServers(ctx, login, OnNewServers(deps), answering)
  	}
  	go func() {
  		level, err := service.Answering(ctx)

@@ -881,7 +881,7 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+The hub closes a connection when its login ends: at most 10 minutes after it began for a session or a service that hands out mail, and 10 to 15 minutes for any other service, or sooner where its token ends sooner.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
@@ -3590,6 +3590,7 @@ How the watch reads a key, and when its list is complete, is in [the auth servic
 1. Roll out an auth service that offers the new level, on each deployment that answers this hub's sign-ins.
    Read `/connz?auth=1` on each server, and check the name of each of its connections.
    Any client can take such a name, so count only a connection whose `authorized_user` is the public NKey of the auth service.
+   A connection whose name begins with `envoy-login-judge` has that key too and answers nobody, so do not count it.
 
    Where you hold the roll before its last server, as on each first raise, check also that at least one copy of the auth service is connected to that server.
    It stays connected there until that server restarts.

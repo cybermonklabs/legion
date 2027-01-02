@@ -3,10 +3,10 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
 --- a/packages/envoy/internal/cipher/natslogin/login.go
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
-@@ -68,13 +68,6 @@
+@@ -92,13 +92,6 @@
  	}
- 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
- 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
+ 	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+ 	login.Paths.Store.PoolReadsByKey, login.Paths.judges, login.Paths.log = pathPool != database.Pool, judges, options.Log
 -	if nats.Enabled() && nats.ServerNames != nil {
 -		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
 -		if err != nil {
@@ -17,7 +17,7 @@
  	WatchPool(options.Registry, pathPool, database.Pool)
  	return login, nil
  }
-@@ -82,6 +75,9 @@
+@@ -106,6 +99,9 @@
  // Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
  func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
  	nats := l.options.NATS

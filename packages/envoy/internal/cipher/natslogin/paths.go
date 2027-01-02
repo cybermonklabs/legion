@@ -53,6 +53,8 @@ type Paths struct {
 	// Install says which versions of the listener can run native.
 	Install string
 	metrics *natscallout.Metrics
+	log     *slog.Logger
+	judges  bool
 }
 
 // PrepareSignIn prepares, on each connection of a pool, the statements of a sign-in over the tables in schema.
@@ -68,13 +70,22 @@ func PrepareSignIn(schema string) func(context.Context, *pgx.Conn) error {
 	}
 }
 
+func prepareJudge(schema string) func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := (sessionpath.Store{Schema: schema}).PrepareWouldAdmit(ctx, conn); err != nil {
+			return err
+		}
+		return sessionlist.Store{Schema: schema}.PrepareWouldHold(ctx, conn)
+	}
+}
+
 // NewPaths are the paths and lists in schema. looks says whether the connections of ended rights are cut, so that a list
 // is kept for the cut to read.
 func NewPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) Paths {
 	writes := logindb.NewWrites(pool)
 	return Paths{
 		Store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, Lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
-		Rules: settings.Rules, Install: settings.Install, metrics: metrics,
+		Rules: settings.Rules, Install: settings.Install, metrics: metrics, log: slog.Default(),
 	}
 }
 
@@ -131,10 +142,15 @@ func (p Paths) Standing(ask func(context.Context, sessionpath.Rules, sessionpath
 	}
 }
 
-// HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ.
+// HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ. A
+// judge's keeps nothing.
 func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+	hold := p.Lists.Hold
+	if p.judges {
+		hold = p.Lists.WouldHold
+	}
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	id, differs, err := p.Lists.Hold(ctx, session, list, lasts)
+	id, differs, err := hold(ctx, session, list, lasts)
 	return id, differs, reading(err)
 }
 
@@ -145,13 +161,17 @@ func (p Paths) ListDiffers(ctx context.Context, session string, list sessionlist
 	return differs, reading(err)
 }
 
-// AtTheHub decides the path of a sign-in at the hub.
+// AtTheHub decides the path of a sign-in at the hub, and stores it where this program is no judge.
 func (p Paths) AtTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	admit := p.Store.Admit
+	if p.judges {
+		admit = p.Store.WouldAdmit
+	}
 	if p.Rules.Offer == sessionpath.Restoring {
-		return p.Store.Admit(ctx, p.Rules, login)
+		return admit(ctx, p.Rules, login)
 	}
 	reading := p.reading(ctx, natscallout.ReadPath)
-	admission, refused, err := p.Store.Admit(ctx, p.Rules, login)
+	admission, refused, err := admit(ctx, p.Rules, login)
 	return admission, refused, reading(err)
 }
 
@@ -162,7 +182,7 @@ func (p Paths) Log() {
 	if newSessions == "" {
 		newSessions = sessionpath.Legacy
 	}
-	slog.Info("session mail paths", "profiles", offers[p.Rules.Offer], "named_sessions", len(p.Rules.OfferedTo), "new_sessions", string(newSessions))
+	p.log.Info("session mail paths", "profiles", offers[p.Rules.Offer], "named_sessions", len(p.Rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
 // Sweep deletes, at once and then at each every until ctx ends, the rows that count no more.
@@ -178,9 +198,9 @@ func (p Paths) Sweep(ctx context.Context, every time.Duration) {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
+			p.log.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
+			p.log.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
 		}
 		failing = err != nil
 		select {

@@ -3,14 +3,14 @@
 # must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
 --- a/packages/envoy/internal/cipher/natslogin/paths.go
 +++ b/packages/envoy/internal/cipher/natslogin/paths.go
-@@ -133,9 +133,7 @@
- 
- // HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ.
- func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+@@ -148,9 +148,7 @@
+ 	if p.judges {
+ 		hold = p.Lists.WouldHold
+ 	}
 -	reading := p.reading(ctx, natscallout.ReadProjectList)
--	id, differs, err := p.Lists.Hold(ctx, session, list, lasts)
+-	id, differs, err := hold(ctx, session, list, lasts)
 -	return id, differs, reading(err)
-+	return p.Lists.Hold(ctx, session, list, lasts)
++	return hold(ctx, session, list, lasts)
  }
  
  // ListDiffers answers the projects by which list differs from the one that the session's connections hold.

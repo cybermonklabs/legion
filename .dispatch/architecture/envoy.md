@@ -32,6 +32,7 @@ depends_on:
   envoy-infra: runtime
   envoy-intake: build
   envoy-listener: build
+  envoy-login: build
   envoy-read-service: build
   envoy-role-service: build
   pgmigrate: build
