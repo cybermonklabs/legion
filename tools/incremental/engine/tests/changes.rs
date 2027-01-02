@@ -2248,6 +2248,38 @@ fn a_withdrawal_that_cannot_be_read_forbids_all() {
     assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "the store lost withdrawal 1"));
 }
 
+/// One byte of a withdrawal that changed leaves it as JSON, and it then forbids a record that nobody withdrew, while the
+/// withdrawn one is used again. So a withdrawal says its own digest, and one whose bytes are not those of its digest is lost.
+#[test]
+fn a_withdrawal_whose_bytes_changed_forbids_all() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let store = scratch.store();
+    let id = store.records("u")[0].id.clone();
+    store.withdraw(&Withdrawal::Record { id: id.clone(), why: "a doubt".to_owned() }).unwrap();
+    let path = scratch.store_dir().join("withdrawals/1");
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes.windows(id.len()).position(|part| part == id.as_bytes()).expect("the id is in the file");
+    bytes[at] = if bytes[at] == b'a' { b'b' } else { b'a' };
+    fs::write(&path, bytes).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "withdrawn", "the store lost withdrawal 1"), "{ends:?}");
+}
+
+/// A withdrawal of an engine from before withdrawals said their digest is plain JSON, and it forbids its record as before.
+#[test]
+fn a_withdrawal_of_the_older_form_forbids_its_record() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let id = scratch.store().records("u")[0].id.clone();
+    let older = serde_json::to_vec(&Withdrawal::Record { id, why: "a doubt".to_owned() }).unwrap();
+    fs::write(scratch.store_dir().join("withdrawals/1"), older).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "withdrawn", "it was withdrawn: a doubt"), "{ends:?}");
+}
+
 #[test]
 fn two_versions_of_a_plugin_that_share_a_store() {
     let scratch = Scratch::new();

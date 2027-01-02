@@ -768,7 +768,9 @@ A unit that is kept by such a record gets one in this version, and records that 
 `objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
 `views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
-`incremental-engine withdraw` writes them.
+`incremental-engine withdraw` writes them, each with its format and the SHA-256 of what follows in its first line.
+One whose bytes are not those of that digest counts as lost, as one that is cut or gone: no record is used until reuse is switched on again.
+A withdrawal from an engine before that is plain JSON and is read as it was; an engine before that takes one with the first line for a lost one.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same ([when that is enough](#when-the-time-of-a-file-is-enough)).
 An engine reads each file once more where an older engine wrote `stamps`, and where another user did (with other groups or capabilities, or in another user namespace): that one could perhaps read what this one may not.
 Two users of one store in turn so read each file again at each turn; give each its own `--store`, or as a host its own file of stamps.
