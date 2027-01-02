@@ -229,7 +229,7 @@ expect T5 "both lenses, A and B, are $login's" "$(jq -cnS --arg l "$login" '[{id
   '[.lenses[].author] | unique'
 
 
-new_issue T6 "Lens trigger bound check"
+new_issue T6 "Lens trigger long chain check"
 chain_of T6 "$chain_length"
 lens_page="$chain_page" lenses_on T6 "read the lenses on the spec of the chain of $chain_length within 30 s" "$spec"
 pass T6 "the read of the chain of $chain_length returned within 30 s"

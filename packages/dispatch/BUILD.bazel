@@ -1275,9 +1275,11 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
+        "web/src/api/node-list.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
+        "web/src/lib/timestamps.ts",
     ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
@@ -2887,7 +2889,9 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
+        "web/src/api/node-list.ts",
         "web/src/api/paths.ts",
+        "web/src/lib/timestamps.ts",
     ],
     reads = {
         path: module
