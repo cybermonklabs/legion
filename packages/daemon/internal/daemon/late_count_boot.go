@@ -11,7 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -30,7 +31,7 @@ func (w *workflowRuntime) recoverLateCounts(ctx context.Context, budget time.Dur
 }
 
 type stepEndReader interface {
-	IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error)
+	IssueStepEnds(context.Context, string) ([]report.StepRecord, error)
 }
 
 type legacyEndCount struct {
@@ -222,7 +223,7 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 	}
 
 	attempt, cancel = context.WithTimeout(reading, keepFinalBound)
-	var ends []dispatch.StepEnd
+	var ends []report.StepRecord
 	if err = attempt.Err(); err == nil {
 		ends, err = reader.IssueStepEnds(attempt, issue.key)
 		if err == nil {
@@ -299,13 +300,13 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 	return nil
 }
 
-func deliveredLegacyStepEnd(count record.LateCount, ends []dispatch.StepEnd) (end time.Time, absent bool) {
+func deliveredLegacyStepEnd(count record.LateCount, ends []report.StepRecord) (end time.Time, absent bool) {
 	write := count.Record
 	for _, candidate := range ends {
 		if candidate.ID != write.ID {
 			continue
 		}
-		if !end.IsZero() || candidate.Agent != write.Agent || candidate.Generation != write.Generation ||
+		if !end.IsZero() || candidate.Agent != write.Agent || candidate.Generation != int64(write.Generation) ||
 			candidate.Task != write.Task || candidate.Step != write.Step || candidate.Kind != write.Kind ||
 			candidate.Role != write.Role || candidate.Type != write.Type || count.StartedAt.IsZero() ||
 			candidate.StartedAt == nil || !candidate.StartedAt.Equal(count.StartedAt) ||

@@ -136,18 +136,18 @@ func TestResolveInvocation(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ResolveInvocation(tc.invocation, func(name string) string { return tc.env[name] })
+			got, err := Resolve(tc.invocation, func(name string) string { return tc.env[name] })
 			if tc.refusal != "" {
 				if err == nil || err.Error() != tc.refusal {
-					t.Fatalf("got (%q, %v), want refusal %q", got, err, tc.refusal)
+					t.Fatalf("got (%q, %v), want refusal %q", got.Words, err, tc.refusal)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("ResolveInvocation: %v", err)
 			}
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			if got.Words != tc.want || got.File != realOmp {
+				t.Errorf("got %+v, want the words %q that start %s", got, tc.want, realOmp)
 			}
 		})
 	}

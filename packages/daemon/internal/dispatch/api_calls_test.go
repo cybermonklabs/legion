@@ -110,6 +110,13 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{"ISSUE_CHANGED"},
 		routes:      []string{"PATCH /api/v2/issues/{key}"},
 	},
+	"IssueStepEnds": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssueStepEnds(ctx, callIssue))
+		},
+		answer: map[string]any{"issue": callIssue},
+		routes: []string{"GET /api/v2/issues/{key}/runs"},
+	},
 	"PutDesignGates": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.PutDesignGates(ctx, callIssue, []dispatch.DesignGateDocument{{Step: "spec", ArtifactID: callUUID, Holds: new(true)}}, new(true))
@@ -404,6 +411,13 @@ var documentedCalls = map[string]documentedCall{
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{"NOTICE_ARTIFACT_REFUSAL_INVALID"}),
 		routes:      []string{"POST /api/v2/issues/{key}/notice-comments"},
+	},
+	"ReplyToDirectPost": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToDirectPost(ctx, callUUID, "session:planner", 1, "planner", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/direct-replies"},
 	},
 	"OutageJoin": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -765,7 +779,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"ReplyToMessage": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
 		},
 		dropsAnswer: true,
 		routes:      []string{"POST /api/v2/messages/{id}/replies"},
@@ -814,7 +828,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
-			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
+			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at worker_key_bound",
 		},
 		"one Go type reads the asks and waits of an issue and those of its people": {
 			"WorkflowAskRead wait",
@@ -834,7 +848,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactV2 role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
-			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
+			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session worker_key_bound",
 			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
@@ -965,7 +979,9 @@ var ownStructs = map[string][]string{
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
+		"unnamed DirectReplyInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
+		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",

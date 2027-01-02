@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch now counts a save that runs out of time while it waits for its document to close. The next
+  try comes a minute later, and the log calls it an error from the third such stop in a row. Before,
+  the save started again after its usual short pause each time, and the log never named it.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-7364
