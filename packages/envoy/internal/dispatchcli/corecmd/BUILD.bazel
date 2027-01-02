@@ -42,6 +42,7 @@ go_library(
         "//packages/envoy/dispatchwire/search",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/docref",
         "//packages/envoy/internal/redact",
@@ -64,6 +65,7 @@ go_test(
         "route_check_test.go",
         "search_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":corecmd"],
     deps = [
         "//packages/envoy/clikit",
