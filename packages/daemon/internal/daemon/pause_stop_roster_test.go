@@ -49,6 +49,7 @@ func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnc
 	}
 	clock := &heldClock{}
 	r.rt.Now = clock.Now
+	r.sup.deps.Runtime = cutShortTmuxRuntime{r.rt}
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.Specs = &secondDeathSpecs{Specs: specs{project: r.project, stateDir: t.TempDir(), prompts: composer}}
