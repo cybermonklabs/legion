@@ -79,7 +79,6 @@ go_library(
         "transaction_deadline.go",
         "transaction_schema.go",
         "v1_successor.go",
-        "v2_documents.go",
         "v2_refusals.go",
         "workflow_reports.go",
         "write_queue.go",

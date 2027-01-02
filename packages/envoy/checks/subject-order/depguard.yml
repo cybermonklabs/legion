@@ -2765,6 +2765,19 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "a package of no subject stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "a package of no subject stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "a package of no subject stands below app"}
+        operations:
+          list-mode: lax
+          files:
+            - "**/dispatchops/**"
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/api/apicode$"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "an operation package declares operations, and imports no handler"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/", desc: "an operation package declares operations, and imports no handler"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/platform/apiform$", desc: "an operation package links no store, and this one imports it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory$", desc: "an operation package links no store, and this one imports it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/platform/threadpage$", desc: "an operation package links no store, and this one imports it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/platform/writequeue$", desc: "an operation package links no store, and this one imports it"}
         files-that-ship:
           list-mode: lax
           files:

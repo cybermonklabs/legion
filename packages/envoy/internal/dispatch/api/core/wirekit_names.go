@@ -168,23 +168,23 @@ const (
 )
 
 var (
-	ActingSessionMismatchRefusal   = wirekit.ActingSessionMismatchRefusal
+	ActingSessionMismatchRefusal   = apicode.ActingSessionMismatchRefusal
 	AnchorBlockChangedRefusal      = wirekit.AnchorBlockChangedRefusal
 	AnchorDocumentMissingRefusal   = wirekit.AnchorDocumentMissingRefusal
 	AnchorInvalidRefusal           = wirekit.AnchorInvalidRefusal
 	AnsweredAskKeptRefusal         = wirekit.AnsweredAskKeptRefusal
-	ArtifactNotDocumentRefusal     = wirekit.ArtifactNotDocumentRefusal
+	ArtifactNotDocumentRefusal     = apicode.ArtifactNotDocumentRefusal
 	AskBlockRefusedRefusal         = wirekit.AskBlockRefusedRefusal
 	AssigneeNotSignedInRefusal     = wirekit.AssigneeNotSignedInRefusal
 	BearerNamesNoSessionRefusal    = wirekit.BearerNamesNoSessionRefusal
 	CheckBranchesInvalidRefusal    = wirekit.CheckBranchesInvalidRefusal
 	CiCheckRuleBrokenRefusal       = wirekit.CiCheckRuleBrokenRefusal
-	DocumentDeletedRefusal         = wirekit.DocumentDeletedRefusal
-	DocumentMissingRefusal         = wirekit.DocumentMissingRefusal
-	DocumentNewerContentRefusal    = wirekit.DocumentNewerContentRefusal
+	DocumentDeletedRefusal         = apicode.DocumentDeletedRefusal
+	DocumentMissingRefusal         = apicode.DocumentMissingRefusal
+	DocumentNewerContentRefusal    = apicode.DocumentNewerContentRefusal
 	DocumentPastSizeBoundRefusal   = wirekit.DocumentPastSizeBoundRefusal
-	DocumentPointerBrokenRefusal   = wirekit.DocumentPointerBrokenRefusal
-	DocumentServiceDownRefusal     = wirekit.DocumentServiceDownRefusal
+	DocumentPointerBrokenRefusal   = apicode.DocumentPointerBrokenRefusal
+	DocumentServiceDownRefusal     = apicode.DocumentServiceDownRefusal
 	EditLostRefusal                = wirekit.EditLostRefusal
 	EnvoyUnreachableRefusal        = wirekit.EnvoyUnreachableRefusal
 	ErrJSONTooLarge                = wirekit.ErrJSONTooLarge
@@ -196,14 +196,14 @@ var (
 	FormNotServedAtACutRefusal     = wirekit.FormNotServedAtACutRefusal
 	GitHubReadFailedRefusal        = wirekit.GitHubReadFailedRefusal
 	HandlerJSONBodyRefusals        = wirekit.HandlerJSONBodyRefusals
-	IssueClosedRefusal             = wirekit.IssueClosedRefusal
-	IssueStatusInvalidRefusal      = wirekit.IssueStatusInvalidRefusal
-	JSONBodyInvalidRefusal         = wirekit.JSONBodyInvalidRefusal
-	OwnerBusyRefusal               = wirekit.OwnerBusyRefusal
+	IssueClosedRefusal             = apicode.IssueClosedRefusal
+	IssueStatusInvalidRefusal      = apicode.IssueStatusInvalidRefusal
+	JSONBodyInvalidRefusal         = apicode.JSONBodyInvalidRefusal
+	OwnerBusyRefusal               = apicode.OwnerBusyRefusal
 	PointerIndexOwedDescription    = wirekit.PointerIndexOwedDescription
 	PointerIndexOwedRefusal        = wirekit.PointerIndexOwedRefusal
 	PostDeletedRefusal             = wirekit.PostDeletedRefusal
-	ProjectNotCoveredRefusal       = wirekit.ProjectNotCoveredRefusal
+	ProjectNotCoveredRefusal       = apicode.ProjectNotCoveredRefusal
 	QueryProjectMalformedRefusal   = wirekit.QueryProjectMalformedRefusal
 	QuoteAmbiguousRefusal          = wirekit.QuoteAmbiguousRefusal
 	ReadNoHistory                  = wirekit.ReadNoHistory
@@ -219,8 +219,8 @@ var (
 	UploadBodyLimit                = wirekit.UploadBodyLimit
 	V2PersonScope                  = wirekit.V2PersonScope
 	V2SettlesScope                 = wirekit.V2SettlesScope
-	ValueInvalidRefusal            = wirekit.ValueInvalidRefusal
-	ValuePastBoundRefusal          = wirekit.ValuePastBoundRefusal
+	ValueInvalidRefusal            = apicode.ValueInvalidRefusal
+	ValuePastBoundRefusal          = apicode.ValuePastBoundRefusal
 	jsonBodyLimit                  = wirekit.JsonBodyLimit
 	replayKeptMembers              = wirekit.ReplayKeptMembers
 )
@@ -326,7 +326,7 @@ func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.DocumentRefusals(more...)
+	return apicode.DocumentRefusals(more...)
 }
 
 func DropKeyedAnswer(ctx context.Context) {
@@ -522,7 +522,7 @@ func SearchUnindexedSlotDescription(kind string) string {
 }
 
 func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.SelectedPlanRefusals(more...)
+	return apicode.SelectedPlanRefusals(more...)
 }
 
 func SentQuery(r *http.Request) url.Values {
@@ -530,7 +530,7 @@ func SentQuery(r *http.Request) url.Values {
 }
 
 func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.StoredVersionRefusals(more...)
+	return apicode.StoredVersionRefusals(more...)
 }
 
 func SuccessorIs(method string, target string, bindings ...string) wirekit.Successor {

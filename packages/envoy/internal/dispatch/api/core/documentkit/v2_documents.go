@@ -22,13 +22,13 @@ import (
 var (
 	BlockMissingRefusal   = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
 	VersionMissingRefusal = apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound}
-	IssueMissingRefusal   = apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}
+	IssueMissingRefusal   = apicode.IssueMissingRefusal
 )
 
 var (
 	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed}
 	RevisionMissingRefusal      = apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}
-	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
+	SpecFormBrokenRefusal       = apicode.SpecFormBrokenRefusal
 )
 
 type ArtifactV2 struct {
