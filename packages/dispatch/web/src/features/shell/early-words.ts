@@ -2,8 +2,22 @@ import { type RefCallback, type RefObject, useCallback, useEffect, useRef, useSt
 
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
+export interface EnterKeys {
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}
+
+export const PLAIN_ENTER: EnterKeys = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+};
+
 interface Said {
-  readonly entered: boolean;
+  readonly entered: EnterKeys | false;
   readonly sendsTo: string | undefined;
   readonly text: string;
 }
