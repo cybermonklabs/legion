@@ -79,7 +79,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task|repair-archive-lifecycle) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -563,6 +563,10 @@ run_composed() {
         missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
       fi
       require_dispatch_cli
+      if [[ "$declared_cases" == *,repair-archive-lifecycle,* && -z "${LEGION_TEST_ARCHIVE_DISPATCH_CLI:-}" ]]; then
+        bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$scratch/repair-archive-cli"
+        export LEGION_TEST_ARCHIVE_DISPATCH_CLI="$scratch/repair-archive-cli/dispatch.js"
+      fi
       composed_report TestComposedWorkflowsLive
       live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
     fi
@@ -588,7 +592,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task|repair-archive-lifecycle)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

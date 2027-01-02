@@ -1,0 +1,14 @@
+Fault: Replay a reduced answer in place of the recorded disposition receipt
+Expect: exact cancellation replay must return the original response and notice without rereading the tag
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -551,6 +551,7 @@
+ 		for _, eventID := range eventIDs {
+ 			events.ObserveCommittedID(r.Context(), eventID)
+ 		}
++		record.Attempts = nil
+ 		routing.WriteJSON(w, http.StatusOK, record)
+ 	}
+ 	return true

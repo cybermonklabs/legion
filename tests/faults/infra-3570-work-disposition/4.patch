@@ -1,0 +1,15 @@
+Fault: Send the cancellation reason to a different worker session
+Expect: the cancellation reason must reach the original worker exactly once
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+--- a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+@@ -43,7 +43,7 @@
+ 			if body == "" {
+ 				body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task.ID, reason)
+ 			}
+-			workers = append(workers, legionkit.TaskNoticeMessage{Session: launch.Session, Body: body})
++			workers = append(workers, legionkit.TaskNoticeMessage{Session: "wrong-archive-worker", Body: body})
+ 		}
+ 	}
+ 	architect, err = cancelledTaskPullNotices(ctx, tx, workflow, keys, reasons)

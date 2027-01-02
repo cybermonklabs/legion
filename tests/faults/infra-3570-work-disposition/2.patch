@@ -1,0 +1,17 @@
+Fault: Treat a reasoned cancellation as the passing outcome for pending agreed checks
+Expect: cancellation must leave Close blocked until the agreed check passes
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -249,7 +249,9 @@
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, checks: failed.deliveries,
+ 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
+ 	}
+-	if len(pending.keys) > 0 {
++	if len(pending.keys) > 0 && !slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool {
++		return slot.Cancelled && slot.CancelReason != nil
++	}) {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,
+ 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
+ 	}

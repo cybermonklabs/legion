@@ -58,6 +58,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"review-pass-ci-ok":             composedReviewPassCIOK,
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
 		"cancel-last-task":              TestComposedCancelLastTaskLive,
+		repairArchiveCase:               composedRepairArchiveLifecycle,
 		"nested-join":                   composedNestedJoin,
 		"pod-plan-to-close":             composedPodPlanToClose,
 	}

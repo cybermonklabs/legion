@@ -1,0 +1,14 @@
+Fault: Store the ordinary task branch in place of the verified archival tag
+Expect: after remote branch deletion: the recorded archive ref must still reach the original repair commit
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -295,6 +295,7 @@
+ 		case reported != nil && reported.Delivered && boundHead == "":
+ 			continue
+ 		}
++		archive.Tag = "refs/heads/" + id + "-work"
+ 		if _, err := tx.Exec(ctx, `update workflow_task_slots set archive = $3 where issue_key = $1 and task_key = $2`, issue, slot.Key, archive.TaskArchive); err != nil {
+ 			return err
+ 		}

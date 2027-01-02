@@ -1,0 +1,16 @@
+Fault: Omit retained attempt identities from the cancellation response
+Expect: the cancellation response must retain the separate running attempt
+
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -95,6 +95,9 @@
+ 		}
+ 	}
+ 	registered.Added = &added
++	if len(req.Cancellations) != 0 {
++		selected.Attempts = nil
++	}
+ 	for _, attempt := range selected.Attempts {
+ 		registered.Attempts = append(registered.Attempts, RegisteredAttempt(attempt))
+ 	}

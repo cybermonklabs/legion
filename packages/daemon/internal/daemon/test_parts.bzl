@@ -177,6 +177,14 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
+    _composed_workflow_test_part(
+        "repair_archive_lifecycle",
+        "repair-archive-lifecycle",
+        anchored(["TestComposedRepairArchiveLifecycleLive"]),
+        dict(daemon_test_env, LEGION_TEST_ARCHIVE_DISPATCH_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js"),
+        daemon_test_data + ["//packages/dispatch-client:dispatch_js"],
+        deadline = 180,
+    )
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -189,11 +197,11 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_data,
         )
 
-def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data, deadline = 60):
     go_test_part(
         name = "composed_" + name + "_test",
-        size = "small",
-        timeout = "short",
+        size = "small" if deadline == 60 else "medium",
+        timeout = "short" if deadline == 60 else "moderate",
         of = "step_records_writer_live_test",
         args = [
             "-test.run",
@@ -201,7 +209,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "-test.v",
         ],
         data = daemon_test_data,
-        deadline = 60,
+        deadline = deadline,
         env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
         images = [],
         services = ["postgres_dispatch"],

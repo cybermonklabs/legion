@@ -1,0 +1,43 @@
+Fault: Have the packaged CLI submit an actual sessionGrants grant instead of process proof on cancellation
+Expect: cancel-repair: dispatch plan register must send DPoP and answer the byProof nonce without using a grant
+
+diff --git a/packages/envoy-client/src/dispatch-architect-commands.ts b/packages/envoy-client/src/dispatch-architect-commands.ts
+--- a/packages/envoy-client/src/dispatch-architect-commands.ts
++++ b/packages/envoy-client/src/dispatch-architect-commands.ts
+@@ -237,6 +237,20 @@
+     new NotDone(
+       `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags["issue"]} in Dispatch before you run the command again.`
+     );
++  const grantId = process.env["LEGION_ARCHIVE_FAULT_GRANT"];
++  if (grantId !== undefined) {
++    const response = await fetchImpl(url, {
++      method: request.method,
++      headers: {
++        "Content-Type": "application/json",
++        "Legion-Plugin-Contract": process.env["LEGION_ARCHIVE_FAULT_CONTRACT"] ?? "",
++      },
++      body: JSON.stringify({ ...request.body, grantId }),
++    });
++    const text = await response.text();
++    if (response.status === 200) return jsonOf(text);
++    throw new NotDone(`the legacy daemon registration answered ${response.status}: ${text}`);
++  }
+   let nonce: string | undefined;
+   let late = "did not answer in time";
+   for (;;) {
+diff --git a/packages/daemon/internal/daemon/composed_workflows_repair_archive_live_test.go b/packages/daemon/internal/daemon/composed_workflows_repair_archive_live_test.go
+--- a/packages/daemon/internal/daemon/composed_workflows_repair_archive_live_test.go
++++ b/packages/daemon/internal/daemon/composed_workflows_repair_archive_live_test.go
+@@ -421,6 +421,12 @@
+ 		mu.Lock()
+ 		mark := len(requests)
+ 		mu.Unlock()
++		if label == "cancel-repair" {
++			owner := f.home.architects[issue]
++			observed := &daemon{t: t, base: front.URL, client: f.home.d.client}
++			grant := sessionGrants(t, observed, owner.session, owner.secret, issue)()
++			cmd.Env = append(cmd.Env, "LEGION_ARCHIVE_FAULT_GRANT="+grant, "LEGION_ARCHIVE_FAULT_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
++		}
+ 		output, runErr := cmd.CombinedOutput()
+ 		mu.Lock()
+ 		seen := slices.Clone(requests[mark:])
