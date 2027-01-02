@@ -2,11 +2,13 @@ package conflicts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchsettings"
@@ -69,10 +71,15 @@ func (e *StaleStackError) Error() string {
 }
 
 const (
-	staleStackCode       = "stale_stack"
-	workflowsRefusedCode = "workflows_refused"
-	workflowsDetailBytes = 256
+	staleStackCode           = "stale_stack"
+	workflowsRefusedCode     = "workflows_refused"
+	workflowsDetailJSONBytes = 256
 )
+
+var workflowsRefusals = []string{
+	"Unable to determine if workflow can be created or updated due to timeout",
+	"refusing to allow a GitHub App to create or update workflow",
+}
 
 // WorkflowsRefusedError is a staging push that GitHub refused for the workflows permission: the
 // App's token may not create or update a file under .github/workflows, or GitHub could not tell
@@ -98,19 +105,31 @@ func workflowsRefusal(err error) (string, bool) {
 		said = failed.Message
 	}
 	for line := range strings.Lines(said) {
-		if !strings.Contains(line, "workflow can be created or updated") && !strings.Contains(line, "create or update workflow") {
-			continue
+		text := strings.TrimSpace(line)
+		if _, reason, rejected := strings.Cut(text, "[remote rejected]"); rejected {
+			_, text, _ = strings.Cut(reason, " (")
+			text = strings.TrimSuffix(text, ")")
 		}
-		line = strings.TrimSpace(line)
-		if _, reason, rejected := strings.Cut(line, "[remote rejected]"); rejected {
-			if _, text, found := strings.Cut(reason, " ("); found {
-				line = strings.TrimSuffix(text, ")")
+		text = strings.TrimSpace(strings.TrimPrefix(text, "remote:"))
+		text = strings.TrimSpace(strings.TrimPrefix(text, "-"))
+		for _, refusal := range workflowsRefusals {
+			if strings.HasPrefix(text, refusal) {
+				return clipJSON(text, workflowsDetailJSONBytes), true
 			}
 		}
-		line = strings.TrimSpace(strings.TrimPrefix(line, "remote:"))
-		return clip(strings.TrimSpace(strings.TrimPrefix(line, "-")), workflowsDetailBytes), true
 	}
 	return "", false
+}
+
+func clipJSON(text string, limit int) string {
+	text = clip(text, limit)
+	for {
+		if encoded, err := json.Marshal(text); err != nil || len(encoded) <= limit {
+			return text
+		}
+		_, size := utf8.DecodeLastRuneInString(text)
+		text = text[:len(text)-size]
+	}
 }
 
 var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +

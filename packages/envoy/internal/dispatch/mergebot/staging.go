@@ -517,19 +517,21 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) 
 	req.ExpectSHA = s.SHA
 	answer, err := b.Builder.Stage(ctx, req)
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
+		access, granted := b.stagingAccess(ctx, s.Repo, true)
+		if !granted {
+			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker gave no _WORKFLOWS token; the staging ends workflows_refused",
+				"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
+			return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push without the workflows permission ("+refused.Detail+"), and the broker gave no _WORKFLOWS token")
+		}
 		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission; sending it again with the workflows profile",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-		access, ok := b.stagingAccess(ctx, s.Repo, true)
-		if !ok {
-			return false, nil
-		}
 		req.Token, req.Proxy = access.Token, access.Proxy
 		answer, err = b.Builder.Stage(ctx, req)
 	}
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok {
-		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile; the staging ends workflows_refused, and the next step stages its members again",
+		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile; the staging ends workflows_refused, and its members wait out the infrastructure cooldown",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-		return b.endStaging(ctx, s, push.N, push.Run, StagingWorkflowsRefused, nil, nil)
+		return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push with the workflows profile: "+refused.Detail)
 	}
 	if err != nil {
 		return b.stagingWorkerError(ctx, s, err)
@@ -541,6 +543,12 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) 
 		return false, errors.New("staging worker did not confirm the intended SHA push")
 	}
 	return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+}
+
+func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {
+	ended, err := b.Stagings.EndWorkflowsRefusedStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s))
+	b.retireBuild(s, ended, err)
+	return stagingCAS(ended, err)
 }
 
 func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {

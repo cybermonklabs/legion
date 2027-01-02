@@ -315,8 +315,8 @@ const (
 	StagingStalled         StagingVerdict = "stalled"
 	StagingRetryUnproven   StagingVerdict = "retry_unproven"
 	// StagingWorkflowsRefused is a staging whose push GitHub refused for the workflows permission
-	// also with the _WORKFLOWS profile. It pauses no member and tells no issue, and the next step
-	// stages the members again.
+	// also with the _WORKFLOWS profile, or without it where the broker gave no _WORKFLOWS token. It
+	// tells no issue, and its members wait out the infrastructure cooldown, as after a stall.
 	StagingWorkflowsRefused StagingVerdict = "workflows_refused"
 )
 
