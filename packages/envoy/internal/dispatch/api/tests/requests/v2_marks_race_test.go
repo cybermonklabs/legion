@@ -210,7 +210,7 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 				}
 			})
 			answered := serveMarksWrite(t, handler, "bob", list(apitest.AnswerEventIDsOf(t, database, ask.ID)[0]))
-			if early := awaitMarksWrite(t, hold.Tx, "bob", answered); early != nil {
+			if early := awaitMarksWrite(t, database, hold.Tx, "bob", answered); early != nil {
 				t.Fatalf("bob's list was answered %d %s before the question's owner was free", early.Code, early.Body.String())
 			}
 			hold.Release()
