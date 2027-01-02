@@ -70,7 +70,7 @@ describe("spawned dispatch command integration", () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            message: {
+            comment: {
               id: "00000000-0000-0000-0000-000000000001",
               issue_key: null,
               body: "",
@@ -89,7 +89,7 @@ describe("spawned dispatch command integration", () => {
     const addr = httpServer.address() as { port: number };
 
     const result = await spawnDispatch(
-      ["read", "--message", "00000000-0000-0000-0000-000000000001"],
+      ["read", "--comment", "00000000-0000-0000-0000-000000000001"],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_SESSION_ID: "hostile-ambient-session",
@@ -100,9 +100,9 @@ describe("spawned dispatch command integration", () => {
       }
     );
 
-    const messageUrl = receivedUrls.find((u) => u.includes("/messages/"));
-    expect(messageUrl).toBeDefined();
-    expect(messageUrl).toContain("session=launcher-session-real");
+    const commentUrl = receivedUrls.find((u) => u.includes("/comments/"));
+    expect(commentUrl).toBeDefined();
+    expect(commentUrl).toContain("session=launcher-session-real");
 
     for (const url of receivedUrls) {
       expect(url).not.toContain("hostile-ambient-session");
@@ -111,7 +111,7 @@ describe("spawned dispatch command integration", () => {
     expect(combined).not.toContain("hostile-ambient-session");
 
     const badResult = await spawnDispatch(
-      ["read", "--message", "00000000-0000-0000-0000-000000000001"],
+      ["read", "--comment", "00000000-0000-0000-0000-000000000001"],
       {
         [LAUNCHER_SOCKET_VARIABLE]: join(dir, "nonexistent.sock"),
         DISPATCH_SESSION_ID: "hostile-ambient-session",

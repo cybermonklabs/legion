@@ -202,10 +202,12 @@ export const issueFieldWrites = ({
           .string()
           .describe(
             "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event; an ended close sends it as the reason of its close request. " +
-              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason as a comment, then tries the close. " +
-              "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
-              "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
-              "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
+              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then writes the call's other fields, then closes the issue and stores the reason in one write. " +
+              "Dispatch keeps the reason as a comment on the issue, which the issue's Threads show under All. A link to an agent in it does not wake that agent. " +
+              "The CLI writes nothing if the issue is already closed on the first read or the dry run refuses the close. " +
+              "If the dry run returns PARENT_STATUS_CONFLICT and the call changes no other field, the CLI still attempts the close. " +
+              "A refused close stores no reason, and the refusal names the other changes that are already written. " +
+              "If the answer of the close is lost, read the issue. If it is not done, that close stored no reason: send it again. If it is done, its comments hold the reason: do not post it once more. " +
               BODY_BLOCK_RULE
           )
           .optional(),
@@ -243,7 +245,7 @@ export const issueFieldWrites = ({
           .describe(
             "Update open descendants at any depth whose status is in a different group from the requested status. The groups are triage/icebox/backlog, todo/in_progress/testing/needs_review/retro, and done. " +
               "In the CLI, give --status with this flag. Add --reason for done, or optionally --expected-sequence for another status. Omit other update fields. " +
-              "The command closes descendants deepest first, then the parent, in separate writes. Check the refusal for committed steps before retrying."
+              "For done, the command closes the descendants and the issue in one write. For another status, it moves descendants deepest first, then the issue, in separate writes: check the refusal for committed steps before retrying."
           )
           .optional(),
         unlink_children: z
@@ -251,7 +253,7 @@ export const issueFieldWrites = ({
           .describe(
             "Detach open direct children in scope and in view without changing their status. Closed children stay. " +
               "In the CLI, give --status with this flag. Add --reason for done, or optionally --expected-sequence for another status. Omit other update fields. " +
-              "A refusal can leave earlier steps committed. Check the refusal for those steps before retrying."
+              "For done, the command makes all changes in one write. For another status, a refusal can leave earlier steps committed: check the refusal for those steps before retrying."
           )
           .optional(),
         title: z
@@ -350,7 +352,7 @@ export const issueFieldWrites = ({
               "If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, " +
               "so Dispatch answers a repeat of a close that took effect with 409 CLOSE_REVISION_STALE. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
-              "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
+              "An ordinary close writes the call's other fields first, so it cannot use a sequence. Alone the sequence changes nothing."
           )
           .optional(),
         components: componentsArgument(z).optional(),

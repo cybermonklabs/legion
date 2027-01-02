@@ -363,7 +363,7 @@ func TestReplayDaemonWrites(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpIssueUpdate(1, rpDaemon, map[string]any{"status": "done"})}, nil))
 	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}?exclude=artifacts [daemon]"}, []string{"PATCH /api/v2/issues/{key} [daemon]"})
 	a = onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "message.created", "ACME-1", rpDaemon, time.Second, map[string]any{"body": "m"})}, nil))
-	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}/events?sort=-seq&limit=200 [daemon-message]"}, []string{"POST /api/v2/issues/{key}/messages [daemon-message]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}/events?sort=-seq&limit=200 [daemon-message]"}, []string{"POST /api/v2/issues/{key}/comments [daemon-message]"})
 	a = onlyWrite(t, rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "issue.closed", "ACME-1", rpDaemon, time.Second, map[string]any{"key": "ACME-1", "status": "done", "title": "one"}),
 		rpEvent(2, "child.status", "ACME-9", rpDaemon, time.Second, map[string]any{}),
@@ -574,7 +574,7 @@ func TestReplayResolve(t *testing.T) {
 
 func TestReplaySessionMessage(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "message.created", "ACME-1", rpSession, time.Second, map[string]any{"body": "m"})}, nil))
-	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/messages [message]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/comments [message]"})
 }
 
 func TestReplayOfDeletedPostsPlansNoRefusedWrite(t *testing.T) {

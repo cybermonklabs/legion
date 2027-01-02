@@ -181,9 +181,6 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v2/issues/DSP-42/messages" && method === "POST") {
-      return response(withAdvice({ id: "message-1", issue_key: "DSP-42" }, advice));
-    }
     if (target.pathname === "/api/v2/issues/DSP-42/comments" && method === "POST") {
       return response(
         withAdvice(
@@ -490,7 +487,6 @@ describe("Dispatch write advice", () => {
 
   // If this test fails because it is brittle, delete it.
   test.each([
-    ["dispatch_message", { issue: "DSP-42", body: "Progress" }],
     ["dispatch_comment", { issue: "DSP-42", body: "Progress" }],
     ["dispatch_ask", { issue: "DSP-42", question: "What should we do?" }],
   ])("%s renders the cadence pointer after three session writes", async (tool, args) => {
@@ -507,7 +503,7 @@ describe("Dispatch write advice", () => {
   test("escalates the cadence wording at six writes", async () => {
     const rawAdvice = advice({ session_writes_since_human: 6 });
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       rawAdvice
     );
@@ -524,7 +520,7 @@ describe("Dispatch write advice", () => {
     [SESSION_WRITES_SINCE_HUMAN_MAX + 918, `${SESSION_WRITES_SINCE_HUMAN_MAX + 918} messages`],
   ])("says how many writes at %i as Dispatch counted them", async (count, sent) => {
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       advice({ session_writes_since_human: count })
     );
@@ -539,7 +535,6 @@ describe("Dispatch write advice", () => {
     "DSP-7": { project: "DSP", labels: ["Legion"], parent: null },
   };
   const cadenceTools = [
-    ["dispatch_message", { issue: "DSP-42", body: "Progress" }],
     ["dispatch_comment", { issue: "DSP-42", body: "Progress" }],
     ["dispatch_ask", { issue: "DSP-42", question: "What should we do?" }],
   ] as const;
@@ -577,7 +572,7 @@ describe("Dispatch write advice", () => {
 
   test("prints the cadence line when the legion label is on a parent in another project", async () => {
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       advice({ session_writes_since_human: 6 }),
       undefined,
@@ -592,21 +587,21 @@ describe("Dispatch write advice", () => {
 
   test("prints the cadence line when the read of an issue above is refused", async () => {
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       advice({ session_writes_since_human: 6 }),
       undefined,
       { "DSP-42": { project: "DSP", labels: [], parent: "DSP-7" }, "DSP-7": "refused" }
     );
 
-    expect(result.text).toStartWith("Posted message message-1");
+    expect(result.text).toStartWith("Posted comment comment-1");
     expect(result.text).toContain("no human response");
   });
 
   test("reads no issue for a post that prints no cadence line", async () => {
     const requestPaths: string[] = [];
     await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       advice({ session_writes_since_human: 2 }),
       requestPaths,
@@ -619,7 +614,7 @@ describe("Dispatch write advice", () => {
   test("takes Dispatch's legion_managed_status in place of reading the chain", async () => {
     const requestPaths: string[] = [];
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Progress" },
       advice({
         issue_status: "triage",
@@ -636,12 +631,12 @@ describe("Dispatch write advice", () => {
   test("renders the triage pointer once per issue per process", async () => {
     const rawAdvice = advice({ issue_status: "triage" });
     const first = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "First" },
       rawAdvice
     );
     const second = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Second" },
       rawAdvice
     );
@@ -649,9 +644,7 @@ describe("Dispatch write advice", () => {
       "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill.";
 
     expect(first.text).toEndWith(line);
-    expect(second.text).toBe(
-      `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
-    );
+    expect(second.text).toBe(`Posted comment comment-1 ${issueSuffix}`);
     expect(first.details["advice"]).toEqual(rawAdvice);
     expect(second.details["advice"]).toEqual(rawAdvice);
   });
@@ -659,17 +652,15 @@ describe("Dispatch write advice", () => {
   test("drops the triage pointer when Legion owns the issue's status", async () => {
     const rawAdvice = advice({ issue_status: "triage", legion_managed_status: true });
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "First" },
       rawAdvice
     );
 
-    expect(result.text).toBe(
-      `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
-    );
+    expect(result.text).toBe(`Posted comment comment-1 ${issueSuffix}`);
     expect(result.details["advice"]).toEqual(rawAdvice);
     const later = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Second" },
       advice({ issue_status: "triage" })
     );
@@ -679,7 +670,7 @@ describe("Dispatch write advice", () => {
   test("renders the triage pointer when legion_managed_status is false", async () => {
     const rawAdvice = advice({ issue_status: "triage", legion_managed_status: false });
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "First" },
       rawAdvice
     );
@@ -698,14 +689,14 @@ describe("Dispatch write advice", () => {
       ],
     });
     const result = await executeWrite(
-      "dispatch_message",
+      "dispatch_comment",
       { issue: "DSP-42", body: "Update" },
       rawAdvice
     );
 
     expect(result.text).toBe(
       [
-        `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`,
+        `Posted comment comment-1 ${issueSuffix}`,
         `You still have an open ask on DSP-42: "${"A".repeat(80)}" (ask-1). Still needed? See the \`using-dispatch\` skill.`,
         'You still have an open ask on DSP-42: "Second question" (ask-2). Still needed? See the `using-dispatch` skill.',
       ].join("\n")
@@ -816,12 +807,6 @@ describe("Dispatch write advice", () => {
       { issue: "DSP-42", name: "spec.md", content: "# Spec\n" },
       `Uploaded spec.md as version 1, a document (kind doc; artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
       { issue: "DSP-42", artifact: "artifact-42", version: 1 },
-    ],
-    [
-      "dispatch_message",
-      { issue: "DSP-42", body: "Progress" },
-      `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`,
-      { issue: "DSP-42", message: "message-1" },
     ],
 
     [
@@ -2578,7 +2563,6 @@ describe("the check asked again by meaning", () => {
     for (const [tool, args] of [
       ["dispatch_artifact", { issue: "DSP-42", name: "notes.md", content: "Hello\n" }],
       ["dispatch_comment", { issue: "DSP-42", body: "Hello" }],
-      ["dispatch_message", { issue: "DSP-42", body: "Hello" }],
       ["dispatch_issue_update", { issue: "DSP-42", title: "Another title" }],
     ] as const) {
       const check = standIn(found);

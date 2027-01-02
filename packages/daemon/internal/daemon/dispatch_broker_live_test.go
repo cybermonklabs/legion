@@ -465,40 +465,6 @@ type rigDelivery struct {
 	State     string `json:"state"`
 }
 
-func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
-	r.t.Helper()
-	daemon := dispatch.DaemonSession(rigP)
-	var message struct {
-		ID         string        `json:"id"`
-		Deliveries []rigDelivery `json:"deliveries"`
-	}
-	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
-		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
-	}, http.StatusCreated, &message)
-	if message.ID == "" || len(message.Deliveries) != 1 {
-		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
-	}
-	attempt := message.Deliveries[0].Attempt
-	settled := fmt.Sprintf("attempt %d of message %s to role:%s to settle", attempt, message.ID, rigDaemonRole)
-	delivery := testwait.Until(r.t, settled, func() (rigDelivery, bool) {
-		var read struct {
-			Message struct {
-				Deliveries []rigDelivery `json:"deliveries"`
-			} `json:"message"`
-		}
-		r.call(http.MethodGet, "/api/v1/messages/"+message.ID, true, nil, http.StatusOK, &read)
-		deliveries := read.Message.Deliveries
-		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
-			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
-		}
-		return deliveries[0], deliveries[0].State != "pending"
-	})
-	if delivery.SessionID != daemon {
-		r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
-	}
-	return message.ID, attempt
-}
-
 func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 	r.t.Helper()
 	target, daemon := "role:"+rigDaemonRole, dispatch.DaemonSession(rigP)
@@ -1373,8 +1339,6 @@ func (r *dispatchBrokerRig) names(record proxyRecord) string {
 		return "a document outside " + rigP
 	case len(parts) >= 2 && parts[0] == "agents":
 		return "no issue: session " + parts[1] + "'s own conversation"
-	case len(parts) >= 2 && parts[0] == "messages":
-		return "a message: the route names no issue"
 	case len(parts) >= 2 && parts[0] == "comments":
 		return "a comment: the route names no issue"
 	case len(parts) >= 2 && parts[0] == "handoffs":
@@ -1777,12 +1741,11 @@ func (r *dispatchBrokerRig) commandScript(role *rigRole, env []string, run strin
 			"--surface", "api", "--run", "bash scripts/e2e/dispatch-broker.sh", "--observed", "the " + run + " run's result through the dispatch command",
 			"--negative-control", "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role"}},
 		commandCall{"comment", []string{"comment", "--issue", issue, "--body", "The " + run + " run's comment through the dispatch command."}},
-		commandCall{"message", []string{"message", "--issue", issue, "--body", "The " + run + " run's message through the dispatch command."}},
 		commandCall{"ask", []string{"ask", "--issue", issue, "--question", question,
 			"--option", "Yes: the ask reached the person's Inbox.", "--option", "No: the ask reached nobody."}},
 		commandCall{"artifact", []string{"artifact", "--issue", issue, "--name", name, "--content", "# The " + run + " run's document through the dispatch command\n"}},
 		commandCall{"claim", []string{"claim", "--issue", issue}},
-		commandCall{"the session's own conversation file", []string{"message", "--in-reply-to", inbox,
+		commandCall{"the session's own conversation file", []string{"comment", "--reply-to", inbox,
 			"--body", "The " + run + " run's picture through the dispatch command.", "--image", r.picture()}},
 	)
 	if refs.asks["cli"] == "" {
@@ -1821,7 +1784,6 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 		"negative_control": "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role",
 	})
 	call("comment", "comment", issue, map[string]any{"actor": actor, "body": "The " + run + " run's comment through the plugin's client."})
-	call("message", "message", issue, map[string]any{"actor": actor, "body": "The " + run + " run's message through the plugin's client."})
 	ask := call("ask", "ask", issue, map[string]any{
 		"actor": actor, "question": "The " + run + " run asks through the plugin's client: does a person read this ask on " + issue + "?",
 		"options": []map[string]string{
@@ -1853,12 +1815,12 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 }
 
 type daemonRefs struct {
-	document, edited, ask, session                string
-	projectEvent, foreignEvent                    int64
-	replier, message, comment, mention            string
-	direct, directTarget                          string
-	messageAttempt, mentionAttempt, directAttempt int
-	tasks                                         *daemonTaskRefs
+	document, edited, ask, session string
+	projectEvent, foreignEvent     int64
+	replier, comment, mention      string
+	direct, directTarget           string
+	mentionAttempt, directAttempt  int
+	tasks                          *daemonTaskRefs
 }
 
 func daemonStep(key string, started time.Time) record.StepRecord {
@@ -1995,9 +1957,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("ReplyInThread", false, func() error {
 		return client.ReplyInThread(ctx, issueKey, refs.comment, refs.replier, "The "+run+" run's daemon answers in the comment's thread.")
-	})
-	call("ReplyToMessage", false, func() error {
-		return client.ReplyToMessage(ctx, refs.message, refs.mention, refs.messageAttempt, refs.replier, "The "+run+" run's daemon answers the message's delivery.")
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
@@ -2609,7 +2568,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
-	message, messageAttempt := r.roleMessage(r.pDaemon)
 	comment, mention, mentionAttempt := r.roleMention(r.pDaemon)
 	since := time.Now()
 	role := r.registeredRole("k4")
@@ -2635,7 +2593,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
 	daemon := &daemonRefs{edited: refs.documents["plugin"], ask: refs.asks["plugin"], session: role.session,
 		projectEvent: projectEvent, foreignEvent: foreignEvents[0].ID,
-		replier: dispatch.DaemonSession(rigP), message: message, messageAttempt: messageAttempt,
+		replier: dispatch.DaemonSession(rigP),
 		comment: comment, mention: mention, mentionAttempt: mentionAttempt,
 		direct: direct, directTarget: directTarget, directAttempt: directAttempt}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
@@ -2681,7 +2639,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.say("The control's OutageJoin, OutageEnd and PostRoleFailure are refused 403 PROJECT_SCOPE: each project's outage endpoint, and the role-failures route of each issue, takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
-	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
+	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the mention of the role %s in the person's comment %s on %s, which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.mentionAttempt, rigDaemonRole, daemon.comment, r.pDaemon, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
 	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
 	report.say("HandBackTaskRelease is the act of an outside team: the daemon takes the handback task of %s for the team of its other issue %s, and gives it back open before the launch it reserved was confirmed. Under the control the take and the hand back are refused 403 RUN_REPORT_FORBIDDEN.", daemon.tasks.issue, daemon.tasks.outside)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
@@ -2738,7 +2696,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyInThread":        {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"ReplyToMessage":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToDirectPost":    {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"OutageJoin":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},

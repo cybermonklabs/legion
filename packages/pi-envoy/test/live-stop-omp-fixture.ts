@@ -104,6 +104,8 @@ export function createLiveStopFixture() {
   return fixture;
 }
 
+const PERSON = { id: "alice", kind: "user" };
+
 const RpcState = z.object({
   isSettled: z.boolean(),
   queuedMessages: z.object({ steering: z.array(z.string()) }),
@@ -262,11 +264,11 @@ async function openSession<H>(
         items,
       });
     }
-    const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
-    if (accept?.[1] !== undefined) {
-      const message = stored.get(accept[1]);
-      if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      if (refused.has(accept[1])) {
+    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    if (take?.[1] !== undefined) {
+      const post = stored.get(take[1]);
+      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
+      if (refused.has(take[1])) {
         const key = incoming.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
         return Response.json(
           { code: "UNAUTHENTICATED", error: "the take is refused" },
@@ -275,25 +277,13 @@ async function openSession<H>(
       }
       const held = heldAccept;
       heldAccept = undefined;
-      held?.asked.resolve(accept[1]);
+      held?.asked.resolve(take[1]);
       await held?.released.promise;
-      if (!accepted.has(accept[1])) {
-        accepted.set(accept[1], performance.now());
+      if (!accepted.has(take[1])) {
+        accepted.set(take[1], performance.now());
         const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
-        if (Number.isFinite(receiptToAccept)) pluginAccept.set(accept[1], receiptToAccept);
+        if (Number.isFinite(receiptToAccept)) pluginAccept.set(take[1], receiptToAccept);
       }
-      return Response.json({
-        message_id: accept[1],
-        body: message,
-        delivery: "steer",
-        accepted_as: "user_turn",
-        attempt: Number(accept[2]),
-      });
-    }
-    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
-    if (take?.[1] !== undefined) {
-      const post = stored.get(take[1]);
-      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
       return Response.json({
         comment_id: take[1],
         body: post,
@@ -399,6 +389,59 @@ async function openSession<H>(
     });
   };
 
+  const directPost = (kind: "send" | "post", body: string) => {
+    const id = randomUUID();
+    const label = `${kind}-${id.slice(0, 8)}`;
+    stored.set(id, body);
+    const target = `session:${sid}`;
+    const createdAt = new Date().toISOString();
+    const envelope = {
+      dedupe_key: label,
+      event_id: `dispatch-${label}`,
+      issued_at: Date.now(),
+      payload: JSON.stringify({
+        event: {
+          id: 0,
+          seq: 0,
+          type: "comment.created",
+          issue_key: null,
+          artifact_id: null,
+          project: "",
+          actor: PERSON,
+          notify: false,
+          created_at: createdAt,
+          payload: {
+            id,
+            issue_key: null,
+            artifact_id: null,
+            artifact_name: "",
+            direct_session_id: sid,
+            broadcast_id: null,
+            author: PERSON,
+            body,
+            reply_to: null,
+            answers: null,
+            ask_id: null,
+            created_at: createdAt,
+            edited_at: null,
+            deleted_at: null,
+            deleted_by: null,
+            mentions: [{ target, delivery: "steer", session_id: sid }],
+            deliveries: [],
+            reply_block: null,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+      }),
+      payload_summary: body,
+      source: "dispatch",
+      source_event_id: "1",
+      topic: subject,
+      trace_id: label,
+    };
+    return { createdAt, frame: JSON.stringify(envelope), id };
+  };
+
   return {
     accepted,
     frames,
@@ -426,108 +469,27 @@ async function openSession<H>(
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
     },
     async send(body: string, { isAccepted = true }: { readonly isAccepted?: boolean } = {}) {
-      const id = randomUUID();
-      const label = `send-${id.slice(0, 8)}`;
-      stored.set(id, body);
+      const { createdAt, frame, id } = directPost("send", body);
       if (!isAccepted) refused.add(id);
-      const actor = { id: "alice", kind: "user" };
-      const createdAt = new Date().toISOString();
       written.unshift({
         kind: "message",
         relation: "sent_you_a_message",
         id,
         at: createdAt,
-        author: actor,
+        author: PERSON,
         text: body,
         owner: null,
         ref: null,
         href: `/agents/${sid}/live`,
         targeted: true,
       });
-      const envelope = {
-        dedupe_key: label,
-        event_id: `dispatch-${label}`,
-        issued_at: Date.now(),
-        payload: JSON.stringify({
-          event: {
-            actor,
-            issue_key: null,
-            payload: {
-              author: actor,
-              body,
-              created_at: createdAt,
-              deliveries: [],
-              id,
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${sid}`,
-            },
-            type: "message.created",
-          },
-          delivery: { attempt: 1, mode: "steer" },
-        }),
-        payload_summary: body,
-        source: "dispatch",
-        source_event_id: "1",
-        topic: subject,
-        trace_id: label,
-      };
       sentAt.set(id, performance.now());
-      await relay(JSON.stringify(envelope));
+      await relay(frame);
       return id;
     },
     async post(body: string) {
-      const id = randomUUID();
-      const label = `post-${id.slice(0, 8)}`;
-      stored.set(id, body);
-      const actor = { id: "alice", kind: "user" };
-      const target = `session:${sid}`;
-      const createdAt = new Date().toISOString();
-      const envelope = {
-        dedupe_key: label,
-        event_id: `dispatch-${label}`,
-        issued_at: Date.now(),
-        payload: JSON.stringify({
-          event: {
-            id: 0,
-            seq: 0,
-            type: "comment.created",
-            issue_key: null,
-            artifact_id: null,
-            project: "",
-            actor,
-            notify: false,
-            created_at: createdAt,
-            payload: {
-              id,
-              issue_key: null,
-              artifact_id: null,
-              artifact_name: "",
-              direct_session_id: sid,
-              broadcast_id: null,
-              author: actor,
-              body,
-              reply_to: null,
-              answers: null,
-              ask_id: null,
-              created_at: createdAt,
-              edited_at: null,
-              deleted_at: null,
-              deleted_by: null,
-              mentions: [{ target, delivery: "steer", session_id: sid }],
-              deliveries: [],
-              reply_block: null,
-            },
-          },
-          delivery: { attempt: 1, mode: "steer", comment_id: id, target },
-        }),
-        payload_summary: body,
-        source: "dispatch",
-        source_event_id: "1",
-        topic: subject,
-        trace_id: label,
-      };
-      await relay(JSON.stringify(envelope));
+      const { frame, id } = directPost("post", body);
+      await relay(frame);
       return id;
     },
     async nextModel(what: string) {

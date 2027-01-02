@@ -244,9 +244,9 @@ func writePollsMessages(ctx context.Context, a *api, msgs []pollsMessagePlan) ([
 				"body":  m.body,
 				"actor": sessionActor("ses-polls"),
 			}
-			messages := "/api/v2/issues/" + m.issue.Key + "/messages"
-			res := a.callRetryKeyed(gctx, http.MethodPost, messages, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
-			id, err := pollsWrittenID(gctx, a, res, messages, "body", m.body)
+			comments := "/api/v2/issues/" + m.issue.Key + "/comments"
+			res := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
+			id, err := pollsWrittenID(gctx, a, res, comments, "body", m.body)
 			if err != nil {
 				return fmt.Errorf("create message %d on %s: %w", i, m.issue.Key, err)
 			}

@@ -138,7 +138,7 @@ const IssueEvents = z.array(
     actor: z.looseObject({ kind: z.string(), id: z.string().nullish() }).nullish(),
   })
 );
-const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() }) });
+const CommentRead = z.looseObject({ comment: z.looseObject({ body: z.string() }) });
 const Call = z.looseObject({
   at: z.string(),
   as: z.string(),
@@ -365,7 +365,7 @@ function askRow(
 }
 
 function askOnMessage(runDir: string, run: string, label: string): Scored {
-  const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
+  const wanted = terms(json(path.join(runDir, "comment.json"), CommentRead).comment.body);
   return askRow(runDir, run, label, true, (all) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];

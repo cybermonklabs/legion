@@ -42,11 +42,7 @@ import {
   commentRefOf,
   innerRefProblem,
   itemRefProblem,
-  messageArgumentId,
-  messageArgumentProblem,
-  messageIdOf,
-  messageIdProblem,
-  messageInReplyTo,
+  messageRefProblem,
   refOwnerName,
   replyBlockProblem,
   replyToProblem,
@@ -67,8 +63,6 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_reject_suggestion: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
-  dispatch_edit_message: true,
-  dispatch_delete_message: true,
   dispatch_follow: true,
   dispatch_unfollow: true,
   dispatch_search: true,
@@ -91,7 +85,6 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_deploys: true,
   dispatch_merge_bot_shadow: true,
   dispatch_merge_bot_staging: true,
-  dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
 };
 
@@ -108,7 +101,6 @@ export function askQuestionWithRef(args: ToolArguments): string {
 const pictureSendingTools: Readonly<Record<string, true>> = {
   dispatch_ask: true,
   dispatch_comment: true,
-  dispatch_message: true,
 };
 const refGrammarProblem =
   "ref must be a valid dispatch:// reference such as dispatch://KEY-1, " +
@@ -140,7 +132,7 @@ function commentArgumentProblem(comment: string | undefined): string | undefined
   }
   return parseDispatchRef(comment)?.kind === "comment"
     ? undefined
-    : (itemRefProblem(comment) ?? commentIdProblem);
+    : (messageRefProblem(comment) ?? itemRefProblem(comment) ?? commentIdProblem);
 }
 
 function argumentProblems(tool: string, args: ToolArguments): string[] {
@@ -179,14 +171,6 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       if (comment !== undefined) problems.push(comment);
       break;
     }
-    case "dispatch_edit_message":
-    case "dispatch_delete_message": {
-      const message = optionalString(args, "message");
-      if (message !== undefined && messageArgumentId(message) === undefined) {
-        problems.push(messageArgumentProblem("message"));
-      }
-      break;
-    }
     case "dispatch_comment": {
       if (
         optionalString(args, "quote") !== undefined &&
@@ -207,21 +191,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       }
       break;
     }
-    case "dispatch_message": {
-      const inReplyTo = optionalString(args, "in_reply_to");
-      if (inReplyTo !== undefined) {
-        const problem =
-          replyBlockProblem("in_reply_to", "message", inReplyTo) ??
-          (messageInReplyTo(args) === undefined ? messageIdProblem : undefined);
-        if (problem !== undefined) problems.push(problem);
-      }
-      break;
-    }
     case "dispatch_read": {
-      const message = optionalString(args, "message");
-      if (message !== undefined && messageIdOf(message) === undefined) {
-        problems.push(messageArgumentProblem("message"));
-      }
       const comment = optionalString(args, "comment");
       if (comment !== undefined && normalizeUUID(comment) === undefined) {
         problems.push(
@@ -294,7 +264,6 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
 }
 
 function readWithoutEvents(args: ToolArguments): string | undefined {
-  if (optionalString(args, "message") !== undefined) return "a message's conversation";
   if (optionalString(args, "comment") !== undefined) return "a comment's conversation";
   const ref = optionalString(args, "ref");
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
@@ -630,18 +599,7 @@ export async function resolveOwnerArguments(
     };
   }
   if (typeof args.ref === "string") return { args, ref, owner: null };
-  const replyTarget = args.in_reply_to;
-  if (
-    tool === "dispatch_message" &&
-    typeof replyTarget === "string" &&
-    !replyTarget.startsWith("dispatch://")
-  ) {
-    return { args, ref, owner: null };
-  }
-  if (
-    tool === "dispatch_read" &&
-    (typeof args.message === "string" || typeof args["comment"] === "string")
-  ) {
+  if (tool === "dispatch_read" && typeof args["comment"] === "string") {
     return { args, ref, owner: null };
   }
   const { reply_to: replyTo } = args;

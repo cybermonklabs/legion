@@ -260,9 +260,9 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   const frames = {
-    queued: run.person(ATTRIBUTED, "The queued post.", { post: true }),
-    hooked: run.person(TAKEN, "The post in a hook's context.", { post: true }),
-    acceptedOnly: run.person(ACCEPTED, "The post nobody was shown.", { post: true }),
+    queued: run.person(ATTRIBUTED, "The queued post."),
+    hooked: run.person(TAKEN, "The post in a hook's context."),
+    acceptedOnly: run.person(ACCEPTED, "The post nobody was shown."),
   }
   mkdirSync(join(run.state, "turns"))
   writeFileSync(
@@ -290,8 +290,8 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   )
 
   await run.start(journal)
-  const aside = { post: true, attempt: 2, mode: "aside" } as const
-  const steer = { post: true, attempt: 3, mode: "steer" } as const
+  const aside = { attempt: 2, mode: "aside" } as const
+  const steer = { attempt: 3, mode: "steer" } as const
   const retries = {
     queuedAside: run.person(ATTRIBUTED, "Sent again.", aside),
     queuedSteer: run.person(ATTRIBUTED, "Sent again.", steer),

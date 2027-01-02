@@ -33,6 +33,7 @@ const ANSWERED_PUTS: readonly string[] = [
   "reopenComment",
   "resolveAsk",
   "resolveComment",
+  "setIssueState",
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
@@ -41,7 +42,6 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "claimIssue",
   "deleteArtifact",
   "deleteComment",
-  "deleteMessage",
   "followAsk",
   "followCommentThread",
   "rejectSuggestion",
@@ -53,6 +53,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "resolveAsk",
   "resolveComment",
   "retractResult",
+  "setIssueState",
   "unfollowAsk",
   "unfollowCommentThread",
   "writePersonWait",

@@ -122,12 +122,6 @@ func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssueUpdates(t *testing.T) {
 	writeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool == "dispatch_issue_update" })
 }
 
-func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnMessages(t *testing.T) {
-	fillWriteMatrixAlone(t, "messages")
-	t.Parallel()
-	writeWithNoPeopleRow(t, "messages", everyTool)
-}
-
 func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnRecords(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
@@ -267,7 +261,7 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		return map[string]any{"project": apitest.BrokerTestProject, "title": "Imported", "external": "acme/" + name + "#9", "force": true}
 	}
 	session := func(id string) map[string]string { return map[string]string{"session": id} }
-	message := map[string]any{"body": "To a session with a long name.", "delivery": "btw"}
+	post := map[string]any{"body": "To a session with a long name.", "delivery": "btw"}
 	comment := map[string]any{"body": "From a session with a long name."}
 	mentioning := func(target string) map[string]any {
 		return map[string]any{"body": "To each of these.", "mentions": []any{target}}
@@ -292,12 +286,12 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		{name: "a reference of 1,001 bytes that may grow", command: "dispatch_issue", class: person, arguments: reference(growing(994)), want: apitest.CallAnswers(http.StatusCreated, "")},
 		{name: "a long reference that compresses", command: "dispatch_issue", class: person, arguments: reference(strings.Repeat("matrix-", 900)), want: apitest.CallAnswers(http.StatusCreated, "")},
 		{name: "a long reference", command: "dispatch_issue", class: person, arguments: reference(noise(6000)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_ISSUE_REF")},
-		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), arguments: message,
+		{name: "a long path that spends a proof", command: "dispatch_comment", class: person, targets: session(noise(6000)), arguments: post,
 			want: apitest.CallAnswers(http.StatusServiceUnavailable, "PROOF_STORE_UNAVAILABLE")},
-		{name: "a long session of a browser's message", command: "dispatch_send_to_agent", class: browser, targets: session(noise(6000)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
-		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), arguments: message, want: apitest.CallTaken()},
-		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
-		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), arguments: message, want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a long session of a browser's post", command: "dispatch_comment", class: browser, targets: session(noise(6000)), arguments: post, want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
+		{name: "a session that fits beside a long login", command: "dispatch_comment", class: longNamed, targets: session(noise(2000)), arguments: post, want: apitest.CallTaken()},
+		{name: "a session that fits only beside a short login", command: "dispatch_comment", class: longNamed, targets: session(noise(2490)), arguments: post, want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
+		{name: "a long session that compresses", command: "dispatch_comment", class: personal, targets: session(strings.Repeat("ses_", 1500)), arguments: post, want: apitest.CallAnswers(http.StatusCreated, "")},
 		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
 		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, arguments: comment, actor: noise(20_000), want: apitest.CallRefused("ACTOR_KIND")},
 		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(1024), want: apitest.CallTaken()},

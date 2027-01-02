@@ -198,7 +198,8 @@ test("a queue run whose record waits when the session ends saves nothing and que
         sessionId: thread,
         source: "dispatch",
         person: {
-          resource: "message",
+          resource: "comment",
+          direct: true,
           id: "message-1",
           attempt: 1,
           mode: "steer",
@@ -269,7 +270,8 @@ test("a queue run waits while another call of its session gets no answer from th
       sessionId: thread,
       source: "dispatch",
       person: {
-        resource: "message",
+        resource: "comment",
+        direct: true,
         id: "message-1",
         attempt: 1,
         mode: "steer",
@@ -319,7 +321,8 @@ test("a store whose every save comes too late for a queue run is refused as an o
     answered: () => told.push("answered"),
   })
   const person = {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: "message-1",
     attempt: 1,
     mode: "steer",
@@ -365,7 +368,8 @@ test("a person's queue run in a pod's thread is saved under the pod's session", 
   })
   const target = `session:${sessionId}`
   const person = {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: "message-1",
     attempt: 1,
     mode: "steer",

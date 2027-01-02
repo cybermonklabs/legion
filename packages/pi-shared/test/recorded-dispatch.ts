@@ -1,5 +1,4 @@
 interface StoredAttempt {
-  readonly resource: "message" | "comment";
   readonly id: string;
   readonly attempt: number;
   readonly body: string;
@@ -30,14 +29,12 @@ export class RecordedDispatch {
   readsWaitFor: Promise<void> | undefined;
   repliesWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
-  refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
   readonly #replyKeys: Set<string>;
   readonly #refusedKeys = new Map<string, NonNullable<RecordedDispatch["refusesReplies"]>>();
 
   constructor(earlier?: RecordedDispatch) {
     this.oncePerMessage = earlier?.oncePerMessage ?? false;
-    this.refusesWithdrawn = earlier?.refusesWithdrawn ?? false;
     this.#replyKeys = new Set(earlier === undefined ? [] : earlier.#replyKeys);
     this.#attempts = new Map(
       [...(earlier === undefined ? [] : earlier.#attempts)].map(([key, attempt]) => [
@@ -52,18 +49,17 @@ export class RecordedDispatch {
     if (payload === undefined) return undefined;
     const { event, delivery } = JSON.parse(payload) as {
       readonly event: {
-        readonly payload: { readonly id: string; readonly body: string; readonly target: string };
+        readonly payload: { readonly id: string; readonly body: string };
       };
       readonly delivery?: {
         readonly attempt: number;
         readonly mode: string;
-        readonly comment_id?: string;
-        readonly target?: string;
+        readonly target: string;
       };
     };
     if (delivery === undefined) return undefined;
     const { id, body } = event.payload;
-    const { attempt, mode } = delivery;
+    const { attempt, mode, target } = delivery;
     const key = `${id}#${attempt}`;
     const kept = this.#attempts.get(key);
     const stored: StoredAttempt = {
@@ -73,12 +69,11 @@ export class RecordedDispatch {
       replied: false,
       withdrawn: false,
       ...kept,
-      resource: delivery.comment_id === undefined ? "message" : "comment",
       id,
       attempt,
       body,
       mode,
-      target: delivery.target ?? event.payload.target,
+      target,
     };
     this.#attempts.set(key, stored);
     return stored;
@@ -115,9 +110,7 @@ export class RecordedDispatch {
     }
     if (sent.at(-1) !== stored) return "ACCEPT_SUPERSEDED";
     if (stored.state === "failed") return "ACCEPT_FAILED";
-    return stored.withdrawn && (this.refusesWithdrawn || stored.resource === "comment")
-      ? "ACCEPT_WITHDRAWN"
-      : undefined;
+    return stored.withdrawn ? "ACCEPT_WITHDRAWN" : undefined;
   }
 
   #accept(
@@ -155,9 +148,8 @@ export class RecordedDispatch {
       duplicate: false,
       envelope_id: null,
       error: stored.error,
-      ...(stored.resource === "comment"
-        ? { comment_id: stored.id, target: stored.target }
-        : { message_id: stored.id }),
+      comment_id: stored.id,
+      target: stored.target,
       reply_id: stored.replied ? "66666666-6666-4666-8666-666666666666" : null,
       requested_by: { id: "alice", kind: "user" },
       session_id: stored.target.replace(/^session:/, ""),
@@ -194,12 +186,7 @@ export class RecordedDispatch {
       issue_key: null,
       reply_block: null,
     };
-    return latest.resource === "comment"
-      ? Response.json({ comment: { ...post, artifact_id: null }, replies: [] }, { headers })
-      : Response.json(
-          { message: { ...post, in_reply_to: null, target: latest.target }, replies: [] },
-          { headers }
-        );
+    return Response.json({ comment: { ...post, artifact_id: null }, replies: [] }, { headers });
   }
 
   #reply(
@@ -226,14 +213,14 @@ export class RecordedDispatch {
   }
 
   answer(url: URL, init: RequestInit | undefined): Response | Promise<Response> | undefined {
-    const path = /^\/api\/v[12]\/(?:messages|comments)\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
+    const path = /^\/api\/v[12]\/comments\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
     const id = path?.[1];
     if (path === null || id === undefined) return undefined;
     const key = new Headers(init?.headers).get("Idempotency-Key");
     const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
-    const accept = /^deliveries\/(\d+)\/(?:accept|state)$/.exec(path[2] ?? "");
+    const accept = /^deliveries\/(\d+)\/state$/.exec(path[2] ?? "");
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
-    if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
+    if (init?.method === "POST" && path[2] === "direct-replies") {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
       const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
       if (refusal !== undefined) {
