@@ -239,13 +239,13 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			t.Fatalf("seed the direct conversations: %v", err)
 		}
 	}
-	person := core.UnreadDirectRepliesArgsForTest("Person-7", nil)
+	person := inbox.UnreadDirectRepliesArgsForTest("Person-7")
 	for _, read := range []struct {
 		name, sql string
 		args      []any
 	}{
 		{"the Inbox's Agent rows", inbox.MyAgentInboxRowsQueryForTest, append(slices.Clone(person), nil)},
-		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, person},
+		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, []any{person[0], nil, nil, 0}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			var planJSON []byte

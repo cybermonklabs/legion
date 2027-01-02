@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
@@ -65,7 +66,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			_, err := writeDocumentRead(ctx, tx, model.CanonicalLogin(actor.ID), write.id, *input.ReadVersion)
+			_, err := marks.ReadDocument(ctx, tx, model.CanonicalLogin(actor.ID), write.id, *input.ReadVersion)
 			return 1, nil, err
 		}, true
 	case threadMarkV2Input:

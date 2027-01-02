@@ -95,9 +95,10 @@ type Sizes struct {
 
 // TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
-// sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
-// 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
-// comments and 10,000 events, and a document with 10,000 comments.
+// sessions; person-1 with 10,000 threads to 10,000 sessions, 7,500 of them dismissed, 10,600
+// document marks and 1,000 marks of each other stored kind; person-2 with 10 threads to the same 10
+// sessions as person-0; four more people with a little of everything; an issue with 10,000 comments
+// and 10,000 events, and a document with 10,000 comments.
 func TestSizes() Sizes {
 	few := Person{Threads: 20, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20}
 	return Sizes{
@@ -109,7 +110,7 @@ func TestSizes() Sizes {
 		DocumentComments: 10000,
 		People: []Person{
 			{Threads: 10000, ThreadSessions: 10, IssueMarks: 10000, DocumentMarks: 1000, ThreadMarks: 1000, MessageMarks: 1000, AskMarks: 1000},
-			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
+			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 1000, DocumentMarks: 10600, ThreadMarks: 1000, MessageMarks: 7500, AskMarks: 1000},
 			{Threads: 10, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
 			few, few, few, few,
 		},
@@ -605,22 +606,25 @@ const (
 	       md5($1::text || 'root/' || i)::uuid, $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
 	readMarksStatement = `
-	insert into user_agent_read (login, session_id, read_through)
+	insert into user_agents (login, session_id, read_through)
 	select $1::text, ($2::text[])[k + 1],
 	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 2) * n) * interval '2 minutes' + interval '30 seconds'
 	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
-	where k % 3 = 0`
+	where k % 3 = 0
+	on conflict (login, session_id) do update set read_through = excluded.read_through`
 	clearsStatement = `
-	insert into user_agent_state (login, session_id, cleared_before)
+	insert into user_agents (login, session_id, cleared_before)
 	select $1::text, ($2::text[])[k + 1],
 	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 3) * n) * interval '2 minutes' + interval '30 seconds'
 	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
-	where k % 5 = 0`
+	where k % 5 = 0
+	on conflict (login, session_id) do update set cleared_before = excluded.cleared_before`
 	pinsStatement = `
-	insert into user_agent_pin (login, session_id, pinned_at)
+	insert into user_agents (login, session_id, pinned_at)
 	select $1::text, ($2::text[])[k + 1], $3::timestamptz + k * interval '1 minute'
 	from generate_series(0, cardinality($2::text[]) - 1) k
-	where k % 4 = 0`
+	where k % 4 = 0
+	on conflict (login, session_id) do update set pinned_at = excluded.pinned_at`
 	repliesReadStatement = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
 	select $2::text, ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'answer/' || i)::uuid
@@ -631,7 +635,7 @@ const (
 	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
 	from generate_series(0, $3::int - 1) i`
 	issueMarksStatement = `
-	insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
+	insert into user_issue_state (login, issue_key, pinned, last_read_seq, pinned_items, seq)
 	select $1::text, '` + SecondProject + `-' || (n + 2), n % 10 = 0, n % 5,
 	       case when n % 7 = 0 then '["b-1"]' else '[]' end::jsonb, n
 	from generate_series(1, $2::int) n`
@@ -646,9 +650,14 @@ const (
 	       case when n % 9 = 0 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end
 	from (select n from generate_series(1, $2::int) n where n % 10 <> 5 and n % 25 <> 0 order by n limit $3::int) roots`
 	askMarksStatement = `
-	insert into user_ask_snooze (login, ask_id, snoozed_until)
-	select $1::text, md5('` + idPrefix + `ask/' || k)::uuid, $3::timestamptz + interval '40 days' + k * interval '1 minute'
-	from generate_series(0, $2::int - 1) k`
+	insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, snoozed_until)
+	select $1::text, a.id, 'ask', coalesce(i.project_key, d.project_key), a.issue_key, case when a.issue_key is null then a.artifact_id end,
+	       $3::timestamptz + interval '40 days' + k * interval '1 minute'
+	from generate_series(0, $2::int - 1) k
+	join asks a on a.id = md5('` + idPrefix + `ask/' || k)::uuid
+	left join issues i on i.key = a.issue_key
+	left join artifacts d on d.id = a.artifact_id
+	on conflict (login, thread_id) do update set snoozed_until = excluded.snoozed_until`
 )
 
 const storeRosterStatement = `

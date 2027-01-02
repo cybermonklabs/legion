@@ -22,16 +22,16 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // (user_agent_comment_thread_dismissed's primary key, or its login/dismissed_at index when the
 // marks are what is read), the session's marks and the replies read by id.
 //
-// The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
+// The definition of "a reply this login has not read in this session" is the one that the Agents
+// page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
-// later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
-// (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
-// they have read by its id (user_agent_reply_read). The reads here ask that question of one root
-// at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
-// file spells it, so the two can differ in what they cost and not in what they mean.
+// later of their read mark and their Clear (user_agents), and not one they have read by its id
+// (user_agent_reply_read). The reads here ask that question of one root at a time rather than of
+// every agent at once, and myAgentUnreadReplyTest is the one place this file spells it, so the two
+// can differ in what they cost and not in what they mean.
 //
-// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs), so the first free one is
+// Parameters are unreadDirectRepliesArgs (api/inbox/replies.go): $1 and $2 both hold the person's
+// canonical login. The first free one is
 // $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
 // $5 and $6; a count read binds neither.
 
@@ -49,23 +49,20 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// MyAgentMarks is every session this person has a read mark or a Clear for, which is
-// UnreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
-// actor id the Clear, the asymmetry that file records. It is materialized and read once per
-// statement rather than per root - a person has a row here per session they have ever read or
-// cleared, a handful, where the roots are every direct post they ever sent.
+// MyAgentMarks is every session this person has read or cleared. It is materialized and read once per
+// statement rather than per root - a person has a row here per session they have ever read or cleared,
+// a handful, where the roots are every direct post they ever sent. It is walked once per root, so an
+// agent they only pinned stays out.
 const MyAgentMarks = `
 	with marks as materialized (
-		select coalesce(marked.session_id, cleared.session_id) as session_id,
-		       greatest(marked.read_through, cleared.cleared_before) as at
-		from (select session_id, read_through from user_agent_read where login = $1) marked
-		full join (select session_id, cleared_before from user_agent_state where login = $2) cleared
-		  on cleared.session_id = marked.session_id
+		select session_id, greatest(read_through, cleared_before) as at
+		from user_agents
+		where login = $2 and num_nonnulls(read_through, cleared_before) > 0
 	),`
 
 // agentMarkOf is the later of the person's read mark and their Clear for one session, which a
 // reply is unread after. A session they have neither for reads as -infinity, so every reply in it
-// is unread, exactly as the full join above leaves it.
+// is unread, also where they pinned the agent.
 func agentMarkOf(session string) string {
 	return `coalesce((select at from marks where marks.session_id = ` + session + `),
 			  '-infinity'::timestamptz)`
@@ -103,7 +100,9 @@ func ReplyFound(root, reply, viewer string) string {
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
 // whose receipt the live conversation already shows. Its first line is comments_direct_roots'
 // predicate, whose key the author test reads, so the Inbox's own states read the person's roots
-// through that index. row names the relation it reads the comment from, since the Dismissed view
+// through that index. agentRoot (api/inbox/agent_states.go) and agentCommentRootsCTE
+// (api/conversations/direct_posts.go) hold the same predicate for their own reads, and each has to match the
+// index. row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {

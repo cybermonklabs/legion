@@ -975,6 +975,26 @@ The six share one module, which pins their dependency versions, and one image; t
   Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
+- `internal/dispatch/marks` alone writes the tables `user_threads`, `user_agents`, `user_issue_state` and `user_document_reads`, which hold what each person read, dismissed, cleared, put aside and pinned.
+  Beside it, the database's own triggers write the rows of a thread when somebody posts there.
+  `checks/marks` refuses a statement elsewhere that writes one of the four, and a read of `user_threads` that asks for no part in the thread and gives no reason in the list there.
+
+- The table `user_agents` holds what a person marked on an agent: up to when they read the conversation with it, up to when they cleared it, and when they pinned it.
+  A person has one row for an agent, under their canonical login, and only while they have a mark on it.
+  The time of a read moves only forward, and a new clear takes the place of the one before, also at an earlier time.
+  The caller holds the lock of the person's marks (`core.LockPersonMarks`) and appends the event `user_agent_state.updated`.
+  Each other package reads the table itself.
+
+- For a build that does not know `user_agents`, the database keeps the tables `user_agent_read`, `user_agent_state` and `user_agent_pin`.
+  The trigger `user_agents_to_old_tables` carries each mark to them, and `user_agents_from_old_table` carries what such a build writes there back, both in the transaction of the write.
+  Both name the columns they carry, so a write of the row-security keys alone fires neither.
+  No program of this release reads or writes the three tables, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
+- For a build that does not know `user_threads.snoozed_until` and `user_issue_state.pinned_items`, the database keeps what such a build reads and writes: the table `user_ask_snooze` and the column `user_issue_state.dismissed`.
+  Triggers carry each snooze and each list of pinned items over with the statement that writes it, in both directions.
+  Each names the columns that it carries, so the key fill, which writes only keys, does not run it.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
@@ -1763,6 +1783,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
   A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
   `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
+  A statement that judges the conversations with thousands of agents asks for the list once, within itself (`access.AskedSessions`): Postgres starts the function anew for each agent, which takes about a millisecond.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.
@@ -2549,14 +2570,15 @@ The six share one module, which pins their dependency versions, and one image; t
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
-- A row of `user_threads` without `read_through` gives its person no part in the thread, and a row without `project_key` is a conversation with an agent.
-  Both columns are `not null`, so the schema refuses both kinds of row, and the rules below let a later schema permit them.
+- A row of `user_threads` without `read_through` holds a person's snooze of a question alone, which the constraint `user_threads_snooze_alone` asks for, and gives the person no part in the thread.
+  A row without `project_key` is a conversation with an agent: the column is `not null`, so the schema refuses such a row, and the rules below let a later schema permit it.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
-  A mention that an edit adds gives no part.
+  A mention that an edit adds gives no part, and neither does one in an agent's reply to a delivered comment or message.
+  The end of a snooze deletes a row that gives no part, and leaves in any other what the person read and dismissed, and its `version`.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
@@ -4407,8 +4429,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hides`, `internal/dispatch/api/core/roster_sight.go`).
   A roster read for a reader who does not see every agent hides each one until the read has asked about those that its answer shows (`SeeAgentsOf`), so a read that leaves the question out shows too little, never too much.
   Where the context of that question names no reader, the roster keeps the one that it was read for (`RouteRoster.readBy`).
-  The read asks with an empty list too, so that a free route and a held one are read by the same steps.
-  It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
+  It asks for each answer that shows a route or a claim of a session, by the access that the answer itself was read by.
+  It asks also where the listener lists none of their agents, unless it lists no agent at all, so that a free route and a held one are read by the same steps.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only a list that `route_status` narrows asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
   A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist, to a reader who does not see every row (`access.ReadsDelivery`).

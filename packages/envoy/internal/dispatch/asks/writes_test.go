@@ -488,36 +488,6 @@ func TestAnAnswerIsReplacedOnlyWhereItIsTheOneNamed(t *testing.T) {
 	requireStored(t, database, before)
 }
 
-func TestASnoozeNeedsTheLockOfItsAsksProject(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedIssues(t, database)
-	id := seedAsk(t, database, question("Who follows?"))
-	snooze := func(tx pgx.Tx, lock store.OwnerLock) error {
-		_, _, err := Snooze(ctx, tx, lock, "FLOCK", "alice", id, followLockAt)
-		return err
-	}
-	unsnooze := func(tx pgx.Tx, lock store.OwnerLock) error {
-		_, err := Unsnooze(ctx, tx, lock, "FLOCK", "alice", id)
-		return err
-	}
-	for name, write := range map[string]func(pgx.Tx, store.OwnerLock) error{"Snooze": snooze, "Unsnooze": unsnooze} {
-		tx := beginLocked(t, database)
-		ofIssue := holdOwner(t, tx, store.IssueOwner("FLOCK-1"))
-		for held, lock := range map[string]store.OwnerLock{"no lock": {}, "the lock of the ask's issue": ofIssue} {
-			if err := write(tx, lock); !errors.Is(err, store.ErrOwnerNotLocked) {
-				t.Errorf("%s with %s: %v, want ErrOwnerNotLocked", name, held, err)
-			}
-		}
-		if err := write(tx, holdOwner(t, tx, store.ProjectOwner("FLOCK"))); err != nil {
-			t.Errorf("%s with the lock of the ask's project: %v", name, err)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
