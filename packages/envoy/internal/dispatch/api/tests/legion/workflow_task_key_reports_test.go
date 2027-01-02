@@ -164,6 +164,10 @@ func TestAnArchitectReplacementKeyCannotSubmitForItsOpenPredecessor(t *testing.T
 		t.Fatalf("the restarted architect claimed %d keys for the original launch, want zero", got)
 	}
 	apitest.WantStatus(t, "retire the original launch", rig.Call(t, http.MethodDelete, path, rig.Daemon, nil), http.StatusOK)
+	apitest.RequireRefused(t, rig.Serve(rig.ReportRequest(t, rig.Attempt, later, input, key)), http.StatusForbidden, apicode.RunReportForbidden.Name())
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.Issue.Key, rig.Attempt); got != 0 {
+		t.Fatalf("the replacement key stored %d reports for the retired launch, want none", got)
+	}
 	next, _ := confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 2, later)
 	input.Launch, input.BindingID, input.Summary = 2, next, "Work after restart"
 	apitest.WantStatus(t, "the restarted architect submits for the next launch", rig.Serve(rig.ReportRequest(t, rig.Attempt, later, input, key)), http.StatusOK)
@@ -343,8 +347,15 @@ func TestAWorkersReportIsHeldToTheExecutingProjectAtItsCommit(t *testing.T) {
 	if err := store.LockOwner(t.Context(), held, store.IssueOwner(rig.Issue.Key)); err != nil {
 		t.Fatal(err)
 	}
-	request := rig.ReportRequest(t, rig.Attempt, rig.Bound, report.Submission{Launch: 1, BindingID: binding,
-		Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}, uuid.NewString())
+	input := report.Submission{Launch: 1, BindingID: binding,
+		Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+	key := uuid.NewString()
+	request := rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)
+	var originalProject string
+	if err := held.QueryRow(t.Context(), `select team_project from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		rig.Issue.Key, rig.Attempt).Scan(&originalProject); err != nil {
+		t.Fatal(err)
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.Serve(request) }()
 	storetest.WaitForLockWaiters(t, held, 1)
@@ -360,4 +371,11 @@ func TestAWorkersReportIsHeldToTheExecutingProjectAtItsCommit(t *testing.T) {
 		t.Errorf("the worker of the former project stored %d reports, want none", got)
 	}
 	apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RunReportForbidden.Name())
+	apitest.SeedExec(t, rig.Database, "return the same attempt to its executing project", `update workflow_task_attempts
+		set team_project = $3 where issue_key = $1 and id = $2::uuid`, rig.Issue.Key, rig.Attempt, originalProject)
+	retry := rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key))
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the restored authority retries the same report", retry, http.StatusOK))
+	if receipt.ID == "" || receipt.Status != report.Accepted || receipt.Run != rig.Attempt || receipt.Launch != input.Launch {
+		t.Fatalf("the restored worker's receipt = %+v, want an accepted report for attempt %s launch %d", receipt, rig.Attempt, input.Launch)
+	}
 }

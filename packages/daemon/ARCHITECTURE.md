@@ -121,7 +121,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   In a pod each start makes a new key, which ends the login of the run before, so a start waits until Dispatch has answered the reports of that run.
   It waits for no wait, because the next launch ends that.
   After 20 seconds the launcher says what the start waits for (`waitsFor`), and the daemon orders it again and charges no failure.
-  A planned update keeps a pod whose disk ends with it while its launcher can still submit a report without a final answer.
+
+- A planned update keeps a pod whose disk ends with it while its launcher can still submit a report without a final answer.
   This also applies when the next pod drops a kept volume or replaces it with one of a different storage class or size.
   Construction can also keep a live pod for its reports when a launch would replace it, when adoption of a warm pod the issue already holds cannot finish, or when relabelling the sandbox for a new tree would end the pod.
   When Dispatch refuses the sender's authority, the launcher identifies the report's binding, and the daemon checks whether Dispatch retired that launch or its own records show that a successor took over.
@@ -131,7 +132,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A wait stays until a report of its attempt counts or the agent gets another attempt, and `dispatch task start` names the file of the newest wait of the launches before it to a later launch of the attempt, because no launch takes the wait of another one over.
   On a kept disk, a report that did not count stays after its launch ends, including when it has no final answer.
   When the same attempt starts again, `dispatch task start` names the retained report file before the task text, so the successor checks the existing work and reports its own result.
-  When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
+
+- When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.

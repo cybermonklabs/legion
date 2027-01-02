@@ -47,12 +47,14 @@ import (
 
 type podWithADisk struct {
 	*fake.Runtime
-	pods      *sandbox.Runtime
-	cluster   *issueSandboxAPI
-	name, uid string
-	evictions chan reportRoundEviction
-	startNext func() runtime.Locator
-	logs      *syncBuffer
+	pods          *sandbox.Runtime
+	cluster       *issueSandboxAPI
+	name, uid     string
+	evictions     chan reportRoundEviction
+	startNext     func() runtime.Locator
+	startLauncher func()
+	stopLauncher  func()
+	logs          *syncBuffer
 }
 
 type reportRoundEviction struct {
@@ -262,12 +264,15 @@ func TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport(t *testing.T
 func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing.T) {
 	t.Parallel()
 	const (
-		ownRetirement  = "the task pass retires the launch"
-		keptRetirement = "the task pass retires the launch on a kept disk"
-		anotherClaim   = "the retired binding belongs to another claim"
-		noTaskPass     = "the report is accepted after the notice without a task pass"
+		ownRetirement         = "the task pass retires the launch"
+		keptRetirement        = "the task pass retires the launch on a kept disk"
+		anotherClaim          = "the retired binding belongs to another claim"
+		noTaskPass            = "the report is accepted after the notice without a task pass"
+		retiredAfterRestart   = "the launcher restarts before retirement"
+		recoveredAfterRestart = "the launcher restarts before the same launch can report"
+		acceptedReceipt       = `{"id":"receipt","status":"accepted"}`
 	)
-	for _, finish := range []string{"another daemon retires the launch", "retirement survives a daemon restart", "successor binds", noTaskPass, ownRetirement, keptRetirement, anotherClaim} {
+	for _, finish := range []string{"another daemon retires the launch", "retirement survives a daemon restart", retiredAfterRestart, "successor binds", noTaskPass, recoveredAfterRestart, ownRetirement, keptRetirement, anotherClaim} {
 		t.Run(finish, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -299,6 +304,7 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 			state := filepath.Join(states, string(claim.RoleImplementer), "agent")
 			leaveAnAgentsFiles(t, state)
 			request := filepath.Join(state, "saved", savedReportKey+launcherwire.SavedRequestSuffix)
+			answerPath := filepath.Join(state, "saved", savedReportKey+launcherwire.SavedAnswerSuffix)
 			body := fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":1,"binding_id":%q}`, binding)
 			saveAt := func(at time.Time) {
 				t.Helper()
@@ -373,7 +379,7 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 				select {
 				case <-allowed:
 					w.Header().Set("Idempotency-Key", savedReportKey)
-					_, _ = fmt.Fprint(w, `{"id":"receipt","status":"accepted"}`)
+					_, _ = fmt.Fprint(w, acceptedReceipt)
 				default:
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"the login does not hold the launch"}`)
@@ -402,14 +408,15 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 			}
 			loc := *podUpdateLocator(token, podUpdateIssue, pod.uid)
 			loc.Sandbox.Name = pod.name
-			testwait.WithinPolling(t, reportStateBound, testwait.Poll, "Dispatch answered without accepting the report", func() bool {
+			reportedRefusal := func() bool {
 				n, known := pod.pods.UnansweredReports(loc)
 				held := pod.UnsentReports(podUpdateIssue, podUpdatePod)
 				if kept {
 					return known && n == 0 && held.Keeps(podUpdatePod) == "" && strings.Contains(pod.logs.String(), "403 RUN_REPORT_FORBIDDEN")
 				}
 				return known && n == 0 && held.Count == 1 && len(held.AuthorityRefusals) == 1
-			})
+			}
+			testwait.WithinPolling(t, reportStateBound, testwait.Poll, "Dispatch answered without accepting the report", reportedRefusal)
 			wantHeld := func(when string) {
 				t.Helper()
 				rig.sweepSettled()
@@ -426,6 +433,17 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 				}
 				wantHeld("the daemon recorded the process exit and Dispatch refused its authority, but Dispatch has not proved retirement")
 			}
+			if finish == retiredAfterRestart || finish == recoveredAfterRestart {
+				pod.stopLauncher()
+				testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the stopped launcher's report state is unknown", func() bool {
+					_, known := pod.pods.UnansweredReports(loc)
+					return !known
+				})
+				wantHeld("the launcher stopped before the report could be sent")
+				pod.startLauncher()
+				testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the restarted launcher receives the same authority refusal", reportedRefusal)
+				wantHeld("the restarted launcher still reports a refusal for the open launch")
+			}
 			select {
 			case notice := <-notices:
 				t.Fatalf("the architect heard before 30 minutes: %q", notice)
@@ -433,7 +451,7 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 			}
 
 			switch finish {
-			case "another daemon retires the launch", "retirement survives a daemon restart":
+			case "another daemon retires the launch", "retirement survives a daemon restart", retiredAfterRestart:
 				other := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("other-daemon", nil))
 				if _, err = other.RetireReportLaunch(t.Context(), launch.Issue, launch.Attempt, launch.Launch); err != nil {
 					t.Fatal(err)
@@ -483,7 +501,7 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 				default:
 					t.Fatal("Dispatch did not receive the daemon's retirement")
 				}
-			case noTaskPass:
+			case noTaskPass, recoveredAfterRestart:
 				saveAt(time.Now().Add(-31 * time.Minute))
 				notice := testwait.ReceiveWithin(t, reportStateBound, "the 30-minute notice", "no report notice was stored", notices)
 				if !strings.HasPrefix(notice, "unanswered/"+savedReportKey+" ") || !strings.Contains(notice, "403 RUN_REPORT_FORBIDDEN") {
@@ -493,8 +511,15 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 				wantHeld("the report still has an open launch after the notice")
 				close(allowed)
 				testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher receives the report receipt", func() bool {
-					return pod.UnsentReports(podUpdateIssue, podUpdatePod).Count == 0
+					_, err := os.Stat(answerPath)
+					held := pod.UnsentReports(podUpdateIssue, podUpdatePod)
+					return err == nil && held.Count == 0 && len(held.Unknown) == 0
 				})
+				data, err := os.ReadFile(answerPath)
+				var answer launcherwire.SavedAnswer
+				if err := errors.Join(err, json.Unmarshal(data, &answer)); err != nil || answer.Status != http.StatusOK || answer.Body != acceptedReceipt {
+					t.Fatalf("the launcher saved answer %+v (%v), want the accepted receipt for the original request", answer, err)
+				}
 				select {
 				case notice = <-notices:
 					t.Fatalf("the architect heard again: %q", notice)
@@ -503,6 +528,11 @@ func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if finish == "another daemon retires the launch" || finish == retiredAfterRestart {
+				if _, err := os.Stat(answerPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the retired sender's answer file exists or cannot be checked (%v), want no receipt", err)
+				}
 			}
 			if kept {
 				newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
@@ -678,21 +708,35 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 		writeRoleFile(t, filepath.Join(cfg.RolesDir, launcher.RoleBrokerKeysDir, role, "dispatch-login.json"),
 			`{"dispatch_url":"http://127.0.0.1:1","agent_secrets_url":"http://127.0.0.1:1","made":"2026-01-01T00:00:00Z"}`)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	ended := make(chan error, 1)
-	go func() { ended <- launcher.Run(ctx, cfg) }()
-	t.Cleanup(func() {
+	var stop context.CancelFunc
+	var ended chan error
+	startLauncher := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan error, 1)
+		stop, ended = cancel, result
+		go func() { result <- launcher.Run(ctx, cfg) }()
+	}
+	stopLauncher := func() {
+		if stop == nil {
+			return
+		}
 		stop()
-		if err := <-ended; !errors.Is(err, context.Canceled) {
+		stop = nil
+		if err := testwait.Receive(t, "the end of the pod's launcher", ended); !errors.Is(err, context.Canceled) {
 			t.Errorf("the launcher of the pod: %v", err)
 		}
+	}
+	startLauncher()
+	t.Cleanup(func() {
+		stopLauncher()
 		if t.Failed() {
 			t.Logf("the launchers wrote:\n%s", logs.String())
 		}
 	})
 	return podWithADisk{Runtime: rig.rt, pods: pods, cluster: cluster, name: pod.name, uid: pod.uid, evictions: evictions, logs: logs,
+		startLauncher: startLauncher, stopLauncher: stopLauncher,
 		startNext: func() runtime.Locator {
-			stop()
+			stopLauncher()
 			loc, _ := start(2)
 			return loc
 		}}
