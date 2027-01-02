@@ -177,7 +177,7 @@ func (e *Engine) RetryFailedChildArchitectOf(ctx context.Context, tx pgx.Tx, iss
 	if err != nil || held.Claim == nil || held.Claim.State != supervise.StateFailed {
 		return err
 	}
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch, true)
+	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch, false)
 	if err != nil || !wanted {
 		return err
 	}
