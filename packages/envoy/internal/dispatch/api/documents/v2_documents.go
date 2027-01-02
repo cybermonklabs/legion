@@ -859,12 +859,18 @@ func (list *ArtifactList) Live() {
 	list.Where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
 
+// KeepSeenBy keeps the artifacts that the access at argument sees, an expression of the statement
+// that holds it in the form of access.VisibilityArgument.
+func (list *ArtifactList) KeepSeenBy(argument string) {
+	list.Where(access.DocumentClause("artifacts", argument))
+}
+
 func (list *ArtifactList) keepSeen(ctx context.Context, q core.Queryer, viewer model.Viewer) error {
 	if access.SeesEveryRow(viewer) {
 		return nil
 	}
 	if list.owner == routing.ProjectPathNone {
-		list.Where(access.DocumentClause("artifacts", list.Argument(access.VisibilityArgument(viewer))))
+		list.KeepSeenBy(list.Argument(access.VisibilityArgument(viewer)))
 		return nil
 	}
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, list.owner, list.named, viewer)
@@ -930,10 +936,15 @@ type artifactListRead struct {
 	next      *string
 }
 
+func (list ArtifactList) selection() string {
+	return `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where ` + strings.Join(list.conditions, " and ")
+}
+
 func (list ArtifactList) read(ctx context.Context, q core.Queryer, window artifactWindow) (artifactListRead, error) {
-	clause := strings.Join(list.conditions, " and ")
 	var read artifactListRead
-	if err := q.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&read.total); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from artifacts where `+strings.Join(list.conditions, " and "), list.arguments...).Scan(&read.total); err != nil {
 		return artifactListRead{}, fmt.Errorf("count the artifacts: %w", err)
 	}
 	if window.fetch == 0 {
@@ -942,9 +953,7 @@ func (list ArtifactList) read(ctx context.Context, q core.Queryer, window artifa
 	behind, place := window.behind(len(list.arguments) + 1)
 	list.arguments = append(list.arguments, place...)
 	limit, skipped := list.Argument(window.fetch), list.Argument(window.offset)
-	rows, err := q.Query(ctx, `
-		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+` and `+behind+`
+	rows, err := q.Query(ctx, list.selection()+` and `+behind+`
 		order by `+window.order+` limit `+limit+` offset `+skipped, list.arguments...)
 	if err != nil {
 		return artifactListRead{}, fmt.Errorf("read the artifacts: %w", err)

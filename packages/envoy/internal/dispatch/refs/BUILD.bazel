@@ -102,6 +102,7 @@ go_library(
         "target_texts.go",
         "testhooks.go",
         "testhooks_cache_counts.go",
+        "text_documents.go",
         "typed_facts.go",
         "version_nodes.go",
         "version_texts.go",

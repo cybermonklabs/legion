@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -142,6 +143,21 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
 }
 
+// InText lists the questions in the order of the text.
+func (m QuestionMapMeta) InText() []displaymodel.ReferenceQuestion {
+	questions := make([]displaymodel.ReferenceQuestion, 0, len(m.Questions))
+	for _, block := range m.declared {
+		if ask, asked := m.Questions[block.ID]; asked {
+			questions = append(questions, questionOf(block.ID, ask))
+		}
+	}
+	return questions
+}
+
+func questionOf(block string, ask text.Ref) displaymodel.ReferenceQuestion {
+	return displaymodel.ReferenceQuestion{BlockID: block, Ask: ask.ID, Reference: AskRef(ask)}
+}
+
 func (m QuestionMapMeta) deleted() bool {
 	return m.DeletedAt != nil && m.DeletedBy != nil
 }
@@ -157,17 +173,32 @@ func QuestionMapSeen(ctx context.Context, q store.Queryer, caller model.Actor, d
 		return QuestionMapMeta{}, model.Viewer{}, err
 	}
 	who := caller.Recorded()
-	read, send := documentQuestionsStatement(ctx, q, &who, doc, cache, credential)
+	read, send := documentQuestionsStatement(ctx, q, &who, doc, cache, mapSight{credential: credential})
 	if !send {
 		return QuestionMapMeta{}, model.Viewer{}, nil
 	}
-	var argument []byte
-	meta, err := read.scan(read.row, &argument)
+	return read.scanSeen(read.row)
+}
+
+// QueueQuestionMapJudged reads the map of a document as caller sees it, and what caller may see, in one
+// statement. A document that caller may not see reads as one that is not stored, and a question that caller
+// may not see is left out.
+func QueueQuestionMapJudged(ctx context.Context, b *pgx.Batch, caller model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta, viewer *model.Viewer) error {
+	credential, err := access.CredentialArgument(caller)
 	if err != nil {
-		return QuestionMapMeta{}, model.Viewer{}, err
+		return err
 	}
-	viewer, err := access.ArgumentViewer(argument)
-	return meta, viewer, err
+	who := caller.Recorded()
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, mapSight{credential: credential, judges: true})
+	if !send {
+		*meta = QuestionMapMeta{}
+		return nil
+	}
+	b.Queue(read.sql, read.args...).QueryRow(func(row pgx.Row) (err error) {
+		*meta, *viewer, err = read.scanSeen(row)
+		return err
+	})
+	return nil
 }
 
 // QuestionMapCopies reads the questions that the document's blocks were copied from, into the map of the
@@ -177,7 +208,7 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, reads model.Viewer,
 }
 
 func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
-	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, nil)
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, mapSight{})
 	if !send {
 		*meta = QuestionMapMeta{}
 		return
@@ -211,15 +242,21 @@ func questionMap(ctx context.Context, q store.Queryer, doc string, cache *Questi
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	read, send := documentQuestionsStatement(ctx, q, who, doc, cache, nil)
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache, mapSight{})
 	if !send {
 		return QuestionMapMeta{}, nil
 	}
 	return read.scan(read.row)
 }
 
+type mapSight struct {
+	credential []byte
+	judges     bool
+}
+
 type documentQuestionsRead struct {
 	who           *model.Actor
+	sight         mapSight
 	doc, cacheKey string
 	cache         *QuestionBlocksCache
 	pending       Pending
@@ -238,12 +275,12 @@ func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql 
 	}
 }
 
-func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, credential []byte) (documentQuestionsRead, bool) {
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, sight mapSight) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
 	cache = cache.testHooks.aroundRead(cache)
-	read := documentQuestionsRead{who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
+	read := documentQuestionsRead{who: who, sight: sight, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
 	if canonical, ok := canonicalUUID(doc); ok {
 		read.cacheKey = canonical
 	}
@@ -271,7 +308,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
-		skipped := `not dv.visible`
+		skipped := `a.id is null or not dv.visible`
 		if who != nil {
 			skipped += ` or (a_deletion.deleted_at is not null and a_deletion.deleted_by is not null)`
 		}
@@ -300,21 +337,26 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
-	viewer := ""
-	if credential != nil {
-		viewer = access.ResolveArgumentSQL(args.param(credential)) + `, `
+	with, from, seen, argument := "", "", "", ""
+	if sight.credential != nil {
+		with = `with sight as materialized (select ` + access.ResolveArgumentSQL(args.param(sight.credential)) + ` as arg)`
+		from, argument = `sight cross join `, `, sight.arg`
 	}
-	read.query(ctx, q, `
-		select `+viewer+`dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+	if sight.judges {
+		seen = ` and ` + access.DocumentClause("a", "sight.arg")
+		askVisible += ` and ` + access.ItemClause("k", "sight.arg")
+	}
+	read.query(ctx, q, with+`
+		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       `+documentRevisionSQL(`d.id`)+`,
 		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
 		       `+projectRevisionSQL(`a.project_key`)+`,
 		       `+latestSelect+`,
 		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
-		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
-		from (values (`+key+`::uuid)) d (id)
-		left join artifacts a on a.id = d.id
+		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')`+argument+`
+		from `+from+`(values (`+key+`::uuid)) d (id)
+		left join artifacts a on a.id = d.id`+seen+`
 		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
 		cross join lateral (select `+docVisible+` as visible) dv`+latestJoin+`
 		cross join lateral (
@@ -334,7 +376,17 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	return read, true
 }
 
-func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta, error) {
+func (r documentQuestionsRead) scanSeen(row pgx.Row) (QuestionMapMeta, model.Viewer, error) {
+	var argument []byte
+	meta, err := r.scan(row, &argument)
+	if err != nil {
+		return QuestionMapMeta{}, model.Viewer{}, err
+	}
+	viewer, err := access.ArgumentViewer(argument)
+	return meta, viewer, err
+}
+
+func (r documentQuestionsRead) scan(row pgx.Row, extra ...any) (QuestionMapMeta, error) {
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
@@ -350,12 +402,12 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 		issueKeys                    []*string
 		copiedBlockIDs, copiedAskIDs []string
 	)
-	if err := row.Scan(append(before,
+	if err := row.Scan(append([]any{
 		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
-	)...); err != nil {
+	}, extra...)...); err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", r.doc, err)
 	}
 	meta := QuestionMapMeta{
@@ -380,7 +432,7 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 	if project != nil {
 		meta.ProjectKey = *project
 	}
-	if !stored {
+	if !stored && !r.sight.judges {
 		r.cache.dropDocument(r.cacheKey)
 	}
 	if r.who != nil && (!stored || !visible || meta.deleted()) {

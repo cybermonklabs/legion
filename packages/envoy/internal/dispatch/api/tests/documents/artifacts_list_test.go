@@ -214,10 +214,10 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		code   string
 		words  []string
 	}{
-		{"", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids"}},
-		{"issue=" + world.issue + "&project=TEST", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids"}},
-		{"issue=none", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids"}},
-		{"issue=none&project=TEST&ids=" + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids"}},
+		{"", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids, source"}},
+		{"issue=" + world.issue + "&project=TEST", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids, source"}},
+		{"issue=none", http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids, source"}},
+		{"issue=none&project=TEST&ids=" + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids, source"}},
 		{"issue=", http.StatusBadRequest, "INVALID_INPUT", []string{"issue"}},
 		{"ids=", http.StatusBadRequest, "INVALID_INPUT", []string{"ids"}},
 		{"issue=" + world.issue + "&issue=" + world.plain, http.StatusBadRequest, "INVALID_INPUT", []string{"issue"}},
@@ -234,6 +234,16 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_INPUT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
+		{"source=artifact:" + world.guide + "&ids=" + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"exactly one of issue, project, agent, ids, source"}},
+		{"source=", http.StatusBadRequest, "INVALID_INPUT", []string{"source"}},
+		{"source=" + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"source", "artifact, ask, comment, message"}},
+		{"source=issue:" + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"source", "artifact, ask, comment, message"}},
+		{"source=artifact:" + world.guide[:8], http.StatusBadRequest, "INVALID_INPUT", []string{"source", "a whole id"}},
+		{"source=artifact:" + strings.ReplaceAll(world.guide, "-", ""), http.StatusBadRequest, "INVALID_INPUT", []string{"source", "a whole id"}},
+		{"source=artifact:" + world.guide + "&source=ask:x", http.StatusBadRequest, "INVALID_INPUT", []string{"source", "ask:x"}},
+		{"source=artifact:" + world.guide + "&slug=guide-md", http.StatusBadRequest, "INVALID_INPUT", []string{"slug", "source"}},
+		{"source=artifact:" + world.guide + "&limit=21&include=text,questions", http.StatusBadRequest, "INVALID_INPUT", []string{"20"}},
+		{"ids=" + world.guide + "&include=questions", http.StatusBadRequest, "INVALID_INPUT", []string{"include=questions", "ids", "source"}},
 		{ids(257), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "257", "256"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
@@ -385,6 +395,7 @@ func TestTheListOfArtifactsAtAPastTime(t *testing.T) {
 	}
 	for _, query := range []string{
 		"issue=" + world.issue + "&include=text", "project=TEST&reference=guide.md", "ids=" + world.guide + "&include=text", "agent=" + artifactsSession,
+		"source=artifact:" + world.guide, "source=artifact:" + world.guide + "&include=questions", "ids=" + world.guide + "&include=questions",
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+query+"&as_of="+cut, nil, "alice")
 		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "AS_OF_NOT_SERVED" {

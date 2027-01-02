@@ -129,6 +129,7 @@ People and agents can lack access to a project, and then it stays hidden from th
 
   Your handler takes what was decided from `in.Owner()`, a method of the `routing.Chain` that its input embeds: the key, the id and the project.
   A key with `HandlerChecks` is counted as one of them, and your handler judges each row that it gives.
+  With `Repeats` too, a request may send that key several times: `in.Owner().ID` is the first value, and your handler reads them all from a field of its input with the tag `query:"<key>,explode"`.
   This works only for an operation whose request Huma reads, so for a new address of `/api/v2`.
 
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
