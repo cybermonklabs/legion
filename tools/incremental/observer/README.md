@@ -220,6 +220,10 @@ what the kernel says of the call itself, as `EINVAL` for a socket that has an ad
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
+Each socket stays in the network in which it was made, and the recorder asks about the network that it has itself. So a call that
+takes a process into another network is a gap: `host` for `unshare` or `clone` with `CLONE_NEWNET`, also for a thread, and `namespace`
+for `setns`. From then on each question about the network is the gap `host` too, in every unit of the recording.
+
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 "Nothing is there" and "nobody may" are answers, and the work gets the same ones. Every other error of a look says only that the
@@ -516,5 +520,8 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
   would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
 - **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
   well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
-- Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
-  to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.
+- Where the work mounts something or takes another root (`mount`, `chroot`, `pivot_root`, `open_tree` and the like, `setns`), a path
+  does not mean to it what it means to the recorder, which reads paths from outside. That is the gap `namespace`, and so is each later
+  question about a path, in every unit of the recording: a process keeps what it opened and where it is for its next unit, and can hand
+  a directory to another one. So one such call, as the sandbox of Chrome or `bwrap` makes, ends the reuse for all later units of the
+  same recording.

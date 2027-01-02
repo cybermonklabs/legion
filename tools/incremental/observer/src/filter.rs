@@ -183,8 +183,10 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
     // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
-    // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
-    block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
+    // clone stops where it makes a process and no thread, and where a thread gets a network of its own. clone3 has its flags in
+    // memory, so it always stops.
+    let (thread, net) = (CLONE_THREAD as u32, CLONE_NEWNET as u32);
+    block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 2, 0, net), i(JSET, 0, 1, thread), go, no]);
     // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet
     // ([`crate::guard`]), but none that a tracer watches. Without a new handler it only asks for the one that is there.
     if stop == RET_USER_NOTIF {
@@ -203,8 +205,9 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     body.extend(stops.iter().enumerate().map(|(at, what)| i(JEQ, (stops.len() - at) as u8, 0, *what as u32)));
     body.extend([go, no]);
     block(&mut p, SYS_prctl, &body);
-    // unshare stops where it makes a user namespace: there a process has other capabilities.
-    block(&mut p, SYS_unshare, &[i(LD, 0, 0, 16), i(JSET, 1, 0, CLONE_NEWUSER as u32), go, no]);
+    // unshare stops where it makes a user namespace, in which a process has other capabilities, or a network, which its sockets
+    // made before are not in.
+    block(&mut p, SYS_unshare, &[i(LD, 0, 0, 16), i(JSET, 1, 0, (CLONE_NEWUSER | CLONE_NEWNET) as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's, and where a process gives itself to its parent.
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
     let (own, attach, seize) = (PTRACE_TRACEME as u32, PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
@@ -304,7 +307,11 @@ mod tests {
         }
         for (call, what, wants) in [
             (SYS_unshare, CLONE_NEWUSER | CLONE_NEWNS, RET_USER_NOTIF),
+            (SYS_unshare, CLONE_NEWNET, RET_USER_NOTIF),
             (SYS_unshare, CLONE_FS | CLONE_FILES, RET_ALLOW),
+            (SYS_clone, CLONE_VM | CLONE_THREAD | CLONE_SIGHAND, RET_ALLOW),
+            (SYS_clone, CLONE_VM | CLONE_THREAD | CLONE_SIGHAND | CLONE_NEWNET, RET_USER_NOTIF),
+            (SYS_clone, SIGCHLD, RET_USER_NOTIF),
             (SYS_prctl, PR_SET_CHILD_SUBREAPER, RET_USER_NOTIF),
             (SYS_prctl, PR_CAPBSET_DROP, RET_USER_NOTIF),
             (SYS_prctl, PR_SET_SECUREBITS, RET_USER_NOTIF),
