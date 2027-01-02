@@ -286,17 +286,9 @@ func changedPlaces(before, after []*Node, runs []BlockRun, reads *NodeReads) ([]
 	if !ok {
 		return nil, false
 	}
-	writes := func(block int) bool { return writtenClass(after[block]) != blockEmptyParagraph }
-	windows := withNeighbours(changed, len(after), writes)
+	windows := withNeighbours(changed, len(after), func(block int) bool { return writtenClass(after[block]) != blockEmptyParagraph })
 	places := make([]changedPlace, len(windows))
 	for index, window := range windows {
-		written := false
-		for block := window.next.first; block < window.next.end && !written; block++ {
-			written = writes(block)
-		}
-		if !written {
-			return nil, false
-		}
 		places[index] = changedPlace{window, partedBlocks(window, before, after, reads)}
 	}
 	return places, true

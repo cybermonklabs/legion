@@ -130,10 +130,11 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 		return start
 	}
 	type work struct{ nodes, bytes, allocated int64 }
-	of := func(document *pmdoc.RenderedDocument, rows, changes int) work {
+	type operation func(table, row int) model.EditOp
+	of := func(op operation, document *pmdoc.RenderedDocument, rows, changes int) work {
 		ops := make([]model.EditOp, changes)
 		for at := range ops {
-			ops[at] = model.EditOp{Op: "replace", Find: fmt.Sprintf("Part %d of table %d says", (at*rows/most+3)%rows, at%tables), With: "The *passage* says"}
+			ops[at] = op(at%tables, (at*rows/most+3)%rows)
 		}
 		start := newBatchTree(document.Tree)
 		start.rendered = document
@@ -156,16 +157,32 @@ func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
 		return work{nodes.Load(), read.Load(), int64(after.TotalAlloc - before.TotalAlloc)}
 	}
 	large, small := document(rows).rendered, document(rows/20).rendered
-	change := func(document *pmdoc.RenderedDocument, rows, at int) work {
-		with, without := of(document, rows, at), of(document, rows, at-1)
-		return work{with.nodes - without.nodes, with.bytes - without.bytes, with.allocated - without.allocated}
-	}
-	second := change(large, rows, 2)
-	for _, at := range []int{2, 20, 60, most} {
-		inLarge, inSmall := change(large, rows, at), change(small, rows/20, at)
-		t.Logf("change %d: %+v in a document of %d bytes, %+v in one of %d", at, inLarge, len(large.Markdown), inSmall, len(small.Markdown))
-		if inLarge.nodes > second.nodes+second.nodes/10 || inLarge.bytes > second.bytes+second.bytes/10 || inLarge.allocated > second.allocated+second.allocated/4 {
-			t.Errorf("change %d of a batch costs %+v, and the second %+v", at, inLarge, second)
+	for _, test := range []struct {
+		name string
+		op   operation
+	}{
+		{"words of a row", func(table, row int) model.EditOp {
+			return model.EditOp{Op: "replace", Find: fmt.Sprintf("Part %d of table %d says", row, table), With: "The *passage* says"}
+		}},
+		{"a new row", func(table, row int) model.EditOp {
+			return model.EditOp{Op: "insert", After: fmt.Sprintf("Part %d of table %d says", row, table), Markdown: "| new | The passage says | it |"}
+		}},
+	} {
+		change := func(document *pmdoc.RenderedDocument, rows, at int) work {
+			with, without := of(test.op, document, rows, at), of(test.op, document, rows, at-1)
+			return work{with.nodes - without.nodes, with.bytes - without.bytes, with.allocated - without.allocated}
+		}
+		second := change(large, rows, 2)
+		t.Logf("%s, change 2: %+v in a document of %d bytes", test.name, second, len(large.Markdown))
+		for _, at := range []int{20, 60, most} {
+			inLarge, inSmall := change(large, rows, at), change(small, rows/20, at)
+			t.Logf("%s, change %d: %+v in a document of %d bytes, %+v in one of %d", test.name, at, inLarge, len(large.Markdown), inSmall, len(small.Markdown))
+			if inLarge.nodes > second.nodes || inLarge.bytes > second.bytes+second.bytes/10 || inLarge.nodes > inSmall.nodes+inSmall.nodes/10 || inLarge.bytes > inSmall.bytes+inSmall.bytes/10 {
+				t.Errorf("%s: change %d of a batch costs %+v, want no more than the second, %+v, or than in a small document, %+v", test.name, at, inLarge, second, inSmall)
+			}
+			if inLarge.allocated > int64(len(large.Markdown)) {
+				t.Errorf("%s: change %d of a batch allocates %d bytes, more than its document of %d", test.name, at, inLarge.allocated, len(large.Markdown))
+			}
 		}
 	}
 }

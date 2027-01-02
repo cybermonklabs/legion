@@ -247,7 +247,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 	}
 }
 
-func TestARowThatIsNotReadHasTheLineItHadBefore(t *testing.T) {
+func TestWhatAnEditDoesNotReadHasTheTextItHadBefore(t *testing.T) {
 	t.Parallel()
 	doc := parsedDoc(t, "Before.\n\n| Entry | Notes |\n| --- | --- |\n| one | kept |\n| two | kept |\n| three | kept |\n| four | kept |\n\nAfter.\n\n"+strings.Repeat("A paragraph that no edit changes.\n\n", 10))
 	before, ok := readWhole(t, "before the edit", doc)
@@ -264,14 +264,15 @@ func TestARowThatIsNotReadHasTheLineItHadBefore(t *testing.T) {
 		markdown string
 		known    bool
 	}{
-		"as written":             {after.Markdown, true},
-		"another word in a row":  {strings.Replace(after.Markdown, "two | kept", "two | lost", 1), false},
-		"another delimiter line": {strings.Replace(after.Markdown, "| --- | --- |", "| --- | :-- |", 1), false},
+		"as written":                       {after.Markdown, true},
+		"another word in a row":            {strings.Replace(after.Markdown, "two | kept", "two | lost", 1), false},
+		"another delimiter line":           {strings.Replace(after.Markdown, "| --- | --- |", "| --- | :-- |", 1), false},
+		"another word in a block after it": {strings.Replace(after.Markdown, "A paragraph that", "A passage that", 1), false},
 	} {
 		as := *after
 		as.Markdown = test.markdown
 		if got := before.ReadChanges(&as, before.RunsTo(edited), nil); got.Known() != test.known {
-			t.Errorf("%s: the changed rows answer for the text: %t, want %t", name, got.Known(), test.known)
+			t.Errorf("%s: the changed row answers for the text: %t, want %t", name, got.Known(), test.known)
 		}
 	}
 }

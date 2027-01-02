@@ -378,3 +378,24 @@ func TestAChildThatIsNotReadHasTheTextItHadBefore(t *testing.T) {
 		}
 	}
 }
+
+func TestAContainerIsReadWholeWhereAChildHasNoID(t *testing.T) {
+	t.Parallel()
+	doc := parsedDoc(t, "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n> One.\n>\n> Two.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n:::\n\nAfter.\n\n"+strings.Repeat("A paragraph that no edit changes.\n\n", 10))
+	EnsureBlockIDs(doc)
+	quote, third := doc.Children[1].Children[1], doc.Children[1].Children[2]
+	quote.Attrs.BlockID, third.Attrs.BlockID = Attr[string]{}, Attr[string]{}
+	before, ok := readWhole(t, "before the edit", doc)
+	if !ok || !before.Layout.reading.Known() {
+		t.Fatal("the document does not read back as written")
+	}
+	edited := cloneNode(doc)
+	edited.Children[1].Children[4].Children[0].Text = "Changed."
+	after, ok := readWhole(t, "after the edit", edited)
+	if !ok {
+		t.Fatal("the edited document has no rendering")
+	}
+	if reading := before.ReadChanges(after, before.RunsTo(edited), nil); !reading.Known() || reading != after.Layout.reading {
+		t.Errorf("the changed blocks say %+v of the document, the whole document %+v", reading, after.Layout.reading)
+	}
+}

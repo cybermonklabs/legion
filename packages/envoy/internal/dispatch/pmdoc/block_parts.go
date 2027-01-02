@@ -34,7 +34,8 @@ func (s *searched[P]) after(prior, blocks []*Node, read func(*Node) P) searched[
 }
 
 // ForEdits answers d for one batch of edits, on one goroutine. What a lookup of a quote or a place
-// works out about a top-level block then holds for as long as the edits keep that block's node.
+// works out about a block, a row of a table or a child of a container then holds for as long as the
+// edits keep its node (NodeReads).
 func (d ValidDocument) ForEdits() ValidDocument {
 	if d.doc != nil {
 		d.parts = newBlockParts(d.doc.Children, nil)
@@ -43,8 +44,8 @@ func (d ValidDocument) ForEdits() ValidDocument {
 }
 
 // Edited answers for next, which an edit made of d, what ValidateDocument does, and answers it for
-// edits as ForEdits does. It checks no top-level block that d holds too, since d is valid. A zero d
-// holds none.
+// edits as ForEdits does. It checks no block, row or child that d holds too, since d is valid. A
+// zero d holds none.
 func (d ValidDocument) Edited(next *Node, operation string) (ValidDocument, error) {
 	if d.doc == nil || next == nil || next.Type != "doc" {
 		valid, err := ValidateDocument(next, operation)
