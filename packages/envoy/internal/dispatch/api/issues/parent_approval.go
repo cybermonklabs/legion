@@ -83,9 +83,9 @@ func (d parentApprovalDocument) needsPerson(format string, args ...any) error {
 func (s *Server) takeParentApproval(ctx context.Context, key string, session model.Actor, input approvals.ParentApprovalInput) (*approvals.ApproveChildAnswer, error) {
 	caller, _, _ := core.AdmittedCallerIn(ctx)
 	owner := core.IssueOwner(key)
-	var parent string
+	var parent, project string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if parent, err = lockParentApprover(ctx, tx, key, core.TieOf(caller), session.ID); err != nil {
+		if parent, project, err = lockParentApprover(ctx, tx, key, core.TieOf(caller), session.ID); err != nil {
 			return err
 		}
 		return s.RequireOpenOwner(ctx, tx, owner)
@@ -98,7 +98,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, session mod
 	defer ledger.Discard()
 
 	documents, err := docs.UnderWriteSchema(ctx, func() ([]parentApprovalDocument, error) {
-		return s.judgeParentApproval(ctx, tx, key, parent, input)
+		return s.judgeParentApproval(ctx, tx, key, parent, project, input)
 	})
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, session mod
 	return answer, nil
 }
 
-func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent string, input approvals.ParentApprovalInput) ([]parentApprovalDocument, error) {
+func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent, project string, input approvals.ParentApprovalInput) ([]parentApprovalDocument, error) {
 	var documents []parentApprovalDocument
 	var reasons []string
 	var blocked unrecordedApproval
@@ -138,7 +138,7 @@ func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent
 		if target.version == 0 {
 			continue
 		}
-		document, err := s.judgeParentTarget(ctx, tx, key, parent, target)
+		document, err := s.judgeParentTarget(ctx, tx, key, parent, project, target)
 		if unavailable, ok := errors.AsType[unrecordedApproval](err); ok {
 			blocked, reasons = cmp.Or(blocked, unavailable), append(reasons, unavailable.reason)
 			continue
@@ -164,9 +164,9 @@ func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent
 	return documents, err
 }
 
-func (s *Server) judgeParentTarget(ctx context.Context, tx pgx.Tx, key, parent string, target parentApprovalTarget) (parentApprovalDocument, error) {
+func (s *Server) judgeParentTarget(ctx context.Context, tx pgx.Tx, key, parent, project string, target parentApprovalTarget) (parentApprovalDocument, error) {
 	judged := parentApprovalDocument{version: target.version}
-	child, err := s.parentApprovalDocumentOf(ctx, tx, key, target.kind)
+	child, err := s.parentApprovalDocumentOf(ctx, tx, key, project, target.kind)
 	if err != nil {
 		return judged, err
 	}
@@ -200,7 +200,7 @@ func (s *Server) judgeParentTarget(ctx context.Context, tx pgx.Tx, key, parent s
 	}
 	var source model.Artifact
 	if len(target.links) != 0 {
-		if source, err = s.parentApprovalDocumentOf(ctx, tx, parent, target.kind); err != nil {
+		if source, err = s.parentApprovalDocumentOf(ctx, tx, parent, project, target.kind); err != nil {
 			return judged, err
 		}
 	}
@@ -208,56 +208,62 @@ func (s *Server) judgeParentTarget(ctx context.Context, tx pgx.Tx, key, parent s
 	return judged, err
 }
 
-func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProject core.ProjectTie, session string) (string, error) {
+func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProject core.ProjectTie, session string) (parent, project string, err error) {
 	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
-	parent, err := issuekit.ParentOf(ctx, tx, key)
+	above, err := issuekit.ParentOf(ctx, tx, key)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", core.Errorf(apicode.IssueNotFound, "Issue %s was not found.", key)
+			return "", "", core.Errorf(apicode.IssueNotFound, "Issue %s was not found.", key)
 		}
-		return "", err
+		return "", "", err
 	}
-	if parent == nil {
-		return "", forbidden
+	if above == nil {
+		return "", "", forbidden
 	}
 	var stillParent, private bool
-	var childProject, project, claim string
-	if err := store.LockOwnersAndRead(ctx, tx, []store.Owner{store.IssueOwner(key), store.IssueOwner(*parent)}, `
+	var childProject, claim string
+	if err := store.LockOwnersAndRead(ctx, tx, []store.Owner{store.IssueOwner(key), store.IssueOwner(*above)}, `
 		select c.parent_key is not distinct from p.key, c.project_key, p.project_key, projects.visibility = 'private', coalesce(h.claim, '')
 		from issues c join issues p on p.key = $2 join projects on projects.key = p.project_key
 		left join issue_role_session_holders h on h.issue_key = p.key and h.session = $3
 			and h.role = 'architect' and h.daemon_proven
 		where c.key = $1
-	`, []any{key, *parent, session}, &stillParent, &childProject, &project, &private, &claim); err != nil {
+	`, []any{key, *above, session}, &stillParent, &childProject, &project, &private, &claim); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", forbidden
+			return "", "", forbidden
 		}
-		return "", err
+		return "", "", err
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
-	if !stillParent || !proved || issue != *parent || agent != "architect" ||
+	if !stillParent || !proved || issue != *above || agent != "architect" ||
 		!issuekit.SeesAnswerProject(ctx, callerProject, project, private) {
-		return "", forbidden
+		return "", "", forbidden
 	}
 	if childProject != project {
-		return "", core.Errorf(apicode.ParentApprovalNeedsPerson, "Issue %s belongs to a different project from its parent. A person must approve its design.", key)
+		return "", "", core.Errorf(apicode.ParentApprovalNeedsPerson, "Issue %s belongs to a different project from its parent. A person must approve its design.", key)
 	}
-	return *parent, nil
+	return *above, project, nil
 }
 
-func (s *Server) parentApprovalDocumentOf(ctx context.Context, tx pgx.Tx, issue, kind string) (model.Artifact, error) {
+// parentApprovalDocumentOf is the spec or the Verification document of issue, or none where it stands in another
+// project than the issue.
+func (s *Server) parentApprovalDocumentOf(ctx context.Context, tx pgx.Tx, issue, project, kind string) (document model.Artifact, err error) {
 	if kind == "check" {
-		verification, _, err := checkkit.Of(s.Server).VerificationDocument(ctx, tx, issue, "")
-		return verification, err
+		document, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, issue, "")
+	} else {
+		var id *string
+		if err := tx.QueryRow(ctx, `select `+refs.IssueSpec(`$1::text`), issue).Scan(&id); err != nil || id == nil {
+			return model.Artifact{}, err
+		}
+		document, err = core.ArtifactMetadata(ctx, tx, *id)
 	}
-	var id *string
-	if err := tx.QueryRow(ctx, `select `+refs.IssueSpec(`$1::text`), issue).Scan(&id); err != nil || id == nil {
+	if err != nil || document.Project != project {
 		return model.Artifact{}, err
 	}
-	return core.ArtifactMetadata(ctx, tx, *id)
+	return document, nil
 }
 
-func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent string, source model.Artifact, child parentApprovalDocument, target parentApprovalTarget) (string, error) {
+func (s *Server) judgeParentDocument(ctx context.Context, q pgx.Tx, parent string, source model.Artifact, child parentApprovalDocument, target parentApprovalTarget) (string, error) {
 	kind, links := target.kind, target.links
 	current, err := readParentApprovalContent(ctx, q, child.artifact, child.version, kind, saveNew)
 	if err != nil {
@@ -338,25 +344,40 @@ const (
 	askPerson = "Ask a person to approve a version of it that Dispatch can read, with dispatch request-approval. Then send this approval again."
 )
 
-func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Artifact, version int, kind, next string) (parentApprovalContent, error) {
+func readParentApprovalContent(ctx context.Context, tx pgx.Tx, doc model.Artifact, version int, kind, next string) (parentApprovalContent, error) {
 	if version == 0 {
 		return parentApprovalContent{}, nil
 	}
 	unreadable := func(code apicode.Code, reason, next string) (parentApprovalContent, error) {
 		return parentApprovalContent{}, unrecorded(code, "Dispatch cannot check %s (document %s) version %d: %s %s", doc.Name, doc.ID, version, reason, next)
 	}
-	stored, err := versions.Text(ctx, q, doc.ID, version)
-	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, versions.ErrCorruptVersion) {
-		return unreadable(apicode.DocumentUnloadable, "the stored version cannot be read.", next)
-	}
+	var stored versions.Stored
+	var lost bool
+	readErr, err := documentkit.ReadOnSavepoint(ctx, tx, func(read pgx.Tx) (err error) {
+		if stored, err = versions.Text(ctx, read, doc.ID, version); err == nil && stored.File {
+			lost, err = versions.Lost(ctx, read, doc.ID, version)
+		}
+		return err
+	})
 	if err != nil {
 		return parentApprovalContent{}, err
+	}
+	if lost || errors.Is(readErr, pgx.ErrNoRows) || errors.Is(readErr, versions.ErrCorruptVersion) {
+		return unreadable(apicode.DocumentUnloadable, "the stored version cannot be read.", next)
+	}
+	if readErr != nil {
+		return parentApprovalContent{}, readErr
 	}
 	if stored.File {
 		return unreadable(apicode.NotDocument, "the stored version has no Markdown.", next)
 	}
 	const outside = "the stored document is outside the schema this build can read."
-	tree, err := docs.ReadStoredVersion(stored)
+	given := make(map[string]bool)
+	tree, err := docs.ReadStoredVersionWithBlockIDs(stored, func() string {
+		id := pmdoc.MintBlockID()
+		given[id] = true
+		return id
+	})
 	if errors.Is(err, docs.ErrDocNewerContent) {
 		return unreadable(apicode.DocNewerContent, outside, "Send the approval again in a minute.")
 	}
@@ -364,17 +385,18 @@ func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Ar
 		return unreadable(apicode.DocSchema, outside, next)
 	}
 	blocks := make(map[string]*pmdoc.Node)
-	var invalid bool
+	var unnamed string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == kind {
-			id := node.ID()
-			invalid = invalid || id == "" || blocks[id] != nil
-			blocks[id] = node
+		if (node.Type == "requirement" || node.Type == "check") && given[node.ID()] {
+			unnamed = node.Type
 		}
-		return !invalid
+		if node.Type == kind {
+			blocks[node.ID()] = node
+		}
+		return unnamed == ""
 	})
-	if invalid {
-		return unreadable(apicode.DocSchema, "each "+kind+" needs a distinct block ID.", next)
+	if unnamed != "" {
+		return unreadable(apicode.DocSchema, "each "+unnamed+" needs a distinct block ID.", next)
 	}
 	return parentApprovalContent{tree: tree, blocks: blocks}, nil
 }

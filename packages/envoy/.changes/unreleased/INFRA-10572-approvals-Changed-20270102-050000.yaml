@@ -8,11 +8,13 @@ body: |-
     `notice`. Now another version is `409 REVIEW_VERSION_MOVED`, a document with no stored version
     `409 NO_VERSION`, a missing spec `404 ARTIFACT_NOT_FOUND` and a missing Verification document
     `409 NO_VERIFICATION_DOCUMENT`. A version that Dispatch cannot read is
-    `409 DOCUMENT_UNLOADABLE`, `400 NOT_DOCUMENT`, `409 DOC_SCHEMA` or `409 DOC_NEWER_CONTENT`. The
-    refusal says for the spec and for the Verification document what stands in the way and what to do
-    next. Of one that could be approved, it says that Dispatch can read the version, or that the
-    version is approved already. Where neither can be approved, the code is the spec's. The answer
-    has no `notice` any more. `dispatch parent-approve` prints that text and fails.
+    `409 DOCUMENT_UNLOADABLE`, `400 NOT_DOCUMENT`, `409 DOC_SCHEMA` or `409 DOC_NEWER_CONTENT`. A
+    document in which a requirement or a check has no id, or one that another has, is
+    `409 DOC_SCHEMA` too. It was approved before. The refusal says for the spec and for the
+    Verification document what stands in the way and what to do next. Of one that could be approved,
+    it says that Dispatch can read the version, or that the version is approved already. Where
+    neither can be approved, the code is the spec's. The answer has no `notice` any more.
+    `dispatch parent-approve` prints that text and fails.
   - A body that is no JSON, or that has a value of the wrong kind, is `400 INVALID_INPUT`. It was
     `INVALID_JSON`. So is the body `null`, with which a request for approval was recorded before.
   - Text that Dispatch cannot store, in the body or the query, is `400 INVALID_INPUT`. It was
