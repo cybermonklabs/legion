@@ -98,7 +98,7 @@ func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opene
 	}
 	defer m.mu.Unlock()
 	loc := m.claim.Locator
-	if loc == nil || loc.Incarnation != incarnation || loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) != round || operation == "" {
+	if loc == nil || loc.Incarnation != incarnation || loc.Sandbox == nil || loc.Sandbox.PodUID != PodOfRound(round) || operation == "" {
 		return ErrPodReplacementStale
 	}
 	if !opened.IsZero() && (m.claim.UpdateRound != round || m.claim.UpdateOpenedAt == nil || !m.claim.UpdateOpenedAt.Equal(opened)) {

@@ -52,9 +52,12 @@ func (a afterRecord) emptyButFailures() bool {
 
 type processStop struct {
 	loc                  *runtime.Locator
+	generation           uint64
 	release              bool
 	made                 bool
+	inPlaceRelaunch      bool
 	session, sessionFile string
+	scope                *runtime.ExecutionScope
 }
 
 func (s processStop) incarnation() string {
@@ -149,12 +152,28 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	}
 	if s.loc != nil {
 		m.stopUnconfirmed = true
+		debt := &infrastructureStop{Locator: *s.loc, Generation: m.stopScope(s).Generation,
+			Release: s.release, Session: s.session, SessionFile: s.sessionFile}
+		err = m.recordStopFailure(ctx, err, debt, true)
+	} else {
+		err = m.stopInfrastructureFailure(ctx, err)
 	}
 	m.log.Error(stopRefusedLine, "incarnation", s.incarnation(), "release", s.release, "state", m.claim.State, "error", err)
 }
 
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
-	defer m.stoppingProcess()()
+	if !s.inPlaceRelaunch {
+		defer m.stoppingProcess()()
+	}
+	if st := m.scopeStore(); st != nil {
+		if err := m.stopExactScope(ctx, st, s); err != nil {
+			return err
+		}
+		if s.session != "" {
+			m.sessionGoneOf(ctx, s.session, s.sessionFile)
+		}
+		return nil
+	}
 	var err error
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})

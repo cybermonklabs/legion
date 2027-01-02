@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -209,6 +210,34 @@ func TestAFailedClaimClosesTheCheckItWorked(t *testing.T) {
 	}
 	if after := readNamedCheck(t, rig, second); after.LookOpen || after.Open() || after.Outcome != record.CheckNotRun {
 		t.Fatalf("legacy failure left the newest check %+v, want it closed as not run", after)
+	}
+}
+
+func TestAPermanentInfrastructureFailureClosesOnlyItsCurrentProductionLook(t *testing.T) {
+	t.Parallel()
+	rig, first, second := twoMergeChecks(t, phase.Verifying, "testing")
+	c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester,
+		Pending: &supervise.Delivery{CheckLook: supervise.CheckLook{Look: second.Looks + 1, OpenedAt: second.OpenedAt}, Generation: second.Generation}}
+	rig.fact(permanentKubernetesClaimFailure(t, c, fault.LaunchWorker))
+	if got := readNamedCheck(t, rig, second); !reflect.DeepEqual(got, second) {
+		t.Fatalf("stale failure changed the current check: %+v -> %+v", second, got)
+	}
+	if got := noticesOfKind(t, rig.pool, waitRoot, "worker-died"); len(got) != 0 {
+		t.Errorf("stale failure queued worker-died notices %+v, want none", got)
+	}
+
+	c.Pending.CheckLook.Look = second.Looks
+	rig.fact(permanentKubernetesClaimFailure(t, c, fault.LaunchWorker))
+	if got := readNamedCheck(t, rig, second); got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("the failed pending production look = %+v, want it closed as not run", got)
+	}
+	if got := readNamedCheck(t, rig, first); !reflect.DeepEqual(got, first) {
+		t.Fatalf("failure changed the other check: %+v -> %+v", first, got)
+	}
+	notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "the check closed as not run") ||
+		!strings.Contains(notices[0].Reason, "spent no retries") || !strings.Contains(notices[0].Reason, "Forbidden") {
+		t.Fatalf("worker-died notices = %+v, want the check closure, refusal, and no retry charge", notices)
 	}
 }
 

@@ -143,7 +143,14 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state, generation from claims
-		where project = $1 and not over and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
+		where project = $1 and not over and `+claimMayRun+`
+		union all
+		select c.token, c.tree, c.issue, c.role, c.session, c.state, c.generation
+		from (select distinct claim_token from execution_scopes where project = $1 and ended_at is null) e
+		cross join lateral (select token, tree, issue, role, session, state, generation, project, over from claims
+			where token = e.claim_token offset 0) c
+		where c.project = $1 and c.over
+		order by token`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
 	}

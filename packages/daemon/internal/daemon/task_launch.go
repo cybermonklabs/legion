@@ -2593,28 +2593,42 @@ func (w *workflowRuntime) endGrantLaunch(ctx context.Context, launch store.Saved
 	}
 	if loc := launch.ProcessLocator; loc != nil &&
 		(c.Locator == nil || c.Generation != launch.ProcessGeneration || c.Locator.Incarnation != loc.Incarnation || c.Locator.Claim != loc.Claim) {
-		runner := sup.deps.Runtime
-		observed, err := runner.Probe(ctx, *launch.ProcessLocator)
+		scope, found, err := w.bootStore.ReadExecutionScope(ctx, launch.Claim, launch.ProcessGeneration)
 		if err != nil {
 			return false, err
 		}
-		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
-			if err := runner.Stop(ctx, *launch.ProcessLocator); err != nil {
-				return false, err
+		if !found {
+			scope = runtime.ExecutionScope{Claim: launch.Claim, Generation: launch.ProcessGeneration,
+				Project: c.Project, Issue: c.Issue, Tree: c.Tree}
+		}
+		scope.Locator = loc
+		if err := w.bootStore.RequestExecutionScopeStop(ctx, scope); err != nil {
+			return false, err
+		}
+		if scope.EndedAt.IsZero() {
+			stopper, ok := sup.deps.Runtime.(runtime.TaskScopeStopper)
+			if !ok {
+				return false, fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
 			}
-			observed, err = runner.Probe(ctx, *launch.ProcessLocator)
-			if err != nil {
+			if err := stopper.StopTaskScope(ctx, *loc, launch.ProcessGeneration); err != nil {
 				return false, err
 			}
 		}
-		return false, w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+		return false, w.bootStore.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
+			Kind: runtime.Gone, Locator: *loc, At: w.clockNow(),
+		})
 	}
 	if !exists {
 		return false, fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
+	_, tmuxStart := sup.deps.Runtime.(runtime.TaskProcessStartFencer)
+	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}, tmuxStart) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+			var unproved unprovedEnd
+			if errors.As(err, &unproved) {
+				return false, errors.Join(err, w.noticeUnprovedTaskEnd(ctx, unproved.launch, err))
+			}
 			return false, err
 		}
 		if m.View().Claim.Locator == nil {

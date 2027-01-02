@@ -5,11 +5,11 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -147,16 +147,16 @@ func (h *harness) staleTimer() error {
 }
 
 type daemonDecision struct {
-	name           string
-	claim          func() Claim
-	before         func(r *recordFirst)
-	record         func(method string, c Claim) bool
-	decide         func(r *recordFirst) error
-	to             ClaimState
-	first, acts    acted
-	refuse         func(h *harness, err error)
-	runtimeRefused ClaimState
-	landed         acted
+	name             string
+	claim            func() Claim
+	before           func(r *recordFirst)
+	record           func(method string, c Claim) bool
+	decide           func(r *recordFirst) error
+	to               ClaimState
+	first, acts      acted
+	refuse           func(h *harness, err error)
+	promptRetirement bool
+	landed           acted
 }
 
 func writesState(state ClaimState) func(string, Claim) bool {
@@ -311,8 +311,8 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateLaunching),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
 			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse:         refuseSuspend,
-			runtimeRefused: StateReady,
+			refuse:           refuseSuspend,
+			promptRetirement: true,
 		},
 		{
 			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,
@@ -370,7 +370,8 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
 			tc.before(r)
 			r.s.failWith(checkRefusal())
-			before, memory, row, mark := r.acted(), r.state(), r.store.load(r.token).State, r.s.mark()
+			before, memory, row, mark := r.acted(), r.state(), r.store.load(r.token), r.s.mark()
+			written := len(r.store.history())
 			r.s.refuseWhere(tc.record)
 			tc.refuse(r.harness, errBoom)
 
@@ -382,20 +383,37 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 			if got := r.acted().since(before); got != tc.first {
 				t.Errorf("the decision the runtime refused asked the world for %+v, want only the %+v the runtime refused", got, tc.first)
 			}
-			writes := r.s.since(mark)
-			for _, call := range writes {
-				if strings.HasSuffix(call, refusedCall) {
-					t.Fatalf("the decision the runtime refused asked for its record (%q), want no record written", writes)
+			wantWrites := []string{"PutClaim"}
+			wantBudgets := row.Budgets
+			if tc.promptRetirement {
+				wantWrites = append(wantWrites, "PutClaim")
+			}
+			if writes := r.s.since(mark); !slices.Equal(writes, wantWrites) {
+				t.Fatalf("writes after the runtime's refusal = %q, want %q for the stop failure and the prompt retirement decision", writes, wantWrites)
+			}
+			got, stored := r.claim(), r.store.load(r.token)
+			if got.State != memory || stored.State != row.State {
+				t.Errorf("after the runtime's refusal memory reads %s and the row %s, want %s and %s", got.State, stored.State, memory, row.State)
+			}
+			if stored.Generation != row.Generation || !reflect.DeepEqual(stored.Locator, row.Locator) ||
+				stored.Failure != row.Failure || stored.FailureCause != row.FailureCause || !stored.FailedAt.Equal(row.FailedAt) {
+				t.Errorf("the runtime's stop refusal changed the claim's process identity or terminal failure: %+v", stored)
+			}
+			if got.Budgets != wantBudgets || stored.Budgets != wantBudgets {
+				t.Errorf("the stop refusal left budgets in memory %+v and the row %+v, want %+v", got.Budgets, stored.Budgets, wantBudgets)
+			}
+			f := stored.InfrastructureFailure
+			if f == nil || f.ID == "" || f.Stage != fault.StopWorker || f.Boundary != fault.WorkerRuntimeBoundary ||
+				f.Class != fault.Transient.String() || f.Code != fault.UnknownCode || f.Cause != CauseStopRefused ||
+				f.Detail != errBoom.Error() || !f.At.Equal(r.clock.Now()) || !reflect.DeepEqual(got.InfrastructureFailure, f) {
+				t.Errorf("stop failure in the row = %+v and in memory = %+v, want the same transient runtime refusal for %q",
+					f, got.InfrastructureFailure, errBoom)
+			}
+			for _, saved := range r.store.history()[written:] {
+				if saved.State != row.State || saved.Budgets != wantBudgets || !reflect.DeepEqual(saved.InfrastructureFailure, f) {
+					t.Errorf("claim write recorded state %s, budgets %+v, failure %+v, want %s, %+v, %+v",
+						saved.State, saved.Budgets, saved.InfrastructureFailure, row.State, wantBudgets, f)
 				}
-			}
-			if tc.runtimeRefused == "" && len(writes) != 0 {
-				t.Fatalf("the decision the runtime refused made the claim writes %q, want none", writes)
-			}
-			if tc.runtimeRefused != "" {
-				memory, row = tc.runtimeRefused, tc.runtimeRefused
-			}
-			if got, stored := r.state(), r.store.load(r.token).State; got != memory || stored != row {
-				t.Errorf("after the runtime's refusal memory reads %s and the row %s, want %s and %s", got, stored, memory, row)
 			}
 		})
 	}

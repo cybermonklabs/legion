@@ -47,6 +47,16 @@ func authorizeClose(st *store.Store, close store.IssueClose) func(context.Contex
 
 func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	t.Parallel()
+	issueSuspensionReadmission(t, true)
+}
+
+func TestIssueSuspensionWaitsForDurableScopeProofAfterRawStop(t *testing.T) {
+	t.Parallel()
+	issueSuspensionReadmission(t, false)
+}
+
+func issueSuspensionReadmission(t *testing.T, settleScope bool) {
+	t.Helper()
 	st := migratedStore(t)
 	g := newRig(t, nil)
 	if _, err := st.OpenTreeLifecycle(g.ctx, testProject, testTree, treelifecycle.AuthorityWorkflow); err != nil {
@@ -74,11 +84,36 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if g.sandbox(name).mode() != modeRunning {
 		t.Fatal("suspension stopped a role that still runs")
 	}
-	if err := g.r.Stop(g.ctx, old); err != nil {
+	if !settleScope {
+		if err := g.r.Stop(g.ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		stored.State, stored.Locator = supervise.StateQueued, nil
+		if _, err := st.PutClaim(g.ctx, stored); err != nil {
+			t.Fatal(err)
+		}
+		err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize)
+		if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "process liveness unknown") {
+			t.Fatalf("suspension after a raw stop = %v, want the unresolved scope to hold it", err)
+		}
+		if got := g.sandbox(name); got == nil || got.UID != uid {
+			t.Fatalf("the authorization wait changed the retained Sandbox: %+v", got)
+		}
+		return
+	}
+	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
+		Runtime: g.r, Conns: g.conns, Store: st, Specs: &sandboxMachineSpecs{spec: spec}, Clock: sandboxMachineClock{},
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Timeouts: supervise.Timeouts{
+			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
+		},
+		PluginContract: 24,
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}, stored)
+	if err != nil {
 		t.Fatal(err)
 	}
-	stored.State, stored.Locator = supervise.StateQueued, nil
-	if _, err := st.PutClaim(g.ctx, stored); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestIssueClose{Claim: rootToken}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); err != nil {
@@ -388,9 +423,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "the round's ReplacePod", loc, uid, template)
 
-			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
-				t.Fatalf("ReplacePod: %v", err)
-			}
+			suspendForLaunch(t, g, name)
 			g.setHold(true)
 			var timedOut atomic.Bool
 			apply := applySandboxPatches(g.dyn.Tracker())

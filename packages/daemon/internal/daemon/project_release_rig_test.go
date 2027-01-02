@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -10,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -520,6 +524,57 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 		t.Fatalf("the pod's line is %+v, want it left for its claim the store does not hold stopped", line)
 	}
 	rig.assertLeftStoppedByDaemon(release, refused)
+}
+
+type releaseRefusesStopRuntime struct{ *sandbox.Runtime }
+
+func (r releaseRefusesStopRuntime) Stop(_ context.Context, _ runtime.Locator) error {
+	return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errors.New("the stop was refused"))
+}
+
+func (r releaseRefusesStopRuntime) Release(ctx context.Context, process runtime.Known) error {
+	if process.Locator != nil {
+		return r.Stop(ctx, *process.Locator)
+	}
+	return r.Runtime.Release(ctx, process)
+}
+
+func TestProjectReleaseLeavesAPodWhoseLiveWorkerCannotBeStopped(t *testing.T) {
+	t.Parallel()
+	bound, timing := releaseStopTiming()
+	rig := newIdleWakeRigWith(t, idleRigOptions{
+		releaseTiming: timing,
+		configure: func(cfg *config.Config) {
+			cfg.WorkerStopTimeout = releaseTestStopGrace
+		},
+		wrapRuntime: func(rt *sandbox.Runtime) runtime.Runtime { return releaseRefusesStopRuntime{rt} },
+	}, nil, "refused")
+	issue := rig.issue("refused")
+	token := rig.token(issue)
+	idleRigEventually(t, "the worker has finished its first turn", func() bool {
+		return rig.api.claim(token).LastTurnEnd != nil
+	})
+	started := rig.startRelease("10s")
+	idleRigEventually(t, "the permanent stop refusal is recorded for the same live locator", func() bool {
+		var held bool
+		err := rig.pool.QueryRow(t.Context(), `select state = 'failed' and locator is not null
+			and process_ended_at is null and infrastructure_failure->>'code' = 'Forbidden'
+			from claims where token = $1`, string(token)).Scan(&held)
+		if err != nil {
+			t.Fatalf("read the stored refusal: %v", err)
+		}
+		return held
+	})
+	pending := bound.AwaitArmed(t, "the release must wait for proof of the refused stop", 1)
+	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
+		t.Fatalf("stop settlement timers = %v, want only %v", pending, want)
+	}
+	bound.Set(pending[0])
+	finished, _ := rig.awaitReleaseFinished()
+	line := releaseLine(t, finished, issue.pod)
+	if line.Outcome != api.ReleaseLeft || !strings.Contains(strings.ToLower(line.Reason), "forbidden") || rig.kube.sandbox(issue.pod) == nil {
+		t.Fatalf("the release did not leave the original pod with a refused stop: %+v", line)
+	}
 }
 
 type countedReleaseClock struct {

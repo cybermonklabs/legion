@@ -3753,11 +3753,13 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
+	unlock := r.supervisor.podUpdateNotices.Lock(row.Issue)
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
 		answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue),
 			"outbox update ask finished undelivered: no live session holds the role", fields...)
 		return answer == roleReached, err
 	})
+	unlock()
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
@@ -4697,12 +4699,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable && held.State != supervise.StateQueued {
-			return nil
-		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
+			return nil
+		}
+		if !stoppable {
+			if err := r.supervisor.requireClaimScopeEnds(ctx, token, ""); err != nil {
+				return err
+			}
+		}
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
@@ -4712,7 +4719,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			return fmt.Errorf("end claim %s: %w", token, err)
 		}
-		return nil
+		return r.supervisor.requireClaimScopeEnds(ctx, token, "")
 	case "issue_close":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
@@ -4742,6 +4749,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
+		if err := r.supervisor.requireClaimScopeEnds(ctx, token, ""); err != nil {
+			return err
+		}
 		if r.wakeTaskSlot != nil {
 			r.wakeTaskSlot(held)
 		}
@@ -4768,6 +4778,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+		}
+		if err := r.supervisor.requireClaimScopeEnds(ctx, token, payload.Tree); err != nil {
+			return err
 		}
 		r.forgetIssuePods(ctx, row.Issue)
 		return nil
@@ -4909,6 +4922,11 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	if len(running) > 0 {
 		return wait.Errorf("start of %s in tree %s waits for %s to stop", issue.Key, issue.Tree, strings.Join(running, ", "))
 	}
+	if err := r.supervisor.requireIssueScopeEnds(ctx, issue.Key, r.supervisor.deps.Runtime, func(scope runtime.ExecutionScope) bool {
+		return scope.Tree != issue.Tree
+	}); err != nil {
+		return err
+	}
 	for _, tree := range left {
 		if err := r.wakeTreeCloses(ctx, tree); err != nil {
 			return err
@@ -4974,6 +4992,9 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
+		if err := r.supervisor.requireClaimScopeEnds(ctx, token, payload.Tree); err != nil {
+			return err
+		}
 		may, err := r.trees.StoredClaimMayRunIn(ctx, token, payload.Tree)
 		if err != nil {
 			return err
@@ -4985,7 +5006,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	}
 	if machine.View().Claim.Tree != payload.Tree {
-		return nil
+		return r.supervisor.requireClaimScopeEnds(ctx, token, payload.Tree)
 	}
 	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
 		Release: payload.Release})
@@ -4995,6 +5016,9 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if still != "" {
 		return wait.Errorf("%s of tree %s, which %s has left for tree %s, waits for %s to stop", payload.Op, payload.Tree,
 			issue.Key, issue.Tree, still)
+	}
+	if err := r.supervisor.requireClaimScopeEnds(ctx, token, payload.Tree); err != nil {
+		return err
 	}
 	if !stopped {
 		return nil
@@ -5046,6 +5070,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
+	}
+	if err := r.supervisor.requireScopeEnds(ctx, r.supervisor.deps.Runtime, func() ([]runtime.ExecutionScope, error) {
+		return r.supervisor.store.UnresolvedProjectScopes(ctx, r.project)
+	}, func(scope runtime.ExecutionScope) bool { return scope.Tree == payload.Tree }); err != nil {
+		return true, err
 	}
 	r.forgetIssuePods(ctx, row.Issue)
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
@@ -5126,6 +5155,15 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 }
 
 func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, token claim.Token) error {
+	if st := r.supervisor.store; st != nil {
+		c, found, err := st.ReadClaim(ctx, token)
+		if err != nil || found && c.LastStartRow > row.ID {
+			return err
+		}
+		if err := r.supervisor.requireClaimScopeEnds(ctx, token, ""); err != nil {
+			return err
+		}
+	}
 	pending, err := r.trees.StoredClaimMayRun(ctx, token, row.ID)
 	if err != nil {
 		return err
@@ -5148,20 +5186,25 @@ func (r *outbox) waitForFoldTaskRelease(ctx context.Context, issue string) error
 		if launch.ProcessGeneration == 0 || isOutsideTaskLaunch(launch) {
 			continue
 		}
-		if launch.ProcessLocator != nil {
-			observed, err := r.supervisor.deps.Runtime.Probe(ctx, *launch.ProcessLocator)
-			if err != nil {
-				return err
-			}
-			if observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess {
-				if err := r.supervisor.store.RecordObservedTaskExit(ctx, launch, observed); err != nil {
-					return err
-				}
-				continue
-			}
+		kind, err := readScopeEnd(ctx, r.supervisor.deps.Runtime, launch.ProcessLocator, launch.ProcessGeneration)
+		if err != nil {
+			return err
 		}
+		if kind == "" {
+			r.wakeFoldTasks(issue)
+			return wait.Errorf("the folded issue %s waits for its task release before stopping its workers", issue)
+		}
+		if err := r.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
+			Kind: runtime.Gone, Locator: *launch.ProcessLocator, At: r.supervisor.deps.Clock.Now(),
+		}); err != nil {
+			return err
+		}
+	}
+	if err := r.supervisor.requireIssueScopeEnds(ctx, issue, r.supervisor.deps.Runtime, func(scope runtime.ExecutionScope) bool {
+		return !scope.StopRequestedAt.IsZero()
+	}); err != nil {
 		r.wakeFoldTasks(issue)
-		return wait.Errorf("the folded issue %s waits for its task release before stopping its workers", issue)
+		return err
 	}
 	return nil
 }

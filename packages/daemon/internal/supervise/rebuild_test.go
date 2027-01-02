@@ -376,6 +376,7 @@ var rebuildFields = map[string]string{
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
+	"previousGeneration":    "kept: the generation of previous, which can differ from the row's generation",
 	"stopUnconfirmed":       "kept: goes with previous",
 	"registration":          "kept: where the row records its process, whose shim sends no second hello",
 	"registrationRefused":   "kept: where the row records its process",
@@ -780,6 +781,53 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				h.wantAskedBeforeSent(conn)
 			}
 		})
+	}
+}
+
+func TestARefusedLocatorWriteKeepsTheGenerationOfTheProcessItStops(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	var started Claim
+	s.refuseWhere(func(method string, c Claim) bool {
+		if method != "PutClaim" || c.Locator == nil {
+			return false
+		}
+		started = c
+		return true
+	})
+	h.store.fail("ReadClaim", brokenConnection())
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("start's locator write returned %v, want the store's refusal", err)
+	}
+	if started.Generation == 0 || started.Locator == nil || started.Locator.Tmux == nil || started.Locator.Tmux.Generation != 0 {
+		t.Fatalf("refused claim = %+v, want a started tmux process whose locator omits its generation", started)
+	}
+	h.wantCalls("Stop", 0)
+	row := h.store.load(h.token)
+	row.State, row.Generation = StateQueued, started.Generation+1
+	if _, err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	h.store.fail("ReadClaim", nil)
+	h.rt.FailStop(context.DeadlineExceeded)
+
+	h.advance(testProbe)
+
+	if got := h.wantCalls("Stop", 1)[0].Locator; got != *started.Locator {
+		t.Fatalf("stop targeted %+v, want the displaced process %+v", got, *started.Locator)
+	}
+	stored := h.store.load(h.token)
+	if stored.Generation != row.Generation || stored.Locator != nil {
+		t.Fatalf("stored generation and locator = %d, %+v, want the newer row %d without a locator", stored.Generation, stored.Locator, row.Generation)
+	}
+	failure := stored.InfrastructureFailure
+	if failure == nil || failure.PendingStop == nil {
+		t.Fatalf("recorded failure = %+v, want a stop owed for the displaced process", failure)
+	}
+	stop := failure.PendingStop
+	if stop.Generation != started.Generation || stop.Locator.Incarnation != started.Locator.Incarnation {
+		t.Fatalf("stop owed for generation %d of %s, want generation %d of %s", stop.Generation, stop.Locator.Incarnation,
+			started.Generation, started.Locator.Incarnation)
 	}
 }
 

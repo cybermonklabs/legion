@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -304,13 +305,32 @@ func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 		},
 		{
 			name: "the implementer's launcher reconnects with no child", want: 1,
-			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
 				g.connectRunning(implementer.Claim, 0)
+				g.eventually("the reconnected launcher to report no child", func() bool {
+					obs, err := r.Probe(g.ctx, implementer)
+					return err == nil && obs.Kind == runtime.Gone
+				})
+				if got := r.DispatchTokens(); got.Complete || got.LiveLaunches != 1 {
+					t.Fatalf("after a launcher reconnect without scope proof the count is %+v, want 1 and incomplete", got)
+				}
+				if err := r.StopTaskScope(g.ctx, implementer, implementer.Sandbox.Generation); err != nil {
+					t.Fatal(err)
+				}
 			},
 		},
 		{
 			name: "the implementer's claim is released with no locator", want: 1,
 			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
+				releasing, cancel := context.WithTimeout(g.ctx, 100*time.Millisecond)
+				defer cancel()
+				if err := r.Release(releasing, runtime.Known{Claim: implementer.Claim}); err == nil {
+					t.Fatal("release succeeded before the launcher could confirm the exact scope ended")
+				}
+				if got := r.DispatchTokens(); got.Complete || got.LiveLaunches != 1 {
+					t.Fatalf("after the unproved release the count is %+v, want 1 and incomplete", got)
+				}
+				g.connectRunning(implementer.Claim, implementer.Sandbox.Generation)
 				if err := r.Release(g.ctx, runtime.Known{Claim: implementer.Claim}); err != nil {
 					t.Fatal(err)
 				}

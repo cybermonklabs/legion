@@ -49,6 +49,11 @@ type TaskProcessAbsenceVerifier interface {
 	TaskProcessMissProvesAbsence() bool
 }
 
+// TaskProcessStartFencer identifies a runtime that consumes the claim's start permit before create.
+type TaskProcessStartFencer interface {
+	FencesTaskProcessStart()
+}
+
 type PreparedTaskPodReader interface {
 	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
 	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
@@ -697,15 +702,18 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
+type RoundPodLastWord func(ctx context.Context, token claim.Token, podUID string) error
+
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }
 
 type Known struct {
-	Claim      claim.Token
-	Locator    *Locator
-	Backend    Backend
-	Generation uint64
+	Claim           claim.Token
+	Locator         *Locator
+	Backend         Backend
+	Generation      uint64
+	UnresolvedScope bool
 }
 
 func (k Known) Validate() error {
@@ -804,6 +812,7 @@ type SpawnSpec struct {
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	IssueProcessStart        func(context.Context) error          `json:"-"`
 	WaitForPodRound          bool
 
 	TaskScope       bool

@@ -838,14 +838,20 @@ func TestAReassignedTaskWaitsForThePodOfARollbackClearedLaunch(t *testing.T) {
 			}}
 			cluster.putLocked("pods", oldPodName, old)
 			cluster.mu.Unlock()
+			if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, wait.ErrWaiting) || len(starts) != 0 || processes.Load() != 0 {
+				t.Fatalf("container status without scope proof allowed reassignment: %v, %d starts, %d processes", err, len(starts), processes.Load())
+			}
+			cluster.mu.Lock()
+			cluster.deleteLocked("pods", oldPodName)
+			cluster.mu.Unlock()
 			if held.EndedAt != nil {
 				if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting != "" {
-					t.Fatalf("closed task after the former container ended: wait %q, error %v", waiting, err)
+					t.Fatalf("closed task after the former pod disappeared: wait %q, error %v", waiting, err)
 				}
 			}
 			for range 2 {
 				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-					t.Fatalf("reassign after the former container ended: %v", err)
+					t.Fatalf("reassign after the former pod disappeared: %v", err)
 				}
 			}
 			successor, found, err := st.LatestTaskLaunch(ctx, c.Issue, task, slot.Attempt)
@@ -857,7 +863,7 @@ func TestAReassignedTaskWaitsForThePodOfARollbackClearedLaunch(t *testing.T) {
 			if frame := <-starts; frame.Generation != successor.ProcessGeneration {
 				t.Fatalf("the only replacement Start had generation %d, want %d", frame.Generation, successor.ProcessGeneration)
 			}
-			t.Logf("two reads sent no replacement Start while the former Pod lived; its container end allowed one Start and one process")
+			t.Log("the terminated container still held reassignment until the former Pod disappeared, then one Start ran one process")
 			cluster.requireServed(t)
 		})
 	}
@@ -918,8 +924,8 @@ func TestSandboxHoldsAnAmbiguousRefusalWhileTheLauncherCannotProveItsScopeEnded(
 	runSandboxPacedStart(t, "scope_unproved")
 }
 
-func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
-	t.Parallel()
+func sandboxWorkerLaunch(t *testing.T) (*pacedLaunchRig, *sandbox.Runtime, *issueSandboxAPI, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	repo := ghrepo.MustParse("acme/widgets")
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{
@@ -932,8 +938,6 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	podName := sandbox.SandboxName(worker)
 	cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "original-sandbox", p.issue))
 	cluster.reportSuspensions()
-	private := t.TempDir()
-	gh := t.TempDir()
 	executable := filepath.Join(t.TempDir(), "worker")
 	opts := issueSandboxOptions(t, p.st, quietLogger())
 	opts.Tools.Legion, opts.BootTimeout = executable, 10*time.Second
@@ -948,6 +952,20 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener.SetLauncherResolver(pods.LauncherResolver())
+	p.sup.deps.Runtime = pods
+	specs := recoveredTaskSpecs(t, p.project, repo)
+	specs.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendOmp }
+	p.sup.deps.Specs = specs
+	return p, pods, cluster, listener.Addr(), executable
+}
+
+func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p, pods, cluster, address, executable := sandboxWorkerLaunch(t)
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	private := t.TempDir()
+	gh := t.TempDir()
 	life, stop := context.WithCancel(ctx)
 	defer stop()
 	launchers := make(chan chan error, 2)
@@ -957,17 +975,13 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 			done := make(chan error, 1)
 			launchers <- done
 			go func() {
-				done <- launcher.Run(life, launcher.Config{Connect: listener.Addr(), Token: key, Sandbox: name,
+				done <- launcher.Run(life, launcher.Config{Connect: address, Token: key, Sandbox: name,
 					Role: string(claim.RoleImplementer), PodUID: uid, PrivateDir: private, StateHome: private,
 					GHDir: gh, Stdout: launcherLog, Stderr: launcherLog, StopGrace: time.Second})
 			}()
 		}
 	}
 	cluster.run(t)
-	p.sup.deps.Runtime = pods
-	specs := recoveredTaskSpecs(t, p.project, repo)
-	specs.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendOmp }
-	p.sup.deps.Specs = specs
 	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Reload: true}
 	settled := make(chan error, 1)
 	if !p.w.taskIssues.offer(ctx, hint, func(err error) {
@@ -988,12 +1002,18 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	})
 	testwait.Receive(t, "the first task read to run", p.applied)
 	firstErr := testwait.Receive(t, "the failed exec to return", settled)
-	if firstErr == nil || !strings.Contains(firstErr.Error(), "start child:") || !strings.Contains(firstErr.Error(), executable) {
+	if !errors.Is(firstErr, runtime.ErrNoProcessStarted) || !strings.Contains(firstErr.Error(), "start child:") || !strings.Contains(firstErr.Error(), executable) {
 		t.Fatalf("first Start = %v, want failure at exec of %s", firstErr, executable)
 	}
 	before := p.launch()
 	if before.ProcessGeneration != 1 || before.ProcessLocator != nil || before.PreparedPod == nil || before.PreparedPod.Sandbox == nil {
 		t.Fatalf("failed exec left launch %+v, want the original pod binding without a worker", before)
+	}
+	var refusedAt time.Time
+	if err := p.st.Pool().QueryRow(ctx, `select processed_at from processed_events
+		where source = 'task-start-refusal' and event_id = $1`,
+		fmt.Sprintf("%s:%d", before.BindingID, before.ProcessGeneration)).Scan(&refusedAt); err != nil {
+		t.Fatalf("the authenticated refusal of the original binding must be durable before retry: %v", err)
 	}
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec /bin/sleep 120\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -1002,8 +1022,14 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	after := p.launch()
 	if after.BindingID != before.BindingID || after.ProcessGeneration != 2 || after.ProcessLocator == nil ||
 		after.ProcessLocator.Sandbox == nil || after.ProcessLocator.Sandbox.PodUID != before.PreparedPod.Sandbox.PodUID ||
-		!errors.Is(firstErr, runtime.ErrNoProcessStarted) || len(launchers) != 0 {
+		len(launchers) != 0 {
 		t.Fatalf("first paced read left launch %+v after an exec failure %v, want generation 2 on the original launcher", after, firstErr)
+	}
+	scope, present, err := p.st.ReadExecutionScope(ctx, worker, before.ProcessGeneration)
+	if err != nil || !present || scope.EndKind != runtime.ScopeStartRefused || !scope.EndedAt.Equal(refusedAt) ||
+		scope.Locator == nil || scope.Locator.Incarnation != before.PreparedPod.Incarnation ||
+		scope.Locator.Sandbox == nil || *scope.Locator.Sandbox != *before.PreparedPod.Sandbox {
+		t.Fatalf("retry must close the original prepared scope with its exact refusal: %+v, found %t, error %v", scope, present, err)
 	}
 	found, running, err := pods.FindTaskProcess(ctx, worker, 2)
 	if err != nil || !running || found.Incarnation != after.ProcessLocator.Incarnation {
@@ -1153,9 +1179,15 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	}
 	next := <-starts
 	c, found, err := p.st.ReadClaim(ctx, worker)
-	if next.Generation != after.ProcessGeneration || err != nil || !found || c.Generation != next.Generation || c.Budgets.LaunchFailures != 1 {
-		t.Fatalf("the durable claim after retry = %+v, found %t, error %v, successor generation %d; want one charged failure",
-			c, found, err, next.Generation)
+	if next.Generation != after.ProcessGeneration || err != nil || !found || c.Generation != next.Generation {
+		t.Fatalf("the durable claim after retry = %+v, found %t, error %v, successor generation %d", c, found, err, next.Generation)
+	}
+	if timedOut {
+		if c.Budgets.LaunchFailures != 0 || c.InfrastructureFailure == nil || c.InfrastructureFailure.Code != "DeadlineExceeded" {
+			t.Fatalf("the Start deadline charged %d failures and recorded %+v, want no charge and a deadline fault", c.Budgets.LaunchFailures, c.InfrastructureFailure)
+		}
+	} else if c.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the refused Start charged %d failures, want one", c.Budgets.LaunchFailures)
 	}
 	p.deliverSettled()
 	if len(starts) != 0 {

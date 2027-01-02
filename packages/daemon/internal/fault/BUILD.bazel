@@ -10,6 +10,7 @@ go_library(
         "postgres.go",
         "proc.go",
         "provider.go",
+        "worker_runtime.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/fault",
     visibility = ["//packages/daemon:__subpackages__"],

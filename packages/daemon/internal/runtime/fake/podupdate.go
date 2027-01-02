@@ -31,6 +31,12 @@ func (r *Runtime) ScriptSandboxGone(uid string) {
 	r.sandboxGone[uid] = true
 }
 
+func (r *Runtime) ScriptPodLost(uid string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replaced[uid] = ""
+}
+
 func (r *Runtime) HoldReplacePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

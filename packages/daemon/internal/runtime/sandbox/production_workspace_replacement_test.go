@@ -64,7 +64,7 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: reads %d to %d, replacements %+v, locator %+v, error %v",
 						baseline, reads, replacements, loc, err)
 				}
-				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
+				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "sjawhar/legion-smoke")
 				want.WithPod = true
 				taken.want(t, want, "disk shape")
 				return
@@ -99,9 +99,16 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, stillDue); err != nil {
 				t.Fatalf("replace the exact Pod when its round is due: %v", err)
 			}
+			intermediate := g.pod(SandboxName(worker))
+			if intermediate == nil || string(intermediate.UID) == oldPod || !g.waitingForProvision(intermediate) || !beforeLaunchers(intermediate) {
+				t.Fatal("the sweep let a successor start against the incompatible volume template")
+			}
+			if _, connected := g.r.launchers.State(worker, string(intermediate.UID)); connected {
+				t.Fatal("the intermediate pod received a role connection before the disk migration")
+			}
 			spec.Generation++
 			next, err := g.r.Spawn(g.ctx, spec)
-			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == oldPod {
+			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == oldPod || next.Sandbox.PodUID == string(intermediate.UID) {
 				t.Fatalf("the pinned launch could not start after the exact Pod left: %+v, %v", next, err)
 			}
 			if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error {

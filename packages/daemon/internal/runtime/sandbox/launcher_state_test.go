@@ -59,12 +59,12 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		}
 		frame, err := shimwire.Decode(line)
 		stop, ok := frame.(shimwire.LauncherStop)
-		if err != nil || !ok || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
+		if err != nil || !ok || !stop.ProveScope || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
 			t.Fatalf("attempt %d sent %+v, %v, want a stop of generation 7", attempt, frame, err)
 		}
 		reply, seen := cached[stop.ID]
 		if !seen {
-			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt == 3}
+			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt >= 2, ScopeEnded: attempt == 3}
 			if !reply.OK {
 				reply.Error = "the generation did not exit"
 			}
@@ -196,7 +196,7 @@ func heldStops(t *testing.T, r *Runtime, answer <-chan struct{}) <-chan shimwire
 			case <-ended:
 				return
 			}
-			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true}) != nil {
+			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true, ScopeEnded: stop.ProveScope}) != nil {
 				return
 			}
 		}

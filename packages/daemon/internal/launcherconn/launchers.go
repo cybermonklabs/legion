@@ -426,7 +426,12 @@ type RequestNotWritten struct{ error }
 
 func (e RequestNotWritten) Unwrap() error { return e.error }
 
-var errClosedBeforeWrite = RequestNotWritten{errors.New("launcher connection closed")}
+// RequestDisconnected reports a request that lost its launcher before a reply was confirmed.
+type RequestDisconnected struct{ error }
+
+func (e RequestDisconnected) Unwrap() error { return e.error }
+
+var errClosedBeforeWrite = RequestNotWritten{RequestDisconnected{errors.New("launcher connection closed")}}
 
 func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
 	answer, replied, err := d.requestSession(ctx, session, frame, id, nil)
@@ -478,13 +483,13 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 	select {
 	case answer, ok := <-waiter:
 		if !ok {
-			return launcherReply{}, nil, errors.New("launcher connection closed before its answer")
+			return launcherReply{}, nil, RequestDisconnected{errors.New("launcher connection closed before its answer")}
 		}
 		d.mu.Lock()
 		current := d.sessions[session.Token]
 		d.mu.Unlock()
 		if current != session {
-			return launcherReply{}, nil, errors.New("launcher process changed before its answer was confirmed")
+			return launcherReply{}, nil, RequestDisconnected{errors.New("launcher process changed before its answer was confirmed")}
 		}
 		return answer, session, nil
 	case <-ctx.Done():

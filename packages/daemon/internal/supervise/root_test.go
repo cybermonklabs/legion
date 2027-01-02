@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -133,33 +134,71 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 
 func TestALaunchAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarnessOf(t, rootClaim())
-	h.reach(StateIdle)
-	exited := h.locator()
-	h.rt.FailRelease(errBoom)
-	h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
-	h.wantState(StateQueued)
-	still := errors.New("previous incarnation still running")
-	h.rt.ScriptResume(fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still})
-	if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, still) {
-		t.Fatalf("resume returned %v, want the runtime's refusal", err)
+	afterRefusedExit := func(t *testing.T) (*harness, runtime.Locator) {
+		t.Helper()
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateIdle)
+		exited := h.locator()
+		h.rt.FailRelease(errBoom)
+		h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
+		h.wantState(StateQueued)
+		return h, exited
 	}
-	if got := h.state(); IsGone(got) {
-		t.Fatalf("the root architect whose resumes ran past the launch failure limit is %s, want it not ended: an architect spends no launch budget", got)
-	}
-	h.wantNoFailure()
-	h.wantCalls("Resume", 3)
-
-	h.advance(time.Hour)
-
-	resumes := h.wantCalls("Resume", 4)
-	for i, resume := range resumes {
-		if resume.Previous == nil || *resume.Previous != exited || resume.Spec.ResumeSessionFile != sessionFile {
-			t.Errorf("resume %d waited out %+v for %q, want the exited process %+v and the recorded session",
-				i+1, resume.Previous, resume.Spec.ResumeSessionFile, exited)
+	t.Run("the old release must be confirmed", func(t *testing.T) {
+		h, exited := afterRefusedExit(t)
+		if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, errBoom) {
+			t.Fatalf("start returned %v, want the runtime's release refusal", err)
 		}
-	}
-	h.wantCalls("Spawn", 1)
+		h.wantCalls("Resume", 0)
+		if err := h.fireNow(TimerRelaunch); !errors.Is(err, errBoom) {
+			t.Fatalf("scheduled start returned %v, want the runtime's release refusal", err)
+		}
+		h.wantCalls("Resume", 0)
+		h.wantBudgets(Budgets{})
+		h.wantNoFailure()
+
+		h.rt.FailRelease(nil)
+		if err := h.fireNow(TimerRelaunch); err != nil {
+			t.Fatalf("start after the confirmed release: %v", err)
+		}
+		for i, call := range h.wantCalls("Release", 4) {
+			if loc := call.Released.Locator; loc == nil || *loc != exited {
+				t.Errorf("release %d addressed %+v, want the exited process %+v", i+1, loc, exited)
+			}
+		}
+		resume := h.wantCalls("Resume", 1)[0]
+		if resume.Previous == nil || *resume.Previous != exited || resume.Spec.ResumeSessionFile != sessionFile {
+			t.Errorf("resumed %+v for %q, want the exited process %+v and the recorded session",
+				resume.Previous, resume.Spec.ResumeSessionFile, exited)
+		}
+		h.wantCalls("Spawn", 1)
+		h.wantBudgets(Budgets{})
+	})
+	t.Run("the runtime refuses to resume after release", func(t *testing.T) {
+		h, exited := afterRefusedExit(t)
+		h.rt.FailRelease(nil)
+		still := errors.New("previous incarnation still running")
+		h.rt.ScriptResume(fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still}, fake.SpawnResult{Err: still})
+		if err := h.handle(RequestSpawn{Claim: rootToken, Exempt: true}); !errors.Is(err, still) {
+			t.Fatalf("resume returned %v, want the runtime's refusal", err)
+		}
+		if got := h.state(); IsGone(got) {
+			t.Fatalf("the root architect whose resumes ran past the launch failure limit is %s, want it not ended: an architect spends no launch budget", got)
+		}
+		h.wantNoFailure()
+		h.wantCalls("Resume", 3)
+
+		h.advance(time.Hour)
+
+		resumes := h.wantCalls("Resume", 4)
+		for i, resume := range resumes {
+			if resume.Previous == nil || *resume.Previous != exited || resume.Spec.ResumeSessionFile != sessionFile {
+				t.Errorf("resume %d waited out %+v for %q, want the exited process %+v and the recorded session",
+					i+1, resume.Previous, resume.Spec.ResumeSessionFile, exited)
+			}
+		}
+		h.wantCalls("Spawn", 1)
+	})
 }
 
 func TestTreeCloseReleasesAnExitedRootWithNoLocator(t *testing.T) {

@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
@@ -83,6 +84,7 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -119,6 +121,8 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/runtime/schema",
     ],
 )
 

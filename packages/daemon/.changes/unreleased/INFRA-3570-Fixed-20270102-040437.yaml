@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a restart, the tmux runtime keeps a task's original launch when it cannot find the pane and has no proof that the launch never started or left no writers. A new launch that was saved but not issued can still be retried.
+time: 2027-01-02T04:04:37Z
+custom:
+  Issue: INFRA-3570

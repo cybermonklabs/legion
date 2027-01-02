@@ -1,0 +1,65 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.infrastructureFailure",
+        "architect.infrastructureFailure.at",
+        "architect.infrastructureFailure.boundary",
+        "architect.infrastructureFailure.cause",
+        "architect.infrastructureFailure.class",
+        "architect.infrastructureFailure.code",
+        "architect.infrastructureFailure.detail",
+        "architect.infrastructureFailure.stage",
+        "claims.*.claim.infrastructureFailure",
+        "claims.*.claim.infrastructureFailure.at",
+        "claims.*.claim.infrastructureFailure.boundary",
+        "claims.*.claim.infrastructureFailure.cause",
+        "claims.*.claim.infrastructureFailure.class",
+        "claims.*.claim.infrastructureFailure.code",
+        "claims.*.claim.infrastructureFailure.detail",
+        "claims.*.claim.infrastructureFailure.stage",
+        "workers.*.claim.infrastructureFailure",
+        "workers.*.claim.infrastructureFailure.at",
+        "workers.*.claim.infrastructureFailure.boundary",
+        "workers.*.claim.infrastructureFailure.cause",
+        "workers.*.claim.infrastructureFailure.class",
+        "workers.*.claim.infrastructureFailure.code",
+        "workers.*.claim.infrastructureFailure.detail",
+        "workers.*.claim.infrastructureFailure.stage"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.infrastructureFailure",
+        "issues.*.architect.infrastructureFailure.at",
+        "issues.*.architect.infrastructureFailure.boundary",
+        "issues.*.architect.infrastructureFailure.cause",
+        "issues.*.architect.infrastructureFailure.class",
+        "issues.*.architect.infrastructureFailure.code",
+        "issues.*.architect.infrastructureFailure.detail",
+        "issues.*.architect.infrastructureFailure.stage",
+        "issues.*.claims.*.claim.infrastructureFailure",
+        "issues.*.claims.*.claim.infrastructureFailure.at",
+        "issues.*.claims.*.claim.infrastructureFailure.boundary",
+        "issues.*.claims.*.claim.infrastructureFailure.cause",
+        "issues.*.claims.*.claim.infrastructureFailure.class",
+        "issues.*.claims.*.claim.infrastructureFailure.code",
+        "issues.*.claims.*.claim.infrastructureFailure.detail",
+        "issues.*.claims.*.claim.infrastructureFailure.stage",
+        "issues.*.workers.*.claim.infrastructureFailure",
+        "issues.*.workers.*.claim.infrastructureFailure.at",
+        "issues.*.workers.*.claim.infrastructureFailure.boundary",
+        "issues.*.workers.*.claim.infrastructureFailure.cause",
+        "issues.*.workers.*.claim.infrastructureFailure.class",
+        "issues.*.workers.*.claim.infrastructureFailure.code",
+        "issues.*.workers.*.claim.infrastructureFailure.detail",
+        "issues.*.workers.*.claim.infrastructureFailure.stage"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -166,7 +166,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		if unsettled = r.settleReplacements(ctx, pod.sandbox.Issue, read); unsettled != "" {
 			return errors.New(unsettled)
 		}
-		return nil
+		return r.machines.requireIssueScopeEnds(ctx, pod.sandbox.Issue, r.machines.deps.Runtime, nil)
 	})
 	switch {
 	case unsettled != "":

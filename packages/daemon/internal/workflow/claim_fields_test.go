@@ -3,12 +3,14 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -113,6 +115,50 @@ func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 				t.Fatalf("the tester's starts after the failure = %+v, want entry 1 re-sent %t", starts, tc.started)
 			}
 		})
+	}
+}
+
+func TestAPhaseWorkersPermanentInfrastructureFailureSpendsNoRetry(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := claimFieldsIssue()
+	keyed := wakeTokenOf(t, issue.Key, claim.RoleImplementer)
+	seedIssue(t, pool, issue)
+	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", "tester:a")
+	seedAt(t, pool, issue, phase.Testing)
+	place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: place.Task, StepPlace: place.Place, Entry: 1})
+	seedRunAt(t, pool, issue.Key, issue.Generation, place, keyed, record.RunEntry{Entry: 1}, stepClock, true)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.LaunchFailureLimit = 2
+
+	c := supervise.Claim{Issue: issue.Key, Role: claim.RoleTester}
+	applyOwned(t, pool, engine, "stale-infrastructure-failure", permanentKubernetesClaimFailure(t, c, fault.LaunchWorker))
+	if notices := noticesOfKind(t, pool, issue.Key, "worker-died"); len(notices) != 0 {
+		t.Errorf("failure of the unassigned tester claim told %+v, want no notice", notices)
+	}
+
+	c.Token, c.LastStartRow = keyed, 21
+	applyOwned(t, pool, engine, "current-infrastructure-failure", permanentKubernetesClaimFailure(t, c, fault.LaunchWorker))
+	if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {
+		t.Errorf("the phase is %s with hold %+v, want testing with no hold", got.Phase, got.Hold)
+	}
+	if starts := roleStartsOf(t, pool, issue.Key, claim.RoleTester); len(starts) != 0 {
+		t.Errorf("permanent infrastructure failure queued tester starts %+v, want none", starts)
+	}
+	if notices := noticesOfKind(t, pool, issue.Key, "worker-died"); len(notices) != 1 ||
+		notices[0].Failure == nil || notices[0].Failure.LaunchFailures.Count != 0 || !strings.Contains(notices[0].Reason, "spent no retries") {
+		t.Errorf("worker-died notices = %+v, want one with the unchanged launch budget", notices)
+	}
+
+	applyOwned(t, pool, engine, "agent-failure", intake.ClaimFailed{
+		Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StartRow: 22, Cause: supervise.CauseDied,
+	})
+	if starts := roleStartsOf(t, pool, issue.Key, claim.RoleTester); len(starts) != 1 || !starts[0].ResendEntry {
+		t.Errorf("first charged loss after the infrastructure failure queued starts %+v, want one resend below the cap of two", starts)
+	}
+	if stopped := noticesOfKind(t, pool, issue.Key, "worker-restarts-stopped"); len(stopped) != 0 {
+		t.Errorf("restart limit notices = %+v after one charge, want none", stopped)
 	}
 }
 

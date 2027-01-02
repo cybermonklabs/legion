@@ -83,6 +83,9 @@ func (r *podUpdateRig) diesRefused(role claim.Role) {
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to die", role)
 	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatalf("end the %s's previous execution scope: %v", role, err)
+	}
 	err := m.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *ended, Kind: runtime.Gone, At: r.clock.Now()}})
 	if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		r.t.Fatalf("the %s's relaunch answered %v, want the runtime's wait for its pod's round", role, err)
@@ -123,7 +126,7 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	refused := resumes[len(resumes)-1].Spec.Generation
 
 	// The end of the round makes the waiting launch at once, so its answer stands before the round opens.
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: awaitedLocator(token, podUpdateReplacementPod, refused+1)})
 	rig.workers[claim.RoleImplementer] = fake.NewConn()
 	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
 

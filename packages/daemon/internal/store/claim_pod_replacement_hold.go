@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Store) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
-	if hold.Operation == "" || hold.Incarnation == "" || hold.PodUID == "" || supervise.PodRound(hold.PodUID) != round {
+	if hold.Operation == "" || hold.Incarnation == "" || hold.PodUID == "" || supervise.PodOfRound(round) != hold.PodUID {
 		return false, supervise.ErrPodReplacementStale
 	}
 	var held bool

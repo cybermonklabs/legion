@@ -205,6 +205,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
+		PodUpdateWithdrawn: st.PodUpdateWithdrawn,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
@@ -516,11 +517,11 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
-	r.displacedFor(role, pod)
+	r.displacedFor(role, podUpdateLocator(r.tokens[role], podUpdateIssue, pod))
 	r.registerInto(role, pod)
 }
 
-func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
+func (r *podUpdateRig) displacedFor(role claim.Role, next *runtime.Locator) {
 	r.t.Helper()
 	token := r.tokens[role]
 	ended := r.claimOf(role).Locator
@@ -530,7 +531,7 @@ func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *next})
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
@@ -1367,6 +1368,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
+	sup.deps.PodUpdateWithdrawn = st.PodUpdateWithdrawn
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
@@ -1388,7 +1390,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
-		if pod := podOf(c.Locator); pod != "" && supervise.PodRound(pod) != c.UpdateRound {
+		if pod := podOf(c.Locator); pod != "" && pod != supervise.PodOfRound(c.UpdateRound) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
@@ -2403,4 +2405,88 @@ func TestPodUpdateEndsAnOldRoundOnceWhenAWorkerAnswersInTheNewPod(t *testing.T) 
 	rig.tick()
 
 	rig.wantReportedPodDeparture(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+}
+
+func TestPodUpdateReadsStopsOutsideTheCurrentClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		uid  string
+		hold bool
+	}{
+		{"same pod", podUpdatePod, true},
+		{"unlocated", "", true},
+		{"different pod", podUpdatePreviousPod, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			member := releasedUnasked(claim.RoleImplementer)
+			rig := newPodUpdateRig(t, member)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.ownsKeptVolume(roundPodMadeAt)
+			token := rig.tokens[member.role]
+			stop := runtime.ExecutionScope{Claim: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Generation: 1,
+				Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
+			if tc.uid != "" {
+				stop.Locator = podUpdateLocator(stop.Claim, stop.Issue, tc.uid)
+			}
+			if err := rig.st.RequestExecutionScopeStop(rig.ctx, stop); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.s.issueReplacementDue(stop.Issue, podUpdateRound, "", rig.clock.Now())(rig.ctx); errors.Is(err, errReplacementNotDue) != tc.hold || !tc.hold && err != nil {
+				t.Errorf("replacement by issue, hold %t: %v", tc.hold, err)
+			}
+			if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || replace == tc.hold {
+				t.Errorf("launch replacement = %t, %v, hold %t", replace, err, tc.hold)
+			}
+			if tc.hold {
+				sweepCapacityRound(rig)
+				wantNoCapacityPodAction(t, rig)
+			}
+		})
+	}
+}
+
+func TestLaunchRechecksTheScopeAfterTheReplacementDecision(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, releasedUnasked(claim.RoleImplementer))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	token := rig.tokens[claim.RoleImplementer]
+	if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || !replace {
+		t.Fatalf("before the stop, launch replacement = %t, %v", replace, err)
+	}
+	if err := rig.st.RequestExecutionScopeStop(rig.ctx, runtime.ExecutionScope{Claim: token, Generation: 1,
+		Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.s.roundPodLastWordAtLaunch(rig.ctx, token, podUpdatePod); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("the launch could still replace the pod after a stop: %v", err)
+	}
+	if rows, err := rig.st.PodReplacements(rig.ctx, podUpdateProject); err != nil || len(rows) != 0 {
+		t.Fatalf("refused launch left replacements %+v, %v", rows, err)
+	}
+}
+
+func TestASweepRechecksStopsAfterEndingAnAuthorizedOutsideScope(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	worker := rig.claimOf(claim.RoleImplementer)
+	worker.Locator = podUpdateLocator(worker.Token, podUpdateIssue, podUpdatePod)
+	ended := rig.bindOutsideTask(worker)
+	if err := rig.st.OpenExecutionScope(rig.ctx, runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, Locator: worker.Locator}); err != nil {
+		t.Fatal(err)
+	}
+	late := runtime.ExecutionScope{Claim: rig.tokens[claim.RoleTester], Generation: 1,
+		Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
+	rig.s.runtime = &scopeStoppingRuntime{Runtime: rig.rt, stop: func(ctx context.Context, _ runtime.Locator, _ uint64) error {
+		return rig.st.RequestExecutionScopeStop(ctx, late)
+	}}
+	testwait.Eventually(t, "the sweep to reach its authorized outside stop", func() bool {
+		sweepCapacityRound(rig)
+		return ended() || len(rig.issueReplacements()) != 0
+	})
+	if !ended() || len(rig.issueReplacements()) != 0 || len(rig.rt.CallsOf("ReplaceIssuePodNotDue")) == 0 {
+		t.Fatalf("outside task ended = %t, replacements = %v, want the late stop to keep the pod", ended(), rig.issueReplacements())
+	}
 }

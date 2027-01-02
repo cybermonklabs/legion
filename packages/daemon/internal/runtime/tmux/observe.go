@@ -33,8 +33,6 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	return loc, true, nil
 }
 
-func (*Runtime) TaskProcessMissProvesAbsence() bool { return true }
-
 func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
 		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
@@ -143,11 +141,13 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
 	var retained []retainedPane
+	unlocatedScope := false
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
 		if entry.Locator == nil {
+			unlocatedScope = unlocatedScope || entry.UnresolvedScope
 			continue
 		}
 		if r.foreign(*entry.Locator) {
@@ -175,6 +175,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		r.keepAdoptedPaneSessions(located, known)
 	}
 	r.displaceExactly(foreigners)
+	if unlocatedScope {
+		return identity
+	}
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
 		knownWindows[entry.locator.Tmux.Window] = true

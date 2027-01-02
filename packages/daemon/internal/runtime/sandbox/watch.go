@@ -227,6 +227,10 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 					break
 				}
 				obs := r.evaluate(ctx, loc)
+				closed := false
+				if obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess {
+					closed, _ = r.TaskScopeEnd(ctx, loc, loc.Sandbox.Generation)
+				}
 				if current, ok := r.recorded(loc.Claim); !ok || current.Incarnation != loc.Incarnation {
 					continue
 				}
@@ -235,7 +239,7 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 					return
 				case out <- obs:
 				}
-				if obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess {
+				if closed {
 					r.forgetIf(loc)
 				}
 			}

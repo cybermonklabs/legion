@@ -3,6 +3,7 @@ package tmux
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -520,9 +521,63 @@ func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, 
 	return nil
 }
 
-func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+func (r *Runtime) ExecutionScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	if r.foreign(loc) || loc.Tmux == nil || generation == 0 {
+		return "", nil
+	}
 	if loc.LauncherID() != "" {
-		return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
+		if loc.Tmux.Generation != generation {
+			return "", nil
+		}
+		state, connected := r.paneLaunchers.State(loc.Claim, loc.LauncherID())
+		if connected && state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded {
+			return runtime.ScopeLocalEnded, nil
+		}
+		return "", nil
+	}
+	_, peer, err := r.taskScopeConn(ctx, loc, generation)
+	if err != nil {
+		return "", nil
+	}
+	check, cancel := context.WithCancel(ctx)
+	cancel()
+	if peer.TaskScopeEnded(check) {
+		return runtime.ScopeLocalEnded, nil
+	}
+	return "", nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if r.foreign(loc) || loc.Tmux == nil || generation == 0 {
+		return fmt.Errorf("stop %s generation %d: the exact local scope is unknown", loc.Claim, generation)
+	}
+	if loc.LauncherID() != "" {
+		if loc.Tmux.Generation != generation {
+			return fmt.Errorf("stop %s generation %d: the launcher belongs to another generation", loc.Claim, generation)
+		}
+		kind, err := r.ExecutionScopeEnd(ctx, loc, generation)
+		if err != nil {
+			return err
+		}
+		if kind == "" {
+			pane, inc, err := r.paneOf(loc)
+			if err != nil {
+				return err
+			}
+			v, err := r.verifyPane(ctx, pane, inc)
+			if err != nil {
+				return err
+			}
+			if !v.verified() && !v.launcherRuns {
+				return fmt.Errorf("stop %s generation %d: its launcher did not prove the scope ended", loc.Claim, generation)
+			}
+			command := shimwire.LauncherStop{ID: "scope-stop-" + rand.Text(), Generation: generation,
+				ProveScope: true, GraceMs: int(r.stopGrace.Milliseconds())}
+			if err := r.paneLaunchers.Stop(ctx, loc.Claim, loc.LauncherID(), command); err != nil {
+				return err
+			}
+		}
+		return r.stop(ctx, loc)
 	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {

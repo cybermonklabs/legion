@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -167,7 +168,7 @@ func (p *realTaskPanes) workTaken(issue string, loc *runtime.Locator) string {
 	return ""
 }
 
-func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store.Store, issue, attempt string) supervise.Claim {
+func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store.Store, issue, attempt string, unissued bool) supervise.Claim {
 	t.Helper()
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 		values ($1, 'LEGION', $1, 'Recover a launch a crash interrupted', 'testing', 1, 'in_progress', 'A', 1)`, issue); err != nil {
@@ -195,6 +196,9 @@ func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store
 	}
 	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken("boot-" + issue)}
+	if unissued {
+		c.UnissuedProcessStart = c.Generation
+	}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +214,11 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 	r := newIssueRig(t)
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.SealUnlocatedTaskScope = st.HasTaskClaim, st.SealUnlocatedTaskScope
 	panes := newRealTaskPanes(t, r.project)
-	started := r.intendTaskLaunch(ctx, t, st, "LEGION-209", "209db86a-35ed-4f17-a283-25dc38cccd76")
-	unstarted := r.intendTaskLaunch(ctx, t, st, "LEGION-210", "210db86a-35ed-4f17-a283-25dc38cccd76")
+	started := r.intendTaskLaunch(ctx, t, st, "LEGION-209", "209db86a-35ed-4f17-a283-25dc38cccd76", false)
+	unstarted := r.intendTaskLaunch(ctx, t, st, "LEGION-210", "210db86a-35ed-4f17-a283-25dc38cccd76", true)
+	unknown := r.intendTaskLaunch(ctx, t, st, "LEGION-211", "211db86a-35ed-4f17-a283-25dc38cccd76", false)
 
 	original, err := panes.runtime(t).Spawn(ctx, runtime.SpawnSpec{Claim: started.Token, Project: r.project, Tree: started.Issue,
 		Issue: started.Issue, Role: started.Role, Generation: started.Generation, BootToken: "boot-" + started.Issue,
@@ -227,17 +233,18 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 
 	restarted := panes.runtime(t)
 	r.sup.deps.Runtime, r.sup.deps.Specs = restarted, panes
-	unfinished, err := r.sup.restore(ctx, []supervise.Claim{started, unstarted})
-	if err != nil || len(unfinished) != 2 {
-		t.Fatalf("restore the two interrupted launches: %v, %v", unfinished, err)
+	unfinished, err := r.sup.restore(ctx, []supervise.Claim{started, unstarted, unknown})
+	if err != nil || len(unfinished) != 3 {
+		t.Fatalf("restore the three interrupted launches: %v, %v", unfinished, err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: r.sup, runtime: restarted}
-	if held := s.launchUnfinished(ctx, waitingLaunches(unfinished)); len(held) != 0 {
-		t.Fatalf("the exact tmux search left starts held: %v", held)
+	held := s.launchUnfinished(ctx, waitingLaunches(unfinished))
+	if _, unknownHeld := held[unknown.Token]; len(held) != 1 || !unknownHeld {
+		t.Fatalf("the exact tmux search must hold only the unknown start %s, held: %v", unknown.Token, held)
 	}
 
 	var pending store.SavedTaskLaunch
-	for _, c := range []supervise.Claim{started, unstarted} {
+	for _, c := range []supervise.Claim{started, unstarted, unknown} {
 		read, found, err := st.ReadClaim(ctx, c.Token)
 		if err != nil || !found {
 			t.Fatalf("read the claim of %s: found %v, %v", c.Issue, found, err)
@@ -268,11 +275,31 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 			if _, err := os.Stat(panes.taken(c.Issue)); err == nil {
 				t.Errorf("an agent took the work of %s, whose start call never ran", c.Issue)
 			}
+		case unknown.Token:
+			if read.Locator != nil || launch.ProcessLocator != nil || launch.ProcessGeneration != c.Generation ||
+				read.Generation != c.Generation || read.State != supervise.StateLaunching || launch.EndedAt != nil {
+				t.Errorf("the boot changed the unresolved scope of %s: claim %+v and launch %+v", c.Issue, read, launch)
+			}
 		}
+	}
+	stale := unstarted
+	stale.Generation++
+	if proved, err := st.SealUnlocatedTaskScope(ctx, stale); proved || err != nil {
+		t.Fatalf("the earlier permit decided the newer generation: proof=%t error=%v", proved, err)
+	}
+	heldMachine, ok := r.sup.Machine(unknown.Token)
+	if !ok {
+		t.Fatal("the supervisor lost the unresolved claim")
+	}
+	if err := heldMachine.Handle(ctx, supervise.RequestStop{Claim: unknown.Token, By: supervise.AskedByOperator, Asked: true}); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("stop of the unresolved scope = %v, want it to wait for proof", err)
+	}
+	if got := heldMachine.Claim(); got.Generation != unknown.Generation || got.State != supervise.StateLaunching {
+		t.Fatalf("stop advanced the unresolved generation: %+v", got)
 	}
 	pid, _, _ := strings.Cut(original.Incarnation, ":")
 	if live := panes.panes(t); len(live) != 1 || live[0] != pid+" 0" {
-		t.Errorf("the tmux server holds the panes %q (pid, dead) once the boot settled both launches, want only the live pane %s the start call opened", live, pid)
+		t.Errorf("after boot and stop, the tmux server holds panes %q (pid, dead), want only the live pane %s opened originally", live, pid)
 	}
 	m, ok := r.sup.Machine(unstarted.Token)
 	if !ok {
