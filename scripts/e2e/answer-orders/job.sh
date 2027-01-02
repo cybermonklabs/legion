@@ -9,6 +9,9 @@
 #     STOCK_ARCHIVE    a local file: the stock 60b21e0b archive, which the Job fetched by generation
 #     MODE             route, release-qualification, stock-interoperability or refusal-control
 #     HEADS_NOTE       text kept with the heads, such as "infra-8609/agent-system has moved to 8e4b1666"
+#     PHASE            all (the default), build or run. An image with no Go runs PHASE=run: PHASE=build
+#                      (go, git, python3, tar, bun) leaves OUT/built.tar.gz, and PHASE=run with BUILT set
+#                      to that file skips the builds. Both phases take the same heads and MODE.
 #   OUT is a directory; the script leaves OUT/answer-orders.tar.gz (evidence and logs, no tokens)
 #   and prints the readers' verdicts. The exit code is that of the readers, or 2 when no case ran.
 set -uo pipefail
@@ -48,11 +51,22 @@ say "tree $tree"
 
 dir=$work/built
 bun install --frozen-lockfile >"$run/bun-install.log" 2>&1 || { say "bun install failed"; exit 2; }
-bash scripts/e2e/agent-system-build.sh "$dir" >"$run/agent-system-build.log" 2>&1 || { say "agent-system-build.sh failed"; tail -n 40 "$run/agent-system-build.log"; exit 2; }
-args=(--mode "$MODE")
-[[ -n ${SUCCESSOR_HEAD:-} ]] && args+=(--successor-head "$SUCCESSOR_HEAD")
-[[ -n ${STOCK_ARCHIVE:-} ]] && args+=(--stock-archive "$STOCK_ARCHIVE")
-bash scripts/e2e/answer-orders/build.sh "$dir" "${args[@]}" >"$run/answer-orders-build.log" 2>&1 || { say "build.sh failed"; tail -n 40 "$run/answer-orders-build.log"; exit 2; }
+if [[ ${PHASE:-all} == run ]]; then
+  [[ -f ${BUILT:-} ]] || { say "PHASE=run needs BUILT, the built.tar.gz that PHASE=build left"; exit 2; }
+  mkdir -p "$dir" && tar -xzf "$BUILT" -C "$dir"
+  say "built copy unpacked from $BUILT (commit $(cat "$dir/commit"))"
+else
+  bash scripts/e2e/agent-system-build.sh "$dir" >"$run/agent-system-build.log" 2>&1 || { say "agent-system-build.sh failed"; tail -n 40 "$run/agent-system-build.log"; exit 2; }
+  args=(--mode "$MODE")
+  [[ -n ${SUCCESSOR_HEAD:-} ]] && args+=(--successor-head "$SUCCESSOR_HEAD")
+  [[ -n ${STOCK_ARCHIVE:-} ]] && args+=(--stock-archive "$STOCK_ARCHIVE")
+  bash scripts/e2e/answer-orders/build.sh "$dir" "${args[@]}" >"$run/answer-orders-build.log" 2>&1 || { say "build.sh failed"; tail -n 40 "$run/answer-orders-build.log"; exit 2; }
+  if [[ ${PHASE:-all} == build ]]; then
+    tar -czf "$out/built.tar.gz" -C "$dir" .
+    say "built copy packed: $(du -h "$out/built.tar.gz" | cut -f1) in $out/built.tar.gz; run PHASE=run with BUILT set to it"
+    exit 0
+  fi
+fi
 cp "$dir/answer-orders-manifest.json" "$run/"
 
 copy() { # MATRIX BINARIES EVIDENCE [driver options]
