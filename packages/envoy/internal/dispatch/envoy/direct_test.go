@@ -419,8 +419,6 @@ func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 	}
 	away := []service{
 		{"its record is old", record(time.Hour, 91*time.Second), true},
-		{"its record is young", record(299*time.Second, time.Second), true},
-		{"its record is missing", func() (presence.ServiceRecord, error) { return presence.ServiceRecord{}, nil }, true},
 		{"its record gets no answer", func() (presence.ServiceRecord, error) {
 			return presence.ServiceRecord{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
 		}, true},

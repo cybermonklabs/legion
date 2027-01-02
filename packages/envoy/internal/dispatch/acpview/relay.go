@@ -21,6 +21,9 @@ const (
 	registrationTimeout = time.Second
 )
 
+// errUnread is a registration that could not be read, which does not say that nobody serves the session.
+var errUnread = errors.New("the agent's registration could not be read")
+
 // Sessions reads the registration of a live session.
 type Sessions interface {
 	Session(ctx context.Context, sessionID string) (envoy.Session, error)
@@ -28,14 +31,14 @@ type Sessions interface {
 
 // OverRelay dials an agent through Envoy's relay, with dial, when its registration says that it answers
 // ACP, and no other session. A registration that cannot be read, or does not come within one second of clk, is
-// an error of its own, since it does not say that nobody serves the session.
+// errUnread.
 func OverRelay(dial Dial, sessions Sessions, clk clock.Clock) Dial {
 	return func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		reading, cancel := clk.WithTimeout(ctx, registrationTimeout)
 		session, err := sessions.Session(reading, sessionID)
 		cancel()
 		if err != nil && !errors.Is(err, envoy.ErrNotFound) {
-			return nil, fmt.Errorf("read the registration of session %s: %w", sessionID, err)
+			return nil, fmt.Errorf("%w: session %s: %w", errUnread, sessionID, err)
 		}
 		if !slices.Contains(session.Capabilities, answersACP) {
 			return nil, agentstream.ErrNoResponder
