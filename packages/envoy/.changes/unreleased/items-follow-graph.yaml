@@ -11,8 +11,9 @@ body: |-
   The answer and the followers of a question are read from the graph, through the views
   `ask_answers` and `ask_follows`. The old columns and `ask_followers` are still written, so a
   server of the release before runs beside this one and after a return to it.
-  Seven migrations put this in place, from `20270101000000` to `20270101000500`. Two of them stop
-  where they find something that they cannot correct, and name each row. `20270101000000` stops at
+  Seven migrations put this in place, from `20270101000000` to `20270101000500`. They read every
+  comment and question, which takes some minutes on a large database, and no save waits for these
+  reads. Two of them stop where they find something that they cannot correct, and name each row. `20270101000000` stops at
   a comment without a node, and while the copy of old messages into comments has not ended: let the
   background work of the release before finish, and then deploy again. It also stops at a node whose
   id has another spelling than its row, and at a document whose address is longer than 512 bytes.

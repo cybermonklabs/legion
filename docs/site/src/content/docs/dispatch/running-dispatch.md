@@ -1997,7 +1997,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 ## Migrations
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
-A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
+A database that a release before `legion-envoy-v79.6.0` created, and that no release from `legion-envoy-v102.0.0` on serves yet, takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v106.0.1`.
 Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4.
 So does one that a release from `legion-envoy-v102.0.0` up to, but not including, `legion-envoy-v104.0.0` serves while a query of step 5 still shows work.
