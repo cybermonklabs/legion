@@ -11,10 +11,6 @@
         }
       ]
     },
-    "claim_steps": {
-      "$ref": "#/components/schemas/ProgressCount",
-      "description": "Completed and total steps in the current claim plan, excluding dropped steps."
-    },
     "tasks": {
       "anyOf": [
         {

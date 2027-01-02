@@ -146,7 +146,7 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 	), ` + refs.IssueChainTermByKey(chain, "built i", issueSeenV2("$19")) + `, ` +
 		issueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issueComponentsTermsAtCutOn(chain)) + `
 	select (select count(*) from matched) as total, (select count(*) from fetched) = ` + fetch + ` as more, i.place, i.in_page,
-	       ` + issueSummaryColumnsV2Of(values) + `, null::bigint
+	       ` + issueSummaryColumnsV2Of(values) + `, null::jsonb, null::bigint
 	from built i
 	` + issueKeyedSummaryJoinsReading(issueProgressLateralV2AtCut, "") + `
 	order by ` + k.order.terms() + `
@@ -207,5 +207,9 @@ func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v
 		summaries[index] = &items[index].IssueSummary
 		asof.LeaveOut(ctx, place(index)+"/last_event_id")
 	}
-	return items, total, next, s.issueSummariesAtTheCut(ctx, summaries, place)
+	err = s.issueSummariesAtTheCut(ctx, summaries, place)
+	for index := range items {
+		items[index].Progress.IssueProgress = items[index].IssueSummary.Progress
+	}
+	return items, total, next, err
 }

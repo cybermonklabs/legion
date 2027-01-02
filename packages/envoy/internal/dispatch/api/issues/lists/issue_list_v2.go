@@ -25,11 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
 	model.IssueEligibility
+	Progress    model.IssueProgressV2    `json:"progress"`
 	LastEventID *int64                   `json:"last_event_id"`
 	Steps       *[]model.StepRecord      `json:"steps,omitempty"`
 	StepCount   *int                     `json:"step_count,omitempty"`
@@ -195,11 +197,12 @@ func readIssueBillingOwners(ctx context.Context, q store.Queryer, issues []issue
 type issueListRowV2 struct {
 	IssueSummaryRow `dispatch:"private"`
 	unmet           []*string
+	claimPlan       []byte
 	lastEventID     *int64
 }
 
 func (r *issueListRowV2) targets(leading ...any) []any {
-	return append(r.IssueSummaryRow.Targets(leading...), &r.unmet, &r.lastEventID)
+	return append(r.IssueSummaryRow.Targets(leading...), &r.unmet, &r.claimPlan, &r.lastEventID)
 }
 
 func (r *issueListRowV2) resolve(actors issuekit.ActorDecodeCache) (issueListItemV2, error) {
@@ -207,7 +210,18 @@ func (r *issueListRowV2) resolve(actors issuekit.ActorDecodeCache) (issueListIte
 	if err != nil {
 		return issueListItemV2{}, err
 	}
-	return issueListItemV2{IssueSummary: summary, IssueEligibility: summaryEligibility(r.unmet), LastEventID: r.lastEventID}, nil
+	progress := model.IssueProgressV2{IssueProgress: summary.Progress}
+	if r.claimPlan != nil {
+		var claim workflowstore.ClaimPlan
+		if err := json.Unmarshal(r.claimPlan, &claim); err != nil {
+			return issueListItemV2{}, fmt.Errorf("decode the claim plan of %s: %w", summary.Key, err)
+		}
+		progress.ClaimSteps = new(claim.StepProgress())
+	}
+	return issueListItemV2{
+		IssueSummary: summary, IssueEligibility: summaryEligibility(r.unmet),
+		Progress: progress, LastEventID: r.lastEventID,
+	}, nil
 }
 
 type v2IssueFilterSet struct {

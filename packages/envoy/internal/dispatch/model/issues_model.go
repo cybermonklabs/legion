@@ -48,8 +48,12 @@ type ProgressCount struct {
 // never on an event payload, which is why it is a field of displaymodel.IssueSummary and of the
 // read response rather than of Issue.
 type IssueProgress struct {
-	Tasks      *ProgressCount `json:"tasks"`
-	Children   *ProgressCount `json:"children"`
+	Tasks    *ProgressCount `json:"tasks"`
+	Children *ProgressCount `json:"children"`
+}
+
+type IssueProgressV2 struct {
+	IssueProgress
 	ClaimSteps *ProgressCount `json:"claim_steps,omitempty" description:"Completed and total steps in the current claim plan, excluding dropped steps."`
 }
 

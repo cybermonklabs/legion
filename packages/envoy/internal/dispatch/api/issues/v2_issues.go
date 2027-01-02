@@ -161,7 +161,7 @@ type IssueReadV2 struct {
 	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
 	CommentCount         *int                             `json:"comment_count,omitempty"`
 	Artifacts            []documentkit.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	Progress             *model.IssueProgressV2           `json:"progress,omitempty"`
 	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild              `json:"children,omitempty"`
 	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`

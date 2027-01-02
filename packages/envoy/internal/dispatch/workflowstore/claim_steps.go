@@ -142,7 +142,7 @@ func ChangeClaimStep(ctx context.Context, tx pgx.Tx, issue, taskID, step, action
 	default:
 		return model.ClaimStepChange{}, false, refusal(ErrPlanInput, "give action start, done or drop")
 	}
-	plan, err := readClaimPlan(ctx, tx, issue, true)
+	plan, err := lockClaimPlan(ctx, tx, issue)
 	if err != nil {
 		return model.ClaimStepChange{}, false, err
 	}
