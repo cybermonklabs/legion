@@ -112,7 +112,7 @@ function keepDrops(entry: string, drops: readonly Drop[]): void {
 
 function dropRequest(issueKey: string, { node, revision }: Drop, row: TreeRow): WriteRequest {
   if (node.kind === "comment") return deleteCommentRequest(node.id, revision);
-  const over = revision ?? row.node.revision;
+  const over = node.kind === "ask" ? row.node.revision : (revision ?? row.node.revision);
   return nodeOperationsRequest(issueKey, [
     { node: nodeAddress(node), op: "delete", ...(over === undefined ? {} : { revision: over }) },
   ]);
@@ -190,7 +190,7 @@ export function useWordsCut({
       else held().write(opened, text);
     };
     const drop = (row: TreeRow, node: StoredNode, into: string, was: string) => {
-      const revision = revisionOf(row);
+      const revision = node.revision ?? revisionOf(row);
       changeDrops((before) => [
         ...before,
         {
@@ -211,14 +211,17 @@ export function useWordsCut({
       const staysId = rowOf(split.first);
       const goes = goesId === undefined ? undefined : tree.rows.get(goesId);
       const stays = staysId === undefined ? undefined : tree.rows.get(staysId);
-      const node = goes === undefined ? undefined : rowLine(goes)?.stored;
+      const second =
+        lineOf(split.second) ?? (goesId === undefined ? undefined : lineOf(rowLineKey(goesId)));
+      const node = second?.stored ?? (goes === undefined ? undefined : rowLine(goes)?.stored);
       if (at === undefined || goes === undefined || stays === undefined || node === undefined) {
         return false;
       }
-      if (!mayGoUp(tree, goes, at.mayDelete(goes)) || !at.mayEdit(stays)) return false;
+      if (second?.clashed !== undefined || !mayGoUp(tree, goes, at.mayDelete(goes))) return false;
+      if (!at.mayEdit(stays)) return false;
       const into = lineOf(split.first) === undefined ? rowLineKey(stays.id) : split.first;
       const firstNow = textOf(into, tree);
-      const secondNow = lineOf(split.second)?.text ?? goes.text;
+      const secondNow = second?.text ?? goes.text;
       const same =
         firstNow.trim() === split.firstWords.trim() &&
         secondNow.trim() === split.secondWords.trim();
@@ -226,7 +229,7 @@ export function useWordsCut({
       setWords(into, text, tree);
       if (held().live !== into) held().leave(into);
       drop(goes, node, into, firstNow);
-      held().remove(split.second);
+      held().remove(second?.key ?? split.second);
       quietKeys.current.add(into);
       at.cameBack(stays.id);
       return true;
@@ -342,6 +345,7 @@ export function useWordsCut({
       } else if (goes === undefined || !mayGoUp(tree, goes, at.mayDelete(goes))) return false;
       const node = goes === undefined ? undefined : (line?.stored ?? rowLine(goes)?.stored);
       if ((line?.negative ?? "").trim() !== "" || held().sending.has(key)) return false;
+      if (line?.clashed !== undefined) return false;
       if (held().lines.some((each) => each.parent === id || each.parent === goesId)) return false;
       const upper = isLineKey(above.id) ? lineOf(above.id) : undefined;
       const upperRow = upper === undefined ? tree.rows.get(above.id) : undefined;

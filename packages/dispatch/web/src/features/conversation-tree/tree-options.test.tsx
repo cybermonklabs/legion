@@ -620,6 +620,115 @@ test("the delete of a post Undo takes back into the options names the words revi
     expect(server.nodes.find((node) => node.id === "c-made-1")?.text).toBe(MADE_CHANGED);
   }));
 
+const DRAFT = " on a phone";
+const MADE_EDIT = "/api/v1/comments/c-made-1";
+
+const readAgainNow = async (tree: Tree) => {
+  await act(() => tree.client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+  await rest(50);
+};
+
+function madeEditsUnanswered(server: Server): () => void {
+  const serve = server.reply;
+  const stored = Promise.withResolvers<void>();
+  server.reply = async (now, request) => {
+    if (request.method === "POST") await stored.promise;
+    if (request.method === "PATCH" && request.path === MADE_EDIT)
+      return new Promise(() => undefined);
+    return serve(now, request);
+  };
+  return () => stored.resolve();
+}
+
+async function openPostWithDraft(server: Server): Promise<Tree> {
+  const store = madeEditsUnanswered(server);
+  const tree = await openTree(READER.id, undefined, QUESTION);
+  const field = await pressOption(tree, 1);
+  act(() => field.setSelectionRange(0, 0));
+  await tree.user.keyboard("{Backspace}");
+  await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW]));
+  await tree.user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(server.sent.some(({ request }) => request.method === "POST")).toBe(true)
+  );
+  await tree.user.keyboard("{Enter}");
+  const box = await waitFor(() => {
+    const open = document.activeElement;
+    if (!(open instanceof HTMLTextAreaElement) || open.value !== QUARTER) {
+      throw new Error("Enter opened no field of the new post");
+    }
+    return open;
+  });
+  act(() => box.setSelectionRange(QUARTER.length, QUARTER.length));
+  await tree.user.keyboard(DRAFT);
+  store();
+  await waitFor(() => expect(rewords(server)).toHaveLength(1), { timeout: 3_000 });
+  changeMade(server);
+  await readAgainNow(tree);
+  return tree;
+}
+
+async function draftIsTheOptionAndThePostStays(tree: Tree, server: Server): Promise<void> {
+  await waitFor(() => expect(rewords(server)).toHaveLength(2), { timeout: 3_000 });
+  expect(labelsOf(rewords(server)[1])).toEqual([NARROW, `${QUARTER}${DRAFT}`]);
+  await waitFor(() => expect(tree.row(MADE).textContent).toContain(MADE_CHANGED), {
+    timeout: 3_000,
+  });
+  expect(noteOf(tree.row(MADE))).toBe(TREE_WORDS.notes.changed);
+  await rest(300);
+  expect(
+    deletesOf(server).filter((path) => path !== "/api/v2/comments/c-made-1?words_revision=1")
+  ).toEqual([]);
+  expect(server.nodes.find((node) => node.id === "c-made-1")?.text).toBe(MADE_CHANGED);
+}
+
+test("Undo that takes back into the options a post still open with a draft over its first words, after the page read another tab's words: the draft is the option, and the post keeps the other tab's words", () =>
+  withServer(async (server) => {
+    serveOptions(server);
+    const tree = await openPostWithDraft(server);
+    act(() => tree.row(QUESTION).focus());
+    await waitFor(() =>
+      expect(server.sent.some(({ request }) => request.path === MADE_EDIT)).toBe(true)
+    );
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await draftIsTheOptionAndThePostStays(tree, server);
+  }));
+
+test("Tab on a post still open with a draft over its first words, after the page read another tab's words: the draft is the option, and the post keeps the other tab's words", () =>
+  withServer(async (server) => {
+    serveOptions(server);
+    const tree = await openPostWithDraft(server);
+    await tree.user.keyboard("{Tab}");
+    await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW, `${QUARTER}${DRAFT}`]));
+    await tree.user.keyboard("{Escape}");
+    await draftIsTheOptionAndThePostStays(tree, server);
+  }));
+
+test("Undo that takes back into the options a post opened again with a draft, after the page read another tab's words: the draft is the option, and the post keeps the other tab's words", () =>
+  withServer(async (server) => {
+    serveOptions(server);
+    madeEditsUnanswered(server)();
+    const tree = await openTree(READER.id, undefined, QUESTION);
+    const field = await pressOption(tree, 1);
+    act(() => field.setSelectionRange(0, 0));
+    await tree.user.keyboard("{Backspace}");
+    await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW]));
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(rewords(server)).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(tree.row(MADE)).toBeTruthy());
+    const box = await editRow(tree, MADE);
+    act(() => box.setSelectionRange(box.value.length, box.value.length));
+    await tree.user.keyboard(DRAFT);
+    changeMade(server);
+    await readAgainNow(tree);
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(server.sent.some(({ request }) => request.path === MADE_EDIT)).toBe(true)
+    );
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await draftIsTheOptionAndThePostStays(tree, server);
+  }));
+
 test("a refused reword shows why under the option, and the words typed stay in the list", () =>
   withServer(async (server) => {
     serveOptions(server);
