@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A write stores four kinds of document that Dispatch refused, because its own text of them read back
+  otherwise: three or more nested bullets that hold no text, a heading whose comment or code runs over
+  two lines, code over two lines that holds two backticks, and, after a paragraph of an item, a list
+  that opens with an empty list.
+  A comment, a message or an older version no longer shows the line of a link definition, such as
+  `[a]: https://example.com`, below the link that uses it. A definition that nothing uses stays, and
+  its web address is a link there, as in a document.
+  A write reads a checkbox, a line below a link definition and that definition's title as the editor
+  does. A `[x]` on the line below its bullet is text where a blank follows the bullet or the line is
+  indented past the item's text. `[` and `]` on two lines are a checkbox. A dash or a number alone
+  right after a link definition is text, not a list. A title over two lines keeps no indentation.
+time: 2027-01-02T04:00:00Z
+custom:
+    Issue: INFRA-10563

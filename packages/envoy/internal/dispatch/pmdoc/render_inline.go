@@ -367,7 +367,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					opensLine := position.atLineStart && r.b.Len() == marksFrom
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, opensLine)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -556,7 +557,7 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, opensLine bool) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
@@ -564,10 +565,14 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 		r.writeSyntax(openMark(mark))
 		return
 	}
-	if alone {
-		nodes, index = nodes[index:index+1], 0
+	end := index + 1
+	for !alone && end < len(nodes) && isCodeText(nodes[end]) {
+		end++
 	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes[:end], index)
+	if value := inlineCodeText(nodes[:end], index); len(r.inlineCodeFence) > 2 && opensCodeBlock(value, nodes[end:], opensLine) {
+		r.inlineCodeFence = shortestCodeFence(value)
+	}
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -588,15 +593,62 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 }
 
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {
+	value := inlineCodeText(nodes, index)
+	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+}
+
+func inlineCodeText(nodes []*Node, index int) string {
 	var content strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" || !HasMark(node, "inlineCode") {
+		if !isCodeText(node) {
 			break
 		}
 		content.WriteString(node.Text)
 	}
-	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+	return content.String()
+}
+
+func isCodeText(node *Node) bool {
+	return node.Type == "text" && HasMark(node, "inlineCode")
+}
+
+func opensCodeBlock(value string, after []*Node, opensLine bool) bool {
+	first := strings.IndexByte(value, '\n')
+	if first < 0 {
+		return false
+	}
+	if opensLine && !strings.Contains(value[:first], "`") {
+		return true
+	}
+	if strings.Trim(value[strings.LastIndexByte(value, '\n')+1:], " ") != "" {
+		return false
+	}
+	for _, node := range after {
+		if node.Type == "hardbreak" {
+			return true
+		}
+		if isCodeText(node) || strings.Contains(node.Text, "`") {
+			return false
+		}
+	}
+	return true
+}
+
+func shortestCodeFence(value string) string {
+	fence := "`"
+	for holdsCodeFence(value, fence) {
+		fence += "`"
+	}
+	return fence
+}
+
+func holdsCodeFence(value, fence string) bool {
+	for _, run := range strings.FieldsFunc(value, func(char rune) bool { return char != '`' }) {
+		if run == fence {
+			return true
+		}
+	}
+	return false
 }
 
 func inlineCodePadding(value string) bool {

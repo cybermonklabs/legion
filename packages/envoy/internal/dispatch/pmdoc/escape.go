@@ -271,7 +271,7 @@ func lineStartMarker(value string, offset int, char rune) bool {
 
 func taskCheckboxText(value string, offset int) bool {
 	rest := value[offset:]
-	return len(rest) >= 3 && rest[0] == '[' && strings.ContainsRune(" xX", rune(rest[1])) && rest[2] == ']' &&
+	return len(rest) >= 3 && rest[0] == '[' && strings.ContainsRune(" \txX", rune(rest[1])) && rest[2] == ']' &&
 		(len(rest) == 3 || strings.IndexByte(" \t\n", rest[3]) >= 0)
 }
 

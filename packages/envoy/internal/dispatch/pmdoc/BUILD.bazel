@@ -79,6 +79,7 @@ go_library(
         "display.go",
         "display_body.go",
         "display_bounded.go",
+        "display_definitions.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
@@ -391,6 +392,7 @@ go_test(
         "reading_record_test.go",
         "readings_harness_test.go",
         "readings_shortcut_test.go",
+        "reads_as_the_editor_test.go",
         "reanchor_test.go",
         "refusals_test.go",
         "render_lone_cr_test.go",
@@ -459,6 +461,7 @@ go_test(
         "workspace_attribute_test.go",
         "write_back_test.go",
         "writer_spelling_test.go",
+        "writes_read_back_test.go",
         "ytext_ranges_test.go",
     ],
     args = [

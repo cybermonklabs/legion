@@ -135,6 +135,9 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
+	if err := settleDisplayDefinitions(root, body, context); err != nil {
+		return nil, err
+	}
 	drawDisplayBlocks(root, body, mode)
 	if mode == DisplayAnswer {
 		keepLineBreaks(root)

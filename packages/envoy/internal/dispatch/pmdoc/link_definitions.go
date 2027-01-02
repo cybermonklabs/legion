@@ -21,6 +21,8 @@ var (
 	misplacedLineKey          = parser.NewContextKey()
 )
 
+var titleLineIndent = regexp.MustCompile(`\n[ \t]+`)
+
 var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*(?:<(?:[^>\\]|\\.)*>|\S+)`)
 
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
@@ -28,11 +30,7 @@ type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
 	lines := node.Lines()
 	if lines.Len() <= maxReferenceLines {
-		if pc.Get(writtenTextKey) != nil {
-			t.transformWhole(node, reader, pc)
-		} else {
-			t.ParagraphTransformer.Transform(node, reader, pc)
-		}
+		t.transformWhole(node, reader, pc)
 		return
 	}
 	start := lines.At(0).Start
@@ -83,6 +81,7 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 		if address == text {
 			definition.Title = nil
 		}
+		definition.Title = titleLineIndent.ReplaceAll(definition.Title, []byte("\n"))
 	}
 	for index, start := range written {
 		if (index >= len(kept) || kept[index] != start) && pc.Get(misplacedLineKey) == nil {
@@ -135,14 +134,7 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		return read, fmt.Errorf("%w: line %d stands among link reference definitions in one paragraph, and would be lost or moved; put a blank line around the definitions, or write the links inline",
 			ErrSchema, lineOf(start))
 	}
-	var definitions []*ast.LinkReferenceDefinition
-	var empty []referenceUse
-	used := map[string]bool{}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
-			definitions = append(definitions, definition)
-			continue
-		}
 		use, ok := referenceUseOf(node)
 		if !ok {
 			continue
@@ -152,31 +144,17 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 			return read, fmt.Errorf("%w: spelling this write's reference-style links inline adds more than %d bytes, passing that at line %d; shorten the destinations or titles, or split the document",
 				ErrTooManyElements, MaxDocumentBytes, lineOf(nodeOffset(node)))
 		}
-		if insideImage(node) {
-			continue
-		}
-		switch {
-		case use.keepsImage || holdsText(node, source):
-			used[use.label] = true
-		case node.FirstChild() == nil:
-			empty = append(empty, use)
-		}
 	}
-	for _, use := range empty {
-		if !used[use.label] {
+	uses := definitionUsesIn(root, source)
+	for _, use := range uses.empty {
+		if !uses.labels[use.label] {
 			return read, fmt.Errorf("%w: line %d links no text to %q, and a link without text is stored as nothing, so its address would be lost; write the text between its first brackets",
 				ErrSchema, lineOf(nodeOffset(use.node)), use.destination)
 		}
 	}
-	slices.SortFunc(definitions, func(a, b *ast.LinkReferenceDefinition) int { return a.Pos() - b.Pos() })
 	from := 0
-	for _, definition := range definitions {
-		label := util.ToLinkReference(definition.Label)
-		if !used[label] {
-			writeAsText(definition, source)
-			continue
-		}
-		used[label] = false
+	spelled, _ := uses.settle(source)
+	for _, definition := range spelled {
 		lines := definition.Lines()
 		read.left = append(read.left, source[from:lineStart(source, lines.At(0).Start)]...)
 		from = lines.At(lines.Len() - 1).Stop
@@ -185,13 +163,54 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		} else {
 			from = len(source)
 		}
-		definition.Parent().RemoveChild(definition.Parent(), definition)
 	}
 	read.left = append(read.left, source[from:]...)
 	return read, nil
 }
 
-func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) {
+type definitionUses struct {
+	definitions []*ast.LinkReferenceDefinition
+	labels      map[string]bool
+	empty       []referenceUse
+}
+
+func definitionUsesIn(root ast.Node, source []byte) definitionUses {
+	uses := definitionUses{labels: map[string]bool{}}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
+			uses.definitions = append(uses.definitions, definition)
+			continue
+		}
+		use, ok := referenceUseOf(node)
+		if !ok || insideImage(node) {
+			continue
+		}
+		switch {
+		case use.keepsImage || holdsText(node, source):
+			uses.labels[use.label] = true
+		case node.FirstChild() == nil:
+			uses.empty = append(uses.empty, use)
+		}
+	}
+	slices.SortFunc(uses.definitions, func(a, b *ast.LinkReferenceDefinition) int { return a.Pos() - b.Pos() })
+	return uses
+}
+
+func (u definitionUses) settle(source []byte) (spelled []*ast.LinkReferenceDefinition, written []*ast.Paragraph) {
+	for _, definition := range u.definitions {
+		label := util.ToLinkReference(definition.Label)
+		if !u.labels[label] {
+			written = append(written, writeAsText(definition, source))
+			continue
+		}
+		u.labels[label] = false
+		spelled = append(spelled, definition)
+		definition.Parent().RemoveChild(definition.Parent(), definition)
+	}
+	return spelled, written
+}
+
+func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Paragraph {
 	lines, paragraph := definition.Lines(), ast.NewParagraph()
 	paragraph.SetLines(lines)
 	paragraph.SetBlankPreviousLines(definition.HasBlankPreviousLines())
@@ -204,6 +223,7 @@ func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) {
 	}
 	definition.Parent().ReplaceChild(definition.Parent(), definition, paragraph)
 	linkTextAddresses(paragraph, source)
+	return paragraph
 }
 
 // WithoutLinkDefinitions is markdown without the lines of each link reference definition that a write
