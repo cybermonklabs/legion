@@ -700,6 +700,7 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.age(t, 73*time.Hour)
 			relay(t, rig)
 			body := rig.requirePostTold(t, post)
+			t.Logf("COMMENT %s: %s", t.Name(), body)
 			want := "Dispatch does not know whether " + post.reference() + " reached the role `" + rig.mention + "`. TIMES " +
 				"it could not be sent within 72 hours of its write, but an earlier try may have arrived. " + lookFirst
 			if got := toldTimes.ReplaceAllString(body, "TIMES "); got != want {

@@ -341,6 +341,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 					"POST", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "ROLE", servedRole,
 					"FIRST", minute(intent.FirstTriedAt), "STOPPED", minute(intent.SettledAt),
 				).Replace(row.want)
+				t.Logf("COMMENT %s: %q", t.Name(), apitest.UndeliveredComments(t, rig.database))
 				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 1 || comments[0] != want {
 					t.Errorf("the undelivered comments are\n%q, want one\n%q", comments, want)
 				}
