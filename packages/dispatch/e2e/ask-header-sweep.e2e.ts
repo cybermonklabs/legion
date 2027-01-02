@@ -902,7 +902,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
-  const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
+  const marked = await header.locator("[data-copy-ref] button[data-copy-mark]").isVisible();
   const after = await read("while it says Copied");
   await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
   expect

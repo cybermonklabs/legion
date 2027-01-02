@@ -94,33 +94,11 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
   });
   try {
     await withClipboard(undefined, async () => {
-      const view = render(
-        <CopyButton showsValue value="dev:4.7" what="tmux target">
-          dev:4.7
-        </CopyButton>
-      );
-      try {
-        await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
-        expect(
-          await view.findByText("Copy failed - select the text", { exact: true })
-        ).toBeTruthy();
-        expect(view.getByText("dev:4.7", { exact: true })).toBeTruthy();
-      } finally {
-        view.unmount();
-      }
-
-      const labelled = render(
-        <CopyButton value="planner-session" what="session ID">
-          ID
-        </CopyButton>
-      );
+      const labelled = render(<CopyButton value="planner-session" what="session ID" />);
       try {
         await user.click(labelled.getByRole("button", { name: "Copy session ID planner-session" }));
         const shownValue = await labelled.findByText("planner-session", { selector: "code" });
         expect(shownValue.parentElement?.textContent).toBe("Copy failed - planner-session");
-        expect(
-          labelled.queryByText("Copy failed - select the text", { exact: true })
-        ).not.toBeInTheDocument();
       } finally {
         labelled.unmount();
       }

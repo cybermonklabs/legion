@@ -1094,9 +1094,8 @@ test("Define in an open question's menu takes words selected in the question its
       };
 
       await selectAndOpen(words, words.childNodes.length);
-      expect(defineItem(), "words of the question the row draws").toHaveAttribute(
-        "aria-disabled",
-        "false"
+      expect(defineItem(), "words of the question the row draws").not.toHaveAttribute(
+        "aria-disabled"
       );
       await user.click(defineItem());
       expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
@@ -1106,9 +1105,8 @@ test("Define in an open question's menu takes words selected in the question its
       await user.keyboard("{Escape}");
 
       await selectAndOpen(option, option.childNodes.length);
-      expect(defineItem(), "from the question's words into an option").toHaveAttribute(
-        "aria-disabled",
-        "false"
+      expect(defineItem(), "from the question's words into an option").not.toHaveAttribute(
+        "aria-disabled"
       );
       await user.keyboard("{Escape}");
     });

@@ -49,7 +49,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 xl:any-pointer-coarse:gap-2">
           {document.issue_key === null ? (
             <Link
               className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}

@@ -306,7 +306,7 @@ function CommentByline({
 }): ReactNode {
   return (
     <p
-      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}
+      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 xl:any-pointer-coarse:gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}
     >
       {}
       <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>

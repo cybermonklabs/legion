@@ -10,7 +10,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { CARD_HEAD_HEIGHT } from "@legion/design/ui";
+import { CONTROL_FACE } from "@legion/design/ui";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -512,7 +512,7 @@ function ReplyBoxRoom(): ReactNode {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
       <div className="h-11" />
-      <div className={CARD_HEAD_HEIGHT} />
+      <div className={CONTROL_FACE} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { CARD_HEAD_HEIGHT, CARD_HEAD_LOOK } from "@legion/design/ui";
+import { CARD_HEAD_LOOK, CONTROL_FACE } from "@legion/design/ui";
 import { dsGhostHoverOnHead, dsGhostRefused, tableFilterActive } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
@@ -13,4 +13,4 @@ export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
-export const dsControlBox = `ds-control inline-flex ${CARD_HEAD_HEIGHT} items-center rounded-md px-3 text-sm`;
+export const dsControlBox = `ds-control inline-flex ${CONTROL_FACE} items-center rounded-md px-3 text-sm`;

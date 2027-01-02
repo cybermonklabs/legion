@@ -415,9 +415,7 @@ const MOUNTS: readonly Mount[] = [
     name: "CopyButton, copied and refused",
     node: () => (
       <>
-        <CopyButton value="session-1" what="session ID">
-          ID
-        </CopyButton>
+        <CopyButton value="session-1" what="session ID" />
         <CopyButton value="CORE-1" what="issue key" />
       </>
     ),
@@ -1788,6 +1786,7 @@ test("inside NoTooltips every shared control keeps an accessible name", async ()
         const named = new Set(scope.queryAllByRole(role, { name: (name) => name.trim() !== "" }));
         for (const element of scope.queryAllByRole(role)) {
           if (!drawn.has(element)) continue;
+          if (role === "status" && element.childNodes.length === 0) continue;
           read.set(role, (read.get(role) ?? 0) + 1);
           if (!named.has(element)) unnamed.push(`${mount.name}: ${role} ${element.outerHTML}`);
         }

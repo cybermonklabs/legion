@@ -1,6 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { PaletteScope } from "./PaletteScope";
 import { ToolbarButton, ToolbarGlyph } from "./ToolbarButton";
+import { TooltipsOff } from "./TooltipsOff";
 
 test("a toolbar button says its label and a count above zero, with its glyph out of the name", () => {
   const press = mock(() => {});
@@ -89,4 +91,33 @@ test("a word with its count is one hidden text, drawn the same while the count i
   expect(container.firstElementChild?.className).toBe("text-xs tabular-nums");
   rerender(<ToolbarGlyph glyph={undefined} />);
   expect(container.childNodes.length).toBe(0);
+});
+
+test("a toolbar button is a press button unless its caller asks for a submit", () => {
+  const { rerender } = render(<ToolbarButton label="Filter" />);
+  const button = screen.getByRole("button", { name: "Filter" });
+  expect(button.getAttribute("type")).toBe("button");
+  rerender(<ToolbarButton label="Filter" type="submit" />);
+  expect(button.getAttribute("type")).toBe("submit");
+});
+
+test("a toolbar button takes the palette of its surroundings", () => {
+  const { rerender } = render(
+    <PaletteScope name="page">
+      <ToolbarButton label="Filter" />
+    </PaletteScope>
+  );
+  const drawn = () => screen.getByRole("button", { name: "Filter" });
+  expect(drawn().getAttribute("data-palette")).toBe("page");
+  rerender(<ToolbarButton label="Filter" />);
+  expect(drawn().hasAttribute("data-palette")).toBe(false);
+});
+
+test("inside TooltipsOff a toolbar button carries no title of its own", () => {
+  const drawn = <ToolbarButton glyph="funnel" glyphOnly label="Filter" title="Owner filters" />;
+  const { rerender } = render(drawn);
+  const title = () => screen.getByRole("button", { name: "Filter" }).getAttribute("title");
+  expect(title()).toBe("Owner filters");
+  rerender(<TooltipsOff>{drawn}</TooltipsOff>);
+  expect(title()).toBeNull();
 });

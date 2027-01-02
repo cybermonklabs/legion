@@ -28,7 +28,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { PanelPopover } from "../../components/PanelPopover";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -764,7 +764,7 @@ test("Escape closes the card of a reference in the panel that holds the focus, a
   }
 });
 
-test("one Escape closes the card of a reference in an anchored panel, and the next one the panel", async () => {
+test("one Escape closes the card of a reference in a panel, and the next one the panel", async () => {
   const getIssue = mockIssues();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -776,17 +776,17 @@ test("one Escape closes the card of a reference in an anchored panel, and the ne
         <button ref={anchor} type="button">
           Recipients
         </button>
-        <AnchoredPanel
+        <PanelPopover
           anchorRef={anchor}
           className=""
           label="Recipients"
-          onDismiss={(how) => closed.push(how)}
-          role="dialog"
+          onOpenChange={(_open, how) => closed.push(how)}
+          open
         >
           <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
             cited
           </Link>
-        </AnchoredPanel>
+        </PanelPopover>
       </>
     );
   }

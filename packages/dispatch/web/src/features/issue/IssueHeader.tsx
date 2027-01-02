@@ -6,7 +6,7 @@ import type {
   UserState,
 } from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -406,7 +406,7 @@ export function IssueHeader({
         </div>
       ) : null}
       <div
-        className={`flex flex-wrap items-center gap-2 ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
+        className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_32} ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
       >
         <div
           className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"

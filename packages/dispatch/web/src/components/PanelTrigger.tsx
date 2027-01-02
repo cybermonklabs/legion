@@ -1,19 +1,14 @@
 import { PaletteScope, TextButton, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
-import {
-  type ComponentType,
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-  type RefObject,
-  useRef,
-} from "react";
+import { type ComponentType, type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { textPrimaryOnCanvas } from "../theme/shell-classes";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PanelPopover } from "./PanelPopover";
+import type { PanelItemProps } from "./panel-item";
 import { useTooltips } from "./tooltips";
 
 export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
@@ -30,19 +25,6 @@ interface ClassAppearance {
   readonly kind: "class";
 }
 
-export interface PanelItemProps {
-  readonly "aria-describedby"?: string;
-  readonly "aria-disabled"?: true;
-  readonly "aria-expanded": boolean;
-  readonly "aria-haspopup": "dialog";
-  readonly "aria-label"?: string;
-  readonly children: ReactNode;
-  readonly "data-control": ControlName;
-  readonly "data-dd-action-name"?: string;
-  readonly onClick: (event: MouseEvent<HTMLElement>) => void;
-  readonly ref: RefObject<HTMLElement | null>;
-}
-
 export interface ItemAppearance {
   readonly Item: ComponentType<PanelItemProps>;
   readonly kind: "item";
@@ -50,6 +32,7 @@ export interface ItemAppearance {
 
 interface TextAppearance {
   readonly kind: "text";
+  readonly strong?: string;
 }
 
 export type PanelTriggerAppearance =
@@ -65,6 +48,7 @@ export type PanelTriggerFace =
       readonly appearance: TextAppearance;
       readonly ariaDisabled?: never;
       readonly count?: undefined;
+      readonly label: string;
     };
 
 export interface PanelTriggerOptions {
@@ -169,7 +153,12 @@ export function PanelTrigger({
         <Item {...shared}>{label}</Item>
       ) : appearance?.kind === "text" ? (
         <TextButton {...shared} title={tooltip ?? title} tone="inherit" wrap>
-          {label}
+          <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2 any-pointer-coarse:h-11 any-pointer-coarse:pt-2">
+            {appearance.strong === undefined ? null : (
+              <strong className={textPrimaryOnCanvas}>{appearance.strong} </strong>
+            )}
+            {label}
+          </span>
         </TextButton>
       ) : bar === undefined ? (
         // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own; the design package has no part with that look

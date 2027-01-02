@@ -26,7 +26,7 @@ import {
 
 export function TurnActions({ children }: { children: ReactNode }): ReactNode {
   return (
-    <div className="flex shrink-0 flex-col-reverse items-center self-start sm:flex-row">
+    <div className="flex shrink-0 flex-col-reverse items-center self-start sm:flex-row xl:any-pointer-coarse:gap-x-2">
       {children}
     </div>
   );

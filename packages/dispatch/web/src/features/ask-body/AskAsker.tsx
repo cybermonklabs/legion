@@ -1,16 +1,14 @@
 import type { Ask, AskRead } from "@legion/contracts";
-import { Icon } from "@legion/design/ui";
+import { CONTROL_WRAP, CopyWordsButton, Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { CopyButton } from "../../components/CopyButton";
 import { PanelTrigger } from "../../components/PanelTrigger";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
   pageQuietText,
   textMutedHoverToSecondary,
-  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { useAgentText } from "../refs/AgentName";
@@ -18,7 +16,6 @@ import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 
 const ON_PAGE = {
   frame: `${pageHairBorder} ${pagePaperBg}`,
-  quiet: pageQuietText,
   quietAct: `${pageQuietText} hover:text-page-muted`,
   rule: pageHairBg,
 } as const;
@@ -50,22 +47,28 @@ export function AskAsker({
   const askerPanel = (
     <>
       {sessionAuthor === undefined ? null : (
-        <div
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        >
-          <CopyButton value={sessionAuthor.id} what={ASK_CARD_WORDS.copy_id_what}>
-            {ASK_CARD_WORDS.copy_id}
-          </CopyButton>
-          {sessionTitle === undefined || sessionTitle === "" ? null : (
-            <CopyButton value={sessionTitle} what={ASK_CARD_WORDS.copy_title_what}>
-              {ASK_CARD_WORDS.copy_title}
-            </CopyButton>
-          )}
-          {tmuxTarget === undefined ? null : (
-            <CopyButton showsValue value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
-              <code className="font-mono">{tmuxTarget}</code>
-            </CopyButton>
-          )}
+        <div className={CONTROL_WRAP}>
+          <PagePalette>
+            <CopyWordsButton
+              label={`Copy ${ASK_CARD_WORDS.copy_id_what} ${sessionAuthor.id}`}
+              text={sessionAuthor.id}
+              words={ASK_CARD_WORDS.copy_id}
+            />
+            {sessionTitle === undefined || sessionTitle === "" ? null : (
+              <CopyWordsButton
+                label={`Copy ${ASK_CARD_WORDS.copy_title_what} ${sessionTitle}`}
+                text={sessionTitle}
+                words={ASK_CARD_WORDS.copy_title}
+              />
+            )}
+            {tmuxTarget === undefined ? null : (
+              <CopyWordsButton
+                label={`Copy ${ASK_CARD_WORDS.copy_tmux_what} ${tmuxTarget}`}
+                text={tmuxTarget}
+                words={tmuxTarget}
+              />
+            )}
+          </PagePalette>
         </div>
       )}
       {sessionAuthor === undefined ? null : (

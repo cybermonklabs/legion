@@ -2,9 +2,21 @@
  *  The drawn citation and the copied address read back the comment the row wrote, its author
  *  named by the live session list, and the pasted reply is a write the server stores and the
  *  thread then reads back and draws: a read of the row's own write. */
+import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject, listMyReplies } from "./api";
+import {
+  createArtifactComment,
+  createComment,
+  createHandoff,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  createProjectDocument,
+  listMyReplies,
+} from "./api";
 import { literal, waitingOf } from "./dashboard-support";
+import { pressFaults } from "./design-audits";
 import { inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
@@ -16,6 +28,7 @@ import {
 } from "./inbox-threads";
 import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const LEAD = "The mirror has replayed the ledger to its last entry.";
 
@@ -299,4 +312,101 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   expect(copied.links).toContain(
     new URL(`/issues/${issue.key}/comments/${cited.id}`, page.url()).href
   );
+});
+
+async function expectOwnPresses(page: Page, where: string): Promise<void> {
+  const copies = await page.locator(COPY_REF_SELECTOR).filter({ visible: true }).all();
+  expect(copies.length, `a copy of a reference stands on ${where}`).toBeGreaterThan(0);
+  for (const copy of copies) {
+    const name = await copy.getAttribute("aria-label");
+    expect
+      .soft(await pressFaults(copy, "a, button, input, textarea, summary"), `${name}, ${where}`)
+      .toEqual([]);
+  }
+}
+
+// SLOW(>=2s): an issue with a message, a comment thread, a handoff and a file, a document with a
+// comment, and seven pages loaded at three widths
+test("by touch every copy of a reference takes a 44 px press of its own beside the controls round it", async ({
+  browser,
+}) => {
+  await createProject({ key: "PRESS", name: "Press areas" });
+  const issue = await createIssue({ project: "PRESS", spec: "The plan.", title: "Copies" });
+  await setLiveSessions([THREAD_SESSION]);
+  const message = await createMessage(issue.key, { body: "The build is green." });
+  await createMessage(issue.key, { body: "Thank you.", in_reply_to: message.id });
+  const thread = await seedCommentThread(issue.key, "Hold the deploy.", "It is held.");
+  await createHandoff(
+    issue.key,
+    "implement",
+    {
+      issue: issue.key,
+      phase: "implement",
+      proof: [{ claim: "types check", command: "bun run typecheck" }],
+      schemaVersion: 1,
+      summary: "First pass",
+      verified: true,
+    },
+    { id: THREAD_SESSION.session_id, kind: "session" }
+  );
+  await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" });
+  const document = await createProjectDocument("PRESS", {
+    content: "# Runbook\n",
+    name: "runbook.md",
+  });
+  const remark = await createArtifactComment(document.artifact.id, { body: "Is it current?" });
+  await createArtifactComment(
+    document.artifact.id,
+    { body: "It is.", reply_to: remark.id },
+    asSession(THREAD_SESSION)
+  );
+
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    for (const width of [1024, 1280, 1440]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const [path, ...shown] of [
+        [
+          `/issues/${issue.key}/conversation`,
+          `dispatch://${issue.key}/comment/${message.id}`,
+          `dispatch://${issue.key}/comment/${thread}`,
+        ],
+        [`/issues/${issue.key}/artifacts`, `dispatch://${issue.key}/artifact/notes-md`],
+        [`/issues/${issue.key}/spec`, `dispatch://${issue.key}/spec`],
+        ["/projects/PRESS/documents", "dispatch://PRESS/artifact/runbook-md"],
+        [
+          `/projects/PRESS/documents/${document.artifact.slug}`,
+          "dispatch://PRESS/artifact/runbook-md",
+        ],
+        ["/", `dispatch://${issue.key}/comment/${thread}`],
+        [`/issues/${issue.key}/threads?threads=1`, `dispatch://${issue.key}/comment/${thread}`],
+      ]) {
+        await page.goto(path);
+        if (path === "/") await selectRow(page, replyRowId(thread));
+        for (const reference of shown) {
+          const own = page.getByRole("button", {
+            exact: true,
+            name: `Copy reference ${reference}`,
+          });
+          await expect.soft(own.first(), `${reference}, ${path} at ${width} px`).toBeVisible();
+        }
+        await expectOwnPresses(page, `${path} at ${width} px`);
+        if (!path.endsWith("?threads=1")) continue;
+        await page
+          .getByRole("group", { name: "Threads section" })
+          .getByRole("button", { exact: true, name: "Agents" })
+          .click();
+        const handoff = page.getByRole("link", { name: /^implement handoff/i });
+        await expect(handoff).toBeVisible();
+        await expectOwnPresses(page, `the handoff's row at ${width} px`);
+        if (width < 1280) continue;
+        await handoff.click();
+        await expect(page.locator("[data-issue-threads-handoff] [data-copy-ref]")).toBeVisible();
+        await expectOwnPresses(page, `the open handoff at ${width} px`);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
 });

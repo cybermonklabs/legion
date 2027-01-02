@@ -629,7 +629,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("the outline frame draws the question as plain rows: no header, quiet options, an answer box with no frame of its own and small controls", async () => {
+test("the outline frame draws the question as plain rows: no header, quiet options and an answer box with no frame of its own", async () => {
   const outline = draw(<Body ask={openAsk()} frame="outline" />);
   try {
     const body = bodyOf(outline.container);
@@ -637,7 +637,6 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     expect(body.querySelector("[data-ask-header]")).toBe(null);
     expect(ship.className).toContain("size-3");
     expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(false);
-    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
   } finally {
     outline.unmount();
   }
@@ -648,7 +647,6 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     expect(body.querySelector("[data-ask-header]")).not.toBe(null);
     expect(ship.className).toContain("size-4");
     expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(true);
-    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
   } finally {
     block.unmount();
   }
@@ -730,7 +728,7 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
 async function menuOf(user: UserEvent, body: HTMLElement): Promise<string[][]> {
   await user.click(within(body).getByRole("button", { name: "More actions" }));
   const menu = await within(document.body).findByRole("menu", { name: "More actions" });
-  const groups = Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
+  const groups = Array.from(menu.querySelectorAll("[role=group]"), (group) =>
     Array.from(
       group.querySelectorAll<HTMLElement>("[role=menuitem]"),
       (item) => item.getAttribute("aria-label") ?? ""

@@ -28,7 +28,9 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow, paneScroller, readingViewOf } from "./inbox-pane";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
+import { assertNoSidewaysScroll } from "./unclipped";
 import { asUser } from "./users";
 
 const GROUPS = [
@@ -85,7 +87,7 @@ async function expectMenu(
   await card.locator("[data-ask-menu-button]").click();
   await expect(menu(page)).toBeVisible();
   const drawn = await menu(page)
-    .locator(":scope > div")
+    .locator(":scope > [role=group]")
     .evaluateAll((all) =>
       all.map((group) =>
         [...group.querySelectorAll("[data-ask-menu-item]")].map((item) =>
@@ -101,10 +103,9 @@ async function expectMenu(
     await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
     await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
-  await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
-    "aria-disabled",
-    String(defineRefused)
-  );
+  const define = menu(page).locator('[data-ask-menu-item="define"]');
+  if (defineRefused) await expect(define).toBeDisabled();
+  else await expect(define).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(menu(page)).toHaveCount(0);
 }
@@ -761,4 +762,71 @@ test("the Shift key hint in a card's menu draws in a browser that has no font in
       "the controls whose sign draws nothing without a system font"
     ).toEqual([]);
   });
+});
+
+// SLOW(>=2s): one seeded question, then its split button opened at five sizes by touch.
+// If this test fails because it is brittle, delete it.
+test("by touch each half of the split button has a press area of its own, and the menu hangs from the whole button inside the window", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("conversation");
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const { font, height, width } of [
+      { font: 16, height: 900, width: 1440 },
+      { font: 16, height: 768, width: 1024 },
+      { font: 16, height: 1180, width: 820 },
+      { font: 16, height: 844, width: 390 },
+      { font: 32, height: 844, width: 280 },
+    ]) {
+      await test.step(`${width} px, ${font} px font`, async () => {
+        await page.setViewportSize({ height, width });
+        const { card } = await openSurface(page, "conversation", seeded, "phone");
+        await page.addStyleTag({ content: `html { font-size: ${font}px !important; }` });
+        const split = card.locator('[data-control="split-button"]');
+        await split.evaluate((button) => button.scrollIntoView({ block: "center" }));
+        await expect.soft(split, "the split button is cut").toBeInViewport({ ratio: 1 });
+        if (font === 16) await expectClearPresses(split.locator("button"), `at ${width} px`);
+        await card.locator("[data-ask-menu-button]").tap();
+        await expect(menu(page)).toBeVisible();
+        await expect(menu(page).locator("[data-ask-menu-item]:focus")).toHaveCount(1);
+        await assertNoSidewaysScroll(menu(page), "the menu");
+        const button = await split.boundingBox();
+        const list = await menu(page).boundingBox();
+        if (button === null || list === null) throw new Error("the button or its menu has no box");
+        expect
+          .soft(list.x, "the menu runs out of the window at its start")
+          .toBeGreaterThanOrEqual(0);
+        expect
+          .soft(list.x + list.width, "the menu runs out of the window at its end")
+          .toBeLessThanOrEqual(width);
+        expect
+          .soft(
+            list.y >= button.y + button.height || list.y + list.height <= button.y,
+            "the menu lies over its button"
+          )
+          .toBe(true);
+        const pushedIn = list.x + list.width > width - 8;
+        if (!pushedIn) {
+          expect
+            .soft(Math.abs(list.x - button.x), "the menu starts away from the whole button's start")
+            .toBeLessThanOrEqual(1);
+        }
+        await page.keyboard.press("Escape");
+        await expect(menu(page)).toHaveCount(0);
+        await expect(card.locator("[data-ask-menu-button]")).toBeFocused();
+        if (width !== 1440) return;
+        const { y } = (await split.boundingBox()) ?? { y: 0 };
+        await page.setViewportSize({ height: Math.floor(y) - 8, width });
+        await expect(split, "UNKNOWN: the button stands in the low window").not.toBeInViewport();
+        await page.keyboard.press("Enter");
+        await expect(menu(page).locator("[data-ask-menu-item]:focus")).toHaveCount(1);
+        await expect.soft(menu(page), "the menu leaves the window").toBeInViewport({ ratio: 1 });
+      });
+    }
+  } finally {
+    await context.close();
+  }
 });

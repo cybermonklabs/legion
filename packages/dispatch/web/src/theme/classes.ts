@@ -46,7 +46,6 @@ export const THEME_COLORS = {
   "ink-muted": pair(P.SLATE_500, P.SLATE_400),
   "ink-muted-strong": pair(P.SLATE_600, P.SLATE_400),
   "ink-disabled": pair(P.SLATE_400, P.SLATE_600),
-  "split-action-refused-ink": pair(P.SLATE_400, P.SLATE_500),
   "status-pill-ink": pair(P.SLATE_800, P.SLATE_200),
   line: pair(P.SLATE_200, P.SLATE_800),
   "line-strong": pair(P.SLATE_300, P.SLATE_700),
@@ -129,7 +128,7 @@ export const THEME_COLORS = {
   "status-ink": pair(P.SLATE_900),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
-export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
+export const THEME_TINTS = ["details-scrim", "selection-bar-tint"] as const;
 
 export const CANVAS = THEME_COLORS.canvas;
 export const SURFACE = THEME_COLORS.surface;
@@ -538,7 +537,7 @@ export const connectionDotConnecting = "bg-dot-warning";
 export const connectionDotOffline = "bg-dot-unknown";
 export const connectionDotFailed = "bg-dot-danger";
 
-export const unreadDotBg = "bg-accent";
+export const unreadDotBg = "bg-accent forced-colors:bg-[CanvasText]";
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
 export const primaryButtonDisabled =
@@ -557,22 +556,6 @@ registerText(
   PRIMARY_BUTTON_DISABLED_BG
 );
 
-export const splitButtonLiveFrame = "border-primary";
-export const splitButtonRefusedFrame = "border-line-strong bg-surface";
-export const splitButtonRule = "bg-split-button-rule";
-export const splitButtonRuleRefused = "bg-line-strong";
-export const splitButtonRefusedAction =
-  "refused:cursor-not-allowed refused:text-split-action-refused-ink";
-export const splitButtonRefusedLive = "text-ink-secondary hover:bg-surface-muted";
-registerText("split button chevron while the action is refused", TEXT_SECONDARY, SURFACE);
-registerText(
-  "split button chevron on its hover while the action is refused",
-  TEXT_SECONDARY,
-  SURFACE_MUTED
-);
-
-export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
-export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
 export const menuRule = "bg-line";
 
 export const selectionBarBg = "border-selection-bar-tint bg-selection-bar";

@@ -127,18 +127,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/BarAction.tsx",
-    "to": "packages/dispatch/web/src/components/PanelTrigger.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/BarAction.tsx",
-    "to": "packages/dispatch/web/src/components/ViewPanel.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/components/ColumnFilter.tsx",
     "to": "packages/dispatch/web/src/components/DataTable.tsx",
     "owner": "INFRA-7732"
@@ -187,18 +175,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/MoreMenuBody.tsx",
-    "to": "packages/dispatch/web/src/components/BarAction.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/MoreMenuBody.tsx",
-    "to": "packages/dispatch/web/src/components/PanelTrigger.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/components/Pager.tsx",
     "to": "packages/dispatch/web/src/components/DataTable.tsx",
     "owner": "INFRA-7732"
@@ -229,12 +205,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/ViewPanel.tsx",
-    "to": "packages/dispatch/web/src/components/PanelTrigger.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/components/WaitingPanel.tsx",
     "to": "packages/dispatch/web/src/components/panel-parts-store.ts",
     "owner": "INFRA-7732"
@@ -260,18 +230,6 @@
   {
     "rule": "no-circular",
     "from": "packages/dispatch/web/src/components/panel-parts-loader.ts",
-    "to": "packages/dispatch/web/src/components/MoreMenuBody.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/panel-parts-loader.ts",
-    "to": "packages/dispatch/web/src/components/PanelTrigger.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/panel-parts-loader.ts",
     "to": "packages/dispatch/web/src/components/panel-parts.ts",
     "owner": "INFRA-7732"
   },
@@ -285,12 +243,6 @@
     "rule": "no-circular",
     "from": "packages/dispatch/web/src/components/panel-parts.ts",
     "to": "packages/dispatch/web/src/components/DisplayChoices.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/components/panel-parts.ts",
-    "to": "packages/dispatch/web/src/components/MoreMenuBody.tsx",
     "owner": "INFRA-7732"
   },
   {

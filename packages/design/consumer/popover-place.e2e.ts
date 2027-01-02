@@ -102,6 +102,31 @@ test("a menu that stays in the window is there whole while a box scrolls its but
   await expect(menu).toHaveCount(0);
 });
 
+for (const name of ["Anchored", "Anchored menu"]) {
+  for (const side of ["above", "below"]) {
+    test(`a panel that opens while its button stands ${side} the window is whole inside the window: ${name}`, async ({
+      page,
+    }) => {
+      await load(page);
+      const trigger = page.locator("button", { hasText: new RegExp(`^${name}$`) });
+      const popup =
+        name === "Anchored" ? panel(page, name) : page.getByRole("menu", { exact: true, name });
+      if (side === "above") {
+        await page.getByRole("region", { name: "Box" }).evaluate((box) => {
+          box.scrollTop += 800;
+        });
+      } else {
+        const top = await trigger.evaluate((node) => node.getBoundingClientRect().top);
+        await page.setViewportSize({ height: Math.floor(top) - 8, width: 1440 });
+      }
+      await expect(trigger, `UNKNOWN: the button does not stand ${side}`).not.toBeInViewport();
+      await trigger.evaluate((node) => node.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await expect(popup).toBeInViewport({ ratio: 1 });
+    });
+  }
+}
+
 for (const side of ["left", "right"] as const) {
   test(`a popover that stays in the window is there whole while a box scrolls its button away to the ${side}`, async ({
     page,
