@@ -118,6 +118,12 @@ jobs:
           install -d -m 700 "$RUNNER_TEMP/fml"
           python3 -I "$FML_DRIVER/stage.py" client --out "$RUNNER_TEMP/fml/client.json"
 
+      - name: Check the staged driver against the tested commit's sign-in options
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/preflight.py" /work/in "$RUNNER_TEMP/fml" \
+            --signin "$GITHUB_WORKSPACE/.github/scripts/build-service.sh"
+
       - name: Read the build service's private network
         id: tailnet
         env:
