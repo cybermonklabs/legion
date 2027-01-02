@@ -22,10 +22,13 @@ import (
 // given.
 //
 // I is an ordinary input of Huma's: a field with a path, query or header tag is a parameter, and Body
-// the JSON body, which the request can leave out where it is a pointer. A field of type UploadFile is the
-// file of an upload. An embedded struct gives its fields, and an embedded Chain what the policy layer
-// knows of the request. A query key given with no value is refused where Huma reads, unless its tag says
-// allowEmptyValue:"true", and taken where the server's decoder reads, unless its tag says "false".
+// the JSON body, which the request can leave out where it is a pointer. A field of type UploadFile is
+// the file of an upload. An embedded struct gives its fields, and an embedded Chain what the policy
+// layer knows of the request. A query key given with no value is refused where Huma reads, unless its
+// tag says allowEmptyValue:"true". Where the server's decoder reads, a key of free text takes an
+// empty value, unless its tag says "false", and any other key refuses one. A Resolve sees a key's
+// default where the query said 0 or false and the request has a body; the handler sees what the query
+// said. Who reads the request decides which rules of the tags are checked (Reader).
 //
 // O is an ordinary output of Huma's: a field with a header tag, Status and Body. Huma.DefaultStatus is
 // the status of its success: where it is 0, 200 with a Body and 204 without. An output whose Status is 0
@@ -45,10 +48,15 @@ type Operation[I, O any] struct {
 	shape     *inputShape
 }
 
-// BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union with
-// the kind of their choice and whether the request can leave it out, where the input's Body is an any;
-// and, of each body, that the handler checks its text, that no log may hold it, and that an upload's
-// bytes go into a document.
+// BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union
+// with the kind of their choice and whether the request can leave it out, where the input's Body is
+// an any; and, of each body, that the handler checks its text, that no log may hold it, and that an
+// upload's bytes go into a document.
+//
+// TextChecked changes nothing where Huma reads the request: a body with text that Dispatch cannot
+// store is refused there (ReadJSON). At an address that the server's decoder reads, a Sensitive body
+// is left unread and the input's Body empty, so only a handler that takes the request can read it
+// (BindHandler).
 type BodyForm struct {
 	Kind          BodyKind
 	Arms          map[string]reflect.Type
@@ -121,10 +129,15 @@ type Reader int
 const (
 	// ReadByHuma is an address that was not served before the operation: Huma reads and checks the input.
 	ReadByHuma Reader = iota + 1
-	// ReadByDecoder is an address that was: the server's decoder reads it, and answers as it did.
+	// ReadByDecoder is an address that was: the server's decoder reads it, and answers as it did. It
+	// holds a query key to its enum, closedset, minimum and maximum, and a body to its Go types and
+	// its own check (JSONBodyValidator). It passes over each other rule of a tag, such as required,
+	// maxLength, pattern or the enum of a body's member. No check at the start refuses such a tag, so
+	// the handler holds the request to it.
 	ReadByDecoder
-	// ReadByModule is a request that the binding's input reader reads (WithInputReader), when the handler
-	// asks for it (Chain.ReadInput).
+	// ReadByModule is a request that the binding's input reader reads (WithInputReader), when the
+	// handler asks for it (Chain.ReadInput). The input's query keys and its Body stay empty: they
+	// state the request for the document and for Call.
 	ReadByModule
 )
 
@@ -295,7 +308,9 @@ type Set struct {
 	operations []OperationFacts
 }
 
-// NewSet is the empty set of module, whose defaults fill what each declared policy leaves out.
+// NewSet is the empty set of module, whose defaults fill what each declared policy leaves out. The
+// server does not start where they set a field that only an operation states, such as Caller, Sight,
+// Read or Scope (requestkit.DefaultRefusals).
 func NewSet(module string, defaults Policy) *Set {
 	return &Set{module: module, defaults: defaults}
 }

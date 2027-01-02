@@ -23,21 +23,22 @@ import (
 )
 
 // Request is what the chain read of one request before the operation's handler, from which the
-// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
-// version and the caller resolver, and the decoder's read at an address that the decoder reads
-// (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
-// the value there (WithRequest); a handler outside package api that takes the request itself reads it
-// from the request's context (RequestOf).
+// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the
+// API version and the caller resolver, and the chain's read of the query and the body. Query and File
+// are given only at an address that the server's decoder reads (ReadByDecoder). Values, Body and
+// Members are given where Huma reads too, before Huma checks them. Huma hands a typed handler a
+// context alone, so the chain puts the value there (WithRequest); a handler outside package api that
+// takes the request itself reads it from the request's context (RequestOf).
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
-// request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
-// for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
-// server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
-// request's Idempotency-Key, with no answer kept under it, where the request was refused before its
-// handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// request that it reads itself (ReadByModule). ErrorWriter answers an error as the server's error
+// writer does, for WriteError. Problem is the server's refusal for an error that a typed handler
+// returned, for ProblemFor; its error line names operation as its site. Refused is told the refusal
+// that a typed handler or its body's own check returned ready-made, which Huma writes itself, so that
+// the server keeps the same record of it as of one that its own writers write. DropAnswer lets go of
+// the request's Idempotency-Key, with no answer kept under it, where the request was refused before
+// its handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the
+// function LeaveOut.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -62,9 +63,9 @@ type Request struct {
 	handling, refused bool
 }
 
-// MarkRefused notes that the request was refused before its handler. Huma asks the error constructor for the refusal of
-// a typed handler's error too, and that one is the handler's own answer: once the handler has begun,
-// MarkRefused does nothing.
+// MarkRefused notes that the request was refused before its handler. Huma asks the error constructor
+// for the refusal of a typed handler's error too, and that one is the handler's own answer: once the
+// handler has begun, MarkRefused does nothing.
 func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
 
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
@@ -99,12 +100,14 @@ func LeaveOut(ctx context.Context, members ...string) {
 // the server's resolver gives (a handler asserts model.Actor, auth.Principal or model.Viewer), since
 // this package names no type of theirs.
 //
-// Optional is the caller, where the request names one, and whether it is a person at a browser. From is
-// the caller checked against an actor the body supplies. Person is the acting person, after its scope
-// check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
-// Principal is the verified principal that a browser's sign-in names for person: served is false where
-// the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
-// context or one made from it: the viewer the sight gate read, where it read one.
+// Optional is the caller that the request's credential names, and whether it is a person at a
+// browser. A request with no credential gives an error. From is the caller checked against an actor
+// the body supplies, a *model.Actor or nil: a value of another type panics. Person is the acting
+// person, after its scope check. Admitted is the caller the route's gate admitted, and whether it is
+// a person at a browser. Principal is the verified principal that a browser's sign-in names for
+// person: served is false where the deployment's sign-in names none. Viewer is what the admitted
+// caller sees on ctx, the request's context or one made from it: the viewer the sight gate read,
+// where it read one.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
 	From      func(supplied any) (any, error)
@@ -137,20 +140,25 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // Hooks are what a module gives the chain's checks. Project, DocumentOwner and ID are lookups: the
 // layer keeps every decision and every refusal, so no hook gets a writer.
 //
-// Project is the project the request's path addresses and whether it is private; "" with a nil
-// error means the path addresses nothing. DocumentOwner is the project of the document the path
-// names, for the hidden-document check. ID resolves the path's hole (id or block_id) from its
-// prefix, among the rows that viewer, a value of Callers.Viewer, sees: "" means that none of them starts
-// with it, and a row that the viewer does not see counts as none, or its prefix would tell the caller
-// that it exists. A prefix that two of them start with is an error.
+// Project is the project the request's path addresses and whether it is private; "" with a nil error
+// means the path addresses nothing. The check of a credential that is tied to projects reads it, and
+// what the caller sees does not depend on it (SightClass). DocumentOwner is the project of the
+// document the path names, for the hidden-document check. ID resolves the path's hole (id or
+// block_id) from its prefix, among the rows that viewer, a value of Callers.Viewer, sees: "" means
+// that none of them starts with it, and a row that the viewer does not see counts as none, or its
+// prefix would tell the caller that it exists. A prefix that two of them start with is an error.
 //
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
 // AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
 // before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// looked up. The second gets the body of the stored success, before it is answered again, and answers
+// what this caller gets: that body, or a cut of it. An error of either refuses the request, and a nil
+// hook checks nothing. Both run only for a request that brings a key, so the handler makes the same
+// check. Where Huma reads the request, both run before it does: Request.Query is nil there, and no
+// rule of a tag is checked in Body. Where AuthorizeStoredSuccess is set, a stored success is held to
+// no KeptAnswer of the policy but KeptMarks.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
@@ -196,8 +204,11 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
-// Bind binds a typed operation to its handler, which reads only its input and returns its output or an
-// error. The handler does not see who read the input (OperationFacts.Reader).
+// Bind binds a typed operation to its handler, which reads only its input and returns its output or
+// an error. The handler is not told who read the input, and which rules of its tags were checked
+// depends on that (Reader). An error that a constructor of Huma's makes, such as
+// huma.Error404NotFound, has no code of the API and is answered 500: a handler returns an apicode
+// refusal.
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
 	facts, shape := op.Facts(), op.input()
 	handle := func(ctx context.Context, input *I, fill func(reflect.Value, *Request) error) (*O, error) {
@@ -291,8 +302,7 @@ type Layer struct {
 // one whose input its reader at a version cannot read.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
-// whatever the client accepts; the handler reads the headers that the client sent. Two operations of
-// one served path are the mux's to refuse.
+// whatever the client accepts; the handler reads the headers that the client sent.
 func Compose(api huma.API, layer Layer, bindings []Binding) error {
 	for _, binding := range bindings {
 		facts := binding.facts
@@ -519,10 +529,11 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
 
-// Answer is one decoded answer of an operation: its status and headers, and its output, whose
-// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// Answer is one decoded answer of an operation: its status and headers, and its output, whose body is
+// the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a stream, its
+// frames. A field of the output with a header tag stays empty, but for ContentType: its value is in
+// Header. WriteRecipients is the write_recipients member that the server adds to a write's answer, as
+// its JSON, which no output type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header

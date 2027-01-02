@@ -40,14 +40,18 @@ func (chain *Chain) Version() int { return chain.of().Version }
 // Address is the request's URL as it was sent.
 func (chain *Chain) Address() *url.URL { return chain.of().address }
 
-// Raw is the request's body as it was sent.
+// Raw is the request's body as it was sent. It is nil for a multipart form, for a Sensitive body that
+// the server's decoder leaves unread (BodyForm), and where the operation's module reads the request
+// (ReadByModule).
 func (chain *Chain) Raw() []byte { return chain.of().Raw }
 
-// MediaType is the body's media type without its parameters, and empty where the request has no body.
+// MediaType is the media type that the request's Content-Type names, without its parameters. It is
+// empty where the operation takes no body, where the server's decoder leaves the body unread
+// (BodyForm), and where the operation's module reads the request (ReadByModule).
 func (chain *Chain) MediaType() string { return chain.of().MediaType }
 
 // Members are the body's top-level members as the request sent them, so a handler can tell a member
-// that is null from one that is absent.
+// that is null from one that is absent. They are nil where Raw is.
 func (chain *Chain) Members() map[string]json.RawMessage {
 	request := chain.of()
 	if request.Members == nil && len(request.Raw) > 0 {
@@ -74,8 +78,9 @@ type PastTime struct {
 }
 
 // Optional is a query key or a header that the request can leave out. Set says that the request gave
-// it, with an empty value too where the field's tag allows one (allowEmptyValue:"true"). An input takes
-// it where a row's query has a pointer, which Huma refuses as a parameter.
+// it. A text can be Set and empty: where the server's decoder reads, unless the field's tag says
+// allowEmptyValue:"false", and where Huma reads, only for a key whose tag says "true". An input takes
+// an Optional where a row's query has a pointer, which Huma refuses as a parameter.
 type Optional[T any] struct {
 	Value T
 	Set   bool

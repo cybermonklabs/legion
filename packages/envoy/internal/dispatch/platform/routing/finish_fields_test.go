@@ -75,10 +75,11 @@ type nullForms struct {
 }
 
 // TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer,
-// a map and a list can be null where encoding/json writes them empty, the tag nullable:"false"
-// says that the server never does, and nullable:"true" that it does though the field is left out
-// when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
-// pointer has no member of its own, and neither has a field that is not exported.
+// a map and a list can be null where encoding/json writes them when they are nil, the tag
+// nullable:"false" says that the server never does, and nullable:"true" that it does though the field
+// is left out when it is nil, as ornull:"true" says of a pointer to an object. A pointer to a number
+// has no format but the one that its tag or its type's own Schema method gives. An embedded pointer
+// has no member of its own, and neither has a field that is not exported.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

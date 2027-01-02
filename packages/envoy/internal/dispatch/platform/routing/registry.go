@@ -144,8 +144,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     server never leaves the field nil, and nullable:"true" that a field is null at times though it
 //     is left out when it is nil. Huma refuses that tag on a pointer to an object, which says the
 //     same by ornull:"true".
-//   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
-//     counts a new format in a request as a break.
+//   - A pointer to a number has no format but the one that its format tag or its type's own Schema
+//     method gives, since oasdiff counts a new format in a request as a break.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.

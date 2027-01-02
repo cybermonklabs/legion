@@ -15,9 +15,9 @@ type SessionAddressing interface {
 }
 
 // JSONBodyValidator is a body that refuses what its type alone admits, such as two members that
-// exclude each other. It is asked with the bytes of the body once they decode, before the handler.
-// It returns nil to accept the body or the server's coded refusal to reject it.
-// An arbitrary error is a server fault and answers 500.
+// exclude each other. It is asked with the bytes of the body once they decode, before the handler. It
+// is not asked about an upload's form. It returns nil to accept the body or the server's coded
+// refusal to reject it. An arbitrary error is a server fault and answers 500.
 type JSONBodyValidator interface {
 	ValidateJSONBody(body []byte) error
 }
@@ -25,6 +25,8 @@ type JSONBodyValidator interface {
 // JSONFaultNamer is a body that can know of an earlier fault than the one its decode failed with, in
 // a member that it keeps undecoded. It gives the fault to refuse the body for, which is decodeErr
 // where it knows of no earlier one. The refusal is 400 INVALID_JSON either way, and its text differs.
+// Only the server's decoder asks it: where Huma reads the request, such a body is refused 400
+// INVALID_INPUT.
 type JSONFaultNamer interface {
 	FirstJSONFault(body []byte, decodeErr error) error
 }

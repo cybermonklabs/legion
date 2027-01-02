@@ -13,13 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// PageQuery is the part of a list's query that names a page of it.
+// PageQuery is the part of a list's query that names a page of it. A row's query embeds it. The input
+// of an operation states limit and offset itself, with the bounds of its policy's List in their tags:
+// the composition refuses one without them, unless its module reads the request.
 type PageQuery struct {
 	Limit  int `query:"limit"`
 	Offset int `query:"offset"`
 }
 
-// ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
+// ListQuery is the part of a list's query that names a page of it by the token that the page before
+// it gave. A row's query embeds it. The input of an operation states limit itself, as for PageQuery,
+// and page_token as an Optional.
 type ListQuery struct {
 	Limit     int     `query:"limit"`
 	PageToken *string `query:"page_token"`
@@ -52,7 +56,8 @@ func NewPage[T any](items []T, total int, query PageQuery) dispatchwire.Page[T] 
 	return dispatchwire.Page[T]{Items: items, Total: total, Limit: query.Limit, Offset: query.Offset}
 }
 
-// PageOf cuts the page that query names out of a whole list. A limit of 0 is the whole list.
+// PageOf cuts the page that query names out of a whole list. A limit of 0 is the whole list, so
+// PageOf does not fit a list that a request can ask for its count alone (ListBounds.Counts).
 func PageOf[T any](items []T, query PageQuery) dispatchwire.Page[T] {
 	total := len(items)
 	limit := query.Limit
@@ -115,10 +120,10 @@ type QuerySchema struct {
 }
 
 // ClosedSets holds the values of each set that a field's closedset tag names. The /api/v2 decoder
-// takes these values alone in a query key with the tag. The /api/v2 OpenAPI document lists them for
-// each tagged field, without null for a field tagged `required:"true"`, and the /api/v1 document lists them
-// where the tag ends in ",v1". This package reaches no model, so api/core
-// fills it as it loads.
+// takes these values alone in a query key with the tag, and passes over the tag of a body's member,
+// which Huma checks too where it reads the request. The /api/v2 OpenAPI document lists them for each
+// tagged field, without null for a field tagged `required:"true"`, and the /api/v1 document lists
+// them where the tag ends in ",v1". This package reaches no model, so api/core fills it as it loads.
 var ClosedSets = map[string][]string{}
 
 type queryFilterParts interface {
