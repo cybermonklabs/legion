@@ -117,8 +117,15 @@ func TestTheResultsListCountsOnlyWhatARestrictedMemberSees(t *testing.T) {
 	}
 	requireSameResults(t, "the restricted member's list", read(apitest.AccessRestricted, "include", "standing"),
 		resultsOfChecks(t, f.Send(t, http.MethodGet, "/api/v2/issues/"+seen+"/checks", nil, apitest.AccessRestricted)))
-	if newest := read(apitest.AccessRestricted, "limit", "2"); !slices.Equal(newest.ids(), []string{last, first}) {
-		t.Errorf("a page of two answers %v: hidden results took places of the page", newest.ids())
+	if whole := read(apitest.AccessRestricted, "limit", "2"); !slices.Equal(whole.ids(), []string{last, first}) || whole.Next != nil {
+		t.Errorf("a page of two holds %v and the next page %v, want the two rows of the member's list and no next page", whole.ids(), whole.Next)
+	}
+	newest, ownersNewest := read(apitest.AccessRestricted, "limit", "1"), read(apitest.AccessOwner, "limit", "1")
+	if !slices.Equal(newest.ids(), []string{last}) || newest.Next == nil || ownersNewest.Next == nil || *newest.Next != *ownersNewest.Next {
+		t.Fatalf("a page of one holds %v and names %v, want %s and the place of that row, as the owner reads it: %v", newest.ids(), newest.Next, last, ownersNewest.Next)
+	}
+	if oldest := readResultsList(t, f.Send(t, http.MethodGet, *newest.Next, nil, apitest.AccessRestricted)); !slices.Equal(oldest.ids(), []string{first}) || oldest.Next != nil || oldest.Total != 2 {
+		t.Errorf("the page after it holds %v of %d and the next page %v, want %s of 2 and no next page", oldest.ids(), oldest.Total, oldest.Next, first)
 	}
 	if count := read(apitest.AccessRestricted, "limit", "0"); count.Total != 2 || len(count.Items) != 0 {
 		t.Errorf("the count alone answers %d with %d rows, want 2 with none", count.Total, len(count.Items))

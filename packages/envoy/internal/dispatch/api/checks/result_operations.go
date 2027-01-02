@@ -32,12 +32,7 @@ func (h resultHandlers) list(ctx context.Context, in *results.ListInput) (*resul
 	if err := beginResultsRead(ctx, in.Form); err != nil {
 		return nil, err
 	}
-	// Huma passes an empty value over, and the list would then hold every result.
-	sent := in.Address().Query()
-	if sent.Has("check") && in.Check == "" {
-		return nil, core.InputErrorf("check", apicode.InvalidInput, "check names one check of the issue's Verification document by its block id")
-	}
-	if sent.Has("commit") && !commitid.Valid(in.Commit) {
+	if in.Commit != "" && !commitid.Valid(in.Commit) {
 		return nil, core.InputErrorf("commit", apicode.InvalidInput, "commit must be a commit of %s", commitid.Words)
 	}
 	page, err := results.Pages.Open(in.TokenPage)
