@@ -157,7 +157,8 @@ func (s Stream) Count(ctx context.Context, filter string) (State, error) {
 	}
 }
 
-// Next is the first message under filter from seq on. It passes over one that the leader cannot read.
+// Next is the first message under filter from seq on. A leader that comes to a block of messages that it cannot read has no
+// message for an answer (NoMessage), whatever lies behind the block. So that answer is no proof of the stream's end.
 func (s Stream) Next(ctx context.Context, seq uint64, filter string) (Found, error) {
 	return s.message(ctx, map[string]any{"seq": seq, "next_by_subj": filter})
 }

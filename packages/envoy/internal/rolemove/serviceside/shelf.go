@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -38,6 +39,11 @@ func (s *shelf) catchUp(ctx context.Context, shows func() bool) (listed atleader
 	for compared := 0; ; {
 		if err := s.readOn(ctx); err != nil {
 			return listed, nil, err
+		}
+		if !shows() {
+			if err := s.readBehind(ctx); err != nil && ctx.Err() == nil {
+				return listed, nil, err
+			}
 		}
 		if !shows() {
 			if atleader.Pause(ctx) != nil {
@@ -82,6 +88,23 @@ func (s *shelf) readOn(ctx context.Context) error {
 	}
 }
 
+func (s *shelf) readBehind(ctx context.Context) error {
+	if s.keeps > 1 {
+		return nil
+	}
+	listed, err := s.from.Count(ctx, ">")
+	if err != nil {
+		return err
+	}
+	if s.differs(listed) != nil {
+		return nil
+	}
+	if _, err = s.lacking(ctx, listed); errors.Is(err, errChanges) {
+		return nil
+	}
+	return err
+}
+
 func (s *shelf) hold(f atleader.Found) {
 	values := append(s.held[f.Subject], f)
 	s.held[f.Subject] = values[max(0, len(values)-s.keeps):]
@@ -112,15 +135,14 @@ func (s *shelf) differs(listed atleader.State) error {
 var errChanges = errors.New("the store changes while it is read")
 
 func (s *shelf) lacking(ctx context.Context, listed atleader.State) (lost []string, err error) {
-	for subject, count := range listed.Subjects {
-		if uint64(len(s.held[subject])) == count {
-			continue
-		}
+	lacks := maps.Clone(listed.Subjects)
+	maps.DeleteFunc(lacks, func(subject string, count uint64) bool { return uint64(len(s.held[subject])) == count })
+	for subject, count := range lacks {
 		f, err := s.from.Last(ctx, subject)
 		switch {
-		case err == nil && f.Seq > s.last && s.keeps == 1:
+		case err == nil && f.Seq > listed.Last && s.keeps == 1:
 			delete(listed.Subjects, subject)
-		case err == nil && f.Seq <= s.last && s.keeps == 1:
+		case err == nil && s.keeps == 1:
 			s.hold(f)
 		case err == nil:
 			return nil, fmt.Errorf("%w: %s lists %d values of %s, and %d were read", errChanges, s.from.Name, count, subject, len(s.held[subject]))
@@ -129,14 +151,20 @@ func (s *shelf) lacking(ctx context.Context, listed atleader.State) (lost []stri
 			if err != nil {
 				return nil, err
 			}
-			if again.Subjects[subject] == 0 {
+			switch {
+			case again.Subjects[subject] > 0:
+				lost = append(lost, subject)
+			case again.Last < listed.Last:
+				return nil, fmt.Errorf("%w: %s ends at message %d, and its list before that at %d", errChanges, s.from.Name, again.Last, listed.Last)
+			default:
 				delete(listed.Subjects, subject)
-				continue
 			}
-			lost = append(lost, subject)
 		default:
 			return nil, err
 		}
+	}
+	if len(lacks) > 0 && s.keeps == 1 {
+		s.last, s.lastAt = listed.Last, listed.LastAt
 	}
 	slices.Sort(lost)
 	return lost, nil

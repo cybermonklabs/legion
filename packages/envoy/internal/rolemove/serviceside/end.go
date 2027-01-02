@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,10 +94,15 @@ func (s *Side) mailbox(ctx context.Context, unread rolemove.Unreadable) (string,
 func (s *Side) holder(ctx context.Context, role rolelease.Role) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.leases.readOn(ctx); err != nil {
+	subject := leaseSubjects + role.Key()
+	_, lost, err := s.leases.catchUp(ctx, func() bool { return true })
+	if err != nil {
 		return "", err
 	}
-	lease, stands, err := leaseOf(role, s.leases.held[leaseSubjects+role.Key()])
+	if slices.Contains(lost, subject) {
+		return "", fmt.Errorf("the leader of %s lists %s and cannot read it", s.leases.from.Name, subject)
+	}
+	lease, stands, err := leaseOf(role, s.leases.held[subject])
 	if err != nil || !stands || lease.Holder == nil {
 		return "", err
 	}

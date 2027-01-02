@@ -2,8 +2,9 @@
 // sends. It also has the two stores of the groups' records.
 //
 // It asks the leader of each stream, and keeps no watch and no consumer. A reading goes on from where the last one ended.
-// "No message found" is what a former leader says too, and a leader passes over a message that it cannot read. So a
-// reading looks for what the mover wrote last, and compares the rest with the leader's list.
+// "No message found" is what a former leader says too, and a leader that cannot read a block of messages says it of all
+// that lies behind. So a reading looks for what the mover wrote last, and asks for each message of the leader's list that
+// it does not have. It names the ones that the leader cannot read, and leaves out none but those that came after the list.
 package serviceside
 
 import (

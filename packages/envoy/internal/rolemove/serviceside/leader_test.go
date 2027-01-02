@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -61,10 +64,95 @@ func TestAnAnswerToAnotherQuestionIsNotTaken(t *testing.T) {
 	f.unread("the first message for each question", rolemove.ReadUnknown, "which was not asked for")
 }
 
-// TestACopyThatComesDuringAReadingIsLeftToTheNext has a send of the other side that lands between the reading and the list.
-func TestACopyThatComesDuringAReadingIsLeftToTheNext(t *testing.T) {
+func (f *fixture) spoils(stream string, first, last uint64) {
+	before := f.fault.Load()
+	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
+		if before != nil {
+			whole := ask
+			ask = func(ctx context.Context, message *nats.Msg) (*nats.Msg, error) { return (*before)(whole, ctx, message) }
+		}
+		reply, err := ask(ctx, message)
+		if err != nil || message.Subject != "$JS.API.STREAM.MSG.GET."+stream {
+			return reply, err
+		}
+		var question struct {
+			From uint64 `json:"seq"`
+		}
+		var said struct {
+			Message struct {
+				Seq uint64 `json:"seq"`
+			} `json:"message"`
+		}
+		if err := errors.Join(json.Unmarshal(message.Data, &question), json.Unmarshal(reply.Data, &said)); err != nil {
+			return nil, err
+		}
+		if said.Message.Seq >= first && (said.Message.Seq <= last || question.From > 0 && question.From <= last) {
+			return noMessageFound(), nil
+		}
+		return reply, nil
+	}
+	f.fault.Store(&fault)
+}
+
+func TestWhatLiesBehindABlockThatTheLeaderCannotReadIsRead(t *testing.T) {
+	f := start(t)
+	first := f.cut(mailAt, 7, 0)
+	f.copies(first, "before", "spoiled")
+	behind := f.cut(mailAt, 8, first.Revision)
+	f.copies(behind, "behind")
+	f.spoils(number.Name(), 3, 3)
+	reads := func(what string, after []rolemove.OwnCutoff, last uint64, want ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		read := f.side.Read(ctx, f.ask(after...))
+		if got := ids(read); read.State != rolemove.ReadFound || !slices.Equal(got, want) {
+			t.Fatalf("%s: the reading is %d with %q, want %q: %s", what, read.State, got, want, read.Cause)
+		}
+		if len(read.Unreadable) != 1 || read.Unreadable[0].StoredID != "copy-spoiled" {
+			t.Errorf("%s: unreadable are %+v, want copy-spoiled alone", what, read.Unreadable)
+		}
+		if p := read.Positions[number]; p.Sequence != last || p.At.IsZero() || p.Read != len(want) || p.Listed != len(want)+1 {
+			t.Errorf("%s: the position is %+v, want %d read up to message %d", what, p, len(want), last)
+		}
+	}
+	reads("from the cutoff behind it", []rolemove.OwnCutoff{behind}, 5, "before", "behind")
+	f.side = f.newSide("dispatch-test")
+	reads("without a cutoff", nil, 5, "before", "behind")
+	f.copies(behind, "after")
+	reads("after one more", nil, 6, "before", "behind", "after")
+}
+
+// TestAnOlderStateIsNoProofThatACopyIsGone has a former leader that has not heard of the copy.
+func TestAnOlderStateIsNoProofThatACopyIsGone(t *testing.T) {
+	f := start(t)
+	f.copies(f.cut(mailAt, 7, 0), "a")
+	copied := number.Prefix() + reviewer.Key() + ".copy-a"
+	f.hides(copied)
+	hides := *f.fault.Load()
+	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
+		if strings.HasPrefix(message.Subject, mailState) && strings.Contains(string(message.Data), copied) {
+			return &nats.Msg{Data: []byte(`{"state":{"messages":1,"last_seq":1}}`)}, nil
+		}
+		return hides(ask, ctx, message)
+	}
+	f.fault.Store(&fault)
+	f.unread("a list without the copy, from before it", rolemove.ReadUnknown, "ends at message 1, and its list before that at 2")
+}
+
+// TestACopyThatComesDuringAReadingIsReadOrLeftToTheNext has a send of the other side that lands between the reading and the
+// list.
+func TestACopyThatComesDuringAReadingIsReadOrLeftToTheNext(t *testing.T) {
 	late := number.Prefix() + reviewer.Key() + ".late"
-	for name, goes := range map[string]bool{"and stays": false, "and goes": true} {
+	for name, row := range map[string]struct {
+		goes, comesAgain bool
+		now, next        []string
+		last             uint64
+	}{
+		"and stays":                {now: []string{"a", "late"}, next: []string{"a", "late"}, last: 3},
+		"and goes":                 {goes: true, now: []string{"a"}, next: []string{"a"}, last: 3},
+		"and goes and comes again": {goes: true, comesAgain: true, now: []string{"a"}, next: []string{"a", "late"}, last: 3},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := start(t)
 			cutoff := f.cut(mailAt, 7, 0)
@@ -81,22 +169,23 @@ func TestACopyThatComesDuringAReadingIsLeftToTheNext(t *testing.T) {
 				return strings.HasPrefix(m.Subject, mailState) && strings.HasSuffix(m.Subject, number.Name())
 			}, func() {
 				f.store(late, header, text("late"))
-				if goes {
+				if row.goes {
 					f.before(func(m *nats.Msg) bool { return strings.Contains(string(m.Data), `"last_by_subj":"`+late) }, func() {
 						if err := f.js.PurgeStream(number.Name(), &nats.StreamPurgeRequest{Subject: late}); err != nil {
 							t.Error(err)
+						}
+						if row.comesAgain {
+							f.store(late, header, text("late"))
 						}
 					})
 				}
 			})
 			read := f.read()
-			f.owes(read, "a")
-			if p := read.Positions[number]; p.Listed != 1 || p.Read != 1 || p.Sequence != 2 || len(read.Unreadable) != 0 {
+			f.owes(read, row.now...)
+			if p := read.Positions[number]; p.Listed != len(row.now) || p.Read != len(row.now) || p.Sequence != row.last || len(read.Unreadable) != 0 {
 				t.Errorf("the position is %+v, and unreadable are %+v", p, read.Unreadable)
 			}
-			if want := []string{"late", "a"}[map[bool]int{false: 0, true: 1}[goes]:]; len(f.read().Messages) != len(want) {
-				t.Errorf("the next reading has %q, want %q", ids(f.read()), want)
-			}
+			f.owes(f.read(), row.next...)
 		})
 	}
 }

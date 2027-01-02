@@ -37,6 +37,7 @@ go_test(
         "leader_test.go",
         "notes_test.go",
         "side_test.go",
+        "spoiledblock_test.go",
     ],
     embed = [":serviceside"],
     deps = [

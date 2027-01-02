@@ -125,6 +125,23 @@ func TestAnEndNeedsAnOutcomeThatCanBeRead(t *testing.T) {
 	}
 }
 
+// TestAnEndWaitsForALeaseBehindABlockThatTheLeaderCannotRead has a holder who would never hear of the end.
+func TestAnEndWaitsForALeaseBehindABlockThatTheLeaderCannotRead(t *testing.T) {
+	f := start(t)
+	f.lease(leaseFor("ses_former"))
+	f.lease(leaseFor("ses_holder"))
+	gone := f.unreadable("a")
+	sound := f.fault.Load()
+	f.side = f.newSide("dispatch-test")
+	f.spoils("KV_"+bus.RoleLeasesBucket, 1, 1)
+	f.refused("an end whose reader is not known", f.side.EndUnread(t.Context(), gone), "", "nothing was written")
+	f.fault.Store(sound)
+	f.done("the end", f.side.EndUnread(t.Context(), gone))
+	if letters := f.letters("notifications.agent.ses_holder"); len(letters) != 1 {
+		t.Errorf("the holder reads %+v", letters)
+	}
+}
+
 func TestOnlyACopyOfRoleMailCanEndUnread(t *testing.T) {
 	f := start(t)
 	f.lease(leaseFor("ses_holder"))
