@@ -138,20 +138,10 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	}
 }
 
-func openBuiltByProcesses(t *testing.T, built storetest.Built) *store.Store {
-	t.Helper()
-	if holding := dispatchSlots.holding(t.Name()); holding > 0 {
-		t.Fatalf("%s opens a database that Dispatch processes build while it, or a test above it, holds %d process "+
-			"slots. The test that builds it waits for a slot, so tests that hold every slot and wait for the database "+
-			"never end: open it before dispatchSlots.reserve", t.Name(), holding)
-	}
-	return storetest.OpenBuilt(t, built)
-}
-
 func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	solo := soloMigrationTemplate(t, earlier)
-	return openBuiltByProcesses(t, storetest.Built{
+	return dispatchSlots.openBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
@@ -238,6 +228,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 				p = step.binary.start(t, dsn, options)
 				waitTwoBuildHealthy(t, p)
 			}
+			if i == 0 {
+				storetest.FinishOlderUpkeepRemoval(t, dsn)
+			}
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
@@ -292,6 +285,7 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild row
 
 func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv map[string]string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	dispatchSlots.stopWhereTemplatesOnly(t)
 	environment := map[string]string{
 		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": webDist,
 		"DISPATCH_AGENT_TOKEN": dispatchTestAgentToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",

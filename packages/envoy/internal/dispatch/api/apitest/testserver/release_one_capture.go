@@ -109,23 +109,16 @@ func seedDirectThreadsToAnswer(t *testing.T, rig *ReleaseOneRig, count int) []st
 func (rig *ReleaseOneRig) queueMessageWindow(t *testing.T) {
 	t.Helper()
 	tag, err := rig.Database.Pool.Exec(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
 		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A queued window.',
 		       encode(sha256(convert_to('A queued window.', 'UTF8')), 'hex'),
 		       array['message/' || b.message_id || '#' || b.block_id],
 		       embeddings_owner_project_key('message_block', 'message/' || b.message_id)
 		from message_blocks b where b.message_id = $1::uuid
-		order by b.block_id limit 1
-		on conflict (kind, id) do update set embedded_hash = null, embedding = null, model = null, next_attempt_at = now()`,
+		order by b.block_id limit 1`,
 		rig.MovedPost(t, storetest.ShapeCitedBlock))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("queue a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
-	}
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since)
-		select kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since
-		from embeddings where kind = 'message_block' and embedded_hash is distinct from content_hash`); err != nil {
-		t.Fatalf("queue the windows of the moved posts: %v", err)
 	}
 }
 
@@ -133,8 +126,8 @@ func (rig *ReleaseOneRig) RequireMessageWindowsEmbedded(t *testing.T) {
 	t.Helper()
 	var windows, pending int
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select count(*), count(*) filter (where embedded_hash is distinct from content_hash)
-		from embeddings where kind = 'message_block'`).Scan(&windows, &pending); err != nil {
+		select (select count(*) from embeddings where kind = 'message_block'),
+		       (select count(*) from embedding_queue where kind = 'message_block')`).Scan(&windows, &pending); err != nil {
 		t.Fatalf("read the message_block windows: %v", err)
 	}
 	if windows == 0 || pending != 0 {

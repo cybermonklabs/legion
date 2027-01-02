@@ -419,13 +419,15 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	ctx := context.Background()
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, client)
-	var embeddedDuringOutage, dead bool
-	askWindow := "select %s from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1"
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(askWindow, "embedding is not null, dead"), askID).Scan(&embeddedDuringOutage, &dead); err != nil {
-		t.Fatalf("read the window of the ask's parts: %v", err)
+	var stored, waiting, dead int
+	if err := database.Pool.QueryRow(ctx, `select
+		(select count(*) from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1),
+		count(*) filter (where not dead), count(*) filter (where dead)
+		from embedding_queue where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, askID).Scan(&stored, &waiting, &dead); err != nil {
+		t.Fatalf("read the windows of the ask's parts: %v", err)
 	}
-	if embeddedDuringOutage || dead {
-		t.Fatalf("ask row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
+	if stored != 0 || waiting != 1 || dead != 0 {
+		t.Fatalf("the ask has %d windows in embeddings, %d that wait and %d dead while Azure answers 500, want one that waits", stored, waiting, dead)
 	}
 
 	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
@@ -436,7 +438,8 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	var identity string
 	var current bool
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(askWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), askID).Scan(&identity, &current); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select coalesce(model, ''), embedding is not null and embedded_hash = content_hash
+		from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, askID).Scan(&identity, &current); err != nil {
 		t.Fatalf("read the window of the ask's parts: %v", err)
 	}
 	if !current || identity != client.Identity() {

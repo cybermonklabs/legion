@@ -158,10 +158,8 @@ func (w *nearestWorld) store(t *testing.T, ask string, number int, identity stri
 
 func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
 	t.Helper()
-	apitest.WindowTexts(t, w.database, "ask_part", "ask/"+ask)
-	apitest.SeedExec(t, w.database, "the vectors of an ask", `
-		update embeddings set embedding = $2::vector, model = $3, embedded_hash = content_hash, embedded_at = now()
-		 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, ask, embed.Literal(window), w.embedder.Identity())
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, window)
+	apitest.ProcessAllPending(t, w.database, w.embedder)
 }
 
 func nearestTo(ctx context.Context, server *core.Server, sought compare.Sought) ([]string, error) {
@@ -240,9 +238,10 @@ func TestTheNearestAnsweredQuestionsAreTheExactOnes(t *testing.T) {
 	apitest.AnswerSearchAsk(t, w.handler, block, map[string]any{"text": "The brass one."})
 	for _, ask := range []string{chosen, block} {
 		vector := w.beside()
-		w.place(t, ask, vector)
+		apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, vector)
 		stored[ask] = [][]float32{vector}
 	}
+	apitest.ProcessAllPending(t, w.database, w.embedder)
 
 	own := [][]float32{w.windows[0]}
 	open := apitest.CreateSearchAsk(t, w.handler, w.home, "Which bucket do we fill?", "Tin", "Zinc")

@@ -256,7 +256,6 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 		read func() (bool, error)
 	}{
 		{"a window pass", func() (bool, error) { return service.windowDocument(context.Background(), id) }},
-		{"a window repair", func() (bool, error) { return service.repairWindowOwner(context.Background(), "document", id) }},
 		{"a document index", func() (bool, error) {
 			indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
 			return indexed || ahead, err

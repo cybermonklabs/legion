@@ -176,7 +176,7 @@ func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases 
 	})
 }
 
-func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, repair *WindowMembershipRepair, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
+func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
 	tick, err := s.ReconcileBlockIndex(ctx, cursors, liveAhead)
 	if ctx.Err() != nil {
 		return BlockIndexReconcileInterval, cursors
@@ -184,11 +184,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
-	repairFull, repairErr := s.ReconcileWindowMembership(ctx, repair)
-	if repairErr != nil && ctx.Err() == nil {
-		s.log().Error("dispatch: window membership repair", "error", repairErr)
-	}
-	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
@@ -595,7 +590,7 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, "", false)
+	source, err := s.lockWindowSource(ctx, artifactID)
 	if err != nil {
 		return false, err
 	}
@@ -613,7 +608,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if reason != "" {
 		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
 	}
-	if stands, err := s.writeSourceWindows(ctx, &source, artifactID, ""); err != nil || !stands {
+	if stands, err := s.writeSourceWindows(ctx, &source, artifactID); err != nil || !stands {
 		return false, err
 	}
 	if s.overtaken(artifactID, source.schema) {

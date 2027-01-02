@@ -44,7 +44,6 @@ go_test(
         "activation_reads_test.go",
         "batch_test.go",
         "counts_test.go",
-        "cover_nohooks_test.go",
         "coverage_test.go",
         "demoted_version_test.go",
         "export_hooks_test.go",
@@ -59,19 +58,18 @@ go_test(
         "legion_outage_test.go",
         "lock_waits_test.go",
         "mixed_test.go",
-        "older_upkeep_test.go",
+        "new_database_test.go",
         "replay_test.go",
         "request_writer_test.go",
         "settled_row_versions_test.go",
         "testhelpers_test.go",
         "windows_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
     ],
     embed = [":upkeep"],
-    embedsrcs = ["testdata/release_before_admit.sql"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "dispatch-seed",
         "binaries": [{
@@ -100,13 +98,11 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
-        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",

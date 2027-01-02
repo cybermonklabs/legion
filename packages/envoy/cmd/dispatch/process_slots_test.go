@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/testwait/slotwait"
 )
@@ -13,12 +15,16 @@ import (
 var dispatchSlots *processSlots
 
 type processSlots struct {
-	pool   *slotPool
-	mu     sync.Mutex
-	byTest map[string]*testSlots
+	pool          *slotPool
+	mu            sync.Mutex
+	byTest        map[string]*testSlots
+	templatesOnly bool
 }
 
-type testSlots struct{ reserved, inUse, held int }
+type testSlots struct {
+	reserved, inUse, held int
+	opensTemplate         bool
+}
 
 func newProcessSlots(size int) *processSlots {
 	return &processSlots{pool: &slotPool{size: size, free: size}, byTest: map[string]*testSlots{}}
@@ -63,6 +69,7 @@ func cutLast(name string) (parent string, cut bool) {
 
 func (s *processSlots) take(t testing.TB) (release func()) {
 	t.Helper()
+	s.stopWhereTemplatesOnly(t)
 	name := t.Name()
 	s.mu.Lock()
 	line := s.lineOf(name)
@@ -120,8 +127,48 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
+func (s *processSlots) refuseHeld(t testing.TB) {
+	t.Helper()
+	if holding := s.holding(t.Name()); holding > 0 {
+		t.Fatalf("%s opens a database that Dispatch processes build while it, or a test above it, holds %d process "+
+			"slots. The test that builds it waits for a slot, so tests that hold every slot and wait for the database "+
+			"never end: open it before dispatchSlots.reserve", t.Name(), holding)
+	}
+}
+
+func (s *processSlots) openBuilt(t testing.TB, built storetest.Built) *store.Store {
+	t.Helper()
+	s.refuseHeld(t)
+	s.setOpensTemplate(t.Name(), true)
+	defer s.setOpensTemplate(t.Name(), false)
+	return storetest.OpenBuilt(t, built)
+}
+
+func (s *processSlots) setOpensTemplate(name string, opens bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.slotsOf(name).opensTemplate = opens
+}
+
+func (s *processSlots) makeTemplatesOnly(only bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.templatesOnly = only
+}
+
+func (s *processSlots) stopWhereTemplatesOnly(t testing.TB) {
+	t.Helper()
+	s.mu.Lock()
+	stop := s.templatesOnly && !s.slotsOf(t.Name()).opensTemplate
+	s.mu.Unlock()
+	if stop {
+		t.Skip("the run before the tests makes their templates, and this test came to a process of its own")
+	}
+}
+
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
+	s.stopWhereTemplatesOnly(t)
 	name := t.Name()
 	if holding := s.holding(name); holding > 0 {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+

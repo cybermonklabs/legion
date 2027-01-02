@@ -147,7 +147,6 @@ const tables = [
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",
-  "search_upkeep_enqueues",
   "search_upkeep_counts",
   "search_upkeep_issues",
   "search_upkeep_window_ages",
@@ -250,8 +249,6 @@ const tables = [
 ];
 
 const tablesIfPresent = [
-  "search_coverage_issues",
-  "embedding_issue_sources",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
@@ -375,8 +372,6 @@ const keptBuildAssets =
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
-const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): until the database switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -442,7 +437,7 @@ const kept: Readonly<Record<string, Kept>> = {
   server_process_search_upkeep: {
     class: "server",
     reason:
-      "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+      "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build from before search upkeep, and the worker would log a warning of one (internal/dispatch/upkeep, gate.go)",
   },
   search_upkeep_window_slots: {
     class: "restored",
@@ -452,12 +447,12 @@ const kept: Readonly<Record<string, Kept>> = {
   search_upkeep_switched: {
     class: "restored",
     reason:
-      "the permanent record that search upkeep was activated here, which a trigger writes with search_upkeep_state's activation (search_upkeep_has_switched): it says that an embedding or a coverage count of the older shape can lack later writes, which stays true after a reset, and a trigger writes it once",
+      "the permanent record that search upkeep was activated here (search_upkeep_has_switched), which stays true after a reset: a trigger writes it once, with search_upkeep_state's activation",
   },
   embedding_window_membership_repair: {
     class: "server",
     reason:
-      "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
+      "the one progress row that its migration inserts, which a server of the release before reads in each round: emptied, that server would find no row to read",
   },
   server_process_mergeable_barriers: {
     class: "server",
@@ -652,8 +647,6 @@ const kept: Readonly<Record<string, Kept>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, Kept>> = {
-  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
-  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   index_build_declarations: {
     class: "server",
     reason:
@@ -995,11 +988,6 @@ export function exclusiveBlock(
         END LOOP;
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
-        END IF;
-        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
-        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
-        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
-          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
         END IF;
         ${parts.prelude}
         LOOP

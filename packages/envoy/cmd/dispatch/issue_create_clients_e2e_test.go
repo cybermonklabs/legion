@@ -75,7 +75,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		}
 		return path
 	}
-	database := storetest.Empty(t)
+	database := emptyOfEarlierBuild(t, base)
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
 		t.Fatal("open client evidence connection")
