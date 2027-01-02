@@ -13,7 +13,7 @@ fake-route socket GET /session changed.route
 fake-route socket GET /inbox inbox.route
 
 envoy-exit 1 inbox view --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"SESSION_CHANGED"'
 ! stderr 'message of session B'
 fake-count socket GET /inbox 1
@@ -21,7 +21,7 @@ fake-count socket GET /inbox 1
 fake-start socket2 ENVOY_AGENT_SOCKET unix
 fake-route socket2 GET /session changed.route
 envoy-exit 1 session send 0e9d8c7b-6a59-4847-a635-241302f1e0d9 --message-file body.txt --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"SESSION_CHANGED"'
 stderr '"applied":"no"'
 fake-count socket2 GET /session 2

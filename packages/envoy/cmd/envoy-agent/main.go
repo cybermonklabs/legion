@@ -102,7 +102,7 @@ func harness(gateway, tokenFile, session, role string) (*beside.HarnessSettings,
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
-	client, err := cipherclient.NewMachineClient(os.Getenv, session)
+	client, err := cipherclient.NewMachineClient(os.Getenv, session, "envoy-agent/"+strings.Fields(buildversion.String())[0])
 	if err != nil {
 		return nil, nil, err
 	}

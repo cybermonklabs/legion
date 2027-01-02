@@ -21,12 +21,12 @@ cmp stdout removed.json
 stderr '^registration_error: fixture offline$'
 
 envoy-exit 1 topic unfollow --all --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"not_connected"'
 stderr '"applied":"no"'
 
 envoy-exit 1 role claim example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^not_connected: '
 stderr 'Applied: no'
 
