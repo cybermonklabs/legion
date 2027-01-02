@@ -1,0 +1,1042 @@
+Per file: what main changed | what this branch takes out | what is left
+
+CONFLICTS
+api/access/credential_requests.go | #21919: the broker through Cipher's public client, and a new machineLookup | denyCredentialRecord, machineLookup, lookupMachineCredential, dismissCredentialRecord, listCredentialGrants, revokeCredentialGrant, the import of bytes, and the approve flag of decisionFor, which only deny needed | main's file for the list and the approval of credential requests, and every shared helper as main has it
+api/access/route_api_v2_credential-grants+get.go | #22260: OnRequestPool: true | the Read taken from the /api/v1 route that ends | OnRequestPool: true with core.ReadNoHistory, the value that the /api/v1 route had
+api/tests/requests/contract_test.go | #21919: cases on the new fake broker, new cases for scopes | the two lookups at /api/v1/credential-requests/machine-lookup | every case of main; the lookups ask /api/v2/machine-login-lookups
+api/apitest/testserver/read_class_drive.go | moved the drives to the package routedrives | nothing | main's file
+api/usecases/request_key_sight.go | rewrote the table | the rows of four ended writes | main's other rows
+api/testdata/refusal-bytes.json | another layout, two rows SERVICE_ENDED, one row DATABASE_UNAVAILABLE | the eight rows of ended routes | 217 rows; the Link of the two /api/v1 rows names /api/v2/credential-requests, as the other rows here do
+api/tests/github/github_test_hooks_test.go | one new test | nothing | main's new test, and this branch's name of the test below it
+web/src/features/settings/AgentTokensSection.test.tsx | other imports | nothing | main's imports, with CredentialCapabilities from the /api/v2 contract
+
+MERGED BY GIT WITHOUT A MARK, THEN CHANGED BY HAND
+api/apitest/routedrives/read_class_drive.go | new, holds the moved drives | the rows of six ended reads | main's other rows
+api/tests/requests/v2_broker_refusals_test.go | one new case at both versions | its /api/v1 half | the /api/v2 half
+web/src/features/credentials/: CredentialRecordFacts.tsx, GrantsSection.tsx and its test, MachineLoginPage.tsx and its two tests, MachineLoginsSection.test.tsx | other imports | nothing | RecordResponse and ApproverGrantResp come from the /api/v2 contract, since the /api/v1 document no longer has them
+envoy-client/src/__tests__/comment-mention.live.test.ts and release-one-stack/stack-harness.ts | #11493: a new mint of a token at POST /api/v1/me/agent-tokens | nothing | the same mint at /api/v2
+api/tests/access/credential_requests_test.go | #21919: TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing | that test, with the import of io: it asks POST /api/v1/credential-requests/machine-lookup alone and tests machineLookup, which goes with the route | main's other tests
+
+diff --git a/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx b/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx
+index 99ea37a141d5..fe493990d207 100644
+--- a/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx
++++ b/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx
+@@ -1,5 +1,5 @@
+-import type { RecordResponse } from "@legion/contracts";
+ import { signInScopes } from "@legion/contracts/dispatch-api-constants";
++import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
+ import { Checkbox } from "@legion/design/ui";
+ import type { ReactNode } from "react";
+ import { Timestamp } from "../../components/list/age";
+diff --git a/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx b/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
+index 1c1c09272cf6..caa4abb884d7 100644
+--- a/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
+@@ -1,5 +1,5 @@
+ import { expect, spyOn, test } from "bun:test";
+-import type { ApproverGrantResp } from "@legion/contracts";
++import type { ApproverGrantResp } from "@legion/contracts/dispatch-api-v2";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { cleanup, render, screen, within } from "@testing-library/react";
+ import { api } from "../../api/client";
+diff --git a/packages/dispatch/web/src/features/credentials/GrantsSection.tsx b/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
+index a4bf7362ca53..88ac4fa0c964 100644
+--- a/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
+@@ -1,4 +1,4 @@
+-import type { ApproverGrantResp } from "@legion/contracts";
++import type { ApproverGrantResp } from "@legion/contracts/dispatch-api-v2";
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ import { api, revokeCredentialGrantRequest } from "../../api/client";
+diff --git a/packages/dispatch/web/src/features/credentials/MachineLoginPage.decided.test.tsx b/packages/dispatch/web/src/features/credentials/MachineLoginPage.decided.test.tsx
+index b03037fac9db..a9c8dd64632f 100644
+--- a/packages/dispatch/web/src/features/credentials/MachineLoginPage.decided.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/MachineLoginPage.decided.test.tsx
+@@ -1,5 +1,5 @@
+ import { expect, spyOn, test } from "bun:test";
+-import type { RecordResponse } from "@legion/contracts";
++import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { cleanup, render, screen, waitFor } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+diff --git a/packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx b/packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx
+index c91311b7a763..aab122478f2c 100644
+--- a/packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx
+@@ -1,5 +1,6 @@
+ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+-import type { DecisionResponse, RecordResponse } from "@legion/contracts";
++import type { DecisionResponse } from "@legion/contracts";
++import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+ import userEvent, { type UserEvent } from "@testing-library/user-event";
+diff --git a/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx b/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx
+index 9d8f492b5b6a..9842de8cbce8 100644
+--- a/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx
++++ b/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx
+@@ -1,5 +1,6 @@
+-import type { DecisionResponse, RecordResponse } from "@legion/contracts";
++import type { DecisionResponse } from "@legion/contracts";
+ import { signInScopes } from "@legion/contracts/dispatch-api-constants";
++import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
+ import { Button, Field, Input } from "@legion/design/ui";
+ import { useQueryClient } from "@tanstack/react-query";
+ import { type FormEvent, type ReactNode, useId, useState } from "react";
+diff --git a/packages/dispatch/web/src/features/credentials/MachineLoginsSection.test.tsx b/packages/dispatch/web/src/features/credentials/MachineLoginsSection.test.tsx
+index dc791c786570..cee4a7b478ae 100644
+--- a/packages/dispatch/web/src/features/credentials/MachineLoginsSection.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/MachineLoginsSection.test.tsx
+@@ -1,6 +1,5 @@
+ import { expect, jest, spyOn, test } from "bun:test";
+-import type { ApproverGrantResp } from "@legion/contracts";
+-import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
++import type { ApproverGrantResp, LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+diff --git a/packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx b/packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx
+remerge CONFLICT (content): Merge conflict in packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx
+index cb8d9916a662..4632b2008743 100644
+--- a/packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx
++++ b/packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx
+@@ -9,17 +9,12 @@ import {
+   spyOn,
+   test,
+ } from "bun:test";
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+-import type { CredentialCapabilities } from "@legion/contracts/dispatch-api-v2";
+-=======
+-import {
+-  type CredentialCapabilities,
+-  type DispatchTokenScope,
+-  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+-} from "@legion/contracts";
+-import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++import { type DispatchTokenScope, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
++import type {
++  AgentToken,
++  CreatedAgentToken,
++  CredentialCapabilities,
++} from "@legion/contracts/dispatch-api-v2";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
+ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+diff --git a/packages/envoy-client/src/__tests__/comment-mention.live.test.ts b/packages/envoy-client/src/__tests__/comment-mention.live.test.ts
+index 98ebf1e539cb..de54026451f7 100644
+--- a/packages/envoy-client/src/__tests__/comment-mention.live.test.ts
++++ b/packages/envoy-client/src/__tests__/comment-mention.live.test.ts
+@@ -211,7 +211,7 @@ describe.skipIf(!dispatchStackEnabled)(
+ 
+     let personal: Promise<string> | undefined;
+     const personsToken = (): Promise<string> => {
+-      personal ??= asPerson<{ token: string }>("POST", "/api/v1/me/agent-tokens", {
++      personal ??= asPerson<{ token: string }>("POST", "/api/v2/me/agent-tokens", {
+         name: "comment-mention-live",
+         scopes: ["person"],
+       }).then((minted) => minted.token);
+diff --git a/packages/envoy-client/src/__tests__/release-one-stack/stack-harness.ts b/packages/envoy-client/src/__tests__/release-one-stack/stack-harness.ts
+index ad4a442de7fd..7091248dabbf 100644
+--- a/packages/envoy-client/src/__tests__/release-one-stack/stack-harness.ts
++++ b/packages/envoy-client/src/__tests__/release-one-stack/stack-harness.ts
+@@ -485,7 +485,7 @@ export function createStackHarness(lane: Lane) {
+   let personal: Promise<string> | undefined;
+   const personsToken = (): Promise<string> => {
+     personal ??= live
+-      .asPerson<{ token: string }>("POST", "/api/v1/me/agent-tokens", {
++      .asPerson<{ token: string }>("POST", "/api/v2/me/agent-tokens", {
+         name: "release-one-stack",
+         scopes: ["person"],
+       })
+diff --git a/packages/envoy/internal/dispatch/api/access/credential_requests.go b/packages/envoy/internal/dispatch/api/access/credential_requests.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/access/credential_requests.go
+index f4b74c7560b4..e325b3e1bbc1 100644
+--- a/packages/envoy/internal/dispatch/api/access/credential_requests.go
++++ b/packages/envoy/internal/dispatch/api/access/credential_requests.go
+@@ -1,7 +1,6 @@
+ package access
+ 
+ import (
+-	"bytes"
+ 	"encoding/json"
+ 	"errors"
+ 	"io"
+@@ -119,11 +118,7 @@ type credentialDecisionInput struct {
+ 	Scopes *[]string `json:"scopes,omitempty"`
+ }
+ 
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipher.Decision, bool) {
+-=======
+-func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipherwire.DecideRequest, bool) {
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipherwire.DecideRequest, bool) {
+ 	body, ok := s.readRelayBody(w, r)
+ 	if !ok {
+ 		return cipherwire.DecideRequest{}, false
+@@ -135,15 +130,7 @@ func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
+ 			return cipherwire.DecideRequest{}, false
+ 		}
+ 	}
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-	return cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code, Scopes: input.Scopes}, true
+-=======
+-	decision := cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
+-	if approve {
+-		decision.Scopes = input.Scopes
+-	}
+-	return decision, true
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++	return cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID), Code: input.Code, Scopes: input.Scopes}, true
+ }
+ 
+ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
+@@ -176,86 +163,7 @@ func (s *Server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
+ 	s.RelayBrokerResponse(w, r, answer.Body, err)
+ }
+ 
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
+-=======
+-func (s *Server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
+-	actor, client, ok := s.BrokerCaller(w, r)
+-	if !ok {
+-		return
+-	}
+-	decision, ok := s.decisionFor(w, r, actor, false)
+-	if !ok {
+-		return
+-	}
+-	answer, err := client.Deny(r.Context(), r.PathValue("id"), decision, BrokerApproverAtBrowser(r))
+-	s.RelayBrokerResponse(w, r, answer.Body, err)
+-}
+-
+-func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwire.MachineLookupRequest, bool) {
+-	var lookup cipherwire.MachineLookupRequest
+-	body, ok := s.readRelayBody(w, r)
+-	if !ok {
+-		return lookup, false
+-	}
+-	decoder := json.NewDecoder(bytes.NewReader(body))
+-	decoder.DisallowUnknownFields()
+-	if err := decoder.Decode(&lookup); err != nil || !json.Valid(body) {
+-		code := apicode.InvalidLookup
+-		apirefusal.WriteBody(w, r, refusalform.V1, apicode.Relayed(code.Name(), code.Status()), 0, func(string) any {
+-			return BrokerRefusalV2{Code: code.Name(), Error: BrokerFixedMessages[code]}
+-		})
+-		return lookup, false
+-	}
+-	return lookup, true
+-}
+-
+-func (s *Server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
+-	_, client, ok := s.BrokerCaller(w, r)
+-	if !ok {
+-		return
+-	}
+-	lookup, ok := s.machineLookup(w, r)
+-	if !ok {
+-		return
+-	}
+-	answer, err := client.MachineLookup(r.Context(), lookup, BrokerApproverAtBrowser(r))
+-	s.RelayBrokerResponse(w, r, answer.Body, err)
+-}
+-
+-func (s *Server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request) {
+-	actor, client, ok := s.BrokerCaller(w, r)
+-	if !ok {
+-		return
+-	}
+-	answer, err := client.Dismiss(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
+-	s.RelayBrokerResponse(w, r, answer.Body, err)
+-}
+-
+-func (s *Server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
+-	actor, client, ok := s.BrokerCaller(w, r)
+-	if !ok {
+-		return
+-	}
+-	login, ok := resolveApproverMe(w, r, actor)
+-	if !ok {
+-		return
+-	}
+-	answer, err := client.Grants(r.Context(), login)
+-	s.RelayBrokerResponse(w, r, answer.Body, err)
+-}
+-
+-func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
+-	actor, client, ok := s.BrokerCaller(w, r)
+-	if !ok {
+-		return
+-	}
+-	answer, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
+-	s.RelayBrokerResponse(w, r, answer.Body, err)
+-}
+-
+ func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*ciphercontrol.Approver, bool) {
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+ 	if s.Deps.AgentSecrets == nil {
+ 		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
+ 		return nil, false
+diff --git a/packages/envoy/internal/dispatch/api/access/route_api_v2_credential-grants+get.go b/packages/envoy/internal/dispatch/api/access/route_api_v2_credential-grants+get.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/access/route_api_v2_credential-grants+get.go
+index 192f94607eb9..e1030eef9cb6 100644
+--- a/packages/envoy/internal/dispatch/api/access/route_api_v2_credential-grants+get.go
++++ b/packages/envoy/internal/dispatch/api/access/route_api_v2_credential-grants+get.go
+@@ -11,13 +11,8 @@ import (
+ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 	return core.RouteRow{
+ 		Method: http.MethodGet, Pattern: "/credential-grants", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-		Sight: routing.SightOwn,
+-		Read:  core.ReadNoHistory,
+-=======
+ 		Sight: routing.SightOwn, OnRequestPool: true,
+-		Read: s.DeclaredRead("GET /api/v1/credential-grants"),
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++		Read: core.ReadNoHistory,
+ 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
+ 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
+ 			"caller's stead; those whose approver is a group that lists the caller; and those of the sessions that " +
+diff --git a/packages/envoy/internal/dispatch/api/apitest/routedrives/read_class_drive.go b/packages/envoy/internal/dispatch/api/apitest/routedrives/read_class_drive.go
+index 3534774396f9..609846271bde 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/routedrives/read_class_drive.go
++++ b/packages/envoy/internal/dispatch/api/apitest/routedrives/read_class_drive.go
+@@ -33,7 +33,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
+ 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
+ 	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
+ 		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
+-	"GET /api/v1/settings/architecture-sources":       {Target: "/api/v1/settings/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
+ 	"GET /api/v1/projects/{key}/architecture-sources": {Target: "/api/v1/projects/$project/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
+ 	"GET /api/v1/projects/{key}/architecture-source":  {Target: "/api/v1/projects/$project/architecture-source", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
+ 	"GET /api/v1/projects/{key}/architecture": {Target: "/api/v1/projects/$project/architecture",
+@@ -50,9 +49,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
+ 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
+ 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\b`),
+ 		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
+-	"GET /api/v1/me/agent-tokens": {Target: "/api/v1/me/agent-tokens", Statement: apitest.StatementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
+-	"GET /api/v1/users":           {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
+-	"GET /api/v1/people":          {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
+ 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
+ 		Statement: apitest.StatementOf(`\bjoin\s+person_node_hours\s+hours\b`)},
+ 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
+@@ -169,13 +165,11 @@ var ReadRowDrives = map[string]apitest.RowDrive{
+ 		Statement: apitest.VersionRead},
+ 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
+ 		Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
+-	"GET /api/v1/me/state":                 {Target: "/api/v1/me/state", Statement: apitest.StatementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
+-	"GET /api/v1/me/agents/state":          {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+id\s+as\s+root_id,\s*direct_session_id\s+as\s+session_id\b`)},
+-	"GET /api/v1/me/documents/{id}/read":   {Target: "/api/v1/me/documents/$notes/read", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
+-	"GET /api/v1/events/log":               {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
+-	"GET /api/v1/credential-requests":      {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
+-	"GET /api/v1/credential-grants":        {Target: "/api/v1/credential-grants?approver=me", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
+-	"GET /api/v1/credentials/capabilities": {Target: "/api/v1/credentials/capabilities", FromMemory: apitest.NoBroker},
++	"GET /api/v1/me/state":               {Target: "/api/v1/me/state", Statement: apitest.StatementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
++	"GET /api/v1/me/agents/state":        {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+id\s+as\s+root_id,\s*direct_session_id\s+as\s+session_id\b`)},
++	"GET /api/v1/me/documents/{id}/read": {Target: "/api/v1/me/documents/$notes/read", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
++	"GET /api/v1/events/log":             {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
++	"GET /api/v1/credential-requests":    {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
+ }
+ 
+ func (w *DriveWorld) BrokerSend(who, token string) apitest.DriveSend {
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go b/packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+index 7e86b740e9f6..df8c73e0a1d9 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+@@ -12,160 +12,6 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+ )
+ 
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
+-	`from\s+\(select\s+` + regexp.QuoteMeta(searchkit.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
+-
+-var ReadRowDrives = map[string]apitest.RowDrive{
+-	"GET /api/v1":          {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
+-	"GET /api/v1/limits":   {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
+-	"GET /api/v1/deploys":  {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},
+-	"GET /api/v1/projects": {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
+-	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
+-		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
+-	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
+-		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
+-	"GET /api/v1/projects/{key}/architecture-sources": {Target: "/api/v1/projects/$project/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
+-	"GET /api/v1/projects/{key}/architecture-source":  {Target: "/api/v1/projects/$project/architecture-source", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
+-	"GET /api/v1/projects/{key}/architecture": {Target: "/api/v1/projects/$project/architecture",
+-		Statement: apitest.StatementOf(`\bfrom\s+components\s+c\s+join\s+architecture_sources\b`)},
+-	"GET /api/v1/projects/{key}/spec-sources": {Target: "/api/v1/projects/$project/spec-sources",
+-		Statement: apitest.StatementOf(`\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)},
+-	"GET /api/v1/projects/{key}/results": {Target: "/api/v1/projects/$project/results?commit=0123456789abcdef0123456789abcdef01234567",
+-		Statement: apitest.StatementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
+-	"GET /api/v1/projects/{key}/plans": {Target: "/api/v1/projects/$project/plans",
+-		Statement: apitest.StatementOf(`\bwith\s+finished\s+as\b`)},
+-	"GET /api/v1/settings/project-default-assignees": {Target: "/api/v1/settings/project-default-assignees",
+-		Statement: apitest.StatementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
+-	"GET /api/v1/settings/new-issue": {Target: "/api/v1/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
+-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
+-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\b`),
+-		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
+-	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
+-		Statement: apitest.StatementOf(`\bjoin\s+person_node_hours\s+hours\b`)},
+-	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
+-		Reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
+-		Members: []string{"scopes"},
+-		Holds:   apitest.HoldsReadAndNotApprove,
+-	}},
+-	"GET /api/v1/dashboard/builds":        {Target: "/api/v1/dashboard/builds", Statement: apitest.StatementOf(`\bfrom\s+dashboard_builds\b`)},
+-	"GET /api/v1/priorities":              {Target: "/api/v1/priorities", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
+-	"GET /api/v1/priorities/{id}/history": {Target: "/api/v1/priorities/$priority/history", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
+-	"GET /api/v1/issues":                  {Target: "/api/v1/issues?project=$project", Statement: apitest.StatementOf(`\bwith\s+recursive\s+advances_originating\s+as\b`)},
+-	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+exists\s+\(select\s+1\s+from\s+issues\s+where\s+key\s*=\s*\$1\)`)},
+-	"GET /api/v1/issues/{key}":            {Target: "/api/v1/issues/$issue", Statement: apitest.StatementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
+-	"GET /api/v1/issues/{key}/summary":    {Target: "/api/v1/issues/$issue/summary", Statement: apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
+-	"GET /api/v1/issues/{key}/events":     {Target: "/api/v1/issues/$issue/events", Statement: apitest.StatementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
+-	"GET /api/v1/issues/{key}/references": {Target: "/api/v1/issues/$issue/references", Statement: apitest.StatementOf(regexp.QuoteMeta(refs.ClosureTag))},
+-	"GET /api/v1/issues/{key}/collaborators": {Target: "/api/v1/issues/$issue/collaborators",
+-		Statement: apitest.StatementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
+-	"GET /api/v1/references":           {Target: "/api/v1/references?to=$issueRef&since=0", Statement: apitest.StatementOf(`\bfrom\s+graph_edges\s+g\b`)},
+-	"GET /api/v1/references/questions": {Target: "/api/v1/references/questions?kind=artifact&id=$spec", Statement: apitest.StatementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
+-	"GET /api/v1/reference-targets":    {Target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", Statement: apitest.StatementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
+-	"GET /api/v1/block-links":          {Target: "/api/v1/block-links?from=$linksRef&to=$specRef", Statement: apitest.StatementOf(`\bblock_refs\b`)},
+-	"GET /api/v1/lenses":               {Target: "/api/v1/lenses?on=$issueRef", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*\$1\s+and\s+t\.to_id\s*=\s*\$2\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'lens'`)},
+-	"GET /api/v1/issues/{key}/subscribers": {Target: "/api/v1/issues/$issue/subscribers",
+-		Statement: apitest.StatementOf(`\bselect\s+i\.project_key,\s*p\.visibility\s*=\s*'private'\s+from\s+(public\.)?issues\s+i\s+join\s+(public\.)?projects\b`)},
+-	"GET /api/v1/issues/{key}/artifacts": {Target: "/api/v1/issues/$issue/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifact_deletions\.deleted_at\s+is\s+null\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
+-	"GET /api/v1/issues/{key}/results": {Target: "/api/v1/issues/$issue/results", Statement: apitest.StatementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
+-		Volatile: []apitest.VolatileMember{
+-			{Path: "checks.*.compared_with.*.learned_at.at", Reason: "the moment the read learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
+-			{Path: "checks.*.results.*.commit_stands.basis.learned_at.at", Reason: "the same moment, on the basis each result stands at"},
+-			{Path: "checks.*.pass_stands.subjects.*.basis.learned_at.at", Reason: "the same moment, on the basis each subject's pass stands at"},
+-		}},
+-	"GET /api/v1/issues/{key}/coverage":      {Target: "/api/v1/issues/$issue/coverage", Statement: apitest.StatementOf(`\bt\.type\s*=\s*'requirement'`)},
+-	"GET /api/v1/issues/{key}/messages":      {Target: "/api/v1/issues/$issue/messages", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
+-	"GET /api/v1/issues/{key}/messages/{id}": {Target: "/api/v1/issues/$issue/messages/$message", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
+-	"GET /api/v1/issues/{key}/handoffs":      {Target: "/api/v1/issues/$issue/handoffs", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
+-	"GET /api/v1/issues/{key}/handoffs/bodies": {Target: "/api/v1/issues/$issue/handoffs/bodies?ids=$handoff",
+-		Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+id\s*=\s*any\b`)},
+-	"GET /api/v1/issues/{key}/handoffs/{phase}/latest": {Target: "/api/v1/issues/$issue/handoffs/$phase/latest",
+-		Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+phase\b`)},
+-	"GET /api/v1/issues/{key}/steps":        {Target: "/api/v1/issues/$issue/steps", Statement: apitest.StatementOf(`\bfrom\s+workflow_tuples\s+t\s+join\s+workflow_nodes\s+n\b`)},
+-	"GET /api/v1/issues/{key}/constraints":  {Target: "/api/v1/issues/$issue/constraints", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*'issue'\s+and\s+t\.to_id\s*=\s*\$1\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'constraint'`)},
+-	"GET /api/v1/issues/{key}/proposed":     {Target: "/api/v1/issues/$issue/proposed", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+held\s+where\s+held\.state\s*=\s*'proposed'`)},
+-	"GET /api/v1/issues/{key}/role-holders": {Target: "/api/v1/issues/$issue/role-holders", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
+-	"GET /api/v1/handoffs/{id}":             {Target: "/api/v1/handoffs/$handoff", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+id\s*=\s*\$1\b`)},
+-	"GET /api/v1/messages/{id}":             {Target: "/api/v1/messages/$message", Statement: apitest.StatementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
+-	"GET /api/v1/messages/{id}/blocks":      {Target: "/api/v1/messages/$message/blocks", Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
+-	"GET /api/v1/messages/{id}/history":     {Target: "/api/v1/messages/$correctedMessage/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
+-	"GET /api/v1/inbox": {Target: "/api/v1/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
+-		AlsoStatements: []*regexp.Regexp{apitest.GateVersionProbe}},
+-	"GET /api/v1/me/answers":    {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
+-	"GET /api/v1/me/agreements": {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+agreements\s+where\s+ask_id\s+is\s+not\s+null\)\s+g\b`)},
+-	"GET /api/v1/me/reviews":    {Target: "/api/v1/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
+-	"GET /api/v1/me/replies": {Target: "/api/v1/me/replies?state=inbox", Statement: apitest.StatementOf(`\bfrom\s+user_threads\s+u\b`),
+-		AlsoStatements: []*regexp.Regexp{apitest.GateVersionProbe},
+-		Volatile:       []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}},
+-	"GET /api/v1/search": {Target: "/api/v1/search?q=drive", Statement: searchEngineReadingStatement,
+-		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
+-	"GET /api/v1/search/results": {Target: "/api/v1/search/results?q=drive", Statement: searchEngineReadingStatement,
+-		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
+-	"GET /api/v1/related-checks":                       {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
+-	"GET /api/v1/going/capability":                     {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
+-	"GET /api/v1/agents":                               {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
+-	"GET /api/v1/agents/known":                         {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
+-	"GET /api/v1/agents/{session_id}/answers":          {Target: "/api/v1/agents/$session/answers?since=$answersSince", Statement: apitest.StatementOf(`\bwith\s+` + regexp.QuoteMeta(access.LimitedPeopleCTE) + `,\s+reached_by_destination\s+as\b`)},
+-	"GET /api/v1/agents/{session_id}/messages":         {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+-	"GET /api/v1/agents/{session_id}/artifacts":        {Target: "/api/v1/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+session_id\s*=\s*\$1\b`)},
+-	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+-	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
+-		Statement: apitest.StatementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\b.*?\bfrom\s+artifact_versions\b`)},
+-	"GET /api/v1/issues/{key}/asks":      {Target: "/api/v1/issues/$issue/asks?thread=1", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+-	"GET /api/v1/issues/{key}/decisions": {Target: "/api/v1/issues/$issue/decisions", Statement: apitest.StatementOf(`\bfrom\s+agreements\b`)},
+-	"GET /api/v1/asks/open": {
+-		Target:    "/api/v1/asks/open?project=$project",
+-		Statement: apitest.StatementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
+-		Volatile:  []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}, {Path: "asks.*.age_seconds", Reason: "each ask's age, counted to the moment of the read"}},
+-	},
+-	"GET /api/v1/asks/{id}":                  {Target: "/api/v1/asks/$ask", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+-	"GET /api/v1/asks/{id}/followers":        {Target: "/api/v1/asks/$followedAsk/followers", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+-	"GET /api/v1/issues/{key}/comments":      {Target: "/api/v1/issues/$issue/comments", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
+-	"GET /api/v1/comments/{id}":              {Target: "/api/v1/comments/$comment", Statement: apitest.CommentMentionsAtCutRead},
+-	"GET /api/v1/comments/{id}/blocks":       {Target: "/api/v1/comments/$comment/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},
+-	"GET /api/v1/comments/{id}/history":      {Target: "/api/v1/comments/$correctedComment/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
+-	"GET /api/v1/artifacts/{id}/asks":        {Target: "/api/v1/artifacts/$guide/asks", Statement: apitest.StatementOf(`\bfrom\s+asks\s+a\b`)},
+-	"GET /api/v1/artifacts/{id}/comments":    {Target: "/api/v1/artifacts/$guide/comments", Statement: apitest.StatementOf(`\bfrom\s+comments\b`)},
+-	"GET /api/v1/artifacts/{id}/events":      {Target: "/api/v1/artifacts/$guide/events", Statement: apitest.StatementOf(`\bfrom\s+events\b`)},
+-	"GET /api/v1/artifacts/{id}/references":  {Target: "/api/v1/artifacts/$spec/references", Statement: apitest.StatementOf(`\bselect\s+e\.to_kind,\s*e\.to_id\b`)},
+-	"GET /api/v1/artifacts/{id}/subscribers": {Target: "/api/v1/artifacts/$guide/subscribers", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+id\s*=\s*\$1\b`)},
+-	"GET /api/v1/artifacts/{id}":             {Target: "/api/v1/artifacts/$notes", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+id\s*=\s*\$1\b`)},
+-	"GET /api/v1/artifacts/{id}/reviews":     {Target: "/api/v1/artifacts/$notes/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+where\s+artifact_id\s*=\s*\$1\b`)},
+-	"GET /api/v1/artifacts/{id}/blocks":      {Target: "/api/v1/artifacts/$spec/blocks", Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
+-	"GET /api/v1/artifacts/{id}/blocks/{block_id}": {Target: "/api/v1/artifacts/$spec/blocks/$block",
+-		Statement: apitest.StatementOf(`\bselect\s+h\.version,\s*coalesce\(u\.xmin::text`)},
+-	"GET /api/v1/artifacts/{id}/text": {Target: "/api/v1/artifacts/$notes/text?blocks=true", Statement: apitest.StatementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
+-	"GET /api/v1/artifacts/{id}/versions/{number}": {Target: "/api/v1/artifacts/$notes/versions/1",
+-		Statement: apitest.VersionRead},
+-	"GET /api/v1/artifacts/{id}/changes": {Target: "/api/v1/artifacts/$notes/changes?from=1&to=2",
+-		Statement: apitest.AccessorVersionRead(`v\.renderer_version`, `any\(\$2::int\[\]\)`)},
+-	"GET /api/v1/artifacts/{id}/spec-form": {Target: "/api/v1/artifacts/$notes/spec-form?version=1",
+-		Statement: apitest.AccessorVersionRead(`v\.renderer_version`, `\$2\b`)},
+-	"GET /api/v1/issues/{key}/artifacts/{slug}": {Target: "/api/v1/issues/$issue/artifacts/$notesSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+-	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {Target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
+-		Statement: apitest.StatementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
+-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {Target: "/api/v1/issues/$issue/artifacts/$notesSlug/blocks",
+-		Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
+-	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/issues/$issue/artifacts/$notesSlug/versions/2",
+-		Statement: apitest.VersionRead},
+-	"GET /api/v1/projects/{key}/artifacts/{slug}": {Target: "/api/v1/projects/$project/artifacts/$guideSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+-	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/summary",
+-		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+a\s+left\s+join\s+artifact_deletions\s+ad\s+on\s+ad\.artifact_id\s*=\s*a\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+-	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/text",
+-		Statement: apitest.StatementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
+-	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/versions/1",
+-		Statement: apitest.VersionRead},
+-	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
+-		Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
+-	"GET /api/v1/me/state":               {Target: "/api/v1/me/state", Statement: apitest.StatementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
+-	"GET /api/v1/me/agents/state":        {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+-	"GET /api/v1/me/documents/{id}/read": {Target: "/api/v1/me/documents/$notes/read", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
+-	"GET /api/v1/events/log":             {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
+-	"GET /api/v1/credential-requests":    {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
+-}
+-
+-=======
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+ func GetRowsOf(table []core.ApiRouteForTest) *http.ServeMux {
+ 	mux := http.NewServeMux()
+ 	for _, route := range table {
+diff --git a/packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json b/packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+index ce7886101817..eb412855f874 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
++++ b/packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+@@ -85,11 +85,7 @@
+     "status": 409,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
+     "message_change": {
+@@ -113,11 +109,7 @@
+     "status": 403,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_LACKS_POWER\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lacks the power this call needs\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -129,11 +121,7 @@
+     "status": 403,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_NOT_LISTED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: its account is not one the broker lists\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -145,11 +133,7 @@
+     "status": 401,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_TOKENS_OFF\",\"error\":\"the secrets broker accepts no ServiceAccount token from Dispatch\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -161,11 +145,7 @@
+     "status": 401,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_TOKEN_EXPIRED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it has expired\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -177,11 +157,7 @@
+     "status": 401,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_TOKEN_INVALID\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it is not valid\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -193,11 +169,7 @@
+     "status": 401,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"ACCOUNT_TOKEN_TOO_LONG_LIVED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -219,11 +191,7 @@
+     "status": 400,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"APPROVER_IS_GROUP\",\"error\":\"the approver must be a person, not a group\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -249,11 +217,7 @@
+     "status": 400,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"APPROVER_REQUIRED\",\"error\":\"an approver is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -317,7 +281,7 @@
+     "status": 503,
+     "content_type": "application/json",
+     "headers": {
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
++      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+     },
+     "body": "{\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
+     "message_change": {
+@@ -357,11 +321,7 @@
+     "status": 500,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"INTERNAL\",\"error\":\"the secrets broker failed while it answered this call\"}\n",
+     "message_change": {
+@@ -383,58 +343,11 @@
+       "pull_request": 16247
+     }
+   },
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-=======
+-  "v1/broker-fixed/INVALID_DISMISSAL": {
+-    "status": 400,
+-    "content_type": "application/json",
+-    "headers": {
+-      "Link": [
+-        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+-      ]
+-    },
+-    "body": "{\"code\":\"INVALID_DISMISSAL\",\"error\":\"the dismissal is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+-    "message_change": {
+-      "kind": "fixed message in place of upstream error text",
+-      "pull_request": 16247
+-    }
+-  },
+-  "v1/broker-fixed/INVALID_LOOKUP": {
+-    "status": 400,
+-    "content_type": "application/json",
+-    "headers": {
+-      "Link": ["\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""]
+-    },
+-    "body": "{\"code\":\"INVALID_LOOKUP\",\"error\":\"the machine login lookup is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+-    "message_change": {
+-      "kind": "fixed message in place of upstream error text",
+-      "pull_request": 16247
+-    }
+-  },
+-  "v1/broker-fixed/INVALID_REVOKE": {
+-    "status": 400,
+-    "content_type": "application/json",
+-    "headers": {
+-      "Link": [
+-        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+-      ]
+-    },
+-    "body": "{\"code\":\"INVALID_REVOKE\",\"error\":\"the revoke is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+-    "message_change": {
+-      "kind": "fixed message in place of upstream error text",
+-      "pull_request": 16247
+-    }
+-  },
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+   "v1/broker-fixed/ISSUER_UNAVAILABLE": {
+     "status": 503,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""],
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""],
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+       "Retry-After": ["5"]
+     },
+     "body": "{\"code\":\"ISSUER_UNAVAILABLE\",\"error\":\"the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After\"}\n",
+@@ -509,17 +422,6 @@
+       "pull_request": 16247
+     }
+   },
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-=======
+-  "v1/broker-fixed/NO_SUCH_CODE": {
+-    "status": 404,
+-    "content_type": "application/json",
+-    "headers": {
+-      "Link": ["\u003c/api/v2/machine-login-lookups\u003e; rel=\"successor-version\""]
+-    },
+-    "body": "{\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+-  },
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+   "v1/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
+     "status": 503,
+     "content_type": "application/json",
+@@ -538,11 +440,7 @@
+     "status": 429,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"RATE_LIMITED\",\"error\":\"the secrets broker is limiting the calls Dispatch makes; try again in a minute\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -684,7 +582,7 @@
+     "status": 403,
+     "content_type": "application/json",
+     "headers": {
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
++      "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+     },
+     "body": "{\"code\":\"SERVICE_ENDED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+     "message_change": {
+@@ -722,11 +620,7 @@
+     "status": 502,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
+     "message_change": {
+@@ -787,11 +681,7 @@
+     "status": 409,
+     "content_type": "application/json",
+     "headers": {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+       "Link": ["\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""]
+-=======
+-      "Link": ["\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""]
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
+     },
+     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
+     "message_change": {
+diff --git a/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go b/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
+index 7112424ea1c1..b995f194fabd 100644
+--- a/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
+@@ -5,7 +5,6 @@ package access_test
+ import (
+ 	"bytes"
+ 	"encoding/json"
+-	"io"
+ 	"log/slog"
+ 	"maps"
+ 	"net/http"
+@@ -283,39 +282,6 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
+ 	}
+ }
+ 
+-func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T) {
+-	t.Parallel()
+-	rig := apitest.NewFakeBrokerRig(t)
+-	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+-	for body, want := range map[string]struct {
+-		status int
+-		sent   string
+-	}{
+-		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
+-		``:                             {http.StatusBadRequest, ""},
+-		`{"code":`:                     {http.StatusBadRequest, ""},
+-		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
+-		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
+-		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
+-	} {
+-		rig.LastBody = ""
+-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", map[string]any{}, "alice")
+-		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+-		response := httptest.NewRecorder()
+-		handler.ServeHTTP(response, request)
+-		if response.Code != want.status || rig.LastBody != want.sent {
+-			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
+-			continue
+-		}
+-		if want.status == http.StatusOK {
+-			continue
+-		}
+-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
+-			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
+-		}
+-	}
+-}
+-
+ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
+ 	t.Parallel()
+ 	broker, rig := testserver.NewCredentialRelayRig(t, nil)
+diff --git a/packages/envoy/internal/dispatch/api/tests/github/github_test_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/github/github_test_hooks_test.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/github/github_test_hooks_test.go
+index f1ace87680b8..71b59038df66 100644
+--- a/packages/envoy/internal/dispatch/api/tests/github/github_test_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/github/github_test_hooks_test.go
+@@ -28,9 +28,6 @@ func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
+ 	}
+ }
+ 
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-func TestBothGitHubSnippetRoutesKeepTheOriginalValidationTime(t *testing.T) {
+-=======
+ func TestTheReadClaimHookEndsEachClaimOnce(t *testing.T) {
+ 	t.Parallel()
+ 	rig := newSnippetAuthorityRig(t, "PUBLIC")
+@@ -45,8 +42,7 @@ func TestTheReadClaimHookEndsEachClaimOnce(t *testing.T) {
+ 	}
+ }
+ 
+-func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing.T) {
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++func TestBothGitHubSnippetRoutesKeepTheOriginalValidationTime(t *testing.T) {
+ 	t.Parallel()
+ 	rig := newSnippetAuthorityRig(t, "PUBLIC")
+ 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
+diff --git a/packages/envoy/internal/dispatch/api/tests/requests/contract_test.go b/packages/envoy/internal/dispatch/api/tests/requests/contract_test.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/requests/contract_test.go
+index 8ce753cf0489..cb0b092ed266 100644
+--- a/packages/envoy/internal/dispatch/api/tests/requests/contract_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/requests/contract_test.go
+@@ -399,29 +399,14 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
+ 		}
+ 	}
+ 	t.Run("browser looks up and confirms", func(t *testing.T) {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+ 		response := browser(t, http.MethodPost, "/api/v2/machine-login-lookups", map[string]string{"code": first.Code})
+ 		got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
+-		if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.ID ||
++		if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.Record.RecordID ||
+ 			got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
+-			got.Thumbprint == nil || *got.Thumbprint != firstKey {
++			got.Thumbprint == nil || *got.Thumbprint != firstBox.Thumbprint {
+ 			t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
+ 		}
+-		response = browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.ID+"/approve",
+-=======
+-		for _, path := range []string{"/api/v1/credential-requests/machine-lookup", "/api/v2/machine-login-lookups"} {
+-			t.Run(path, func(t *testing.T) {
+-				response := browser(t, http.MethodPost, path, map[string]string{"code": first.Code})
+-				got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
+-				if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.Record.RecordID ||
+-					got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
+-					got.Thumbprint == nil || *got.Thumbprint != firstBox.Thumbprint {
+-					t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
+-				}
+-			})
+-		}
+-		response := browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.Record.RecordID+"/approve",
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++		response = browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.Record.RecordID+"/approve",
+ 			map[string]any{"code": first.Code, "scopes": []string{"approve"}})
+ 		if response.Code != http.StatusOK || apitest.DecodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
+ 			t.Fatalf("approve = %d %s, want 200 approved", response.Code, response.Body.String())
+@@ -477,32 +462,9 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
+ 	})
+ 	for name, login := range map[string]cipherfake.MachineLogin{"machine login": machineLogin, "Dispatch sign-in": signIn} {
+ 		t.Run("approve-only token still decides a "+name, func(t *testing.T) {
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-			key := apitest.ContractSigningKey(t)
+-			detail := ciphertest.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
+-			scope := cipheroauth.Scope
+-			if dispatchSignIn {
+-				detail.Actions = []string{cipheroauth.ScopePerson}
+-				scope = cipheroauth.ScopeDispatch
+-			}
+-			compact, err := ciphertest.SignRequest(key, rig.BrokerURL, []ciphertest.AuthorizationDetail{detail}, "A contract sign-in", apitest.ContractApprover, nil, time.Now())
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			status, body := rig.DeviceAuthorize(t, key, compact, scope)
+-			var created struct {
+-				Code string `json:"user_code"`
+-			}
+-			if err := json.Unmarshal(body, &created); err != nil || status != http.StatusOK || created.Code == "" {
+-				t.Fatalf("device authorization = %d %s, want a code for the %s", status, body, name)
+-			}
+-			input := map[string]any{"code": created.Code}
+-			response := send(caller.Presenting(t, http.MethodPost, "/api/v2/machine-login-lookups", proxyToken, input))
+-=======
+ 			scopes := login.Record.DispatchScopes
+ 			input := map[string]any{"code": login.Code}
+-			response := send(caller.Presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", proxyToken, input))
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++			response := send(caller.Presenting(t, http.MethodPost, "/api/v2/machine-login-lookups", proxyToken, input))
+ 			got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
+ 			if response.Code != http.StatusOK || got.Kind != "launcher_credential" || got.State != "pending" || (got.DispatchScopes != nil) != (scopes != nil) {
+ 				t.Fatalf("approve-only lookup = %d %s, want the pending %s", response.Code, response.Body.String(), name)
+diff --git a/packages/envoy/internal/dispatch/api/tests/requests/v2_broker_refusals_test.go b/packages/envoy/internal/dispatch/api/tests/requests/v2_broker_refusals_test.go
+index e4d2abd564e9..9ab684ed6b28 100644
+--- a/packages/envoy/internal/dispatch/api/tests/requests/v2_broker_refusals_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/requests/v2_broker_refusals_test.go
+@@ -274,8 +274,8 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
+ 		},
+ 		{
+ 			name: "Dispatch's own pod, which an operator has ended", v2Route: "GET /api/v2/credential-grants",
+-			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
+-			call: access.BrokerGrantsCallForTest, status: http.StatusForbidden,
++			v2Path: "/api/v2/credential-grants",
++			call:   access.BrokerGrantsCallForTest, status: http.StatusForbidden,
+ 			body: `{"code":"service_ended","error":"the operator has ended the pod","answer_id":"answer-15"}`,
+ 			want: apicode.ServiceEnded, message: "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
+ 			members: map[string]any{"answer_id": "answer-15"},
+diff --git a/packages/envoy/internal/dispatch/api/usecases/request_key_sight.go b/packages/envoy/internal/dispatch/api/usecases/request_key_sight.go
+remerge CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/usecases/request_key_sight.go
+index 99b24a569660..7f7a20a53781 100644
+--- a/packages/envoy/internal/dispatch/api/usecases/request_key_sight.go
++++ b/packages/envoy/internal/dispatch/api/usecases/request_key_sight.go
+@@ -35,82 +35,30 @@ var keptAnswers = map[string]routing.KeptAnswer{
+ 	"POST /issues/{key}/result-carries/dry-run": routing.KeptDryRun,
+ 	"POST /issues/{key}/check-in/reminders":     routing.KeptReminder,
+ 
+-<<<<<<< f5eb1bb6055a (Join main into the end of 14 old /api/v1 routes)
+-// keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
+-// and whose sight class lets it answer one. KeptQuestion names the project that a question was asked of, or none.
+-// keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
+-// member reads. keptReminder holds a receipt or refusal for its writer even when the issue is public.
+-// keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+-// names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
+-// sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
+-// result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
+-// issue, and keptDryRun is the dry run, which doesn't say where its check stands. keptAgent holds what the agent of the
+-// path said.
+-var keptAnswers = map[string]keptAnswer{
+-	"POST /issues":         KeptIssue,
+-	"POST /projects":       KeptProject,
+-	"POST /going-requests": KeptQuestion,
+-	"POST /going-runs":     KeptRun,
+-
+-	"POST /issues/{key}/results":                KeptCheck,
+-	"POST /issues/{key}/results/dry-run":        keptDryRun,
+-	"POST /issues/{key}/result-carries":         KeptCheck,
+-	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
+-	"POST /issues/{key}/check-in/reminders":     keptReminder,
+-
+-	"POST /agents/{session_id}/interrupts":   keptAgent,
+-	"POST /agents/{session_id}/messages":     keptNoProject,
+-	"POST /broadcasts":                       keptBroadcast,
+-	"DELETE /credential-grants/{id}":         keptNoProject,
+-	"POST /credential-requests/{id}/approve": keptNoProject,
+-	"PUT /credential-requests/{id}/state":    keptNoProject,
+-	"POST /definitions":                      keptNoProject,
+-	"POST /deploys":                          keptNoProject,
+-	"POST /machine-login-lookups":            keptNoProject,
+-	"POST /me/inbox/dismiss":                 keptNoProject,
+-	"POST /me/inbox/dismiss-by-type":         keptNoProject,
+-	"POST /me/inbox/read":                    keptNoProject,
+-	"POST /me/inbox/read-by-type":            keptNoProject,
+-	"PATCH /me/marks":                        keptMarks,
+-	"PATCH /me/marks/{kind}/{id}":            keptMarks,
+-	"PUT /members/{email}":                   keptNoProject,
+-	"POST /priorities":                       keptNoProject,
+-	"PATCH /priorities/{id}":                 keptNoProject,
+-	"DELETE /priorities/{id}":                keptNoProject,
+-	"POST /search-records/{id}/opened-hits":  keptNoProject,
+-	"PUT /settings/delivery":                 keptNoProject,
+-	"DELETE /settings/new-issue":             keptNoProject,
+-	"PUT /settings/new-issue":                keptNoProject,
+-=======
+-	"POST /agents/{session_id}/comments":       routing.KeptNoProject,
+-	"POST /agents/{session_id}/interrupts":     routing.KeptAgent,
+-	"POST /agents/{session_id}/messages":       routing.KeptNoProject,
+-	"POST /broadcasts":                         routing.KeptBroadcast,
+-	"DELETE /credential-grants/{id}":           routing.KeptNoProject,
+-	"POST /credential-grants/{id}/revoke":      routing.KeptNoProject,
+-	"POST /credential-requests/machine-lookup": routing.KeptNoProject,
+-	"POST /credential-requests/{id}/approve":   routing.KeptNoProject,
+-	"POST /credential-requests/{id}/deny":      routing.KeptNoProject,
+-	"POST /credential-requests/{id}/dismiss":   routing.KeptNoProject,
+-	"PUT /credential-requests/{id}/state":      routing.KeptNoProject,
+-	"POST /definitions":                        routing.KeptNoProject,
+-	"POST /deploys":                            routing.KeptNoProject,
+-	"POST /machine-login-lookups":              routing.KeptNoProject,
+-	"POST /me/inbox/dismiss":                   routing.KeptNoProject,
+-	"POST /me/inbox/dismiss-by-type":           routing.KeptNoProject,
+-	"POST /me/inbox/read":                      routing.KeptNoProject,
+-	"POST /me/inbox/read-by-type":              routing.KeptNoProject,
+-	"PATCH /me/marks":                          routing.KeptMarks,
+-	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
+-	"PUT /members/{email}":                     routing.KeptNoProject,
+-	"POST /priorities":                         routing.KeptNoProject,
+-	"PATCH /priorities/{id}":                   routing.KeptNoProject,
+-	"DELETE /priorities/{id}":                  routing.KeptNoProject,
+-	"POST /search-records/{id}/opened-hits":    routing.KeptNoProject,
+-	"PUT /settings/delivery":                   routing.KeptNoProject,
+-	"DELETE /settings/new-issue":               routing.KeptNoProject,
+-	"PUT /settings/new-issue":                  routing.KeptNoProject,
+->>>>>>> 378f70814524 (feat(dispatch): each decision of a statement stands beside it in Spec and under it in Conversation (INFRA-1253) (#21544))
++	"POST /agents/{session_id}/comments":     routing.KeptNoProject,
++	"POST /agents/{session_id}/interrupts":   routing.KeptAgent,
++	"POST /agents/{session_id}/messages":     routing.KeptNoProject,
++	"POST /broadcasts":                       routing.KeptBroadcast,
++	"DELETE /credential-grants/{id}":         routing.KeptNoProject,
++	"POST /credential-requests/{id}/approve": routing.KeptNoProject,
++	"PUT /credential-requests/{id}/state":    routing.KeptNoProject,
++	"POST /definitions":                      routing.KeptNoProject,
++	"POST /deploys":                          routing.KeptNoProject,
++	"POST /machine-login-lookups":            routing.KeptNoProject,
++	"POST /me/inbox/dismiss":                 routing.KeptNoProject,
++	"POST /me/inbox/dismiss-by-type":         routing.KeptNoProject,
++	"POST /me/inbox/read":                    routing.KeptNoProject,
++	"POST /me/inbox/read-by-type":            routing.KeptNoProject,
++	"PATCH /me/marks":                        routing.KeptMarks,
++	"PATCH /me/marks/{kind}/{id}":            routing.KeptMarks,
++	"PUT /members/{email}":                   routing.KeptNoProject,
++	"POST /priorities":                       routing.KeptNoProject,
++	"PATCH /priorities/{id}":                 routing.KeptNoProject,
++	"DELETE /priorities/{id}":                routing.KeptNoProject,
++	"POST /search-records/{id}/opened-hits":  routing.KeptNoProject,
++	"PUT /settings/delivery":                 routing.KeptNoProject,
++	"DELETE /settings/new-issue":             routing.KeptNoProject,
++	"PUT /settings/new-issue":                routing.KeptNoProject,
+ }
+ 
+ func KeptAnswerOf(route core.ApiRoute) routing.KeptAnswer {
