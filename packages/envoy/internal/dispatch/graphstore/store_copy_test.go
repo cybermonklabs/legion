@@ -568,7 +568,7 @@ func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
 	copyRun(t, database, `create table parts (number int generated always as identity, facts int not null)`,
 		`create function slow_when_large() returns trigger language plpgsql as $$
 		declare facts int; begin
-			select count(*) into facts from written where from_kind <> 'priority' and from_id in (select id from workflow_nodes where attributes ? 'issue');
+			select count(*) into facts from written where from_kind not in ('priority', 'issue') and from_id in (select id from workflow_nodes where attributes ? 'issue');
 			if facts > 4 and exists (select from written where from_id = 's1') then perform pg_sleep(60); end if;
 			if facts > 0 then insert into parts (facts) values (facts); end if;
 			return null;
@@ -585,8 +585,8 @@ func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
 		t.Fatalf("the copy is not proved: %s", lines.String())
 	}
 	wantTheGraphEqual(t, database, "after the slow parts")
-	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 4 4 4 4 1 8 1" {
-		t.Errorf("the facts came in parts of %s, want the 29 of the slow issue in fours and the 9 of the next one in eights", parts)
+	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 4 4 4 4 4 1 8 1" {
+		t.Errorf("the facts came in parts of %s, want the 33 of the slow issue in fours and the 9 of the next one in eights", parts)
 	}
 	if log := lines.String(); strings.Count(log, "kept its locks for its 1s") != 1 || strings.Contains(log, "level=ERROR") {
 		t.Errorf("the log does not name the one step that was stopped, or calls it an error: %s", log)
