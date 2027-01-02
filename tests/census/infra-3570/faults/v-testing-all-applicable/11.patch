@@ -1,0 +1,11 @@
+Fault: a current published check set with no checks is read as a missing set, so the tester report waits
+Expect: before finalization the exact independent tester did not stand at check serial 1
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8..73cb030062d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -351,3 +351,3 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
+ 		}
+-		if !scopeCurrent(set, facts) || set.Serial == 0 {
++		if !scopeCurrent(set, facts) || set.Serial == 0 || len(set.Checks) == 0 {
+ 			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
