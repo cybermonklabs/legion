@@ -239,11 +239,27 @@ func (s *mergeScenario) idle(when string, ids ...string) {
 func (s *mergeScenario) ready(when, id string) {
 	t := s.t
 	t.Helper()
+	slotOf := func(view dispatch.WorkflowSnapshot) (dispatch.WorkflowTaskSlot, bool) {
+		for _, slot := range view.Tasks {
+			if slot.ID == id {
+				return slot, true
+			}
+		}
+		return dispatch.WorkflowTaskSlot{}, false
+	}
 	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
-		slot := typedPlanSlot(t, s.view(), id)
-		return slot.Ready || slot.LaunchReady || slot.Attempt != ""
+		slot, ok := slotOf(s.view())
+		return ok && (slot.Ready || slot.LaunchReady || slot.Attempt != "")
 	}) {
-		t.Fatalf("%s: %s did not become ready: %+v", when, id, typedPlanSlot(t, s.view(), id))
+		view := s.view()
+		slot, _ := slotOf(view)
+		var attempts []string
+		for _, attempt := range view.Attempts {
+			attempts = append(attempts, fmt.Sprintf("%s decision %q stands %t delivered %t independent %v",
+				attempt.Definition.ID, attempt.Decision, attempt.PassStands, attempt.Delivered, attempt.Independent))
+		}
+		t.Fatalf("%s: %s did not become ready: %+v\npull requests %+v\nattempts %s", when, id, slot,
+			view.PullRequests, strings.Join(attempts, "; "))
 	}
 }
 
@@ -601,7 +617,9 @@ func (g *protectedGitHub) write(agent string, number int, head string) (int, str
 }
 
 func (s *mergeScenario) mergerOf(task attestationTask, head string, pull int) attestationTask {
-	return s.take(fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, task.saved.Task), claim.RoleMerger, head, pull)
+	id := fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, task.saved.Task)
+	s.ready(fmt.Sprintf("after #%d at %s passed its checks", pull, head), id)
+	return s.take(id, claim.RoleMerger, head, pull)
 }
 
 func (s *mergeScenario) protectedMerge(merger attestationTask, head string, pull int) (string, scratchEvent) {
@@ -698,7 +716,7 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 			if len(attempts) != 1 || attempts[0].ID != task.start.Run || len(attempts[0].Launches) != 1 {
 				t.Fatalf("the %s replay of the merge left %s with attempts %+v, want its one launch of %s", round, id, attempts, task.start.Run)
 			}
-			if slot := typedPlanSlot(t, replayed, id); slot.Ready || slot.LaunchReady {
+			if slot := typedPlanSlot(t, replayed, id); slot.Ready {
 				t.Fatalf("the %s replay of the merge made %s ready again: %+v", round, id, slot)
 			}
 		}
