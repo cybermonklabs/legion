@@ -777,12 +777,19 @@ self_test_hung() {
     says("UNKNOWN the work of the agent"; "tool-call-hangs"; .before.task = null)'
 }
 
+# shellcheck disable=SC2016
+notices='
+  # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key. Its message
+  # has only the kind and the issue, and its payload the whole sentence.
+  def took: .status != null and .status >= 200 and .status < 300;
+  def sendings: group_by([.to, (.key // "" | select(. != "")) // .at])[];'
+
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
 # call that was cancelled too, each with a mark of its own, and that one is no answer. Nor is an answer that Claude Code
 # writes by itself, when it loads a conversation or when a request failed. A message with a name comes from Oh My Pi
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
-talk='
+talk=$notices'
   def tools($run): {"tool-call-hangs": ["Read", "bash"], "daemon-down": ["Read", "bash"], "architect-hangs": ["Read", "bash"],
     "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"], "own-deadline": ["Bash", "bash"],
     "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"],
@@ -808,13 +815,10 @@ talk='
   def agent($agents; $role): [$agents[] | select(.role == $role)] | first;
   def receiver($agents): . as $to | if test("-(architect|controller|implementer)$") then capture("-(?<role>[a-z]+)$").role
     else [$agents[] | select(.conversation == $to) | .role] | first // $to end;
-  # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key. Its message
-  # has only the kind and the issue, and its payload the whole sentence.
-  def took: .status != null and .status >= 200 and .status < 300;
   def sent($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
-      group_by([.to, (.key // "" | select(. != "")) // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
+      sendings | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
       {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'

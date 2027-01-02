@@ -1199,13 +1199,14 @@ function endPrograms(role: string, seconds: number, file: string) {
   while (Date.now() < until && fs.existsSync(file)) {
     for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
       try {
-        if (!/^(claude|omp|codex)/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8"))) continue;
+        const name = fs.readFileSync(`/proc/${pid}/comm`, "utf8").match(/^(claude|omp|codex)/)?.[0];
+        if (!name) continue;
         const settings = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
-        const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
+        const start = settings.find((each) => each.startsWith("LEGION_GENERATION="))?.split("=")[1];
+        if (!start || !settings.includes(`LEGION_ROLE=${role}`)) continue;
         process.kill(Number(pid), "SIGKILL");
         const ended = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
-        fs.writeSync(ended, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+        fs.writeSync(ended, `${Date.now() / 1000} ${start} ${name}\n`);
         fs.closeSync(ended);
       } catch {}
     Bun.sleepSync(100);
@@ -1216,7 +1217,8 @@ const barFile = (role: string) => `/tmp/agent-staging-bar-${role}`;
 
 function barring(role: string, seconds: number, file: string): string[] {
   const code = `(${endPrograms})(${[role, seconds, file].map((each) => JSON.stringify(each)).join()})`;
-  const script = 'f=$1; shift; setsid "$@" >/dev/null 2>&1 & until [ -e "$f" ]; do sleep 0.1; done';
+  const script =
+    'f=$1; shift; setsid "$@" >/dev/null 2>&1 & n=300; until [ -e "$f" ] || [ "$n" = 0 ]; do n=$((n - 1)); sleep 0.1; done; [ -e "$f" ]';
   return ["sh", "-c", script, "sh", file, "bun", "-e", code];
 }
 
@@ -1789,8 +1791,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "barred": {
       const said = await inPod(await needPod(issue), "cat", barFile(role));
       return said.split("\n").flatMap((line) => {
-        const [at, start] = line.split(" ").map(Number);
-        return line === "" ? [] : [{ at, start }];
+        const [at, start, program] = line.split(" ");
+        return line === "" ? [] : [{ at: Number(at), start: Number(start), program }];
       });
     }
     case "agents": {
@@ -2569,6 +2571,7 @@ async function selfTest() {
   const agentOf = (role: string, start: string) =>
     Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
   const spared = agentOf(`${barred}x`, "1");
+  const unnumbered = agentOf(barred, "");
   const killed = agentOf(barred, "1");
   const bars = join(daemonFiles, "bar");
   await run(barring(barred, 60, bars));
@@ -2577,17 +2580,17 @@ async function selfTest() {
   await killedToo.exited;
   same(
     "who is barred",
-    [killed, killedToo, spared].map((each) => each.signalCode),
-    ["SIGKILL", "SIGKILL", null]
+    [killed, killedToo, spared, unnumbered].map((each) => each.signalCode),
+    ["SIGKILL", "SIGKILL", null, null]
   );
   while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
-  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+$/gm), [" 1", " 2"]);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+ \w+$/gm), [" 1 omp", " 2 omp"]);
   rmSync(bars);
   await Bun.sleep(500);
   const later = agentOf(barred, "3");
   await Bun.sleep(500);
   same("who starts after the bar", later.signalCode, null);
-  for (const each of [spared, later]) {
+  for (const each of [spared, unnumbered, later]) {
     each.kill();
     await each.exited;
   }

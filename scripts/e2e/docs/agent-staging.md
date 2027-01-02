@@ -139,7 +139,7 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `barred`: each program that `bar` ended for the role, as the time `at` and the number `start` of its start.
+- `barred`: each program that `bar` ended for the role, as the time `at`, the number `start` of its start and its name `program` (`claude`, `omp` or `codex`).
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
