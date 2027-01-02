@@ -18,6 +18,8 @@ go_test(
         "client_test.go",
         "record_test.go",
     ],
-    embed = [":signinclient"],
-    deps = ["//packages/envoy/signinclient/signinclienttest"],
+    deps = [
+        ":signinclient",
+        "//packages/envoy/signinclient/signinclienttest",
+    ],
 )

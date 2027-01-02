@@ -10,23 +10,40 @@
 //   - Read the sending time before each call of Changes. Instances that share saved state read it from the clock of
 //     their shared database.
 //   - Discard a reply that a later request has superseded, before any fault is reported and before any change of
-//     freshness.
+//     freshness. Check this again, with the saved positions, in the transaction that saves the result.
 //   - Stop and alert on ErrMalformed, also when the signed fault is a number that went back, and on a RestartError
 //     for a new history or a conflict. Alert on an UnsupportedKindError, and apply its known ends.
-//   - Compare it with the saved position. In one history the number never goes back. The saved number never comes with
-//     another entry ID, nor the saved entry ID with another number. No index of all earlier entry IDs is needed.
 //   - Save the applied ends, Changes.Position, Changes.Signed and the sending time in one transaction. The authority
 //     appends each end once. If a later entry repeats a record all the same, keep the first end for good.
 //
+// The service also saves each verified position that it has not applied yet. It can have several at once, and they
+// outlive its own restart. With them it finds an authority that was restored under the same history name, if that
+// authority never gives an entry ID twice:
+//   - Verified positions are Changes.Position, Page.Position, UnsupportedKindError.Latest and the Latest of a gap.
+//     Save each before the next call.
+//   - Pass the greatest saved or applied position to each call as highest. Choose it before the first page of a
+//     snapshot, and pass the same one for all its pages. An answer that cannot contain it is a RestartError.
+//   - The call compares no other saved position. So compare each one yourself when the entries reach its number: the
+//     entry with that number must have its entry ID. Otherwise stop and alert as after a conflict, and apply nothing
+//     from that answer.
+//   - Remove a saved position only in the transaction that applies the entries up to its number, and only if its entry
+//     matched. That an answer ends higher is not enough. An UnsupportedKindError removes none and extends no
+//     freshness, because Known can leave that entry out.
+//   - After a new history or a conflict, only an operator's decision resets these positions. Snapshot takes the zero
+//     Position if the service has no verified position yet. Changes needs one.
+//
 // Only Changes with a nil error can open access or extend freshness. No page does. After a gap or a restore:
 //   - Keep every end that was applied before, also when the new history is empty.
-//   - Apply all pages of one snapshot. Remember the ID of the last entry of each page, because Cursor.After holds only
-//     its number, and stop and alert if the next page uses that ID again.
-//   - Catch up with Changes from the snapshot's Position, and then get a fresh confirmation from Changes. Stay closed
-//     until then.
+//   - Apply all pages of one snapshot, and pass the same highest position for each. Remember the ID of the last entry
+//     of each page, because Cursor.After holds only its number, and stop and alert if the next page uses that ID again.
+//   - Catch up with Changes from the snapshot's Position, and then get a fresh confirmation: one more Changes with a
+//     nil error, with or without entries. Stay closed until then.
 //
 // The service sets a time limit for each call. Its freshness deadlines count the time that a machine was suspended, and
-// no error extends them. After any other error it asks again, with a delay that grows up to a limit.
+// no error extends them. After any other error it asks again, with a delay that grows up to a limit. It alerts when such
+// errors last, because some do not end by themselves: a new key that the service was not given, or a saved position that
+// Changes refuses. The text of a network error leaves its cause out. errors.Unwrap gives that cause, and it can quote
+// what the peer sent.
 package signinclient
 
 import (
@@ -51,20 +68,24 @@ import (
 // changes than fit answers with a gap.
 const MaxReplyBytes = 1 << 20
 
+// Config is what New needs. Only HTTP can be left out.
+//   - URL is the full address of the authority's read: https, or http to a literal loopback address, because a name
+//     such as localhost can resolve to another machine. It has no user name and no fragment.
+//   - Source is the name that the authority signs as its own. It stays the same when the authority is restored.
+//   - Keys holds the trusted keys by key ID. The client takes no key from a reply.
+//   - Kinds holds the kinds that the service applies. It is no filter: an entry of another kind stops Changes and
+//     Snapshot with an UnsupportedKindError until the service applies that kind too. Never name a kind that it does
+//     not apply.
+//   - HTTP sends the requests, and its transport adds the service's credentials. Nil means http.Client's zero value.
 type Config struct {
-	// URL is the full address of the authority's read: https, or http to a literal loopback address. It has no user name
-	// and no fragment.
-	URL string
-	// Source is the name that the authority signs as its own. It stays the same when the authority is restored.
+	URL    string
 	Source string
-	// Keys holds the trusted keys by key ID. The client takes no key from a reply.
-	Keys map[string]ed25519.PublicKey
-	// Kinds holds the kinds that the service can apply.
-	Kinds []Kind
-	// HTTP sends the requests, and its transport adds the service's credentials. Nil means http.Client's zero value.
-	HTTP *http.Client
+	Keys   map[string]ed25519.PublicKey
+	Kinds  []Kind
+	HTTP   *http.Client
 }
 
+// Client asks one authority. Goroutines can share it. It never changes, so a new key needs a new Client.
 type Client struct {
 	url    string
 	source string
@@ -73,6 +94,8 @@ type Client struct {
 	http   http.Client
 }
 
+// New checks and copies config. It refuses a key of zeros, because anyone can make signatures for a key that was never
+// filled in. Its copy of config.HTTP follows no redirect, which would take the credentials to another address.
 func New(config Config) (*Client, error) {
 	if !safeAddress(config.URL) {
 		return nil, errors.New("signinclient: the URL is not a plain https address, or http to a literal loopback address")
@@ -85,8 +108,8 @@ func New(config Config) (*Client, error) {
 	}
 	keys := make(map[string]ed25519.PublicKey, len(config.Keys))
 	for id, key := range config.Keys {
-		if !plain(id) || len(key) != ed25519.PublicKeySize {
-			return nil, errors.New("signinclient: a trusted key has no usable key ID or is not an Ed25519 public key")
+		if !plain(id) || len(key) != ed25519.PublicKeySize || bytes.Equal(key, make([]byte, ed25519.PublicKeySize)) {
+			return nil, fmt.Errorf("signinclient: the trusted key %q has no usable ID or is no usable Ed25519 public key", id)
 		}
 		keys[id] = slices.Clone(key)
 	}
@@ -95,20 +118,17 @@ func New(config Config) (*Client, error) {
 	}
 	for i, kind := range config.Kinds {
 		if kind.parts() == 0 || slices.Contains(config.Kinds[:i], kind) {
-			return nil, errors.New("signinclient: a supported kind is unknown or named twice")
+			return nil, fmt.Errorf("signinclient: the supported kind %q is unknown or named twice", kind)
 		}
 	}
 	client := &Client{url: config.URL, source: config.Source, keys: keys, kinds: slices.Clone(config.Kinds)}
 	if config.HTTP != nil {
 		client.http = *config.HTTP
 	}
-	// The transport adds credentials to every request, so a followed redirect would give them to another address.
 	client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return client, nil
 }
 
-// safeAddress says whether credentials may go to an address. A name such as localhost can resolve to another machine,
-// so http needs the loopback address itself.
 func safeAddress(text string) bool {
 	address, err := url.Parse(text)
 	if err != nil || address.User != nil || strings.Contains(text, "#") {
@@ -143,41 +163,51 @@ func (p Position) valid() bool {
 	return p.Number > 0 && plain(p.History) && plain(p.EntryID)
 }
 
+func (p Position) reaches(q Position) bool {
+	return p == q || (p.History == q.History && p.Number > q.Number && p.EntryID != q.EntryID)
+}
+
 // Entry is one signed end of one record. The authority appends each end once. A record that is named again all the same
 // comes back as an entry of its own, because only the service knows which ends it has applied. It keeps the first.
+// RecordID is RecordID(Kind, Parts...), which the client computes. It is not in the signed JSON, and an Entry that is
+// saved as JSON loses it.
 type Entry struct {
-	Number int64     `json:"number"`
-	ID     string    `json:"entry_id"`
-	Time   time.Time `json:"time"`
-	Kind   Kind      `json:"kind"`
-	Parts  []string  `json:"parts"`
-	// RecordID is computed with RecordID(Kind, Parts...). It is not in the signed JSON, and the JSON of an Entry leaves
-	// it out.
-	RecordID string `json:"-"`
+	Number   int64     `json:"number"`
+	ID       string    `json:"entry_id"`
+	Time     time.Time `json:"time"`
+	Kind     Kind      `json:"kind"`
+	Parts    []string  `json:"parts"`
+	RecordID string    `json:"-"`
 }
 
 // Changes holds every entry after the position that was asked from, up to Position, in the order of their numbers.
+//
+// Wait is the signed time to wait before the next request. The entries are applied right away. Signed is the whole
+// signed reply as it was received, for the service to save beside Position as evidence. This package cannot check it
+// again, because the client keeps no challenge.
 type Changes struct {
 	Position Position
 	Entries  []Entry
-	// Wait is the signed time to wait before the next request. The reply itself is applied right away.
-	Wait time.Duration
-	// Signed is the whole signed reply as it was received, for the service to save beside Position.
-	Signed []byte
+	Wait     time.Duration
+	Signed   []byte
 }
 
-// Changes asks for the entries after a position. With a nil error, the service is at Changes.Position once it has
-// applied them. Any error confirms nothing.
-func (c *Client) Changes(ctx context.Context, after Position) (Changes, error) {
+// Changes asks for the entries after a position that the service has applied. highest is the highest verified position
+// that it saved, and an answer that cannot contain it is a RestartError. With a nil error, the service is at
+// Changes.Position once it has applied the entries. Any error confirms nothing.
+func (c *Client) Changes(ctx context.Context, after, highest Position) (Changes, error) {
 	if !after.valid() {
 		return Changes{}, errors.New("signinclient: the position to ask from is not one that an authority gives")
+	}
+	if !highest.valid() || !highest.reaches(after) {
+		return Changes{}, errors.New("signinclient: the highest position is not one that an authority gives, or is behind")
 	}
 	reply, err := c.ask(ctx, request{After: &after})
 	if err != nil {
 		return Changes{}, err
 	}
 	if reply.Outcome != "changes" {
-		return Changes{}, reply.restart(after)
+		return Changes{}, reply.restart(after, highest)
 	}
 	read, err := c.follow(after, reply)
 	if err != nil {
@@ -186,8 +216,8 @@ func (c *Client) Changes(ctx context.Context, after Position) (Changes, error) {
 	if read.reached != reply.Position || reply.More != nil {
 		return Changes{}, malformed("the changes do not end at the signed position")
 	}
-	if read.unsupported > 0 {
-		return Changes{}, &UnsupportedKindError{Count: read.unsupported, Known: read.known, Wait: reply.wait}
+	if err := reply.check(read, highest); err != nil {
+		return Changes{}, err
 	}
 	return Changes{Position: reply.Position, Entries: read.known, Wait: reply.wait, Signed: reply.signed}, nil
 }
@@ -200,24 +230,30 @@ type Cursor struct {
 
 // Page is a part of the snapshot at Position. All pages of a snapshot together hold every entry from number 1 to
 // Position.
+//
+// Position is where the whole snapshot ends: the service is there only after it has applied every page. Next asks for
+// the page after this one. After the last page, Snapshot refuses it. Wait is the signed time to wait before the next
+// request. The page itself is applied right away. Signed is the whole signed reply as it was received. It shows one
+// page, not that the others were applied.
 type Page struct {
 	Position Position
 	Entries  []Entry
-	// Next asks for the page after this one. After the last page, Snapshot refuses it.
-	Next Cursor
-	Last bool
-	// Wait is the signed time to wait before the next request. The page itself is applied right away.
-	Wait time.Duration
-	// Signed is the whole signed reply as it was received. It shows one page, not that the others were applied.
-	Signed []byte
+	Next     Cursor
+	Last     bool
+	Wait     time.Duration
+	Signed   []byte
 }
 
 // Snapshot asks for one page of a snapshot. No page opens access or extends freshness: after the last one, ask Changes
-// from its Position.
-func (c *Client) Snapshot(ctx context.Context, from Cursor) (Page, error) {
+// from its Position. highest is the highest verified position that the service saved, the same for all pages of one
+// snapshot, or Position{} if it has none yet. An answer that cannot contain it is a RestartError.
+func (c *Client) Snapshot(ctx context.Context, from Cursor, highest Position) (Page, error) {
 	first := from == Cursor{}
 	if !first && (!from.At.valid() || from.After <= 0 || from.After >= from.At.Number) {
 		return Page{}, errors.New("signinclient: the cursor is not one that an earlier page of the snapshot gives")
+	}
+	if highest != (Position{}) && (!highest.valid() || (!first && !from.At.reaches(highest))) {
+		return Page{}, errors.New("signinclient: the highest position is not one that an authority gives, or is beyond the cursor")
 	}
 	reply, err := c.ask(ctx, request{Snapshot: &from})
 	if err != nil {
@@ -227,7 +263,7 @@ func (c *Client) Snapshot(ctx context.Context, from Cursor) (Page, error) {
 		if first {
 			return Page{}, malformed("the first page of a snapshot has another outcome")
 		}
-		return Page{}, reply.restart(from.At)
+		return Page{}, reply.restart(from.At, highest)
 	}
 	if !first && reply.Position != from.At {
 		return Page{}, malformed("the pages of the snapshot have different positions")
@@ -243,8 +279,8 @@ func (c *Client) Snapshot(ctx context.Context, from Cursor) (Page, error) {
 	if reply.More == nil || *reply.More == last {
 		return Page{}, malformed("the page does not say correctly whether more follow")
 	}
-	if read.unsupported > 0 {
-		return Page{}, &UnsupportedKindError{Count: read.unsupported, Known: read.known, Wait: reply.wait}
+	if err := reply.check(read, highest); err != nil {
+		return Page{}, err
 	}
 	return Page{
 		Position: reply.Position,

@@ -61,6 +61,7 @@ func TestRecordIDRefusesPartsWithoutOneText(t *testing.T) {
 		{"generation in other digits", signinclient.KindBinding, []string{"session-a", "\u0663"}},
 		{"unknown kind", "later", []string{"x"}},
 		{"empty kind", "", []string{"x"}},
+		{"unknown kind without parts", "later", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got, err := signinclient.RecordID(test.kind, test.parts...); err == nil || got != "" {
@@ -93,7 +94,6 @@ func TestRecordIDKeepsPartsApart(t *testing.T) {
 
 func TestRecordIDIsAtMost2048Bytes(t *testing.T) {
 	const most = 2048
-	// A registration's ID is the JSON text of its row with these 18 bytes around it.
 	registration := func(row string) []string { return []string{"pod", "m", "s", row} }
 	registrationID := func(rowJSON string) string { return `["pod","m","s","` + rowJSON + `"]` }
 	const clef = "\U0001D11E"
@@ -101,8 +101,7 @@ func TestRecordIDIsAtMost2048Bytes(t *testing.T) {
 		name  string
 		kind  signinclient.Kind
 		parts []string
-		// want is empty for an ID that is refused.
-		want string
+		want  string
 	}{
 		{"ASCII at the limit", signinclient.KindToken, []string{strings.Repeat("t", most)}, strings.Repeat("t", most)},
 		{"ASCII one byte over", signinclient.KindToken, []string{strings.Repeat("t", most+1)}, ""},
@@ -129,7 +128,6 @@ func TestRecordIDIsAtMost2048Bytes(t *testing.T) {
 			"escaped backslashes at the limit", signinclient.KindRegistration, registration(strings.Repeat(`\`, (most-18)/2)),
 			registrationID(strings.Repeat(`\\`, (most-18)/2)),
 		},
-		// The parts have about half the bytes of their JSON text.
 		{
 			"escaped quotes one byte over", signinclient.KindRegistration,
 			registration(strings.Repeat(`"`, (most-18)/2) + "r"), "",
