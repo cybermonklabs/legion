@@ -154,8 +154,6 @@ func placeChecker(id, agent string) dispatch.WorkflowTask {
 	return task
 }
 
-// placeSwap is a pod whose only place holds an idle agent that reported its task, and the ready task of
-// another agent that takes that place.
 type placeSwap struct {
 	r        *issueRig
 	st       *store.Store
@@ -168,8 +166,6 @@ type placeSwap struct {
 	lost     chan string
 }
 
-// newPlaceSwap has the agent of left report its task in the pod's only place, and readies next, which
-// attests the reports of inputs.
 func newPlaceSwap(t *testing.T, left, next dispatch.WorkflowTask, inputs ...dispatch.WorkflowAttempt) placeSwap {
 	t.Helper()
 	ctx := t.Context()
