@@ -1,6 +1,7 @@
 /** @stack real typing in the Conversation outline: a key typed on the blank line of a tree of 400
  *  posts costs at most three times what it costs in a tree of 20, its first letter restyles at most
- *  1.5 times as many elements, and each field of the outline keeps what a person writes in it - the
+ *  1.5 times as many elements while the notice of a new version is open, and each field of the
+ *  outline keeps what a person writes in it - the
  *  blank line, the editor of the person's own post opened from its menu, and a check's Fails
  *  when: an input method's composition and the keys pressed while it composes, undo and redo, the
  *  caret after a letter typed between two words, a picked mention, a draft kept over a reload,
@@ -34,6 +35,7 @@ const ROUNDS = 3;
 const MOST = 3;
 
 const MOST_RESTYLED = 1.5;
+const NEWER_BUILD = "/assets/index-AAAAAAAA.js";
 
 const OWN = "A post of my own.";
 
@@ -289,6 +291,8 @@ interface TraceEvent {
 async function firstLetterRestyle(page: Page, key: string, rows: number): Promise<number> {
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(treeOf(page).locator('[data-tree-row^="comment/"]')).toHaveCount(rows);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
   await page.locator("[data-tree-blank]").tap();
   const field = rowWords(page);
   await expect(field).toBeFocused();
@@ -355,10 +359,13 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
   });
 
   // SLOW(>=2s): 420 posts written through the API, then two page loads and one letter typed in each under a trace.
-  test(`tree-typing-restyle: the first letter typed on the blank line of a tree of ${LONG} posts restyles at most ${MOST_RESTYLED} times as many elements as in a tree of ${SHORT}`, async ({
+  test(`tree-typing-restyle: while the notice of a new version is open, the first letter typed on the blank line of a tree of ${LONG} posts restyles at most ${MOST_RESTYLED} times as many elements as in a tree of ${SHORT}`, async ({
     page,
   }) => {
     test.setTimeout(180_000);
+    await page.route("**/api/v2/dashboard-builds", (route) =>
+      route.fulfill({ json: { items: [{ entry: NEWER_BUILD }], limit: 50, offset: 0, total: 1 } })
+    );
     const short = await seededTree("A short conversation", SHORT);
     const long = await seededTree("A long conversation", LONG);
     const shortCount = await firstLetterRestyle(page, short, SHORT);
