@@ -2,8 +2,10 @@ package rank
 
 import (
 	"context"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -79,6 +81,10 @@ func TestARunPassesTheNextRankWhereNoneIsFreeBeforeIt(t *testing.T) {
 		{sortedRanks{"a", "a", "a00", "a00U"}, 2, []string{"a0", "a00F"}},
 		{sortedRanks{"a", "a", "a", "a00"}, 3, []string{"a0", "b", "c"}},
 		{sortedRanks{"a", "a", "a", "a0"}, 3, []string{"a0U", "b", "c"}},
+		{sortedRanks{"a", "a000"}, 1, []string{"a00"}},
+		{sortedRanks{"a", "a", "a000"}, 2, []string{"a0", "a00"}},
+		{sortedRanks{"a", "a", "a", "a0000"}, 3, []string{"a0", "a00", "a000"}},
+		{sortedRanks{"a", "a", "a", "a000"}, 3, []string{"a0", "a00", "b"}},
 		{sortedRanks{"a", "a", "b"}, 2, []string{"aU", "aV"}},
 	} {
 		made, err := PlaceRun(t.Context(), row.list, "a", "", row.count)
@@ -87,6 +93,59 @@ func TestARunPassesTheNextRankWhereNoneIsFreeBeforeIt(t *testing.T) {
 		}
 		if !slices.Equal(made, row.want) {
 			t.Errorf("%d rows placed after \"a\" in %v: got %v, want %v", row.count, row.list, made, row.want)
+		}
+	}
+}
+
+func TestARunPassesNoRankWhileRanksAreFreeBeforeIt(t *testing.T) {
+	t.Parallel()
+	ranks := sortedRanks{"0", "00", "000", "0U", "1", "10", "100", "a", "a0", "a00", "a000", "a0000", "a0U", "a10", "b"}
+	for held := range uint(1) << len(ranks) {
+		if bits.OnesCount(held) > 5 {
+			continue
+		}
+		var board sortedRanks
+		for at, rank := range ranks {
+			if held&(1<<at) != 0 {
+				board = append(board, rank)
+			}
+		}
+		for at, after := range board {
+			for count := 2; count <= 5; count++ {
+				made, err := PlaceRun(t.Context(), board, after, "", count)
+				if err != nil {
+					t.Fatal(err)
+				}
+				free, next := count, ""
+				if at+1 < len(board) {
+					next = board[at+1]
+					if zeros, prefixed := strings.CutPrefix(next, after); prefixed && strings.Trim(zeros, "0") == "" {
+						free = min(count, len(zeros)-1)
+					}
+				}
+				above := after
+				for i, rank := range made {
+					switch {
+					case rank <= above:
+						t.Fatalf("%d rows placed after %q in %q: got %q, whose row %d is not above %q", count, after, board, made, i, above)
+					case i < free && next != "" && rank >= next:
+						t.Fatalf("%d rows placed after %q in %q: got %q, whose row %d passes %q, with %d ranks free before it", count, after, board, made, i, next, free)
+					case i >= free && rank <= next:
+						t.Fatalf("%d rows placed after %q in %q: got %q, whose row %d is not above %q, with %d ranks free before it", count, after, board, made, i, next, free)
+					case i > 0 && slices.Contains(board, rank):
+						t.Fatalf("%d rows placed after %q in %q: got %q, whose row %d takes a rank of the list", count, after, board, made, i)
+					}
+					for _, passed := range board {
+						if i > 0 && above < passed && passed < rank {
+							if passed != above+"0" {
+								t.Fatalf("%d rows placed after %q in %q: got %q, whose row %d passes %q, though a rank is free between %q and it", count, after, board, made, i, passed, above)
+							}
+							above = passed
+						}
+					}
+					above = rank
+				}
+			}
 		}
 	}
 }

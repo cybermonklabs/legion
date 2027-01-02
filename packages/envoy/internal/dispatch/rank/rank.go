@@ -21,8 +21,15 @@ func Fits(prev, next string) bool {
 	if prev >= next {
 		return false
 	}
+	return zerosAfter(prev, next) != 1
+}
+
+func zerosAfter(prev, next string) int {
 	zeros, prefixed := strings.CutPrefix(next, prev)
-	return !prefixed || strings.Trim(zeros, "0") != "" || len(zeros) > 1
+	if !prefixed || strings.Trim(zeros, "0") != "" {
+		return 0
+	}
+	return len(zeros)
 }
 
 // Between makes a key that sorts after prev and before next, "" for either being unbounded. It

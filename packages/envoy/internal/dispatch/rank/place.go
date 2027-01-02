@@ -28,8 +28,10 @@ func Place(ctx context.Context, list List, after, before string) (string, error)
 	return ranks[0], nil
 }
 
-// PlaceRun is Place for count rows that stand one after the other, in the order of the answer. A row
-// after the first for which no key fits below the next rank takes its place above that rank.
+// PlaceRun is Place for count rows that stand one after the other, in the order of the answer. They
+// take each key that is free below the next rank before a row passes that rank: where the next rank
+// is the bound followed by '0's, a key that Between makes can leave free keys below it. A row after
+// the first for which no key fits below the next rank takes the first free place above that rank.
 func PlaceRun(ctx context.Context, list List, after, before string, count int) ([]string, error) {
 	var err error
 	switch {
@@ -54,7 +56,11 @@ func PlaceRun(ctx context.Context, list List, after, before string, count int) (
 				return nil, err
 			}
 		}
-		after = Between(after, before)
+		if count > 1 && zerosAfter(after, before) > 1 {
+			after += "0"
+		} else {
+			after = Between(after, before)
+		}
 		ranks[i] = after
 	}
 	return ranks, nil
