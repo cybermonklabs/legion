@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -144,7 +143,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 				return held
 			}
 			write("older")
-			if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
+			if err := database.MigrateThrough(t.Context(), migrationBefore(t, part[0].Version)); err != nil {
 				t.Fatal(err)
 			}
 			for _, migration := range part {
