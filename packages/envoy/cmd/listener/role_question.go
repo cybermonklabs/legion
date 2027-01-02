@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -44,14 +45,14 @@ func unsaid(wait time.Duration) native.RoleLeaseRead {
 
 func (p *rolePass) refuseQuestion(msg *nats.Msg, _, why string) {
 	p.logger.Warn("role question turned away: " + why)
-	p.say(msg, unsaid(roleQuestionLater))
+	p.say(msg, unsaid(roleQuestionLater), nil)
 }
 
 func (p *rolePass) serveQuestion(msg *nats.Msg, arrived time.Time) {
 	question, err := readRoleQuestion(msg.Data)
 	if err != nil {
 		p.logger.Error("role question cannot be read", slog.String("error", err.Error()))
-		p.say(msg, unsaid(roleQuestionUnreadable))
+		p.say(msg, unsaid(roleQuestionUnreadable), nil)
 		return
 	}
 	p.requests.Inc([2]string{"credential", credentialRolePass}, [2]string{"path", p.subject})
@@ -65,13 +66,17 @@ func (p *rolePass) serveQuestion(msg *nats.Msg, arrived time.Time) {
 			slog.String("role", question.Role), slog.String("project", question.Project), slog.String("error", err.Error()))
 		answer = unsaid(roleQuestionLater)
 	}
-	p.say(msg, answer)
+	p.say(msg, answer, err)
 }
 
-func (p *rolePass) say(msg *nats.Msg, answer native.RoleLeaseRead) {
+func (p *rolePass) say(msg *nats.Msg, answer native.RoleLeaseRead, unsaid error) {
 	body, err := native.EncodeRoleLeaseRead(answer)
 	if err == nil {
-		err = msg.Respond(body)
+		header := http.Header{}
+		if away, is := awayOf(unsaid); is {
+			away.nameSideChange(header)
+		}
+		err = respondPassed(msg, body, header)
 	}
 	if err != nil {
 		p.logger.Error("listener could not answer a role question", slog.String("error", err.Error()))
@@ -110,7 +115,7 @@ func whoHolds(ctx context.Context, d *listenerDeps, question native.RolePassRead
 	if caller.Kind == native.RoleCallerSession {
 		hold = d.privateProjects.holdNaming(caller.Scope.Projects)
 	}
-	held, err := resolveRoleHolderFromLeaders(ctx, d, contracts.RoleClaimKey(question.Project, question.Role))
+	held, err := resolveHere(ctx, d, contracts.RoleClaimKey(question.Project, question.Role), true)
 	if err != nil {
 		return native.RoleLeaseRead{}, err
 	}

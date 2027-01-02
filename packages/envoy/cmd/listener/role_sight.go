@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+type roleLook struct {
+	done chan struct{}
+	key  roleKey
+}
+
+type roleLooks struct {
+	next *roleLook
+	turn sync.Mutex
+}
+
+func (s *roleSides) fresh(ctx context.Context, key string) roleKey {
+	s.mu.Lock()
+	looks := s.looks[key]
+	if looks == nil {
+		if s.looks == nil {
+			s.looks = map[string]*roleLooks{}
+		}
+		looks = &roleLooks{}
+		s.looks[key] = looks
+	}
+	look := looks.next
+	if look == nil {
+		look = &roleLook{done: make(chan struct{})}
+		looks.next = look
+		go s.lookInTurn(context.WithoutCancel(ctx), key, looks)
+	}
+	s.mu.Unlock()
+	select {
+	case <-look.done:
+		return look.key
+	case <-ctx.Done():
+		return roleKey{why: roleKeyUnread}
+	}
+}
+
+func (s *roleSides) lookInTurn(ctx context.Context, key string, looks *roleLooks) {
+	looks.turn.Lock()
+	defer looks.turn.Unlock()
+	s.mu.Lock()
+	look := looks.next
+	looks.next = nil
+	s.mu.Unlock()
+	look.key, _ = s.lookAt(ctx, key)
+	close(look.done)
+}
+
+func (s *roleSides) freshKeys(ctx context.Context) roleKeysNow {
+	var now roleKeysNow
+	var looks sync.WaitGroup
+	looks.Go(func() { now.small = s.fresh(ctx, bus.RoleGroupSmall) })
+	looks.Go(func() { now.rest = s.fresh(ctx, bus.RoleGroupRest) })
+	looks.Wait()
+	now.at = s.clk.Now()
+	return now
+}
+
+func (s *roleSides) waiting() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+func (s *roleSides) tellWaiting() {
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+func inAStop(err error) bool {
+	away, is := awayOf(err)
+	return is && away.why == roleMoves
+}
+
+type roleCutoff struct {
+	contracts.CutoffRecord
+	on bus.LastOn
+}
+
+func (s *roleSides) cutoff(ctx context.Context, stream, subject string) (roleCutoff, error) {
+	value, err := s.last(ctx, stream, subject)
+	if err != nil && !errors.Is(err, bus.ErrBrokenHeader) {
+		return roleCutoff{}, fmt.Errorf("read the cutoff %s: %w", subject, err)
+	}
+	return roleCutoff{contracts.ReadCutoff(value.Data), bus.LastOn{Subject: subject, Sequence: value.Seq}}, nil
+}
+
+const roleClaimStream = "KV_" + bus.RoleClaimBucket
+
+func holderCutoffSubject(group contracts.CutoffGroup) string {
+	return "$KV." + bus.RoleClaimBucket + "." + contracts.CutoffKey(group)
+}
+
+func (s *roleSides) holderCutoff(ctx context.Context, group contracts.CutoffGroup) (roleCutoff, error) {
+	return s.cutoff(ctx, roleClaimStream, holderCutoffSubject(group))
+}
+
+func (s *roleSides) stillServes(ctx context.Context, act rolelease.Act, role string) error {
+	if s == nil {
+		return nil
+	}
+	_, err := s.mayGoOn(ctx, act, role, func(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
+		cutoff, err := s.holderCutoff(ctx, group)
+		return cutoff.Number, err
+	})
+	return err
+}
+
+func (s *roleSides) neverMoved(ctx context.Context) error {
+	for _, group := range []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
+		if cutoff, err := s.holderCutoff(ctx, group); err != nil {
+			return err
+		} else if cutoff.Ours {
+			return errRoleStoresLost
+		}
+	}
+	return nil
+}
+
+func (k roleKey) note(atLeader bool) rolelease.GroupNote {
+	if k.none {
+		return rolelease.GroupNote{Side: rolelease.SideListener, AtLeader: atLeader}
+	}
+	return k.group.Note(atLeader)
+}
+
+func (s *roleSides) mayGoOn(ctx context.Context, act rolelease.Act, role string, cutoffOf func(context.Context, contracts.CutoffGroup) (uint64, error)) (rolelease.GroupSight, error) {
+	keys, atLeader := s.now(), false
+	if link := s.link(); keys.small.on != link || keys.rest.on != link {
+		keys, atLeader = s.freshKeys(ctx), true
+	}
+	var of contracts.CutoffGroup
+	var cutoff rolelease.Cutoff
+	for ; ; keys, atLeader = s.freshKeys(ctx), true {
+		key, group, why := keys.keyOf(role)
+		if why != "" {
+			return rolelease.GroupSight{}, s.away(role, why)
+		}
+		sight := rolelease.GroupSight{Note: key.note(atLeader)}
+		if sight.Note.Side == rolelease.SideListener {
+			if group != of {
+				number, err := cutoffOf(ctx, group)
+				if err != nil {
+					away := s.away(role, roleCutoffUnread)
+					away.cause = err
+					return sight, away
+				}
+				of, cutoff = group, rolelease.Cutoff{Known: true, Number: number}
+				sight.Note.AtLeader = false
+			}
+			sight.Cutoff = cutoff
+		}
+		switch rolelease.MayGoOn(act, rolelease.SideListener, sight) {
+		case rolelease.GoOnNow:
+			return sight, nil
+		case rolelease.GoOnReadLeader:
+			continue
+		case rolelease.GoOnWait:
+			return sight, s.away(role, roleMoves)
+		case rolelease.GoOnElsewhere:
+			return sight, s.away(role, roleAtService)
+		}
+		return sight, s.away(role, roleCutOff)
+	}
+}

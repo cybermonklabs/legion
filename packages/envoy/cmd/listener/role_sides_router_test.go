@@ -56,6 +56,12 @@ func nobodyRead(stop roles.GroupStop, said ...roles.GroupSaid) rolestore.GroupRe
 	return read
 }
 
+func noCutoff(context.Context, string, string) (bus.StreamValue, error) {
+	return bus.StreamValue{}, nil
+}
+
+func oneConnection() rolePassLifetime { return rolePassLifetime{} }
+
 func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 	t.Helper()
 	rig := &routerRig{
@@ -68,6 +74,8 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 			return rig.answers[key].read, rig.answers[key].err
 		},
 		others:   func(context.Context) (bool, error) { return rig.others, nil },
+		last:     noCutoff,
+		link:     oneConnection,
 		clk:      rig.clock,
 		logger:   logging.NewWithWriter("test", rig.logs),
 		tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test"),

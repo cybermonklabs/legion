@@ -76,10 +76,14 @@ type rolePassLifetime struct {
 	reconnects uint64
 }
 
-func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
+func rolePassLifetimeOf(client *bus.Client) rolePassLifetime {
 	conn := client.Connection()
-	lifetime := rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
-	guarded := conn.AuthRequired()
+	return rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
+}
+
+func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
+	lifetime := rolePassLifetimeOf(client)
+	guarded := lifetime.conn.AuthRequired()
 	if !lifetime.current(client) {
 		return rolePassLifetime{}, errRolePassOvertaken
 	}
@@ -528,7 +532,7 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 func (p *rolePass) reply(msg *nats.Msg, answer *passedAnswer) {
 	body, err := answer.encoded(p.deps.client.Connection().MaxPayload())
 	if err == nil {
-		err = msg.Respond(body)
+		err = respondPassed(msg, body, answer.header)
 	}
 	if err != nil {
 		p.logger.Error("listener could not answer a role send handed over", slog.Int("status", answer.status), slog.String("error", err.Error()))

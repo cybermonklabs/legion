@@ -471,7 +471,11 @@ const senderStampReadTimeout = 1 * time.Second
 
 func (d *listenerDeps) firstCopyTooLarge(item contracts.Envelope, msgID string) error {
 	return d.tooLargeToPublish(item, msgID, func(item contracts.Envelope, msgID string) error {
-		return d.client.FirstCopyTooLarge(item, msgID, bus.Keep{})
+		keep := bus.Keep{}
+		if item.Role != "" {
+			keep.On = d.sides.widestCondition()
+		}
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
 	})
 }
 
@@ -558,7 +562,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if refused {
 			return
 		}
-		if refuseRoleMark(w, r, d, record, request.Role) {
+		if refuseRoleMark(w, r, d, record, request.Role, arrived) {
 			return
 		}
 		if refusal := edgeSenderRefusal(r, strings.TrimSpace(body.Source), senderSession); refusal != nil {
@@ -807,16 +811,19 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if item.Role != "" {
+				keep.On = d.sides.widestCondition()
 				if err := roleCopyAdmissionTooLarge(d.client, item.Role, item, keep); err != nil {
 					return bus.StoredAck{}, err
 				}
 			}
-			if epoch != "" {
-				var err error
-				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
-				return original, err
-			}
-			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+			return d.sides.store(ctx, item.Role, placed.msgID, func(ctx context.Context, on *bus.LastOn) (ack bus.StoredAck, err error) {
+				if epoch != "" {
+					original, err = d.client.PublishEnrolledDirectSendOn(ctx, placed.subject, item, placed.msgID, *send, epoch, on)
+					return original, err
+				}
+				keep.On = on
+				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+			})
 		}
 		duplicate := false
 		if repeat != nil && repeat.unread != nil {

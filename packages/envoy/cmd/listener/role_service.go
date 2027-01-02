@@ -133,6 +133,9 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", errRoleServiceSilent, err)
 	}
+	if _, changed := native.ParseRoleGroupNumber(answer.Header.Get(native.RoleSideChangedHeader)); changed {
+		return nil, errRoleSideChanged
+	}
 	if code := answer.Header.Get(micro.ErrorCodeHeader); code != "" {
 		status, err := strconv.Atoi(code)
 		if err != nil || status >= http.StatusInternalServerError {
@@ -262,15 +265,23 @@ func (d *listenerDeps) callerForLookup(r *http.Request, role string, side roleSi
 }
 
 func (d *listenerDeps) lookUpRole(ctx context.Context, r *http.Request, role string) (roles.Resolution, error) {
-	side := d.sides.of(role)
-	if side.listener() {
-		return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role)
-	}
-	caller, err := d.callerForLookup(r, role, side)
+	var held roles.Resolution
+	err := d.sides.atSide(ctx, rolelease.ActReadHolder, role, false, func() (err error) {
+		if held, err = roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role); err != nil {
+			return err
+		}
+		return d.sides.stillServes(ctx, rolelease.ActReadHolder, role)
+	}, func(side roleSide) error {
+		caller, err := d.callerForLookup(r, role, side)
+		if err == nil {
+			held, err = d.resolveAtService(ctx, caller, role, side)
+		}
+		return err
+	})
 	if err != nil {
 		return roles.Resolution{}, err
 	}
-	return d.resolveAtService(ctx, caller, role, side)
+	return held, nil
 }
 
 func (d *listenerDeps) leaseAtService(ctx context.Context, caller *roleCaller, role string) (native.RoleLeaseRead, error) {
@@ -423,6 +434,7 @@ func writeRoleAway(w http.ResponseWriter, away *roleAwayError, act roleActKind) 
 		code, text = listenerwire.CodeNotSent, notSentPrefix+": "+text
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	away.nameSideChange(w.Header())
 	writeOutage(w, code, text)
 	return http.StatusServiceUnavailable
 }

@@ -1300,7 +1300,7 @@ func main() {
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, sides: sides, logger: logger}
 	}
 	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
@@ -1310,7 +1310,7 @@ func main() {
 		private:               private,
 		besideDispatch:        cfg.NoSessionConsumerGrant,
 		repositoryRenames:     renames,
-		forwardRole:           startRoleForward(client, clock.Real(), sides.serves),
+		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
 		known:                 known,

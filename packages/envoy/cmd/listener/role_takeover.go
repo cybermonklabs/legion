@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -803,7 +804,7 @@ func keepTakenRoleFrameUnless(ctx context.Context, cfg listenerDeliveryHandlerCo
 	ack, err := bus.StoreKeptCopy(*copy.keep.WriterCopy, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
 		copy.keep.WriterCopy = &identity
 		return publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-			return cfg.keepPublish(ctx, copy.subject, copy.item, identity.LogicalID(), copy.keep)
+			return cfg.keepInLog(ctx, role, copy.subject, copy.item, identity.LogicalID(), copy.keep)
 		})
 	}, stands)
 	if err != nil {
@@ -863,7 +864,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 						return bus.StoredAck{}, err
 					}
 				}
-				return cfg.keepPublish(publishCtx, subject, mark, identity.LogicalID(), keep)
+				return cfg.keepInLog(publishCtx, role, subject, mark, identity.LogicalID(), keep)
 			})
 		}, func(kept uint64) (stands bool, err error) {
 			if marked, stands, err = lateMarkAt(publishCtx, cfg, role, kept); err != nil {
@@ -921,9 +922,6 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	if copied, ours := roleCopyOf(msg, checked); ours {
 		return m.judgeRoleCopy(ctx, sessionID, streamID, msg, copied, reserve)
 	}
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
 	frame, err := checked.RoleFrame()
 	if err != nil || checked.Role() == "" {
 		return roleFrameResult{}
@@ -943,6 +941,9 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
 	side := m.cfg.sides.of(role)
+	if side.service() && m.cfg.edge != nil {
+		return roleFrameResult{}
+	}
 	if side.service() {
 		holds, err := m.cfg.sides.namesHolder(ctx, role, sessionID)
 		switch {
@@ -955,15 +956,21 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		}
 		return giveBack("the role service serves its role and does not name this session as its holder", err)
 	}
-	holder, err := relayClaimHolder(ctx, m.cfg, role)
+	holder, unread := sessionID, "its role's claim could not be read"
+	if m.cfg.edge == nil {
+		holder, err = relayClaimHolder(ctx, m.cfg, role)
+	}
 	if err == nil && holder == sessionID {
-		return roleFrameResult{}
+		if err = m.cfg.sides.stillServes(ctx, rolelease.ActGiveOut, role); err == nil {
+			return roleFrameResult{}
+		}
+		unread = "this listener cannot say that it still serves its role"
 	}
 	if reserve != nil && !reserve() {
 		return roleFrameResult{}
 	}
 	if err != nil {
-		return giveBack("its role's claim could not be read", err)
+		return giveBack(unread, err)
 	}
 	item := frame.Envelope()
 	uncopied, stored := endsUnlessConcrete(m.cfg, msg.Subject, item), false

@@ -764,7 +764,9 @@ func keptRoleIdentity(role string, item contracts.Envelope) bus.KeptCopyIdentity
 func keepRoleMessageUnder(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, keep bus.Keep) (keptRoleCopy, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
-	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, identity, cfg.keepPublish, keep)
+	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, identity, func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		return cfg.keepInLog(ctx, role, subject, item, msgID, keep)
+	}, keep)
 	if err != nil {
 		if !originCopyTooLarge(err) {
 			cfg.logger.Error(roleKeepFailedLine,
@@ -892,19 +894,6 @@ func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item cont
 	}
 	startHandover(cfg, role, runKeptRoleDrain)
 	return kept, nil
-}
-
-// keepsWhereServed asks before each try of a keep whether this listener serves role. It is for a send alone: a
-// message that a program wrote straight into the stream is kept on every side, or it would be lost.
-func (cfg listenerDeliveryHandlerConfig) keepsWhereServed(role string) listenerDeliveryHandlerConfig {
-	publish := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-		if err := cfg.sides.serves(role); err != nil {
-			return bus.StoredAck{}, err
-		}
-		return publish(ctx, subject, item, msgID, keep)
-	}
-	return cfg
 }
 
 func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {

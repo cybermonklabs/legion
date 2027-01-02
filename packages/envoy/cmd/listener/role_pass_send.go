@@ -216,7 +216,7 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 func (s *roleSend) origin() string { return s.vouched.firstPublishedOn(s.item.Topic) }
 
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	cfg, retention := s.d.delivery.keepsWhereServed(s.role), bus.ForwardKeep(s.origin(), s.retention)
+	cfg, retention := *s.d.delivery, bus.ForwardKeep(s.origin(), s.retention)
 	if s.vouched == nil {
 		retention.Keyed = true
 		return keepForNextHolder(cfg, s.role, s.item, retention)
