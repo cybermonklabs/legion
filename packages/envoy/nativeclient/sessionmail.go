@@ -46,14 +46,21 @@ type SessionMailHost interface {
 // SessionNews.ListWasAsked until a stored ListAskIsOver.
 //
 // ProjectRecord is the newest SessionNews.ProjectRecord. ProjectRecordLost says that there was one and the host has
-// it no more. Both are empty where there never was one.
+// it no more. Both are empty where there never was one. The session takes its Config.Rights as newer than all that the
+// record says, so the host asks for them at each start.
 //
 // IsNew says that the session's id starts for the first time: with an empty conversation, and with no list that the
 // service has stored for it.
 //
 // Replaced are the sessions that this one replaced, and those that these had replaced, the newest first, each with its
-// stored answer. The host stores the name of a session before it ends it, and keeps the newest 1,000. LeftOut is the
-// newest SessionNews.LeftOut.
+// stored answer. The host stores the name of a session before it starts the new one, and keeps the newest 1,000. A
+// Config.PreviousSession that is missing here counts as the first of them, without an answer. LeftOut is the newest
+// SessionNews.LeftOut.
+//
+// HandledBefore gives once what Session.HandOver of the session before this one has returned, unchanged, since not each
+// value is the id of a message alone. It is nil where there was none in this program. The first list waits for that
+// value, or for the channel's close, however long it takes. The channel has room for one value: a session that closes
+// before it has read the value leaves it there.
 type SessionMail struct {
 	Changes           []TopicChange
 	List              *SavedList
@@ -65,6 +72,7 @@ type SessionMail struct {
 	IsNew             bool
 	Replaced          []ReplacedSession
 	LeftOut           LeftOutSessions
+	HandledBefore     <-chan []string
 }
 
 // TopicChange is one wish of the agent: to follow Topic, or with Ends to follow it no more. The host makes ID and
@@ -131,10 +139,11 @@ type SavedList struct {
 // PathChangeSaved and ProjectRecord each take the place of the one before. The host reads nothing in them. Missing are
 // the times in which mail can be missing. The host tells of each once.
 //
-// Replaced are answers for sessions of SessionMail.Replaced. The host stores each with its session. It tells its agent
-// of ReplacedHeld, with By, and of ReplacedUnknown: then mail of that session can be missing since the last message
-// that it handled, or since it first connected. It tells nothing of a session that never connected. LeftOut takes the
-// place of the one before, and the agent hears of it.
+// Replaced are answers for sessions of SessionMail.Replaced, and for Config.PreviousSession. The host stores each with
+// its session, which it adds where it has none of that name. It tells its agent of ReplacedHeld, with By, and of
+// ReplacedUnknown: then mail of that session can be missing since the last message that it handled, or since it first
+// connected. It tells nothing of a session that never connected. LeftOut takes the place of the one before, and the
+// agent hears of it.
 type SessionNews struct {
 	Answered        []string
 	List            *SavedList
@@ -168,7 +177,10 @@ type TopicNotice struct {
 }
 
 // MissingMail is a time in which mail of Project can be missing, or of projects that nobody can name where it is
-// empty. Without Since and Until it is the last 72 hours, since the record of projects was lost.
+// empty. Without Since and Until it is the last 72 hours, since the record of projects was lost. Without Until alone
+// the project was taken away at Since and is still gone. Since can be the service's time and Until is the program's,
+// so where Until is not the later one the host shows Since alone. A project can come twice, the second time with an
+// earlier Since.
 type MissingMail struct {
 	Project string
 	Since   time.Time
@@ -182,18 +194,50 @@ type SessionItem struct {
 	Gap        *SessionGap
 }
 
-// SessionMessage is a copy as the service names it, and what its text says.
+// SessionMessage is a copy as the service names it, and what its text says. Mail.Session is the session in whose
+// mailbox it lies: this one, or one that it replaced. Mail.HandledElsewhere says whether another session has handled
+// it, and is empty for a copy that came live.
+//
+// GivenAt is zero but for a message that an operator gives again, or that a server brought late. The host shows such a
+// message although it knows the id, once for each GivenAt, so its record keeps the two together. It stands in no order
+// with the other mail, a NotNow for it puts off nothing else, and a Never ends it without a word to its sender.
+//
+// CIEvent is nil but for a CI event whose text cannot be had. The mailbox holds only a reference to such an event, and
+// the session fetches the text before it gives the message. Without it the message comes all the same, and Mail and
+// Envelope are then those of the reference. A host that has shown the event so knows it by its id, like any message.
 type SessionMessage struct {
 	Mail     native.SessionMailCopy
 	Envelope listenerwire.Envelope
+	GivenAt  uint64
+	CIEvent  *CIEvent
 }
 
+// CIEvent is what a CI event is, and why its text cannot be had.
+type CIEvent struct {
+	native.CIReference
+	Reason CIEventReason
+}
+
+// CIEventReason is why the text of a CI event cannot be had.
+type CIEventReason string
+
+// The reasons. CIEventUnavailable says that the store of the events did not answer in time, CIEventEnded that it has
+// the text no more, or that its answer says something this library does not know, and CIEventTooLarge that the text does
+// not fit into an answer.
+const (
+	CIEventUnavailable CIEventReason = "unavailable"
+	CIEventEnded       CIEventReason = "ended"
+	CIEventTooLarge    CIEventReason = "too_large"
+)
+
 // UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
-// the number that the text names, 0 if it names none.
+// the number that the text names, 0 if it names none. Mail is the copy as far as it could be read: a field that is
+// empty there says nothing.
 type UnreadableSessionMessage struct {
 	MessageID   string
 	NewerFormat bool
 	Format      float64
+	Mail        native.SessionMailCopy
 }
 
 // SessionGap is a gap as the service names it. FollowsSlept says that the topics that the host's agent follows
@@ -227,6 +271,7 @@ type SessionMailStatus struct {
 //
 // CameLive and CameByPage count the copies that went on from a live text and from a page, and Reads the reads that
 // went out, by their reason. Where no live text arrives, all mail still comes, by reads: only these numbers show it.
+// One read is for every mailbox, so Reads stands with the session's own one alone.
 type MailboxStatus struct {
 	Number          uint64
 	Reach           uint64
@@ -249,5 +294,6 @@ const (
 	ReadMore         ReadReason = "more"
 	ReadGap          ReadReason = "gap"
 	ReadPutOff       ReadReason = "put off"
+	ReadGivenAgain   ReadReason = "given again"
 	ReadAgain        ReadReason = "again"
 )

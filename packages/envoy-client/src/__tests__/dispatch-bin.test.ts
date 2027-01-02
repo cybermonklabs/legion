@@ -56,7 +56,7 @@ let title = CREATED.title;
 const writes = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(new Request(input, init).url);
   if (pathname === "/api/v2/issues") return Response.json({ ...CREATED, title }, { status: 201 });
-  if (pathname === "/api/v1/projects/DSP/related") return related();
+  if (pathname === "/api/v2/projects/DSP/related-searches") return related();
   return Response.json({ error: `unexpected POST ${pathname}` }, { status: 500 });
 });
 
@@ -107,7 +107,7 @@ function entryEnvironment(host: Readonly<Record<string, string>>): Record<string
   const state = makeDirectory();
   return {
     ...bunCacheOff,
-    PATH: process.env.PATH ?? "",
+    PATH: process.env["PATH"] ?? "",
     HOME: state,
     DISPATCH_STATE_DIR: state,
     ...host,

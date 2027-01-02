@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -68,7 +69,8 @@ type paged struct {
 	calls   *Calls
 	request native.SessionMailRequest
 	private visible.PrivateList
-	stands  map[uint64]single
+	stands  map[uint64]chains.Single
+	older   func(ctx context.Context) chains.Run
 	boxes   []*mailbox
 	blocked bool
 	more    uint64
@@ -79,13 +81,17 @@ type paged struct {
 
 	fates map[Fate]int
 
-	mu    sync.Mutex
-	asked []uint64
-	late  []uint64
+	mu       sync.Mutex
+	asked    []uint64
+	late     []uint64
+	oldAfter []uint64
 }
 
 func newPage(t *testing.T) *paged {
-	p := &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}, now: lossNow, store: firstStored(hoursAgo(71))}
+	p := &paged{
+		t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]chains.Single{}, fates: map[Fate]int{}, now: lossNow, store: firstStored(hoursAgo(71)),
+		older: func(context.Context) chains.Run { return chains.Run{Stop: chains.Waits, Why: chains.ForOld} },
+	}
 	p.calls = New(Settings{Copies: func(what Fate, n int) { p.fates[what] += n }})
 	return p
 }
@@ -147,7 +153,7 @@ func (p *paged) reads() native.SessionMailPage {
 	call := &mailCall{Calls: p.calls, request: p.request, caller: Caller{Session: replacer, Scope: fullScope}, bytes: mailrules.AnswerMaxBytes - p.taken}
 	ctx, ends := context.WithCancel(p.t.Context())
 	defer ends()
-	one := func(ctx context.Context, _ string, seq uint64) single {
+	one := func(ctx context.Context, _ string, seq uint64) chains.Single {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.asked = append(p.asked, seq)
@@ -155,20 +161,20 @@ func (p *paged) reads() native.SessionMailPage {
 			ends()
 		}
 		if ctx.Err() != nil {
-			return single{found: chains.NoAnswer}
+			return chains.Single{Found: chains.NoAnswer}
 		}
 		if got, known := p.stands[seq]; known {
 			return got
 		}
-		return single{found: chains.Absent}
+		return chains.Single{Found: chains.Absent}
 	}
-	late := func(ctx context.Context, session string, seq uint64) single {
+	late := func(ctx context.Context, session string, seq uint64) chains.Single {
 		p.mu.Lock()
 		p.late = append(p.late, seq)
 		p.mu.Unlock()
 		return one(ctx, session, seq)
 	}
-	reader := visible.ReaderOf(replacer, fullScope, memberOf(fullScope))
+	reader := visible.ReaderOf(replacer, fullScope)
 	for _, box := range p.boxes {
 		if !box.own {
 			reader.Addressed, reader.Replaced = append(reader.Addressed, box.at.Session), append(reader.Replaced, box.at.Session)
@@ -176,9 +182,15 @@ func (p *paged) reads() native.SessionMailPage {
 		box.begins(p.request.After)
 		box.reads(ctx, one, p.now)
 	}
+	older := func(ctx context.Context, _ *mailbox, after uint64) chains.Run {
+		p.mu.Lock()
+		p.oldAfter = append(p.oldAfter, after)
+		p.mu.Unlock()
+		return p.older(ctx)
+	}
 	viewer := copies.Viewer{Reader: reader, Private: p.private, MayFollow: []string{topics.EveryTopic}}
 	var err error
-	r.again, err = call.readAgain(ctx, p.now, one, late, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
+	r.again, err = call.readAgain(ctx, p.now, againReads{one, late, older}, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
 	require.NoError(p.t, err)
 	for _, box := range p.boxes {
 		box.judge(viewer, p.now, p.store)
@@ -225,9 +237,9 @@ func TestAPageBeginsAtAfterOrAtThePlace(t *testing.T) {
 			p := newPage(t)
 			p.request.After = each.after
 			for _, seq := range []uint64{2, 7} {
-				p.stands[seq] = single{linked(seq, 0), chains.Here}
+				p.stands[seq] = chains.Single{Entry: linked(seq, 0), Found: chains.Here}
 				entry := p.stands[seq]
-				entry.entry.Header.LogID = pageLog
+				entry.Entry.Header.LogID = pageLog
 				p.stands[seq] = entry
 			}
 			read := recordAt(3)
@@ -281,7 +293,7 @@ func TestAnUnseenCopyIsToldOnlyByAPageThatBeginsAboveIt(t *testing.T) {
 			p := newPage(t)
 			p.request.After = each.after
 			before := directTo(sleeper, 5, 0)
-			p.stands[5] = single{before, chains.Here}
+			p.stands[5] = chains.Single{Entry: before, Found: chains.Here}
 			record := recordAt(8)
 			record.PassedUnseen = json.RawMessage(`{"seq":6}`)
 			entries := []copies.Entry{directTo(sleeper, 6, 5), directTo(sleeper, 8, 6), directTo(sleeper, 9, 8)}
@@ -367,29 +379,31 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 	waits := func(why chains.Why) chains.Run { return chains.Run{Stop: chains.Waits, Why: why} }
 	cut := func(entries ...copies.Entry) chains.Run { return chains.Run{Entries: entries, Stop: chains.More} }
 	const none, more, short, long = "none", "more", "short", "long"
+	const young, old = chains.RowWithin - time.Millisecond, chains.RowWithin
 	for _, each := range []struct {
 		name        string
 		others, own chains.Run
-		blocked     bool
+		handover    time.Duration
 		named       bool
 		want        string
 		copies      []string
 	}{
-		{"all_is_out", ofReplica(directTo(sleeper, 9, 5)), ofReplica(directTo(replacer, 9, 5)), false, true, none, []string{"ses_p 9", "ses_a 9"}},
-		{"a_mailbox_goes_on", cut(directTo(sleeper, 8, 5)), ofReplica(directTo(replacer, 9, 5)), false, false, more, []string{"ses_p 8"}},
-		{"it_goes_on_and_no_number_has_risen", cut(), ofReplica(directTo(replacer, 9, 5)), false, false, long, nil},
-		{"the_row_is_behind", ofReplica(), waits(chains.ForRow), false, true, short, nil},
-		{"one_row_is_behind_and_the_own_mail_goes_on", waits(chains.ForRow), ofReplica(directTo(replacer, 9, 5)), false, true, short, []string{"ses_a 9"}},
-		{"a_row_and_a_copy_are_behind", waits(chains.ForRow), waits(chains.ForCopy), false, true, long, nil},
-		{"an_old_copy", waits(chains.ForOld), ofReplica(directTo(replacer, 9, 5)), false, true, long, []string{"ses_a 9"}},
-		{"the_own_mail_is_held_up", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), true, false, long, []string{"ses_p 9"}},
-		{"the_own_mail_goes_on", ofReplica(), cut(directTo(replacer, 8, 5)), false, true, more, []string{"ses_a 8"}},
+		{"all_is_out", ofReplica(directTo(sleeper, 9, 5)), ofReplica(directTo(replacer, 9, 5)), 0, true, none, []string{"ses_p 9", "ses_a 9"}},
+		{"a_mailbox_goes_on", cut(directTo(sleeper, 8, 5)), ofReplica(directTo(replacer, 9, 5)), 0, false, more, []string{"ses_p 8"}},
+		{"it_goes_on_and_no_number_has_risen", cut(), ofReplica(directTo(replacer, 9, 5)), 0, false, long, nil},
+		{"the_row_is_behind", ofReplica(), waits(chains.ForRow), 0, true, short, nil},
+		{"a_row_and_a_copy_are_behind", waits(chains.ForCopy), waits(chains.ForRow), 0, true, long, nil},
+		{"an_old_copy", waits(chains.ForOld), ofReplica(directTo(replacer, 9, 5)), 0, true, long, []string{"ses_a 9"}},
+		{"an_old_handover_holds_up_the_own_mail", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), old, false, long, []string{"ses_p 9"}},
+		{"a_young_handover_holds_it_up", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), young, false, short, []string{"ses_p 9"}},
+		{"a_young_handover_and_a_copy_are_behind", waits(chains.ForCopy), waits(chains.ForCopy), young, false, long, nil},
+		{"the_own_mail_goes_on", ofReplica(), cut(directTo(replacer, 8, 5)), 0, true, more, []string{"ses_a 8"}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
 			p := newPage(t)
-			p.blocked = each.blocked
-			p.lists(sleeper, recordAt(5), rowOn(5, 9), each.others)
+			p.blocked = each.handover != 0
+			p.lists(sleeper, recordAt(5), rowOn(5, 9), each.others).taken = p.now - each.handover.Milliseconds()
 			p.lists(replacer, recordAt(5), rowOn(5, 9), each.own)
 			page := p.reads()
 			require.Equal(t, each.copies, numbersOf(page))
@@ -399,8 +413,8 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 			wait := time.Duration(page.RetryAfterMs) * time.Millisecond
 			switch each.want {
 			case short:
-				require.GreaterOrEqual(t, wait, rowRetryMin)
-				require.LessOrEqual(t, wait, rowRetryMax)
+				require.GreaterOrEqual(t, wait, shortRetryMin)
+				require.LessOrEqual(t, wait, shortRetryMax)
 			case long:
 				require.GreaterOrEqual(t, wait, RetryMin)
 				require.LessOrEqual(t, wait, RetryMax)
@@ -627,6 +641,92 @@ func removedFrom(session string, seq, before uint64) copies.Entry {
 	return entry
 }
 
+func renewed(before string, through uint64) stores.Identity {
+	return stores.Identity{Name: "log-a.v2", Info: bus.StreamInfo{ID: "log-a"}, Loss: native.FanoutLoss{Value: "v2", Before: before, Through: through}}
+}
+
+func wordsUnder(t *testing.T, log stores.Identity, session string, record stores.Session, copyAt func(seq, before uint64) copies.Entry) (words []string) {
+	t.Helper()
+	record.LogID = log.Name
+	row, run := rowOn(5, 6, 7, 8, 9), ofReplica()
+	row.LogID = log.Name
+	for seq := uint64(6); seq <= 9; seq++ {
+		entry := copyAt(seq, seq-1)
+		entry.Header.LogID = log.Name
+		run.Entries = append(run.Entries, entry)
+	}
+	p := newPage(t)
+	p.lists(session, record, row, run).at.Log = log
+	if session != replacer {
+		p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica()).at.Log = log
+	}
+	for _, copied := range p.reads().Copies {
+		words = append(words, copied.HandledElsewhere)
+	}
+	return words
+}
+
+func wordsAfterALoss(t *testing.T, log stores.Identity) []string {
+	t.Helper()
+	record := recordAt(8)
+	record.MailboxID = "mail-a.v1"
+	numbers, err := forms.Numbers(sleeper, record)
+	require.NoError(t, err)
+	cut := mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
+		MailboxID: lossMailbox, Parts: []mailrules.MailboxRecoveryPart{{PreviousPart: "v1", Before: "v1", Through: 5}}, Newest: 5,
+		Gap: mailrules.Gap{ID: gapID, Kind: native.SessionMailGapKindLost, Session: sleeper, MailboxID: lossMailbox, Since: hoursAgo(1)},
+	})
+	record.LogID = log.Name
+	require.NoError(t, forms.PutNumbers(&record, cut.Record))
+	return wordsUnder(t, log, sleeper, record, func(seq, before uint64) copies.Entry { return directTo(sleeper, seq, before) })
+}
+
+func TestACopyThatIsMadeAgainSaysMaybeUpToWhatItsSessionHadHandled(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsAfterALoss(t, renewed("v1", 200)))
+}
+
+func TestAPlaceCountsInANewLogOnlyUpToWhatBothLogsHold(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"maybe", "no", "no", "no"}, wordsAfterALoss(t, renewed("v1", 69)))
+	require.Equal(t, []string{"no", "no", "no", "no"}, wordsAfterALoss(t, renewed("v0", 200)), "the log before the new one is not the one that the place names")
+}
+
+func TestAnEventThatIsMadeAgainSaysMaybeUpToWhatTheFormerReaderHadHandled(t *testing.T) {
+	t.Parallel()
+	record := recordAt(5)
+	record.FormerHandled = json.RawMessage(`{"log_id":"` + pageLog + `","log_seq":80}`)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, renewed("v1", 200), replacer, record, eventAt))
+}
+
+func TestASessionThatWakesUnderANewLogNotesWhatItsReaderHadHandledBefore(t *testing.T) {
+	t.Parallel()
+	log := renewed("v1", 200)
+	wakes := func(record *stores.Session, handledBefore uint64) {
+		t.Helper()
+		handled, err := forms.HandledThrough(stores.Session{
+			LogID: log.Name, Place: stores.CopyPosition{Seq: 3, LogSeq: 30, LogID: pageLog},
+			Handled: fmt.Appendf(nil, `{"log_id":%q,"log_seq":%d,"message_id":"message-1"}`, pageLog, handledBefore),
+		}, log)
+		require.NoError(t, err)
+		require.NoError(t, changeNumbers(replacer, record, func(numbers *mailrules.MailboxNumbers) { notesFormer(log, numbers, handled) }))
+	}
+	record := recordAt(5)
+	wakes(&record, 80)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, log, replacer, record, eventAt))
+	record.FormerHandled = json.RawMessage(`{"log_id":"` + pageLog + `","log_seq":80}`)
+	wakes(&record, 70)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, log, replacer, record, eventAt), "a lower number of a later reader takes none away")
+}
+
+func TestASecondWakeKeepsTheNumberOfTheLogBefore(t *testing.T) {
+	t.Parallel()
+	log, kept := renewed("v1", 69), mailrules.LogPosition{LogID: pageLog, LogSeq: 80}
+	numbers := mailrules.MailboxNumbers{Place: mailrules.Position{Seq: 5, LogID: pageLog, LogSeq: 50}, FormerHandled: kept}
+	notesFormer(log, &numbers, forms.CountedIn(log, kept, log.Name))
+	require.Equal(t, kept, numbers.FormerHandled, "a copy of the log before that the reader has handled says no")
+}
+
 func TestAReaderOfAReplacedMailboxDropsNotedRangesByTheHigherPlace(t *testing.T) {
 	t.Parallel()
 	for own, want := range map[bool][]mailrules.NumberRange{true: {{From: 7, To: 7}, {From: 11, To: 11}}, false: {{From: 11, To: 11}}} {
@@ -662,7 +762,7 @@ func TestANumberThatWasToldMissingIsAskedForBehindItsReceipt(t *testing.T) {
 			passed := mailrules.MovePlace(box.numbers, mailrules.Position(page.Through[session]), by)
 			require.Equal(t, asked, passed.MustAsk, "a server that comes back can still have it")
 
-			p.stands[5] = single{directTo(session, 5, 4), chains.Here}
+			p.stands[5] = chains.Single{Entry: directTo(session, 5, 4), Found: chains.Here}
 			box = p.goesOn(session, passed, rowOn(4, 5, 6), ofReplica(directTo(session, 6, 4)))
 			page = p.reads()
 			require.Equal(t, []string{session + " 6"}, numbersOf(page))
@@ -701,7 +801,7 @@ func TestAPageAsksNoMoreForACopyThatHasEndedUpToThePlace(t *testing.T) {
 func TestAPageWaitsForTenMinutesAlsoWhereTooManyNumbersAreAskedFor(t *testing.T) {
 	t.Parallel()
 	p := newPage(t)
-	p.stands[5] = single{found: chains.NoAnswer}
+	p.stands[5] = chains.Single{Found: chains.NoAnswer}
 	above := make([]uint64, 256)
 	for i := range above {
 		above[i] = uint64(7 + i)

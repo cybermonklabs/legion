@@ -5,7 +5,11 @@ import { useLocation } from "react-router-dom";
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
+import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { useColumnSide } from "../../hooks/useColumnEdges";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../../hooks/useDialog";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -18,9 +22,6 @@ import {
   railText,
 } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -217,8 +218,6 @@ export function Margin({
   );
 }
 
-export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
-
 function DetailsDrawer({
   drawer,
   model,
@@ -307,24 +306,7 @@ function DetailsDrawer({
       }
     };
   }, [isPhoneViewport, open]);
-  useEffect(() => {
-    const drawerBox = box.current;
-    if (drawerBox === null || !open || !isPhoneViewport) return;
-    const closeOnLink = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest("a[href]");
-      if (
-        link !== null &&
-        !link.hasAttribute("download") &&
-        link.getAttribute("target") === null &&
-        link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
-      ) {
-        setOpenNow.current(false, "reader");
-      }
-    };
-    drawerBox.addEventListener("click", closeOnLink, true);
-    return () => drawerBox.removeEventListener("click", closeOnLink, true);
-  }, [isPhoneViewport, open]);
+  useCloseOnLink(box, phoneOpen, () => setOpen(false, "reader"));
 
   return (
     <>
@@ -400,7 +382,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`fixed inset-y-0 h-auto w-2 border-0 border-l cursor-col-resize min-[768px]:top-[var(--issue-identity-height,0px)] focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={{ right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

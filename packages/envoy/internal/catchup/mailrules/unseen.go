@@ -47,6 +47,7 @@ func NoteWithheld(record MailboxNumbers, hidden, seen []uint64) (out MailboxNumb
 //
 // Only the session's own place takes numbers out of Withheld, and OthersPassedUnseen once it has passed that. A receipt
 // of its own for an older page can still come after those of others, and only Withheld knows then what that page hid.
+// FormerHandled goes too once the session's own place has reached it in the log.
 func MovePlace(record MailboxNumbers, place Position, by string) MailboxNumbers {
 	begins := record.PlaceFor(by != "").Seq
 	moved, unseen := &record.Place, &record.PassedUnseen
@@ -69,6 +70,9 @@ func MovePlace(record MailboxNumbers, place Position, by string) MailboxNumbers 
 		record.Withheld = above
 		if others := record.OthersPassedUnseen; others != nil && others.Seq <= place.Seq {
 			record.OthersPassedUnseen = nil
+		}
+		if record.FormerHandled.NotAbove(LogPosition{LogID: place.LogID, LogSeq: place.LogSeq}) {
+			record.FormerHandled = LogPosition{}
 		}
 	}
 	*moved = place

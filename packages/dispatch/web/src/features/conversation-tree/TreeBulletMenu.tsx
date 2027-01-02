@@ -6,7 +6,6 @@ import {
   MenuItem,
   MenuPopup,
   PaletteScope,
-  useFocusShown,
 } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
@@ -32,13 +31,15 @@ export interface BulletItem {
 }
 
 export function TreeBulletMenu({
-  head,
+  children,
   items,
+  label,
   onAct,
   onClose,
   row,
 }: {
-  readonly head: string;
+  readonly children: ReactNode;
+  readonly label: string;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
@@ -46,7 +47,6 @@ export function TreeBulletMenu({
 }): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const rowElement = useRef<HTMLElement | null>(null);
-  useFocusShown(popup);
   useLayoutEffect(() => {
     rowElement.current = document.querySelector(`[data-tree-row="${CSS.escape(row)}"]`);
     popup?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
@@ -72,7 +72,7 @@ export function TreeBulletMenu({
         <MenuPopup
           align="start"
           anchor={bullet}
-          aria-label={`${TREE_WORDS.menu.label}: ${head}`}
+          aria-label={`${TREE_WORDS.menu.label}: ${label}`}
           className={pageMenu}
           data-tree-menu=""
           onKeyDown={(event) => {
@@ -84,7 +84,7 @@ export function TreeBulletMenu({
           ref={setPopup}
         >
           <MenuGroup>
-            <MenuGroupLabel data-tree-menu-head="">{head}</MenuGroupLabel>
+            <MenuGroupLabel data-tree-menu-head="">{children}</MenuGroupLabel>
             {items.map((item) => (
               <MenuItem
                 className={pageMenuItem}

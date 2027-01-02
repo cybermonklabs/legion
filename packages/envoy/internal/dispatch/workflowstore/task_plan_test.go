@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -16,8 +18,8 @@ func TestAReaddedTaskKeepsItsCancellationReason(t *testing.T) {
 	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
 	keep := PlanTask{ID: "keep", Role: "implementer"}
 	returning := PlanTask{ID: "returning", Role: "implementer"}
-	prior := &Plan{Issue: issue, Tasks: []PlanTask{keep, returning}}
-	removed := &Plan{Issue: issue, Tasks: []PlanTask{keep}}
+	prior := &Plan{ID: uuid.NewString(), Issue: issue, Tasks: []PlanTask{keep, returning}}
+	removed := &Plan{ID: uuid.NewString(), Issue: issue, Tasks: []PlanTask{keep}}
 	sync := func(previous, selected *Plan, reasons map[string]string) {
 		t.Helper()
 		tx, err := pool.Begin(t.Context())
@@ -226,6 +228,12 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 				}
 			}
 			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
+			if tc.name == "only a self check" {
+				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "task work cannot attest itself") {
+					t.Fatalf("selection returned %v, want refusal of self-attestation", err)
+				}
+				return
+			}
 			if tc.wantRefusal {
 				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "no task checks work. Add a task whose attests names work.") {
 					t.Fatalf("selection returned %v, want refusal naming work", err)
@@ -254,6 +262,11 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		changed     bool
 		adopted     bool
 		transferred bool
+		cancelled   bool
+		held        bool
+		neededLater bool
+		recorded    string
+		merges      *bool
 		wantRefusal bool
 	}{
 		{name: "no standing report", wantRefusal: true},
@@ -268,8 +281,18 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		{name: "transfer of unfinished work", transferred: true, wantRefusal: true},
 		{name: "included in an unfinished merge", reported: true, included: true, wantRefusal: true},
 		{name: "included in a finished merge", reported: true, included: true, joined: true},
+		{name: "released work recorded as an implementation owes its own merge", reported: true, recorded: "implementation", wantRefusal: true},
+		{name: "held work recorded as an implementation with proof of its own merge", reported: true, held: true, recorded: "implementation", merges: new(true), ready: new(true)},
+		{name: "work recorded as an implementation that merges with nothing", reported: true, recorded: "implementation", merges: new(false)},
+		{name: "work recorded as testing", reported: true, recorded: "testing"},
+		{name: "held work recorded as an implementation that a new producer needs", reported: true, held: true, recorded: "implementation", neededLater: true, wantRefusal: true},
+		{name: "cancelled work recorded as an implementation", reported: true, held: true, recorded: "implementation", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			work := work
+			if tc.recorded != "" {
+				work.Role, work.Merges = "client-generator", tc.merges
+			}
 			previous := &Plan{ID: "plan", Issue: "LEG-1", Document: &PlanDocument{ArtifactID: "document", Version: 1},
 				Tasks: []PlanTask{work, check}}
 			selected := &Plan{ID: previous.ID, Issue: previous.Issue, Document: &PlanDocument{ArtifactID: "document", Version: 2},
@@ -294,13 +317,22 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 				previous.Tasks = append(previous.Tasks, join, joinCheck)
 				selected.Tasks = append(selected.Tasks, join, joinCheck)
 			}
-			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready}
+			if tc.neededLater {
+				selected.Tasks = append(selected.Tasks,
+					PlanTask{ID: "bundle", BlockID: "LEG-1/plan-md#bundle@1", Role: "implementer", Merges: new(false), Needs: new([]string{"work"})},
+					PlanTask{ID: "check-bundle", Role: "reviewer", Attests: []string{"bundle"}})
+			}
+			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready,
+				Cancelled: tc.cancelled}
+			if tc.held {
+				slot.Attempt = "written"
+			}
 			prior := &TaskWorkflow{Plan: previous, byTaskKey: map[string]taskSlotState{slot.Key: {index: 0}},
 				byAttempt: make(map[string]taskAttemptState)}
 			prior.Issue = previous.Issue
 			if tc.reported {
 				prior.Attempts = []TaskAttempt{{ID: "written", TaskKey: slot.Key, Definition: report.AttemptPlanTask(work),
-					PassStands: true, Delivered: tc.delivered}}
+					RoleType: tc.recorded, PassStands: true, Delivered: tc.delivered}}
 				prior.byTaskKey[slot.Key] = taskSlotState{index: 0, resultAttempt: "written"}
 				prior.byAttempt["written"] = taskAttemptState{index: 0}
 			}
@@ -316,4 +348,86 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The release before this one restores and cancels a slot with the statements below, copied from
+// its SyncTaskPlan: neither names the cancellation columns. Its restore must still clear the slot's
+// cancellation, and its next cancellation must not inherit the one a restore removed.
+const (
+	releaseBeforeRestore = `
+		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect, merges)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
+		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
+		on conflict (issue_key, task_key) do update
+		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
+		    cancelled = false,
+		    attempt = case when slot.cancelled then null else slot.attempt end,
+		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
+		    closed_at = case when slot.cancelled then null else slot.closed_at end,
+		    release_id = case when slot.cancelled then null else slot.release_id end
+		where slot.cancelled or slot.task_id <> excluded.task_id
+			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges`
+	releaseBeforeCancel = `
+			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+				cancel_reason = $3::jsonb->>task_id
+			where issue_key = $1 and not cancelled and task_key = any($2::text[])`
+)
+
+func TestTheReleaseBeforeRestoresASlotWithoutItsCancellation(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	prior := &Plan{ID: uuid.NewString(), Issue: issue, Tasks: []PlanTask{{ID: "keep", Role: "implementer"}, {ID: "drop", Role: "implementer"}}}
+	removal := &Plan{ID: uuid.NewString(), Issue: issue, Tasks: []PlanTask{{ID: "keep", Role: "implementer"}}}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if err := SyncTaskPlan(t.Context(), tx, issue, nil, prior, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncTaskPlan(t.Context(), tx, issue, prior, removal, map[string]string{"drop": "Out of scope."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled, plan, version := slotCancellation(t, pool, issue); !cancelled || plan == nil || *plan != removal.ID || version == nil || *version != 0 {
+		t.Fatalf("the removal left cancelled=%t plan %v version %v, want plan %s version 0", cancelled, heldOrNone(plan), heldOrNone(version), removal.ID)
+	}
+	if _, err := pool.Exec(t.Context(), releaseBeforeRestore, issue, []string{"default/keep", "default/drop"},
+		[]string{"keep", "drop"}, []string{"", ""}, []bool{false, false}); err != nil {
+		t.Fatalf("restore as the release before does: %v", err)
+	}
+	if cancelled, plan, version := slotCancellation(t, pool, issue); cancelled || plan != nil || version != nil {
+		t.Errorf("the release before's restore left cancelled=%t plan %v version %v, want an active slot with no cancellation", cancelled, heldOrNone(plan), heldOrNone(version))
+	}
+	if _, err := pool.Exec(t.Context(), releaseBeforeCancel, issue, []string{"default/drop"}, `{"drop":"Out of scope."}`); err != nil {
+		t.Fatalf("cancel as the release before does: %v", err)
+	}
+	if cancelled, plan, version := slotCancellation(t, pool, issue); !cancelled || plan != nil || version != nil {
+		t.Errorf("the release before's cancellation left cancelled=%t plan %v version %v, want a cancelled slot with no cancellation", cancelled, heldOrNone(plan), heldOrNone(version))
+	}
+}
+
+func slotCancellation(t *testing.T, pool *store.Pool, issue string) (bool, *string, *int64) {
+	t.Helper()
+	var cancelled bool
+	var plan *string
+	var version *int64
+	if err := pool.QueryRow(t.Context(), `select cancelled, cancellation_plan_id::text, cancellation_plan_version
+		from workflow_task_slots where issue_key = $1 and task_key = 'default/drop'`, issue).Scan(&cancelled, &plan, &version); err != nil {
+		t.Fatal(err)
+	}
+	return cancelled, plan, version
+}
+
+// heldOrNone prints a nullable cancellation column, naming an absent one.
+func heldOrNone[T any](value *T) any {
+	if value == nil {
+		return "(none)"
+	}
+	return *value
 }

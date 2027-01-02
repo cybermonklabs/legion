@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,7 +122,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
 	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
-	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq, issue.PrioritySeq)
+	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq, issue.PrioritySeq, issue.ResumedGoalSpec)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
@@ -285,6 +286,12 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, 
 		return nil, fmt.Errorf("read the issues %s's stop marked: %w", by, err)
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
+	slices.Sort(changed)
+	for _, key := range changed {
+		if err := ForgetPodFailures(ctx, tx, key); err != nil {
+			return nil, err
+		}
+	}
 	held := actor
 	if SessionStop(actor) {
 		held = StopActorDispatch

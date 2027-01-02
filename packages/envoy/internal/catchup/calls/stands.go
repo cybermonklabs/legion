@@ -13,14 +13,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// MailStands answers the mail part of a heartbeat. It notes which names it has found finished, and takes out those that
-// an earlier look had found so too. One that leads to the session leaves only once the session's names say so, or where
-// they are full of newer ones; where that is not written it stays. The answer is right without these writes, and the next
-// heartbeat repeats them.
-func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, error) {
+// MailStands answers the mail part of a heartbeat, and gives FollowUp what it has read of the replaced sessions: nil
+// where no name can go. Its answer is right without FollowUp, and the next heartbeat reads the same again.
+func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, *Followed, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.HeartbeatMail, new(bus.LeaderAsks))
 	if err != nil {
-		return native.HeartbeatMail{}, err
+		return native.HeartbeatMail{}, nil, err
 	}
 	var at lists.State
 	unread := false
@@ -35,21 +33,21 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 	})
 	if unread {
 		c.settings.Found(ReplacedUnread, session)
-		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
 	}
 	if err != nil {
-		return native.HeartbeatMail{}, err
+		return native.HeartbeatMail{}, nil, err
 	}
 	numbers, err := forms.Numbers(session, at.Record)
 	if err != nil {
-		return native.HeartbeatMail{}, &lists.TryAgain{Why: "the session's record is unread", Err: err}
+		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "the session's record is unread", Err: err}
 	}
-	if next := at.Record; forms.LeaveUnfinished(&next, behind.leaves, c.settings.Clock.Now().UnixMilli()) {
-		_, _ = c.settings.Keeper.Note(ctx, store, at, func(record *stores.Session) error {
-			record.Unfinished, record.Leaving = next.Unfinished, next.Leaving
-			return nil
-		})
+	var read *Followed
+	if len(behind.read) != 0 && !mailrules.KeepsNames(at.Newest) {
+		read = &Followed{at: at, read: behind.read, finished: behind.look}
 	}
+	now := c.settings.Clock.Now().UnixMilli()
+	behind.givenAgain = behind.givenAgain || inTurn(session, now) && canBringMore(numbers, false, now)
 	entry := lastEntry(at, mailrules.ListRights{})
 	mail := native.HeartbeatMail{
 		State: native.HeartbeatMailStateKnown, MailboxID: at.Mailboxes.Name, LogID: at.Log.Name,
@@ -64,7 +62,7 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 		mail.ListRead = at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID
 		mail.TakenOff = at.NewestList.TakenOff
 	}
-	return mail, nil
+	return mail, read, nil
 }
 
 func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.Store, session string) (lists.State, error) {
@@ -78,7 +76,7 @@ func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.S
 		if err != nil {
 			return at, nil
 		}
-		verdicts := topics.Judge(session, scope, c.settings.MayFollow, c.settings.Private.List(ctx, conns, store), list.Topics)
+		verdicts := topics.Judge(session, scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, c.settings.Private.List(ctx, conns), list.Topics)
 		next := *lastEntry(at, topics.Rights(session, scope))
 		standing := len(next.Topics)
 		next.TopicList = mailrules.TakeOff(next.TopicList, verdicts)

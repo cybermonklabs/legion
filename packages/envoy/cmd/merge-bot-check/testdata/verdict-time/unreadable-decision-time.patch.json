@@ -1,0 +1,4 @@
+{
+  "base": "pass.json",
+  "edits": [{ "path": ["decisions", 4, "decided_at"], "value": "0001-01-01T00:00:00Z" }]
+}

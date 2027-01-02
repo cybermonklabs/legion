@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/ci-verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Read:  core.ReadNoHistory,
-		Sight: core.SightFilteredForAPI,
+		Sight: core.SightFilteredForAPI, FullMembersOnly: true,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
 			"pull-request number and a head commit of " + commitid.Words + ". The caller's current project " +

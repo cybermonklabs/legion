@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,7 +125,7 @@ func (v *readsOneIssue) seeds() {
 			newestSnapshotLookup = 64
 		)
 		for _, bar := range []struct {
-			login  telemetry.Login
+			login  eventstoreaccess.Login
 			query  string
 			issues int
 		}{
@@ -248,7 +248,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
 	if stored, live := storedAndLive(t, store); stored != live {
-		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event. Only this check reads that refresh's rows: checkTimelineRefreshMark computes TL-1 again before the next part compares them:\nstored %s\n  live %s", stored, live)
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event. Only this check compares that refresh's rows with the live views: checkTimelineRefreshMark computes TL-1 again before the next part compares them:\nstored %s\n  live %s", stored, live)
 	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
@@ -675,7 +675,7 @@ func (p *phases) mark() {
 	p.last = time.Now()
 }
 
-func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
+func timedRead(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string) read {
 	t.Helper()
 	result, err := timedReadErr(t.Context(), store, login, query)
 	if err != nil {
@@ -687,7 +687,7 @@ func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 // timedReadErr runs query three times as login, and reads from the query log the median of the
 // three durations and the most rows and bytes one of them read. It gives a failure as its error,
 // so a read on another goroutine can run it.
-func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemetry.Login, query string) (read, error) {
+func timedReadErr(ctx context.Context, store *telemetrytest.Store, login eventstoreaccess.Login, query string) (read, error) {
 	comment := "timeline-" + uuid.NewString()
 	settings := " FORMAT Null SETTINGS log_comment = '" + comment + "'"
 	if login != telemetrytest.DispatchReader && login != telemetrytest.Reader {
@@ -744,7 +744,7 @@ var concurrentReads = make(chan struct{}, 2)
 // startRead runs query as login on its own goroutine, at most cap(concurrentReads) at once: timed
 // by timedReadErr, else once with no answer. It gives a function that waits for the read and fails
 // the test if the read failed.
-func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, timed bool) func() read {
+func startRead(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, timed bool) func() read {
 	t.Helper()
 	done := make(chan struct{})
 	var result read
@@ -773,7 +773,7 @@ func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	}
 }
 
-func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...string) {
+func fillTimelineVolume(t *testing.T, admin *eventstoreaccess.Client, statements ...string) {
 	t.Helper()
 	const settings = "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1, " +
 		"log_comment = '" + volumeFixtureLogComment + "'"

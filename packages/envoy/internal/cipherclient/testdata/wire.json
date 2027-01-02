@@ -84,6 +84,45 @@
       }
     },
     {
+      "name": "a workload trades the OIDC token its file holds",
+      "about": "A JWT that one of the broker's configured OIDC issuers signs, such as an actor's token (AGENT_SECRETS_MACHINE_IDENTITY=oidc), read from the file AGENT_SECRETS_MACHINE_TOKEN_FILE names and read again at every trade, since a refresher replaces it in place. Its subject_token_type is RFC 8693's own type for a JWT, which a broker provider of kind oidc verifies; the rest of the trade is a pod's.",
+      "subject": {
+        "kind": "oidc-token-file",
+        "token": "oidc.workload.token",
+        "token_type": "urn:ietf:params:oauth:token-type:jwt"
+      },
+      "session": "example-actor-session",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-for-the-workload>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 600
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-for-the-workload>",
+          "token_type": "DPoP",
+          "expires_in": 600,
+          "credential_id": ""
+        }
+      }
+    },
+    {
       "name": "a machine trades its Google identity token",
       "about": "A Compute Engine machine's own identity token, asked of its metadata server with format=full and fetched through no proxy. An entry that fixes the session leaves the client naming none.",
       "subject": {

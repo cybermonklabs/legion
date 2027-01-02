@@ -1,13 +1,24 @@
 /** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
  *  written */
-import { createAsk, createIssue, createMessage, createProject, getIssue } from "./api";
-import { barAction, selectEditorText } from "./editor";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  getIssue,
+} from "./api";
+import { barAction, documentEditor, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
-import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
+import { expectView, openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { onBody, openIssue } from "./keyboard-issue";
-import { expect, type Request, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
+import { commentBox } from "./undo-reading";
 import { asUser } from "./users";
 
 const session = {
@@ -108,18 +119,12 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
 
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const labels = await tablist.getByRole("tab").allTextContents();
-    await page.keyboard.press("t");
-    await page.keyboard.press("e");
+    await pressChord(page, "t", "e");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
     await expectView(page, "Plan");
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await expect(viewPanel(page, "Plan")).toBeVisible();
-    const views = (
-      await page
-        .getByRole("group", { exact: true, name: "View" })
-        .getByRole("button")
-        .allTextContents()
-    ).filter((name) => name !== "All") as IssueView[];
+    await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
 
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -138,11 +143,11 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       await expect(entry).toBeVisible();
       advertised.set(name, await entry.locator("kbd").allTextContents());
     }
-    const advertisedViews = new Map<IssueView, string[]>();
-    for (const name of views) {
-      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} view` });
-      await expect(entry).toBeVisible();
-      advertisedViews.set(name, await entry.locator("kbd").allTextContents());
+    for (const name of ["Spec", "Verification", "Decisions", "Plan"]) {
+      expect(advertised.has(name), `the ${name} tab's chord in the list`).toBe(true);
+      await expect(
+        issueSection.getByRole("listitem").filter({ hasText: `${name} view` })
+      ).toHaveCount(0);
     }
     await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
       0
@@ -156,23 +161,12 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     for (const [name, keys] of advertised) {
       const [prefix, key] = keys;
       if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
-      await page.keyboard.press(prefix);
-      await page.keyboard.press(key);
+      await pressChord(page, prefix, key);
       await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
       await expect(page.getByRole("tabpanel", { name })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
     }
-    for (const [name, keys] of advertisedViews) {
-      const [prefix, key] = keys;
-      if (prefix !== "t" || !key) throw new Error(`Missing view chord for ${name}`);
-      await page.keyboard.press(prefix);
-      await page.keyboard.press(key);
-      await expectView(page, name);
-      await expect(viewPanel(page, name)).toBeVisible();
-      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
-    }
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
     await expect(viewPanel(page, "Plan")).toBeVisible();
   } finally {
@@ -254,7 +248,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     await expect(page.getByText("Existing message 29")).toBeVisible();
     const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
     const conversation = tabs.getByRole("tab", { name: "Conversation" });
-    const children = tabs.getByRole("tab", { name: "Children" });
+    const next = tabs.getByRole("tab", { exact: true, name: "Spec" });
     const scrolled = () => page.evaluate(() => window.scrollY);
     for (const [place, pressed] of [
       [90, false],
@@ -262,7 +256,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     ] as const) {
       if (pressed) {
         await page.evaluate(() => window.scrollTo(0, 0));
-        await children.hover();
+        await next.hover();
         await page.mouse.down();
         await page.mouse.move(4, 4);
         await page.mouse.up();
@@ -271,9 +265,9 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
       await page.evaluate((to) => window.scrollTo(0, to), place);
       await expect.poll(scrolled).toBe(place);
       await page.keyboard.press("ArrowRight");
-      await expect(children).toBeFocused();
+      await expect(next).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(children).toHaveAttribute("aria-selected", "true");
+      await expect(next).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("Enter");
       await expect(conversation).toHaveAttribute("aria-selected", "true");
@@ -283,6 +277,189 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     await context.close();
   }
 });
+
+/** An issue whose spec is 60 lines long with the requirement r1 after them. */
+async function longSpecIssue(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the spec.`);
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n\n:::requirement{#r1}\nThe log keeps each write.\n:::\n`,
+    title: "Press the open tab",
+  });
+  return key;
+}
+
+/** Writes an unsent comment in Conversation, then loads the spec's first version at r1. */
+async function specVersionAtBlock(page: Page, key: string): Promise<string> {
+  await page.goto(`/issues/${key}/conversation`);
+  await commentBox(page).fill("An unsent thought.");
+  const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
+  await page.goto(address);
+  await expectView(page, "Spec");
+  await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
+    "Line 60 of the spec."
+  );
+  return address;
+}
+
+/** The address, the steps of the history and the place read, once two frames read the same. */
+async function settledPlace(page: Page): Promise<{ address: string; steps: number; y: number }> {
+  const read = () =>
+    page.evaluate(() => ({
+      address: location.pathname + location.search + location.hash,
+      steps: history.length,
+      y: Math.round(window.scrollY),
+    }));
+  let now = await read();
+  await expect(async () => {
+    now = await read();
+    await nextFrames(page);
+    expect(await read()).toEqual(now);
+  }).toPass();
+  return now;
+}
+
+async function backToTheDraft(page: Page, key: string): Promise<void> {
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+  await expectView(page, "Conversation");
+  await expect(commentBox(page)).toHaveValue("An unsent thought.");
+}
+
+// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+// press, a chord and Back.
+test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
+  browser,
+}) => {
+  const key = await longSpecIssue();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const address = await specVersionAtBlock(page, key);
+    await page.evaluate(() => window.scrollTo(0, 400));
+    const before = await settledPlace(page);
+    expect(before.address).toBe(address);
+    expect(before.y, "the page is scrolled").toBeGreaterThan(0);
+
+    await viewTab(page, "Spec").dispatchEvent("click");
+    expect(await settledPlace(page), "after a press on the open Spec tab").toEqual(before);
+    await focusThePage(page);
+    await pressChord(page, "t", "s");
+    expect(await settledPlace(page), "after t s on the open Spec tab").toEqual(before);
+    await backToTheDraft(page, key);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1280 },
+] as const) {
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+  // real press and Back.
+  test(`at ${width} px a ${press} on the open Spec tab, with its pointer down and up, changes nothing: the address keeps the version and the block, the history its steps, and Back goes to Conversation with the unsent comment`, async ({
+    browser,
+  }) => {
+    const key = await longSpecIssue();
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 800, width } });
+    try {
+      const page = await context.newPage();
+      const address = await specVersionAtBlock(page, key);
+      const tab = viewTab(page, "Spec");
+      await tab.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+      await expect(tab).toBeInViewport();
+      const before = await settledPlace(page);
+      expect(before.address).toBe(address);
+
+      if (hasTouch) await tab.tap();
+      else await tab.click();
+      expect(await settledPlace(page), `after a ${press} on the open Spec tab`).toEqual(before);
+      await expectView(page, "Spec");
+      await backToTheDraft(page, key);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1280 },
+] as const) {
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long document opened at a version and a block, a thread, an unsent comment,
+  // four presses on each open tab, and Back.
+  test(`at ${width} px a ${press}, Enter, Space and the chord on the open Artifacts or Threads tab change nothing: the opened document at its version and block or the opened thread, the history and the place read stay${hasTouch ? ", the thread's own back button leads to its list" : ""}, and Back goes to Conversation with the unsent comment`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "Stay on the opened item" });
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the notes.`);
+    const { artifact } = await createIssueArtifact(key, {
+      content: `${lines.join("\n\n")}\n\n:::ask{#which urgency="med" multiple="false"}\nWhich log?\n\n- The old log\n- The new log\n:::\n`,
+      name: "notes.md",
+    });
+    const thread = await createComment(key, { body: "A thread to keep open." });
+    const list = `${buildIssuePath({ key, kind: "threads" })}?threads=1`;
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 844, width } });
+    try {
+      const page = await context.newPage();
+      const threadBack = page.getByRole("button", { name: "Back to the issue's threads" });
+      for (const { drawn, letter, opened, tab } of [
+        {
+          drawn: documentEditor(page).getByText("Which log?"),
+          letter: "a",
+          opened: `/issues/${key}/artifacts/${artifact.slug}?v=1#b-which`,
+          tab: /^Artifacts/u,
+        },
+        {
+          // On a phone the thread stands alone under its back button; on a wide page it stands
+          // beside the list, after its row.
+          drawn: hasTouch ? threadBack : page.getByText("A thread to keep open.").last(),
+          letter: "t",
+          opened: `${buildIssuePath({ key, kind: "threads", record: thread.id })}?threads=1`,
+          tab: /^Threads/u,
+        },
+      ]) {
+        await page.goto(`/issues/${key}/conversation`);
+        await commentBox(page).fill("An unsent thought.");
+        await page.goto(opened);
+        const open = page.getByRole("tab", { name: tab });
+        await expect(open).toHaveAttribute("aria-selected", "true");
+        // The opened item, once drawn, puts itself in sight; the reading starts after that.
+        await expect(drawn).toBeVisible();
+        await open.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+        const before = await settledPlace(page);
+        expect(before.address).toBe(opened);
+
+        if (hasTouch) await open.tap();
+        else await open.click();
+        expect(await settledPlace(page), `a ${press} at ${opened}`).toEqual(before);
+        for (const pressed of ["Enter", "Space"]) {
+          await open.focus();
+          await page.keyboard.press(pressed);
+          expect(await settledPlace(page), `${pressed} at ${opened}`).toEqual(before);
+        }
+        await focusThePage(page);
+        await pressChord(page, "t", letter);
+        expect(await settledPlace(page), `t ${letter} at ${opened}`).toEqual(before);
+        if (hasTouch && letter === "t") {
+          // On a phone its own back button leads to the list, in the thread's place in the
+          // history.
+          await threadBack.tap();
+          await expect(page).toHaveURL(list);
+        }
+        await backToTheDraft(page, key);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("a priority the server refuses shows the header's own failure, whether the digit key or the picker sent it", async ({
   browser,
@@ -354,7 +531,7 @@ test("Escape leaves a focused header list's trigger, so the next chord is a chor
       await page.keyboard.press("t");
       await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
       await page.keyboard.press("c");
-      await expectView(page, "All");
+      await expectView(page, "Conversation");
       await openView(page, "Spec");
       await focusThePage(page);
     }
@@ -497,7 +674,9 @@ test.describe("issue page", () => {
       const page = await context.newPage();
       await page.setViewportSize({ width: 1280, height: 400 });
       await openIssue(page, issue.key, "Scrolled under the dialog");
-      const opener = page.getByTestId("issue-header").getByRole("button", { name: "Pin issue" });
+      const opener = page
+        .getByTestId("issue-header")
+        .getByRole("button", { includeHidden: true, name: "Pin issue" });
       await opener.focus();
 
       await page.keyboard.press("c");

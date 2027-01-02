@@ -1,20 +1,5 @@
-import type { AgentStreamResponder } from "@legion/contracts";
-import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
-import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
-import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
-
-import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
-import { noteLiveFrame } from "../lib/read-observation";
-import type { SocketRoundTrip } from "../lib/timing-contract";
-import { ApiError } from "./client";
-import { requireBuildReload } from "./event-compatibility";
-import { askSignInAgain } from "./query-client";
-import { reachable, unreachable } from "./reachability";
-import { backgroundRead, readingAs } from "./read-purpose";
-import { webSocketParameters } from "./request-context";
 import type {
+  AgentStreamResponder,
   DeliveryLiveBody,
   DeliveryLiveDelta,
   DeliveryLiveRevs,
@@ -26,7 +11,21 @@ import type {
   LiveError,
   LiveServerFrame,
   LiveSubscribe,
-} from "./types";
+} from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { noteLiveFrame } from "../lib/read-observation";
+import type { SocketRoundTrip } from "../lib/timing-contract";
+import { applyDelta, applyRevs } from "./applyDelta";
+import { ApiError } from "./client";
+import { requireBuildReload } from "./event-compatibility";
+import { askSignInAgain } from "./query-client";
+import { reachable, unreachable } from "./reachability";
+import { backgroundRead, readingAs } from "./read-purpose";
+import { webSocketParameters } from "./request-context";
 
 export const LIVE_SOCKET_SILENT_MS = 45_000;
 

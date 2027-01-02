@@ -2,12 +2,14 @@ package requests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,6 +114,38 @@ func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 			}
 			if !logged {
 				t.Errorf("the log holds %v; want a WARN line of %q naming %s %s", linesOf(capture, rowUnansweredMessage), rowUnansweredMessage, c.key, slow)
+			}
+		})
+	}
+}
+
+// TestAListsQuestionEndsAsItsClockDoes: where Dispatch's time has run out the client reads the kept answer, and
+// where the caller went away it reads none (projectaccess.Unanswered), so a question's end has to say which it is.
+func TestAListsQuestionEndsAsItsClockDoes(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		end  func(fake *clocktest.Fake, leave context.CancelFunc)
+		want error
+	}{
+		"its time ran out": {func(fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(listOwnRowsBound) }, context.DeadlineExceeded},
+		"its caller left":  {func(_ *clocktest.Fake, leave context.CancelFunc) { leave() }, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			caller, leave := context.WithCancel(t.Context())
+			defer leave()
+			list, cancel := fake.WithTimeout(caller, listOwnRowsBound)
+			defer cancel()
+			hidden, hide := context.WithCancel(list)
+			hide()
+			question := listMemo(t, withAccessMemo(list)).onList(hidden)
+			if err := question.Err(); err != nil {
+				t.Fatalf("the question of a row that is hidden now ended with %v; want it to go on for the list", err)
+			}
+			c.end(fake, leave)
+			if err := question.Err(); !errors.Is(err, c.want) {
+				t.Errorf("the question ended with %v; want %v", err, c.want)
 			}
 		})
 	}

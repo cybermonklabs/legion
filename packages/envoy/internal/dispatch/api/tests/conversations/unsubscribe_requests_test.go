@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -223,7 +225,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	var rawPayload []byte
 	var publishedAt *time.Time
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select payload, published_at from events
+		select payload, published_at from event_delivery
 		where issue_key = $1
 		  and type = 'subscription.removed'
 		  and payload -> 'reported' = 'true'::jsonb
@@ -284,7 +286,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 			responses <- rig.Serve(r)
 		}(req)
 	}
-	storetest.WaitForLockWaiters(t, holder, 2)
+	apitest.AwaitMarkTurnPlaces(t, rig.Database, holder, 1, 1, responses)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release owner lock: %v", err)
 	}
@@ -459,7 +461,7 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 				return false
 			})
 			contract.HoldStatusOrDefault(t, reportRoute, resp)
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp)
 			if resp.Code != http.StatusNotFound || refusal.Code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
 				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",
 					path, resp.Code, refusal.Code, resp.Body.String())
@@ -538,7 +540,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			resp := tc.send()
 			contract.HoldStatusOrDefault(t, tc.route, resp)
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
 				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, refusal.Code, resp.Body.String(), apicode.SessionScope.Name())
 			}
 		})
@@ -678,6 +680,52 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 
 const agentWithNoRecord = "ses_that_nobody_knows"
 
+// TestAnUnsubscribeReportCountsOnceAtBothItsAddresses reports the request of an issue in a project that
+// is hidden from the session since.
+func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	for name, addresses := range map[string][2]string{
+		"the public address first":   {"/api/v2", core.InternalPrefix},
+		"the internal address first": {core.InternalPrefix, "/api/v2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+			testserver.SeedProject(t, rig, apitest.BrokerTestProject, "The project that the session names")
+			fixture := testserver.SeedProject(t, rig, "PRIV", "A project hidden from the session")
+			apitest.SeedExec(t, rig.Database, "hide PRIV", `update projects set owner = 'bob', visibility = 'private' where key = 'PRIV'`)
+			caller := testserver.NewBrokerCaller(t)
+			const token = "the-sessions-own-token"
+			says := apitest.LiveNamedToken(caller.Jkt)
+			says.Projects = []string{apitest.BrokerTestProject}
+			rig.Broker.Says(token, says)
+			topic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
+			request := seedAgentUnsubscribeRequest(t, rig, apitest.BrokerTestSession, core.IssueOwnerForTest(fixture.Issue), topic)
+			key := uuid.NewString()
+			report := func(version, request, key string) *httptest.ResponseRecorder {
+				sent := caller.Presenting(t, http.MethodPut, version+"/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+request+"/report", token, nil)
+				sent.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(sent)
+			}
+			reports := func() int64 {
+				return apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and payload -> 'reported' = 'true'::jsonb`, fixture.Issue)
+			}
+			reported := apitest.WantStatus(t, "the report at "+addresses[0], report(addresses[0], request, key), http.StatusNoContent)
+			apitest.RequireAnswerAgain(t, "its repeat at "+addresses[1], reported, report(addresses[1], request, key))
+			apitest.WantStatus(t, "a second report at "+addresses[1], report(addresses[1], request, uuid.NewString()), http.StatusNoContent)
+			if stored := reports(); stored != 1 {
+				t.Errorf("the three reports left %d events, want one", stored)
+			}
+			public, internal := report("/api/v2", "no-such-request", uuid.NewString()), report(core.InternalPrefix, "no-such-request", uuid.NewString())
+			if public.Code != http.StatusNotFound || internal.Code != public.Code || internal.Body.String() != public.Body.String() ||
+				internal.Header().Get("Content-Type") != public.Header().Get("Content-Type") {
+				t.Errorf("a request that does not exist answered %d %s at the internal address, want the public one's %d %s",
+					internal.Code, internal.Body.String(), public.Code, public.Body.String())
+			}
+		})
+	}
+}
+
 func seedAgentUnsubscribeRequest(t *testing.T, rig *testserver.BrokerTokenRig, session string, own core.OwnerForTest, topic string) string {
 	t.Helper()
 	user := model.Actor{Kind: "user", ID: "alice"}
@@ -808,7 +856,6 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 		{"an agent with no person and no project, on a personal token", unplaced, token, open.Issue},
 		{"an agent with no person and no project, on the shared token", unplaced, "agent-token", open.Issue},
 		{"an agent of an open project, on a personal token", placed, token, open.Issue},
-		{"an agent of an open project that its limited member does not see", placed, carols, open.Issue},
 		{"an agent of the caller's own person in a project that the person does not see", bobs, token, hidden.Issue},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
@@ -822,6 +869,13 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 			}
 		})
 	}
+	t.Run("a limited member's token, for an agent of nobody in an open project that the member does not see", func(t *testing.T) {
+		request := seedAgentUnsubscribeRequest(t, rig, placed, core.IssueOwnerForTest(open.Issue), contracts.LegacyDispatchIssueSubject(open.Issue, ">"))
+		if listed := openUnsubscribeRequests(t, rig, placed, carols); len(listed) != 0 {
+			t.Errorf("the agent lists %v, want nothing", listed)
+		}
+		apitest.WantStatus(t, "the agent's report", reportUnsubscribed(t, rig, placed, request, carols), http.StatusNotFound)
+	})
 }
 
 func TestAnUnsubscribeRequestOfAProjectThatItsCallerDoesNotSeeIsLeftOut(t *testing.T) {

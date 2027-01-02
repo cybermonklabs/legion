@@ -1,24 +1,28 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type PassReport struct {
-	Fact  string
-	Owed  bool
-	Began time.Time
-	Ended time.Time
-	Paid  uint64
+	Fact            string
+	Owed            bool
+	Began           time.Time
+	Ended           time.Time
+	Paid            uint64
+	DeferredMembers bool
 }
 
 type OwedPassTimer interface {
@@ -58,13 +62,14 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 type factReadsKey struct{}
 
 type passRun struct {
-	report    PassReport
-	paysWrite bool
-	repairs   bool
-	reads     int
-	paused    bool
-	admitted  int
-	released  int
+	report      PassReport
+	paysWrite   bool
+	repairs     bool
+	rereadsMade uint64
+	reads       int
+	paused      bool
+	admitted    int
+	released    int
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
@@ -91,25 +96,66 @@ func (a *Admission) leftUnadopted() []string {
 	return a.leftQueued
 }
 
-func (a *operation) beginPass(settled bool) *passRun {
+// OwesReread says whether Dispatch has asked for a reread (intake.ProjectUpdated) since admission last read each issue of
+// the project.
+func (a *Admission) OwesReread() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.rereadsMade < a.rereadsAsked
+}
+
+func (a *Admission) askReread() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rereadsAsked++
+}
+
+func rereadSince(ctx context.Context, asked uint64) bool {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for _, read := range readings {
+		if read.rereadsAsked < asked {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Admission) oweFailedReads(ctx context.Context) {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for key, read := range readings {
+		if read.err != nil && !dispatch.Missing(read.err) {
+			pg.OnCommit(ctx, func() { a.taskAdmissionOwed(key) })
+		}
+	}
+}
+
+func (a *operation) beginPass(ctx context.Context, settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
+	rereadsMade := a.rereadsMade
+	rereads := a.fact.owedPass && rereadsMade < a.rereadsAsked && rereadSince(ctx, a.rereadsAsked)
+	if rereads {
+		rereadsMade = a.rereadsAsked
+	}
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 || rereadsMade < a.rereadsAsked {
 		seen = a.paid
 	}
 	a.mu.Unlock()
+	if rereads {
+		a.oweFailedReads(ctx)
+	}
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
-		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
+		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair, rereadsMade: rereadsMade}
 	return a.fact.pass
 }
 
 func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
-	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
+	stale, owes := a.lastPass.Began.After(fact.Since) && a.rereadsMade == a.rereadsAsked, a.owed > a.paid
 	a.mu.Unlock()
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
@@ -196,8 +242,12 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 		}
 		queued := false
 		for _, summary := range summaries {
-			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
+			held, found := a.retainedListings[summary.Key]
+			if found && summary.Seq < held.summary.Seq {
 				continue
+			}
+			if found && summary.Seq > held.summary.Seq {
+				delete(a.retainedFailures, summary.Key)
 			}
 			a.stamps++
 			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
@@ -210,13 +260,63 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
+const retainedListingTries = 6
+
+const (
+	retainedListingFailedLine  = "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"
+	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
+)
+
+func (a *Admission) clearRetainedListings(listings map[string]heldSummary, failed map[string]error) {
+	type failure struct {
+		key     string
+		seq     int64
+		count   int
+		dropped bool
+		err     error
+	}
+	var failures []failure
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for key, applied := range listings {
-		if a.retainedListings[key].stamp == applied.stamp {
+		current, found := a.retainedListings[key]
+		if !found {
+			delete(a.retainedFailures, key)
+			continue
+		}
+		if current.stamp != applied.stamp {
+			continue
+		}
+		err, fails := failed[key]
+		count := 0
+		if fails {
+			if a.retainedFailures == nil {
+				a.retainedFailures = make(map[string]int)
+			}
+			count = a.retainedFailures[key] + 1
+			a.retainedFailures[key] = count
+		}
+		drop := !fails || count >= retainedListingTries
+		if drop {
+			delete(a.retainedFailures, key)
 			delete(a.retainedListings, key)
 		}
+		if fails {
+			failures = append(failures, failure{key: key, seq: applied.summary.Seq, count: count, dropped: drop, err: err})
+		}
+	}
+	a.mu.Unlock()
+	slices.SortFunc(failures, func(left, right failure) int { return cmp.Compare(left.key, right.key) })
+	var dropped []string
+	for _, f := range failures {
+		if f.dropped {
+			a.log.Error(retainedListingDroppedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "error", f.err)
+			dropped = append(dropped, f.key)
+			continue
+		}
+		a.log.Warn(retainedListingFailedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "limit", retainedListingTries, "error", f.err)
+	}
+	if len(dropped) != 0 && a.listingDropped != nil {
+		a.listingDropped(dropped)
 	}
 }
 
@@ -244,7 +344,7 @@ func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
 	report := run.report
 	a.mu.Lock()
-	a.paid = max(a.paid, report.Paid)
+	a.paid, a.rereadsMade = max(a.paid, report.Paid), max(a.rereadsMade, run.rereadsMade)
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
 	}

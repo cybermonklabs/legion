@@ -8,7 +8,7 @@ import (
 
 var (
 	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
-	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
+	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a Legion daemon's session or one that another person's credential proved theirs.")
 )
 
 var (
@@ -212,6 +212,9 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway, "The secrets broker trusts no token issuer for its API callers, so no token of Dispatch's authenticates there.")
+	// ServiceEnded is the broker's 403 to Dispatch's own ServiceAccount token, once an operator has
+	// ended Dispatch's pod or account. It is answered 502 for the reason AccountTokenExpired is.
+	ServiceEnded = v2Only("SERVICE_ENDED", http.StatusBadGateway, "The secrets broker takes nothing more from this pod of Dispatch, since an operator has ended the pod or its account; the caller's credential did not fail.")
 	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
 	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not read the discovery document or key set of the token's issuer, so it could not check the token. Send the request again after Retry-After.")

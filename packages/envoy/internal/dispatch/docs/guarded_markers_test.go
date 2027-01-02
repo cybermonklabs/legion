@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -500,8 +501,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 					t.Errorf("through %d: readCatchUp gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
-				var guarded bool
-				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				var newest int64
+				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &newest })
 				low, high = bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
@@ -510,9 +511,13 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 					t.Errorf("through %d: the catch-up statement gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
-				if holds := len(ranges) > 0; guarded != holds || guardedHolds != holds {
-					t.Errorf("through %d: the catch-up statement says the room holds a guarded range: %t, the guarded statement %t; the room holds %d",
-						through, guarded, guardedHolds, len(ranges))
+				var holds int64
+				for _, r := range ranges {
+					holds = max(holds, r.version)
+				}
+				if newest != holds || guardedHolds != (holds > 0) {
+					t.Errorf("through %d: the catch-up statement says that the room's newest guarded range has version %d, the guarded statement says that it holds one: %t; the room holds %d, the newest at %d",
+						through, newest, guardedHolds, len(ranges), holds)
 				}
 				if named, past := markersOf(t, want), namedPast(ranges, stored, through); !slices.Equal(named, past) {
 					t.Errorf("through %d: the rows' markers name %v; the room's own guarded ranges that name a row past it are %v", through, named, past)
@@ -565,6 +570,45 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALandingTakesWhatItsEditRepeatsOutOfTheRow(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), storetest.Open(t)
+	p, room, f := NewPgVersioned(db), createDocument(t, db, "Earlier."), makeGuardedHistory(t, false)
+	const other = crdt.ClientID(73)
+	page := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), other)
+	text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
+	beside := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "beside ", nil) })
+	land := mergedEdits(t, f.later, beside)
+	resent := mergedEdits(t, f.update, land)
+	landed, err := insertedRanges(land)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.base)
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, resent); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.predecessor, f.update)
+	if _, err := p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: land, ContentChanged: true, landed: landed}}); err != nil {
+		t.Fatal(err)
+	}
+	if left := guardedMarkerCount(t, db, room); left != 0 {
+		t.Errorf("%d marks are left after the landing, want none", left)
+	}
+	row := storedRows(t, db, room)[1].update
+	requireGuardedClient(t, row, f.client, 0, false)
+	requireGuardedClient(t, row, other, 0, false)
+}
+
+func mergedEdits(t *testing.T, updates ...[]byte) []byte {
+	t.Helper()
+	merged, err := mergeUpdates(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return merged
 }
 
 func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testing.T) {
@@ -716,6 +760,102 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 				t.Errorf("after the refusal the row that waits holds %v, %v, want %v", left, err, want)
 			}
 		})
+	}
+}
+
+func TestACompactionKeepsWhatAWaitingPartRepeats(t *testing.T) {
+	t.Parallel()
+	for name, waiting := range map[string]struct{ folded, behind int }{
+		"the row that waits is folded":              {folded: 1},
+		"one of two rows that wait is folded":       {folded: 1, behind: 1},
+		"the row that waits stands behind the fold": {behind: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAFoldKeepsTheRepeat(t, waiting.folded, waiting.behind)
+		})
+	}
+}
+
+func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base, f.predecessor, f.update)
+	held, err := insertedRanges(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := mergeUpdates([][]byte{f.update, f.later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeWaiting := func(rows int) {
+		for range rows {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, both); err != nil {
+				t.Fatalf("store the part that waits: %v", err)
+			}
+		}
+	}
+	storeWaiting(folded)
+	rows := storedRows(t, database, room)
+	storeWaiting(behind)
+	ageUpdatesThrough(t, database, room, rows[len(rows)-1].version, time.Hour)
+	if result := compactUnderTail(t, p, room); result.outcome != compactCompacted {
+		t.Fatalf("the compaction while an edit waits answered %+v, want the rows folded", result)
+	}
+	later, err := insertedRanges(f.later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marksStart := later[0].clock
+	if folded == 0 {
+		marksStart = held[0].clock
+	}
+	var first uint64
+	if err := database.Pool.QueryRow(ctx, `select min(clock) from doc_guarded_ranges where artifact_id = $1`, room).Scan(&first); err != nil || first != marksStart {
+		t.Errorf("after the fold the marks start at clock %d, %v, want %d", first, err, marksStart)
+	}
+	loaded, err := loadRoomHistory(ctx, p, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedClient(t, loaded.Update, f.client, held[0].clock, true)
+	requireGuardedClient(t, loaded.Update, f.client, later[0].clock, false)
+	requireGuardedClient(t, loaded.guarded, f.client, later[0].clock, true)
+
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	waitForLandedAppends(t, service, room)
+	if left := guardedMarkerCount(t, database, room); left != 0 {
+		t.Errorf("%d marks are left once the opened document took the edit in", left)
+	}
+}
+
+func TestACompactionNotesAWaitingPartThatItCannotReadOnce(t *testing.T) {
+	t.Parallel()
+	database, p, room, _ := storeGuardedHistory(t, false, true)
+	logs, logger := testLogger(slog.LevelWarn)
+	p.logger = logger
+	if _, err := database.Pool.Exec(t.Context(), `
+		update doc_updates set update = '\xff' where artifact_id = $1
+		  and version = (select min(version) from doc_guarded_ranges where artifact_id = $1)
+	`, room); err != nil {
+		t.Fatal(err)
+	}
+	ageUpdatesThrough(t, database, room, everyVersion, time.Hour)
+	for attempt := range 2 {
+		if result := compactUnderTail(t, p, room); result.outcome != compactUnfoldable {
+			t.Fatalf("the compaction of a row that does not decode answered %+v, want the rows left as they are", result)
+		}
+		if noted := strings.Count(logs.String(), "compaction leaves them as stored"); noted != 1 {
+			t.Errorf("after %d compactions the log names the document %d times, want once", attempt+1, noted)
+		}
 	}
 }
 

@@ -279,14 +279,14 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
+				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
 			})
 		}
 		valid := issueswire.DeliveryRankRequest{Returned: []string{issue}, Starting: []string{}}
-		apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
-		apitest.AssertRankRouteRefusal(t, rig.Send(t, apitest.NamingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, rig.Send(t, apitest.NamingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
 		unread := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{issue}, Holding: []string{foreign}})
 		if unread.Code != http.StatusOK || strings.Contains(unread.Body.String(), foreign) {
 			t.Fatalf("foreign holder: %d %s", unread.Code, unread.Body.String())
@@ -297,7 +297,7 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 		}
 		duplicate := rig.Send(t, apitest.ScopedToken, http.MethodPost, path,
 			issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: []string{foreign, foreign}})
-		apitest.AssertRankRouteRefusal(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
+		apitest.RequireRefused(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
 		if strings.Contains(duplicate.Body.String(), foreign) {
 			t.Fatalf("duplicate refusal exposes the foreign holder: %s", duplicate.Body.String())
 		}
@@ -499,7 +499,7 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), gate, store.IssueOwner(moving)); err != nil {
+	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -509,8 +509,9 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
 		}, "alice")
 	}()
@@ -538,7 +539,7 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if _, err := gate.Exec(t.Context(), `select 1 from projects where key = 'CORE' for no key update`); err != nil {
+	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -546,8 +547,9 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+b, map[string]any{"status": "backlog"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(t.Context()); err != nil {

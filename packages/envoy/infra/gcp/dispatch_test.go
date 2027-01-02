@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -807,6 +806,16 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
 		}},
+		{"a seed in a merge bot profile's repository", "mergeBotProfiles", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotProfiles = map[string]string{"owner-a/" + lower: "OWNER_A_BOT"}
+		}},
+		{"a seed as a merge bot profile's prefix", "mergeBotProfiles", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": seed}
+		}},
 		{"a seed in a CI gate repository", "mergeWindowCIGateRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -859,6 +868,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
 		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
+		{"a seed as the session delivery", "sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -2939,9 +2949,6 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 	}
 	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
 	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
-	bound, err := statetoken.Parse(appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"].(string))
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"LEGION": "http://legion-legion.legion.svc:13370", "ACME": "https://acme-legion.example"}, bound)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
 	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
 

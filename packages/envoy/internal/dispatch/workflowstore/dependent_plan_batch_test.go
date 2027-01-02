@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type planBatchQueries struct {
@@ -50,7 +52,7 @@ func TestDependentPlanBatchUsesNewestPlansAndTwoReads(t *testing.T) {
 	}
 	connection.Release()
 	trace.calls.Store(0)
-	got, err := DependentTaskPlanIssueKeysOfSources(t.Context(), database.Pool, []string{"LEG-4", "LEG-3", "LEG-2", "LEG-2"})
+	got, err := DependentTaskPlanIssueKeysOfSources(t.Context(), database.Pool, []string{"LEG-5", "LEG-4", "LEG-3", "LEG-2", "LEG-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +143,73 @@ func TestDependentPlanBatchReadsCandidatesAndPlansFromOneSnapshot(t *testing.T) 
 	newest, err := NewestPlan(t.Context(), base.Pool, "LEG-1")
 	if err != nil || newest == nil || newest.Generation != 2 {
 		t.Fatalf("concurrent plan switch was not reached: %+v,%v", newest, err)
+	}
+}
+
+// TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources gives each plan facts beside its issue:
+// without them Postgres counts the plans behind the tuples of issues right, and the index is used
+// even where the statement leaves it the choice.
+func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const sourceCount, otherPlans, factsOfPlan = 50, 2000, 20
+	sources := make([]string, sourceCount)
+	want := map[string][]string{}
+	for i := range sources {
+		sources[i] = fmt.Sprintf("LEG-%d", i+1)
+		waiter := fmt.Sprintf("LEG-%d", 101+i)
+		seedIssues(t, pool, "LEG", seededIssue{sources[i], "todo", nil}, seededIssue{waiter, "todo", nil})
+		need := TaskNeed{Reference: "dispatch://" + sources[i], Issue: sources[i]}
+		putPlan(t, pool, qualifiedNeedPlan(waiter, 1, needingTask("work", "", need)), minute(i))
+		want[sources[i]] = []string{waiter}
+	}
+	if _, err := pool.Exec(ctx, `
+		with other as materialized (
+			select gen_random_uuid()::text as id, 'LEG-' || 1000 + n as issue, 'LEG-' || 100000 + n as needed
+			from generate_series(1, $1::int) n
+		), nodes as (
+			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select $2, id, $2, $3, $4, jsonb_build_object('issue', issue, 'tasks', jsonb_build_array(jsonb_build_object(
+				'id', 'work', 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', needed))))), $5, '{}', $6
+			from other
+		)
+		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select $2, id, $7, $8, issue, $5::timestamptz, '{}'::jsonb, $6::bigint from other
+		union all
+		select $2, id, $9, $10, fact::text, $5, '{}', $6 from other, generate_series(1, $11::int) fact
+	`, otherPlans, KindPlan, VisibilityProject, StateLive, minute(0), NoEvent, RelationPartOf, KindIssue,
+		AttributeTasks, KindValue, factsOfPlan); err != nil {
+		t.Fatalf("seed plans that name none of the sources: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `analyze workflow_nodes, workflow_tuples`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	found, err := DependentTaskPlanIssueKeysOfSources(ctx, recorded, sources)
+	if err != nil || !reflect.DeepEqual(found, want) {
+		t.Fatalf("dependents of %d sources=%v,%v, want %v", sourceCount, found, err, want)
+	}
+	candidates := recorded.Sent[0]
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, pool, candidates, mode, "json")
+		searches, read := 0.0, 0.0
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			switch {
+			case scan.Node.Index == "workflow_nodes_plan_dependencies":
+				searches += scan.Node.Loops
+			case scan.Relation == "workflow_nodes":
+				read += scan.RowsRead
+			}
+		}
+		if searches == 0 || read != sourceCount {
+			t.Errorf("under %s the candidates of %d sources took %.0f searches of workflow_nodes_plan_dependencies and read %.0f plans, want a search and the %d plans that name a source:\n%s",
+				mode, sourceCount, searches, read, sourceCount, explaintest.Outline(t, plan))
+		}
 	}
 }

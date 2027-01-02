@@ -33,7 +33,8 @@ var listsRoutes = []struct {
 	{"/api/v2/issues/{key}/comment-threads", 61.3, nil, true},
 	{"/api/v2/issues/{key}/events", 45.5, nil, true},
 	{"/api/v2/me", 34.3, []requestReader{identityPerson, identityAgent, identityToken}, false},
-	{"/api/v2/agents", 152.2, nil, false},
+	{"/api/v2/agents", 1.5, nil, false},
+	{"/api/v2/agents/states", 12.6, []requestReader{identityToken}, false},
 	{"/auth/whoami", 10.4, []requestReader{identityPerson}, false},
 	{"/api/v2/events", 3.0, nil, true},
 	{"/api/v2/me/marks", 21.8, []requestReader{identityPerson}, false},
@@ -88,8 +89,8 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 			}
 		}
 	}
-	if math.Abs(total-508.8) > 1e-9 {
-		t.Errorf("the mix adds up to %g a second, want 508.8", total)
+	if math.Abs(total-370.7) > 1e-9 {
+		t.Errorf("the mix adds up to %g a second, want 370.7", total)
 	}
 
 	sizes := listSeedSizes()
@@ -99,7 +100,6 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 			anchored++
 		}
 	}
-	const productionRosterPages = 12
 	pagesOf := func(rows int) int { return (rows + listPageRows - 1) / listPageRows }
 	bigDocument := "/api/v2/artifacts/" + listseed.ID("document", 1) + "/comments?limit=200"
 	for list, want := range map[string]struct {
@@ -128,13 +128,12 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 	}
 	const roster = "/api/v2/agents?limit=200&sort=session_id"
 	rosterPages := listPagesOf(mix, roster, "")
-	if len(rosterPages) != 3 {
-		t.Errorf("the pages of %s are read as %v, want three", roster, rosterPages)
+	wholeReads := 0.0
+	for _, rate := range rosterPages {
+		wholeReads += rate
 	}
-	for at, rate := range rosterPages {
-		if math.Abs(rate-12.6*productionRosterPages/3) > 1e-9 {
-			t.Errorf("%s%s is read %g times a second, want a third of %g", roster, at, rate, 12.6*productionRosterPages)
-		}
+	if len(rosterPages) != 3 || math.Abs(wholeReads-0.5) > 1e-9 {
+		t.Errorf("the pages of %s are read as %v, want its first, middle and last at 0.5 a second together", roster, rosterPages)
 	}
 	text, err := os.ReadFile(listsMixName)
 	if err != nil {
@@ -335,8 +334,12 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 		 values ('OT-1', 'OT', 1, 'Other', 'todo', '{"kind":"user","id":"someone"}', now(), now(), 'r000001', 9)`,
 		`insert into asks (id, issue_key, author, question, created_at)
 		 values ('00000000-0000-4000-8000-000000000001', 'OT-1', '{"kind":"user","id":"someone"}', 'Other?', now())`,
-		`insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		 values ('OT-1', 1, 'ask.opened', '{"kind":"user","id":"someone"}', '{"id":"00000000-0000-4000-8000-000000000001"}', false, now(), now())`,
+		`with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			 values ('OT-1', 1, 'ask.opened', '{"kind":"user","id":"someone"}', '{"id":"00000000-0000-4000-8000-000000000001"}', false, now())
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("write the other seed's rows: %v", err)
@@ -381,11 +384,11 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 	for index, person := range sizes.People {
 		login := listseed.Login(index)
 		checks = append(checks,
-			seedCount{login + "'s threads", count("threads", `select count(*) from messages where author->>'id' = $1 and in_reply_to is null`, login), person.Threads},
+			seedCount{login + "'s threads", count("threads", `select count(*) from comments where author->>'id' = $1 and direct_session_id is not null and reply_to is null`, login), person.Threads},
 			seedCount{login + "'s issue marks", count("issue marks", `select count(*) from user_issue_state where login = $1`, login), person.IssueMarks},
 			seedCount{login + "'s document marks", count("document marks", `select count(*) from user_document_reads where login = $1`, login), person.DocumentMarks},
 			seedCount{login + "'s thread marks", count("thread marks", `select count(*) from user_threads where login = $1 and kind = 'comment'`, login), person.ThreadMarks},
-			seedCount{login + "'s message marks", count("message marks", `select count(*) from user_agent_thread_dismissed where login = $1`, login), person.MessageMarks},
+			seedCount{login + "'s message marks", count("message marks", `select count(*) from user_agent_comment_thread_dismissed where login = $1`, login), person.MessageMarks},
 			seedCount{login + "'s ask marks", count("ask marks", `select count(*) from user_ask_snooze where login = $1`, login), person.AskMarks},
 		)
 	}

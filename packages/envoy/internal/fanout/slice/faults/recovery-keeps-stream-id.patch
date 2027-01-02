@@ -1,0 +1,40 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -89,16 +89,17 @@
+ func (*logLoss) Error() string { return "slice: the log lost messages and has no new identity yet" }
+ 
+ func settleLosses(ctx context.Context, cfg Config, d Takeover) (Stores, error) {
++	drawn := map[string]bool{}
+ 	for {
+ 		l, err := readLosses(ctx, cfg, d)
+ 		if err != nil {
+ 			return Stores{}, err
+ 		}
+ 		s := l.log
+-		if l.stands(s) {
++		if l.stands(s) || drawn[s.name] {
+ 			s = l.mailboxes
+ 		}
+-		if l.stands(s) {
++		if l.stands(s) || drawn[s.name] {
+ 			stores := Stores{Log: l.log.under(l.log.key), Mailboxes: l.mailboxes.under(l.mailboxes.key)}
+ 			stores.Resume, err = l.resume(ctx, stores)
+ 			return stores, err
+@@ -112,6 +113,7 @@
+ 		if err := l.write(ctx, s, next); err != nil {
+ 			return Stores{}, err
+ 		}
++		drawn[s.name] = true
+ 	}
+ }
+ 
+@@ -254,7 +256,7 @@
+ 	if s.missing {
+ 		before = s.older
+ 	}
+-	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
++	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: cmp.Or(s.key.StreamID, s.info.LogID)}
+ 	if s == l.log && l.renewed {
+ 		next.Value = l.renewal(next.Before)
+ 	}

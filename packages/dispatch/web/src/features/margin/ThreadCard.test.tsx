@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Comment, DisplayTree } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { snippetTree } from "../../__tests__/display-trees";
 import {
@@ -19,6 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -29,13 +30,17 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import type { Comment, DisplayTree } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { commentDeliveries } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { runningAgent } from "../credentials/agent-fixture";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
@@ -131,7 +136,8 @@ function renderCard(
   overrides: Partial<ComponentProps<typeof ThreadCard>> = {},
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  })
+  }),
+  wrapper?: ComponentType<{ children: ReactNode }>
 ) {
   return render(
     <MemoryRouter>
@@ -153,7 +159,8 @@ function renderCard(
           {...overrides}
         />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   );
 }
 
@@ -194,6 +201,160 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
     createComment.mockRestore();
   }
 });
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["a comment that mentions one agent mentions nobody", {}, {}],
+  [
+    "a post sent to one agent goes to that agent",
+    { addressed_to: "session:planner" },
+    { delivery: "btw", mentions: [{ target: "session:planner" }] },
+  ],
+])("a card's reply that names nobody under %s", async (_name, written, sent) => {
+  const user = userEvent.setup();
+  const target = "session:planner";
+  const delivered = (delivery: string, created_at: string) => [
+    { attempt: 1, created_at, delivery, session_id: "planner", state: "sent", target } as never,
+  ];
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue([]);
+  const view = renderCard(
+    thread({
+      replies: [{ ...reply, deliveries: delivered("btw", reply.created_at) }],
+      root: {
+        comment: {
+          ...root,
+          deliveries: delivered("steer", root.created_at),
+          mentions: [{ delivery: "steer", session_id: "planner", target }],
+          ...written,
+        },
+        kind: "comment",
+      },
+    })
+  );
+  try {
+    await user.click(screen.getByLabelText("Reply"));
+    await user.paste("Ship it.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      reply_to: root.id,
+      ...sent,
+    });
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    known.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test.each([
+  [false, "own"],
+  [true, "own"],
+  [false, "passage and own"],
+  [true, "passage and own"],
+] as const)(
+  "with deleted root %s, a reply's %s words quote the reply",
+  async (deletedRoot, selected) => {
+    const quoted: { id: string; blocks: readonly string[] }[] = [];
+    const second = {
+      ...reply,
+      id: "reply-2",
+      body: "Second reply",
+      reply_block: {
+        block_id: "b1",
+        node: `comment/${reply.id}#b1`,
+        ref: `dispatch://CORE-1/comment/${reply.id}#b-b1`,
+        removed: false,
+        text: "First reply",
+      },
+    };
+    const view = renderCard(
+      thread({
+        replies: [reply, second],
+        root: {
+          comment: {
+            ...root,
+            ...(deletedRoot ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author } : {}),
+          },
+          kind: "comment",
+        },
+      }),
+      {
+        onQuoteReply: (blocks) => quoted.push({ id: root.id, blocks }),
+        replyToReply: {
+          disabled: false,
+          press: () => {},
+          quote: (reply, blocks) => quoted.push({ id: reply.id, blocks }),
+        },
+      }
+    );
+    try {
+      const words = await screen.findByText("Second reply");
+      const row = words.closest<HTMLElement>("[data-reply]");
+      if (row === null) throw new Error("expected the second reply's row");
+      await waitFor(() => expect(row).toHaveTextContent("Replying to alice's passage"));
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      if (selected === "passage and own") {
+        const passage = within(row).getByText(/First reply/);
+        range.setStart(passage.firstChild ?? passage, 0);
+      }
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      act(() => {
+        quoteSelection();
+      });
+      expect(quoted.map(({ id }) => id)).toEqual(["reply-2"]);
+      expect(quoted[0]?.blocks.at(-1)).toBe("Second reply");
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
+
+test.each(["deleted", "disabled"] as const)(
+  "selected words in a %s reply do not use the root's quote target",
+  async (held) => {
+    const view = renderCard(
+      thread({
+        replies: [
+          {
+            ...reply,
+            ...(held === "deleted"
+              ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author }
+              : {}),
+          },
+        ],
+      }),
+      {
+        onQuoteReply: () => {},
+        replyToReply: { disabled: held === "disabled", press: () => {}, quote: () => {} },
+      }
+    );
+    try {
+      const words = await screen.findByText(
+        held === "deleted" ? /^Deleted by alice/ : "First reply"
+      );
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      expect(quotableSelection()).toBeNull();
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
 
 test("a margin reply that names a passage quotes it as its author's, or says it was removed", async () => {
   const bob = { id: "bob", kind: "user" } as const;
@@ -248,6 +409,133 @@ test("a collapsed preview flattens a list-only body onto one line with no nested
     view.unmount();
   }
 });
+
+test("a folded card says who wrote it and when above its words, once", async () => {
+  const editedRoot = comment("root-1", "Root comment", root.created_at, {
+    edited_at: "2026-09-10T00:04:00Z",
+  });
+  const view = renderCard(thread({ root: { comment: editedRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const words = await within(card).findByText("Root comment");
+    const times = card.querySelectorAll(`time[datetime="${root.created_at}"]`);
+    expect(times, "the folded card draws its comment's time once").toHaveLength(1);
+    const byline = times[0]?.closest("p");
+    expect(byline, "the folded card draws no line with its comment's time").not.toBeNull();
+    expect(byline?.textContent).toStartWith("alice · ");
+    const quote = within(card).getByText("selected text");
+    for (const [what, below] of [
+      ["the quote", quote],
+      ["the words", words],
+    ] as const) {
+      expect(
+        byline?.compareDocumentPosition(below) ?? 0,
+        `the byline does not stand above ${what}`
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(card.textContent?.match(/edited/g) ?? []).toHaveLength(1);
+    expect(within(card).getByRole("button", { expanded: false })).toContainElement(byline ?? null);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a folded card names an agent's comment by the name the comment carries, with no read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agentRoot = comment("root-1", "Root comment", root.created_at, {
+    author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+  });
+  const view = renderCard(thread({ root: { comment: agentRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    await within(card).findByText("Root comment");
+    const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+    expect(byline?.textContent).toStartWith("Reviewer · ");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(listAgentStates, "the folded card read its agent's live state").not.toHaveBeenCalled();
+    expect(listAgents, "the folded card read the list of agents").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    listAgents.mockRestore();
+  }
+});
+
+for (const [where, wrapper, unnamed] of [
+  ["today's page", undefined, "session:01234567…"],
+  ["the new issue page", NoTooltips, "An agent"],
+] as const) {
+  for (const [whom, account, shown] of [
+    ["a person", { owner: "alice" }, " (for alice)"],
+    ["a service", { service: "system:serviceaccount:legion:dispatch" }, " (as legion/dispatch)"],
+  ] as const) {
+    test(`on ${where} a folded card says for whom an agent without a name wrote, for ${whom}`, async () => {
+      const agentRoot = comment("root-1", "Root comment", root.created_at, {
+        author: { id: "0123456789abcdef", kind: "session", ...account },
+      });
+      const view = renderCard(
+        thread({ root: { comment: agentRoot, kind: "comment" } }),
+        { expanded: false },
+        undefined,
+        wrapper
+      );
+      try {
+        const card = screen.getByTestId("margin-comment-root-1");
+        const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+        expect(byline?.textContent).toStartWith(`${unnamed}${shown} · `);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+for (const [where, wrapper, tooltip] of [
+  ["today's page", undefined, "0123456789abcdef"],
+  ["the new issue page", NoTooltips, null],
+] as const) {
+  test(`on ${where} a folded card with no words of its own shows that its agent is running`, async () => {
+    const agentRoot = comment("root-1", "Hidden note.", root.created_at, {
+      anchor: null,
+      author: { id: "0123456789abcdef", kind: "session" },
+    });
+    const client = newQueryClient();
+    seedChunk(client, namesValues({ sessions: ["0123456789abcdef"] }), [
+      runningAgent({ session_id: "0123456789abcdef", title: "" }),
+    ]);
+    const view = renderCard(
+      thread({
+        anchor: null,
+        replies: [],
+        root: { comment: { ...agentRoot, body_tree: snippetTree("") }, kind: "comment" },
+      }),
+      { expanded: false },
+      client,
+      wrapper
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const byline = card.querySelector<HTMLElement>(`p:has(time[datetime="${root.created_at}"])`);
+      await waitFor(() =>
+        expect(
+          within(byline ?? card).getByRole("img", { name: /^Running/ }),
+          "the folded card does not say that its agent is running"
+        ).toBeVisible()
+      );
+      const name = byline?.querySelector('[data-agent-name="0123456789abcdef"]');
+      expect(name?.getAttribute("title") ?? null).toBe(tooltip);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");
@@ -382,34 +670,47 @@ test("the author can edit a comment and an edited comment carries its marker", a
   }
 });
 
-test("Resolve is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing", async () => {
-  const user = userEvent.setup();
-  const actions: string[] = [];
-  const onAction = (_id: string, action: string) => actions.push(action);
-  const held = renderCard(undefined, { onAction, pendingAction: true });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).toHaveAttribute("aria-disabled", "true");
-    expect(resolve).toHaveAttribute("aria-busy", "true");
-    act(() => resolve.focus());
-    await user.keyboard("{Enter}");
-    await user.click(resolve);
-    expect(resolve).toHaveFocus();
-    expect(actions).toEqual([]);
-  } finally {
-    held.unmount();
-  }
+for (const [name, action] of [
+  ["Resolve", "resolve"],
+  ["Reopen", "reopen"],
+] as const) {
+  test(`${name} is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing`, async () => {
+    const user = userEvent.setup();
+    const actions: string[] = [];
+    const onAction = (_id: string, sent: string) => actions.push(sent);
+    const resolved = action === "reopen";
+    const shown = thread({
+      resolved,
+      root: {
+        comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", { resolved }),
+        kind: "comment",
+      },
+    });
+    const held = renderCard(shown, { onAction, pendingAction: true });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(button).toHaveFocus();
+      expect(actions).toEqual([]);
+    } finally {
+      held.unmount();
+    }
 
-  const idle = renderCard(undefined, { onAction });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).not.toHaveAttribute("aria-disabled");
-    await user.click(resolve);
-    expect(actions).toEqual(["resolve"]);
-  } finally {
-    idle.unmount();
-  }
-});
+    const idle = renderCard(shown, { onAction });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      await user.click(button);
+      expect(actions).toEqual([action]);
+    } finally {
+      idle.unmount();
+    }
+  });
+}
 
 test("an expanded text thread can keep its posts visible with Reply closed", async () => {
   const user = userEvent.setup();
@@ -418,7 +719,6 @@ test("an expanded text thread can keep its posts visible with Reply closed", asy
     onToggle,
     reply: {
       close: () => {},
-      focus: false,
       isOpen: false,
       mutationKey: undefined,
       open: () => undefined,
@@ -1295,6 +1595,28 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
   }
 });
 
+test("an open suggestion card shows the words it replaces once, struck out beside the new words, and a comment keeps its quote", () => {
+  const suggested = renderCard(suggestionThread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("del")).toHaveTextContent("selected text");
+    expect(card.querySelector("ins")).toHaveTextContent("Replacement");
+    expect(
+      within(card).getAllByText("selected text"),
+      "the replaced words stand again as a quote above their struck-out copy"
+    ).toHaveLength(1);
+  } finally {
+    suggested.unmount();
+  }
+  const commented = renderCard(thread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("blockquote")).toHaveTextContent("selected text");
+  } finally {
+    commented.unmount();
+  }
+});
+
 test("a suggestion tied to no text offers Reject and no Accept", () => {
   const floating = suggestionThread({ anchor: null });
 
@@ -1365,17 +1687,34 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
     onToggle: () => {
       toggled = true;
     },
-    renderDeliveries: (comment) =>
-      comment.id === root.id ? (
-        <button
-          onClick={() => {
-            retried = true;
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null,
+    deliveries: {
+      hasPost: () => false,
+      of: (commentId) =>
+        commentId === root.id
+          ? commentDeliveries([
+              {
+                attempt: 1,
+                comment_id: root.id,
+                created_at: new Date().toISOString(),
+                delivery: "steer",
+                duplicate: false,
+                envelope_id: null,
+                error: null,
+                reply_id: null,
+                resolve_error: null,
+                session_id: "worker-session",
+                state: "failed",
+                target: "session:worker-session",
+              },
+            ])
+          : [],
+      retry: {
+        press: () => {
+          retried = true;
+        },
+        retrying: false,
+      },
+    },
   });
 
   try {

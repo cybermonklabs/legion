@@ -24,9 +24,11 @@ var keywordFillLostHoldLine = logLine("dispatch: the keyword fill's hold is lost
 
 const keywordFillTakeOverWithin = 30 * time.Second
 
-func keywordFillFailoverOptions() dispatchOptions {
+func keywordFillFailoverOptions(t *testing.T) dispatchOptions {
+	t.Helper()
+	_, natsURL := multiprocessNATS(t)
 	return dispatchOptions{
-		SigningKey: multiprocessSigningKey,
+		NATSURL: natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey,
 		Env: map[string]string{
 			"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":    "1",
 			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": "1s",
@@ -42,7 +44,7 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	first := startDispatchProcessWith(t, url, options)
 	first.waitHealthy(t)
 	firstHolder := keywordFillHolder(t, first)
@@ -74,7 +76,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	url := databaseURLOf(t, database)
 
 	step := keywordFillStepper(t, database, keywordFillFirstApplication)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	options.Env = namedApplication(options.Env, keywordFillFirstApplication)
 	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first)
@@ -114,7 +116,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	frozenOptions := options
 	frozenOptions.OwnProcessGroup = true
 	frozen := startDispatchProcessWith(t, url, frozenOptions)

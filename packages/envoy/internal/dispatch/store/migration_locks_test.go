@@ -1,15 +1,17 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,17 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration and reads the locks that it
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each migration after the baseline and reads the locks that it
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
 // but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
-// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
+// saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-
-	older := readOlderMigrations(t, "testdata/older_migrations.txt")
-	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
 
 	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
 	if err != nil {
@@ -39,253 +38,121 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
-	for _, m := range allMigrations {
-		embeddedByName[m.Name] = m
-	}
 	for _, name := range lockForms {
-		if _, embedded := embeddedByName[name]; !embedded {
+		if !slices.ContainsFunc(allMigrations, func(m pgmigrate.Migration) bool { return m.Name == name }) {
 			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
 		}
 	}
 
-	olderNames := make([]string, 0, len(older))
-	for name := range older {
-		olderNames = append(olderNames, name)
-	}
-	slices.Sort(olderNames)
-	for _, name := range olderNames {
-		if _, ok := embeddedByName[name]; !ok {
-			t.Fatalf("testdata/older_migrations.txt names %s, which migrations/ does not hold", name)
-		}
-		if _, ok := olderBodies[name]; !ok {
-			t.Fatalf("testdata/older_migration_bodies.txt has no body digest of %s, which testdata/older_migrations.txt names", name)
-		}
-	}
-	if extra := len(olderBodies) - len(older); extra != 0 {
-		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
-	}
-
-	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
-	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
-		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
-	}
-	afterMergeStates := embeddedByName[afterMergeStatesListed.Name]
-	olderRow := pgmigrate.Recorded{Version: afterMergeStates.Version, Identity: afterMergeStatesListed, Applied: afterMergeStatesListed.Checksum}
-	if _, err := pgmigrate.Reconcile([]pgmigrate.Migration{afterMergeStates}, []pgmigrate.Recorded{olderRow}); err != nil {
-		t.Fatalf("the runner refuses a database that applied %s against %s: %v", afterMergeStatesListed, afterMergeStates.Identity(), err)
-	}
-	if !olderFixtureKeeps(afterMergeStates, older, olderBodies) {
-		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
-	}
-
-	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
-	// this change's migrations: it runs only on a version table that records nothing, and the older
-	// release's database records every file it covers.
-	var pending []pgmigrate.Migration
-	var pendingStems []string
+	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
+	pending := pgmigrate.PlanRun(allMigrations, nil, pgmigrate.Through(math.MaxInt)).Steps
 	pendingSet := map[string]bool{}
-	for _, m := range allMigrations {
-		if m.Baseline != nil || olderFixtureKeeps(m, older, olderBodies) {
-			continue
-		}
-		stem := strings.TrimSuffix(m.Name, ".up.sql")
-		pending = append(pending, m)
-		pendingStems = append(pendingStems, stem)
-		pendingSet[stem] = true
-	}
-	if len(pending) == 0 {
-		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
+	pendingVersions := map[int]bool{}
+	for _, m := range pending {
+		pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
+		pendingVersions[m.Version] = true
 	}
 
-	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
-	// SHARE on relations that existed before this change, keyed by migration stem, with each
-	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
-	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
-	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
-	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
-	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// wantAboveAccessRead is the exact locks above ACCESS SHARE that a migration takes on relations of
+	// the baseline, keyed by migration stem, with each relation's lock modes in ascending alphabetical
+	// order.
 	wantAboveAccessRead := map[string]map[string][]string{
-		"20261223223505_document_block_position": {
-			"document_blocks": {"AccessExclusiveLock"},
+		"20261230110130_merge_bot_staging_departure_issues": {
+			"merge_bot_stagings": {"AccessExclusiveLock"},
 		},
-		"20261231101500_issues_search_spec_trigger_off": {},
-		"20261116081010_block_pointer_targets_present":  {},
-		"20261116172615_graph_nodes_proposed_index": {
-			"graph_nodes": {"ShareUpdateExclusiveLock"},
+		"20261230231800_merge_window_repairs_read_owed": {
+			"merge_window_repairs": {"AccessExclusiveLock"},
 		},
-		"20261117042519_block_moved_to_lens": {},
-		"20261122230406_interaction_source": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261122230407_graph_nodes_interaction_live_index": {
-			"graph_nodes": {"ShareUpdateExclusiveLock"},
-		},
-		"20261123174710_lens_catalogue": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261123174720_lens_catalogue_further_kinds": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		storeClassRestatement: {
+		"20261231234500_event_actor_reader": {},
+		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		storeClassLastRestatement: {
-			"graph_edges": {"AccessExclusiveLock"},
+		"20261231213000_person_nodes": {},
+		"20261231213001_graph_tuples_person_nodes": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
 		},
-		probeRestatement: {
-			"graph_edges": {"AccessExclusiveLock"},
+		"20261231213002_comments_person_nodes": {
+			"comments": {"ShareRowExclusiveLock"},
 		},
-		"20261206140000_refs_store_forms_owed": {},
-		"20261206140100_refs_forms_store_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		"20261210003351_events_issue_person_events": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261210003352_events_issue_session_writes": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261210232943_check_results_id_text": {
-			"check_results": {"ShareUpdateExclusiveLock"},
-		},
-		"20261227145205_asks_anchor_cleared": {
-			"asks": {"ShareUpdateExclusiveLock"},
-		},
-		"20261227145824_comments_anchor_cleared": {
-			"comments": {"ShareUpdateExclusiveLock"},
-		},
-		"20261211023000_refs_result_forms_owed": {},
-		"20261211023100_refs_forms_result_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		"20261224033128_refs_one_source_owed": {},
-		"20261224033129_refs_forms_one_source_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
-		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
-		"20261224033130_refs_one_source_seed_cursor": {},
-		// The ask block trigger: create trigger on document_blocks, three times.
-		"20261224033131_document_blocks_asks_refs_forms_trigger": {
-			"document_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261205093459_issues_fillfactor": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261207080200_issues_in_flight_projects": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261207080201_drop_issues_in_flight": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261211035406_agent_token_scopes_issue_create": {
-			"agent_tokens": {"AccessExclusiveLock"},
-		},
-		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
-		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
-		// project_rank_orders is this change's own table, so its trigger locks no existing one.
-		"20261212070412_delivery_rank_revisions":         {},
-		"20261212070437_delivery_rank_project_revisions": {},
-		"20261212070505_delivery_rank_issue_trigger": {
-			"issues": {"ShareRowExclusiveLock"},
-		},
-		"20261212070521_delivery_rank_link_trigger": {
-			"issue_links": {"ShareRowExclusiveLock"},
-		},
-		"20261212070554_delivery_rank_setting_trigger": {},
-		"20261212092902_delivery_rank_visibility_trigger": {
-			"projects": {"ShareRowExclusiveLock"},
-		},
-		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
-		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
-		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
-		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
-		// costs).
-		"20261222023259_duty_holds_token_write": {
-			"duty_holds": {"AccessExclusiveLock"},
-		},
-		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
-		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
-		// upsert.
-		"20261222194400_github_rate_limits_shared_until": {
-			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
-		},
-		"20261222194902_agent_token_scopes_settings": {
-			"agent_tokens": {"AccessExclusiveLock"},
-		},
-		"20261223003600_github_rate_limits_shared_started_at": {
-			"github_rate_limits": {"AccessExclusiveLock"},
-		},
-		"20261223213700_issues_project_status": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261224024523_file_text": {
+		"20261231213003_artifacts_person_nodes": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
-		"20261224024627_artifact_versions_file_text_trigger": {
-			"artifact_versions": {"ShareRowExclusiveLock"},
+		"20270101054100_graph_supertags_work_records": {
+			"graph_nodes": {"RowExclusiveLock"}, "graph_tuples": {"RowExclusiveLock"},
 		},
-		"20261225163000_request_roles":    {},
-		"20261225163001_viewer_functions": {},
-		"20261225163002_graph_edges_security_invoker": {
-			"graph_edges": {"AccessExclusiveLock"},
+		"20270101054200_graph_nodes_plan_attributes": {
+			"graph_nodes": {"ShareUpdateExclusiveLock"},
 		},
-		"20261225163003_delivery_views_security_invoker":                     {},
-		"20261225163004_request_projection_owners":                           {},
-		"20261225163005_role_for_build_function":                             {},
-		"20261225163012_ci_repair_needs_security_invoker":                    {},
-		"20261225163013_ci_lane_serving_security_invoker":                    {},
-		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
-		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
-		"20261225194950_issue_row_security": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		"20261225194952_issue_inheritance_function": {},
-		"20261225194953_issue_search_function":      {},
-		"20261229080401_issues_open_role": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		"20261227193000_priority_members_lock_shared_grant": {},
-		"20261228185300_rank_revision_readers":              {},
-		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
-		"20261228110421_qualified_need_reader_floor": {
-			"server_processes": {"ShareRowExclusiveLock"},
-		},
-		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
-		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
-		"20261229063508_delivery_rank_trigger_owners":                   {},
-		"20261225215433_search_omit_plan_bindings":                      {},
-		"20261229185600_search_keep_plan_values":                        {},
-		"20261228224100_graph_tuples_requirement_check_in": {
+		"20270101054300_graph_tuples_priority_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
-		"20261229070214_artifact_reviews_person_newest": {
-			"artifact_reviews": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229070231_artifact_reviews_parent_owner": {
-			"artifact_reviews": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229101900_drop_issues_open_notify": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		"20261229230807_workflow_step_aggregate_views": {},
-		// Only rights of functions change, so a writer of events waits for neither.
-		"20261230085000_delivery_trigger_functions_closed":  {},
-		"20261230085001_delivery_trigger_owners":            {},
-		"20261230225200_embedding_window_membership_repair": {},
-		"20261230232000_search_upkeep_switch_functions":     {},
-		"20261230225300_embedding_queue_by_owner":           {},
-		"20261230170000_comments_direct_posts": {
-			"comments": {"AccessExclusiveLock"},
-		},
-		"20261231110458_graph_tuples_person_nodes_in": {
+		"20270101054400_graph_tuples_advances": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270101054500_graph_tuples_moved_links": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054600_graph_work_record_trigger_functions": {},
+		"20270101054700_graph_tuples_work_record_triggers": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20270101054800_graph_nodes_work_record_triggers": {
+			"graph_nodes": {"ShareRowExclusiveLock"},
+		},
+		"20270101054900_graph_tuples_numbers":       {},
+		"20270101055000_graph_store_copy_functions": {},
+		"20270101055100_graph_store_copy": {
+			"priority_nodes":  {"ShareRowExclusiveLock"},
+			"priority_tuples": {"ShareRowExclusiveLock"},
+			"workflow_nodes":  {"ShareRowExclusiveLock"},
+			"workflow_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20270101082500_drop_search_queue_notifications": {
+			"search_items_queue": {"AccessExclusiveLock"},
+		},
+		"20270101082501_drop_event_notifications": {
+			"events": {"AccessExclusiveLock"},
+		},
+		"20270101151037_events_issue_stopped": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101153000_graph_tuples_left_out_rows": {
+			"graph_tuples": {"AccessExclusiveLock"},
+		},
+		"20270101230811_older_search_work_refused": {},
+		"20270101230812_events_delivery_columns_gone": {
+			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102051855_graph_tuples_moved_links_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+	}
+
+	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
+		"broadcasts": {"ShareRowExclusiveLock"},
+		"comments":   {"ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200017_comments_answer_target"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20270101182000_comment_note"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
+		"ask_rewrites":                {"ShareRowExclusiveLock"},
+		"comment_deliveries":          {"ShareRowExclusiveLock"},
+		"comments":                    {"ShareRowExclusiveLock"},
+		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"item_person_mentions":        {"ShareRowExclusiveLock"},
+		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"message_send_request_keys":   {"ShareRowExclusiveLock"},
+		"messages":                    {"ShareRowExclusiveLock"},
+		"post_body_history":           {"ShareRowExclusiveLock"},
+		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -295,16 +162,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	slices.Sort(wantStems)
 	for _, stem := range wantStems {
 		if !pendingSet[stem] {
-			t.Fatalf("wantAboveAccessRead names %s, which is not among this change's migrations",
+			t.Fatalf("wantAboveAccessRead names %s, which is no migration after the baseline",
 				stem)
 		}
 	}
 
-	// The database runs every embedded migration except this change's own, as a deployed
-	// database of the older release has run them.
 	db := openEmptyTestStore(t)
-	if err := db.migrate(ctx, migrationsWithout(t, pendingStems...)); err != nil {
-		t.Fatalf("migrate without this change's migrations: %v", err)
+	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return !pendingVersions[version] }); err != nil {
+		t.Fatalf("migrate through the baseline alone: %v", err)
 	}
 
 	existingRelations := map[string]bool{}
@@ -313,7 +178,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p', 'v')
 	`)
 	if err != nil {
-		t.Fatalf("list existing relations before this change's migrations: %v", err)
+		t.Fatalf("list the baseline's relations: %v", err)
 	}
 	for relRows.Next() {
 		var name string
@@ -359,7 +224,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 	for rel := range heldRelations {
 		if !existingRelations[rel] {
-			t.Fatalf("held relation %s does not exist before this change's migrations", rel)
+			t.Fatalf("held relation %s is not in the baseline", rel)
 		}
 	}
 
@@ -415,7 +280,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -436,12 +301,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
-		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -458,9 +323,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
-				shippedPosition := name == documentBlockPositionMigration &&
-					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !slices.Contains(lockForms, name) {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
@@ -615,197 +478,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		checkLocks(m, observed, wantAbove, hasWant)
 		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 			t.Fatalf("record applied %s: %v", m.Name, err)
-		}
-	}
-}
-
-// readOlderMigrations parses a file of `#` comments and `<file name> <sha256 hex>` lines into a
-// map from file name to lowercase SHA-256 hex digest.
-func readOlderMigrations(t *testing.T, path string) map[string]string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	older := map[string]string{}
-	for lineNo, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("%s:%d: expected `<file name> <sha256 hex>`, got %q", path, lineNo+1, line)
-		}
-		name, sum := fields[0], fields[1]
-		if _, dup := older[name]; dup {
-			t.Fatalf("%s:%d: duplicate entry for %s", path, lineNo+1, name)
-		}
-		older[name] = sum
-	}
-	return older
-}
-
-func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]string) bool {
-	oldSum, ok := older[m.Name]
-	oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
-	return ok && (oldIdentity == m.Identity() || slices.Contains(m.Replaces, oldIdentity)) &&
-		migrationBodyChecksum(m.SQL) == olderBodies[m.Name]
-}
-
-func migrationBodyChecksum(text string) string {
-	const sqlSpace = " \t\r\v\f"
-	var directives strings.Builder
-	for text != "" {
-		line, rest, newline := strings.Cut(text, "\n")
-		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
-			break
-		}
-		trimmed := strings.Trim(line, sqlSpace)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-			break
-		}
-		if strings.HasPrefix(strings.Trim(strings.TrimPrefix(trimmed, "--"), sqlSpace), "pgmigrate:") {
-			directives.WriteString(line)
-			if newline {
-				directives.WriteByte('\n')
-			}
-		}
-		text = rest
-	}
-	if directives.Len() == 0 {
-		return pgmigrate.Checksum([]byte(text))
-	}
-	directives.WriteString(text)
-	return pgmigrate.Checksum([]byte(directives.String()))
-}
-
-func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
-	t.Parallel()
-	rows := []struct {
-		name string
-		old  string
-		now  func(accepting string) string
-		kept bool
-	}{
-		{
-			name: "20260101000001_unchanged.up.sql",
-			old:  "-- Creates the table.\ncreate table unchanged (id int);\n",
-			now:  func(string) string { return "-- Creates the table.\ncreate table unchanged (id int);\n" },
-			kept: true,
-		},
-		{
-			name: "20260101000002_header_edit.up.sql",
-			old:  "-- Creates the table.\ncreate table header_edit (id int);\n",
-			now: func(accepting string) string {
-				return "\n-- Creates the table the reader reads.\n" + accepting + "\ncreate table header_edit (id int);\n"
-			},
-			kept: true,
-		},
-		{
-			name: "20260101000003_wrong_identity.up.sql",
-			old:  "-- Creates the table.\ncreate table wrong_identity (id int);\n",
-			now: func(string) string {
-				return "-- Creates the table the reader reads.\n" +
-					"-- replaces: 20260101000003_wrong_identity.up.sql sha256:" + pgmigrate.Checksum([]byte("another text")) + "\n" +
-					"create table wrong_identity (id int);\n"
-			},
-		},
-		{
-			name: "20260101000004_rewrite.up.sql",
-			old:  "create table rewrite (id int);\n",
-			now:  func(accepting string) string { return accepting + "create table rewrite (id bigint);\n" },
-		},
-		{
-			name: "20260101000005_inner_comment.up.sql",
-			old:  "create table inner_comment (\n  id int -- the key\n);\n",
-			now: func(accepting string) string {
-				return accepting + "create table inner_comment (\n  id int -- the row's key\n);\n"
-			},
-		},
-		{
-			name: "20260101000006_dollar_quote.up.sql",
-			old:  "select $x$-- old$x$;",
-			now:  func(accepting string) string { return accepting + "select $x$-- new$x$;" },
-		},
-		{
-			name: "20260101000007_string_space.up.sql",
-			old:  "select 'a b';",
-			now:  func(accepting string) string { return accepting + "select 'a  b';" },
-		},
-		{
-			name: "20260101000008_identifier_space.up.sql",
-			old:  `create table "a b" (id int);`,
-			now:  func(accepting string) string { return accepting + `create table "a  b" (id int);` },
-		},
-		{
-			name: "20260101000009_directive_added.up.sql",
-			old:  "create index concurrently x on y(z);",
-			now: func(accepting string) string {
-				return "-- pgmigrate:non-transactional\n" + accepting + "create index concurrently x on y(z);"
-			},
-		},
-		{
-			name: "20260101000010_directive_header_edit.up.sql",
-			old:  "-- pgmigrate:non-transactional\n-- Builds the index.\ncreate index concurrently x on y(z);",
-			now: func(accepting string) string {
-				return "-- pgmigrate:non-transactional\n-- Builds the index the reader needs.\n" + accepting +
-					"create index concurrently x on y(z);"
-			},
-			kept: true,
-		},
-		{
-			name: "20260101000011_new_version.up.sql",
-			now:  func(string) string { return "create table new_version (id int);\n" },
-		},
-		{
-			name: "20260101000012_wrong_name.up.sql",
-			old:  "create table wrong_name (id int);\n",
-			now: func(accepting string) string {
-				return strings.Replace(accepting, "_wrong_name.up.sql", "_other_name.up.sql", 1) +
-					"create table wrong_name (id int);\n"
-			},
-		},
-		{
-			name: "20260101000013_cr_header_sql.up.sql",
-			old:  "select 1;\n",
-			now: func(accepting string) string {
-				return accepting + "-- header\ralter table projects add column example text;\nselect 1;\n"
-			},
-		},
-		{
-			name: "20260101000014_crlf_header_edit.up.sql",
-			old:  "-- Original header.\r\nselect 1;\n",
-			now: func(accepting string) string {
-				return accepting + "\r\n-- Edited header.\r\nselect 1;\n"
-			},
-			kept: true,
-		},
-	}
-
-	files := fstest.MapFS{}
-	older := map[string]string{}
-	olderBodies := map[string]string{}
-	kept := map[string]bool{}
-	for _, row := range rows {
-		oldIdentity := pgmigrate.Identity{Name: row.name, Checksum: pgmigrate.Checksum([]byte(row.old))}
-		files["migrations/"+row.name] = &fstest.MapFile{Data: []byte(row.now("-- replaces: " + oldIdentity.String() + "\n"))}
-		if row.old != "" {
-			older[row.name] = oldIdentity.Checksum
-			olderBodies[row.name] = migrationBodyChecksum(row.old)
-		}
-		kept[row.name] = row.kept
-	}
-	migrations, err := pgmigrate.LoadBuilt(files, "migrations")
-	if err != nil {
-		t.Fatalf("load the edited files: %v", err)
-	}
-	if len(migrations) != len(rows) {
-		t.Fatalf("loaded %d migrations of %d files", len(migrations), len(rows))
-	}
-	for _, m := range migrations {
-		if got := olderFixtureKeeps(m, older, olderBodies); got != kept[m.Name] {
-			t.Errorf("the fixture keeps %s: %v, want %v", m.Name, got, kept[m.Name])
 		}
 	}
 }

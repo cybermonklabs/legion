@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightFilteredForAPI,
-		Resource: "workflow-changes", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:    routing.SightFiltered,
+		Resource: "workflow-changes", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
 			"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +
 			"(plan or acceptance), issue, and changed_at, the time Dispatch stamped the write with. A node written twice " +
@@ -20,10 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"such a project recorded. A listed write appends no " +
 			"event of the issue, so this read is where its time is read. day is the UTC date, YYYY-MM-DD; a missing day or one that " +
 			"is no date is 400 INVALID_QUERY.",
-		Handler:     (&Server{Server: s}).getWorkflowChanges,
-		Query:       workflowChangesQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: workflowChangesV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&Server{Server: s}).getWorkflowChanges,
+		Query:    workflowChangesQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: workflowChangesV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
 	}
 })

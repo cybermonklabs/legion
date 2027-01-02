@@ -163,6 +163,64 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		r.wantKeptThrough(len(r.calls("Spawn")))
 	})
 
+	t.Run("a fresh session of an agent that runs, a newer holder seen between the question and the write", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.store.epochRead = func() {
+			r.store.epochRead = func() { r.store.epochs[string(r.token)], r.store.epochRead = 6, nil }
+		}
+		err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) {
+			t.Fatalf("the fresh session = %v, want the refusal of a clear that waits for the role", err)
+		}
+		if c := r.claim(); c.State != StateQueued || c.Locator != nil {
+			t.Fatalf("UNKNOWN: the refused fresh session left the claim %s with the process %+v, so its agent was not ended before the clear", c.State, c.Locator)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session, on an answer below the epoch seen", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.must(RequestEnd{Claim: r.token})
+		r.store.seenEpoch(string(r.token), 6)
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || forgot != "" {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want the refusal of a clear that waits for the role", forgot, err)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session, a newer holder seen between the question and the write", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.must(RequestEnd{Claim: r.token})
+		raisedAfterTheRead(r, 6)
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || forgot != "" {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want the refusal of a clear that waits for the role", forgot, err)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
+	t.Run("a retry in a new session raises the epoch", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.must(RequestEnd{Claim: r.token})
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		if err != nil || forgot != r.old {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want %s", forgot, err, r.old)
+		}
+		if memory, stored := r.claim(), r.store.load(r.token); memory.Session != "" || stored.Session != "" || stored.Abandoned.Session != r.old {
+			t.Fatalf("the claim records %q in memory and %q in the store, abandoned %q; want %s left behind", memory.Session, stored.Session, stored.Abandoned.Session, r.old)
+		}
+		if got := r.store.epochs[string(r.token)]; got != 7 {
+			t.Fatalf("the epoch seen for the role is %d after the clear, want 7", got)
+		}
+	})
+
 	t.Run("a clear raises the epoch, and its number does not stay on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
@@ -424,6 +482,121 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 	})
 }
 
+// TestAReplacedTaskSessionKeepsOnlyTheUnsentMessageThatItsLaunchTakesOver ends the session of a worker that holds a
+// message. Another message, or one that an agent was sent, refuses the end.
+func TestAReplacedTaskSessionKeepsOnlyTheUnsentMessageThatItsLaunchTakesOver(t *testing.T) {
+	t.Parallel()
+	const delivery = "9d2b8f0a-3c55-4f0e-8d0b-5b6a1f0c7e21"
+	for _, tc := range []struct {
+		name     string
+		ready    bool
+		sent     bool
+		expected string
+		leaves   bool
+	}{
+		{name: "a kept session, the launch takes the message over", expected: delivery, leaves: true},
+		{name: "a kept session, the launch takes another message over", expected: "another"},
+		{name: "a kept session, the launch takes no message over"},
+		{name: "a ready worker, the launch takes the message over", ready: true, expected: delivery, leaves: true},
+		{name: "a ready worker that was sent the message", ready: true, sent: true, expected: delivery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.upOn(session)
+			if !tc.ready {
+				h.must(RequestEnd{Claim: h.token, Reason: "its last task ended"})
+			}
+			held := h.claim()
+			held.Pending = &Delivery{ID: delivery, Task: "Build it as the earlier release asked.", QueuedAt: h.clock.Now()}
+			if tc.sent {
+				held.Pending.ConfirmedAt = h.clock.Now()
+			}
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, held, *held.Pending); err != nil {
+				t.Fatal(err)
+			}
+			h.restart()
+			before, stops := h.claim(), len(h.calls("Stop"))
+			if before.Pending == nil || before.Pending.ID != delivery || before.Session != session || (before.Locator != nil) != tc.ready {
+				t.Fatalf("setup: the worker is %s with session %q and locator %v, holding %+v", before.State, before.Session, before.Locator, before.Pending)
+			}
+			expected := before
+			expected.Pending = nil
+			if tc.expected != "" {
+				expected.Pending = &Delivery{ID: tc.expected}
+			}
+			err := h.m.EndIncompatibleTaskSession(h.ctx, expected, EndsWithIssue, claim.RoleTester, "the task runs as another role")
+			after := h.claim()
+			if after.Pending == nil || after.Pending.ID != delivery {
+				t.Fatalf("the worker holds %+v after the end, want its message %s", after.Pending, delivery)
+			}
+			if !tc.leaves {
+				if err == nil || after.Session != session || after.Role != before.Role || len(h.calls("Stop")) != stops {
+					t.Fatalf("the end answered %v, left session %q as role %s and stopped %d processes; want a refusal that changes nothing",
+						err, after.Session, after.Role, len(h.calls("Stop"))-stops)
+				}
+				return
+			}
+			if err != nil || after.Session != "" || after.Role != claim.RoleTester || after.Abandoned.Session != session {
+				t.Fatalf("the end answered %v and left session %q as role %s with session %q abandoned; want the session left and the task's role",
+					err, after.Session, after.Role, after.Abandoned.Session)
+			}
+		})
+	}
+}
+
+// TestATaskStartsInItsOwnRole starts a task on a worker whose last task ran in another role.
+func TestATaskStartsInItsOwnRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		kept   string
+		role   claim.Role
+		notice bool
+	}{
+		{name: "a worker with no session", role: claim.RoleTester},
+		{name: "a recovery with no session", role: claim.RoleTester, notice: true},
+		{name: "a worker that kept the session of its last role", kept: session, role: claim.RoleTester},
+		{name: "a worker that kept a session of the task's role", kept: session, role: claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			if tc.kept != "" {
+				h.upOn(tc.kept)
+				h.must(RequestEnd{Claim: h.token, Reason: "its last task ended"})
+			}
+			before, spawns, resumes := h.claim(), len(h.calls("Spawn")), len(h.calls("Resume"))
+			if before.Role != claim.RoleImplementer || before.Session != tc.kept || before.Locator != nil {
+				t.Fatalf("setup: the worker runs as role %s with session %q and locator %v", before.Role, before.Session, before.Locator)
+			}
+			start := func() error { return h.m.StartTaskProcessInRole(h.ctx, tc.role, "", false, EndsWithIssue, nil) }
+			if tc.notice {
+				start = func() error {
+					return h.m.StartTaskProcessWithRecoveryNotice(h.ctx, tc.role, "", false, EndsWithIssue,
+						func(Claim) bool { return true }, func(context.Context, string) error { return nil }, nil)
+				}
+			}
+			if err := start(); err != nil {
+				t.Fatal(err)
+			}
+			started := append(h.calls("Spawn")[spawns:], h.calls("Resume")[resumes:]...)
+			after, abandoned := h.claim(), ""
+			if tc.role != before.Role {
+				abandoned = tc.kept
+			}
+			if built := h.specs.last(t); built.Role != tc.role {
+				t.Fatalf("the process was built for a claim of role %s, with that role's prompt and GitHub App; want %s", built.Role, tc.role)
+			}
+			if len(started) != 1 || started[0].Spec.Role != tc.role || (started[0].Method == "Resume") != (tc.kept != "" && abandoned == "") ||
+				after.Role != tc.role || after.Abandoned.Session != abandoned {
+				t.Fatalf("the start made %+v and left the claim as role %s with session %q abandoned; want one process of role %s, resumed only in a session of that role",
+					started, after.Role, after.Abandoned.Session, tc.role)
+			}
+		})
+	}
+}
+
 func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 	t.Parallel()
 	const why = "the confirmed task uses another model"
@@ -461,7 +634,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				h.store.epochRead = func() { h.store.epochs[role], h.store.epochRead = 6, nil }
 			}
 
-			err := h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+			err := h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			if tc.lostAnswer {
 				if !errors.Is(err, lost) || h.store.load(h.token).Session != "" {
 					t.Fatalf("replacement = %v, stored session %q, want the clear to land with its answer lost", err, h.store.load(h.token).Session)
@@ -495,7 +668,7 @@ func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 				}
 			} else {
 				holder.Epoch = wantEpoch
-				err = h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+				err = h.m.EndIncompatibleTaskSession(h.ctx, before, EndsWithIssue, nextRole, why)
 			}
 			if err != nil {
 				t.Fatalf("retry the clear: %v", err)

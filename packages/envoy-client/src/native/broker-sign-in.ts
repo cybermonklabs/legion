@@ -13,7 +13,11 @@ import {
   connectNats,
   NATS_DIAL_PLAN,
   type NatsDialClock,
+  NatsListHeldError,
+  type NatsServers,
   natsConnectionOptions,
+  natsDialFailure,
+  natsServersForLog,
 } from "../nats-connection";
 import {
   brokerNatsCredential,
@@ -26,6 +30,7 @@ import {
   TRADE_DEADLINE_MS,
   untilReplaced,
 } from "../nats-credential";
+import { logNatsOutages } from "../nats-outage";
 import { type NativeClock, systemClock } from "./clock";
 import type { PathNeed, SignedIn } from "./mail-connection";
 import { type OtherPath, OtherPathError, otherPathOf } from "./mail-path";
@@ -34,7 +39,7 @@ export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
   readonly session: BrokerSessionName;
   readonly tokens?: NatsTokenFunctions;
-  readonly servers: readonly string[];
+  readonly servers: NatsServers;
   readonly connectionName: string;
   readonly warn: (text: string) => void;
   readonly dial?: (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -49,7 +54,8 @@ interface Rights {
 export function brokerSignIn(
   options: BrokerSignInOptions
 ): (signal?: AbortSignal, need?: PathNeed) => Promise<SignedIn> {
-  const { env, session, servers, connectionName, dial = connect } = options;
+  const { env, session, connectionName, dial = connect } = options;
+  const { urls: servers, setting } = options.servers;
   const shared = options.tokens ?? sharedTokenFunctions(env, session);
   const warn = (text: string) => {
     try {
@@ -59,38 +65,57 @@ export function brokerSignIn(
     }
   };
   const { clock = systemClock } = options;
+  const watched = (connection: NatsConnection): NatsConnection => {
+    logNatsOutages(connection, {
+      session: () => sessionName(session),
+      log: warn,
+      clock: dialClock(clock),
+    });
+    return connection;
+  };
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
     isOver: () => boolean = () => false
   ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
-    const credential = { kind: "broker", broker } as const;
-    return connectNats(
-      (opened) => {
-        const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
-        if (signal !== undefined) {
-          dialOptions.abandonSignal = AbortSignal.any([
-            signal,
-            ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
-          ]);
+    let isListHeld = false;
+    const refused: SessionNatsCredential["refused"] = (error) => {
+      const refusal = broker.refused(error);
+      isListHeld ||= refusal?.listDiffers !== undefined;
+      return refusal;
+    };
+    const credential = { kind: "broker", broker: { ...broker, refused } } as const;
+    try {
+      return await connectNats(
+        (opened) => {
+          const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
+          if (signal !== undefined) {
+            dialOptions.abandonSignal = AbortSignal.any([
+              signal,
+              ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
+            ]);
+          }
+          return dial(dialOptions);
+        },
+        natsConnectionOptions({ servers, name: connectionName, credential }),
+        { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
+        {
+          credential,
+          clock: dialClock(clock),
+          stopped: () => signal?.aborted === true || isOver() || isListHeld,
         }
-        return dial(dialOptions);
-      },
-      natsConnectionOptions({ servers, name: connectionName, credential }),
-      { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-      {
-        credential,
-        clock: dialClock(clock),
-        stopped: () => signal?.aborted === true || isOver(),
-      }
-    );
+      );
+    } catch (error) {
+      if (error instanceof NatsListHeldError) throw error;
+      throw new LoggableError(natsDialFailure(natsServersForLog(setting, servers.length), error));
+    }
   };
   let hasDropped = false;
   return async (signal, need) => {
     if (usesTokenFile(env)) {
       const connection = await open(sessionNatsCredential(env, session), signal);
-      return { connection, rights: undefined, current: () => true };
+      return { connection: watched(connection), rights: undefined, current: () => true };
     }
     for (;;) {
       signal?.throwIfAborted();
@@ -127,7 +152,7 @@ export function brokerSignIn(
       }
       if (!isTaken) continue;
       return {
-        connection,
+        connection: watched(connection),
         rights: own.rights(),
         pathChange: own.pathChange,
         otherPath: own.otherPath,

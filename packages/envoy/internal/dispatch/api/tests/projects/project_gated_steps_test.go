@@ -73,7 +73,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
 		}
@@ -166,7 +166,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID, nil, "alice")
 		if answered.Code != http.StatusOK {
 			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
 		}
@@ -301,7 +301,7 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := envoybustest.ConnectOwningStream([]string{uri})
+	broker, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}

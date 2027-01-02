@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/id"
+	causes "github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -25,6 +26,7 @@ type asked struct {
 	Session       string         `json:"session,omitempty"`
 	Conversations []string       `json:"conversations,omitempty"`
 	Lost          string         `json:"lost,omitempty"`
+	CutOff        string         `json:"cut_off,omitempty"`
 	News          []news         `json:"news,omitempty"`
 	Instance      string         `json:"instance,omitempty"`
 }
@@ -35,8 +37,9 @@ type TopicRefusal struct {
 }
 
 type news struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
+	ID    string `json:"id"`
+	Text  string `json:"text"`
+	Wakes bool   `json:"wakes,omitempty"`
 }
 
 func readAsked(file string) (asked, error) {
@@ -76,6 +79,9 @@ func (l *link) begin() {
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
 	}
+	if last := len(l.asked.Conversations) - 1; last >= 0 && l.asked.Conversations[last] != l.session {
+		l.asked.forgetPath()
+	}
 	l.asked.Conversations = append(without(l.asked.Conversations, []string{l.session}), l.session)
 	if err := l.asked.save(l.askedFile()); err != nil {
 		l.Log.Error("the next start of this program does not know this one, which can cost the agent its role and messages", "error", err)
@@ -83,8 +89,11 @@ func (l *link) begin() {
 }
 
 func (s Settings) askedFile() string {
-	if s.StateDir == "" {
+	switch {
+	case s.StateDir == "":
 		return ""
+	case s.Harness != nil:
+		return filepath.Join(s.StateDir, "envoy-asked-"+s.Harness.Session+".json")
 	}
 	return filepath.Join(s.StateDir, "envoy-asked.json")
 }
@@ -124,7 +133,18 @@ func (l *link) lose(edit func(*asked), text string) error {
 }
 
 func (l *link) say(one news) {
-	l.put(Message{ID: one.ID, Blocks: textBlocks(one.Text), Quiet: true}, func(refused string) {
+	l.mu.Lock()
+	if l.saying[one.ID] {
+		l.mu.Unlock()
+		return
+	}
+	if l.saying == nil {
+		l.saying = map[string]bool{}
+	}
+	l.saying[one.ID] = true
+	l.mu.Unlock()
+	l.put(Message{ID: one.ID, Blocks: textBlocks(one.Text), Quiet: !one.Wakes}, func(refused string) {
+		l.said(one.ID)
 		if refused != "" {
 			return
 		}
@@ -134,6 +154,12 @@ func (l *link) say(one news) {
 			l.Log.Error("the agent's news stay on the disk", "error", err)
 		}
 	})
+}
+
+func (l *link) said(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.saying, id)
 }
 
 func forms(topics []string) []string {
@@ -214,6 +240,72 @@ func (l *link) unfollowed(topics []string) {
 	l.again()
 }
 
+const (
+	elsewhereHolds = 15 * time.Minute
+	pathNews       = "envoy-path:"
+)
+
+func (l *link) cutOff(why error) bool {
+	var refused *refusal
+	var said listenerwire.DeliveryRefusal
+	if !errors.As(why, &refused) || json.Unmarshal([]byte(refused.body), &said) != nil {
+		return false
+	}
+	final := said.Reason == causes.PathTooOld.String()
+	if !final && said.Reason != causes.PathElsewhere.String() {
+		return false
+	}
+	if l.elsewhere.IsZero() {
+		l.elsewhere = time.Now()
+	}
+	own := l.wants()
+	switch {
+	case l.early.Load() || own.CutOff == "" && !final && time.Since(l.elsewhere) < elsewhereHolds:
+		return false
+	case own.CutOff != "":
+		for _, one := range own.News {
+			if one.ID == own.CutOff {
+				l.say(one)
+			}
+		}
+		return true
+	}
+	l.Log.Warn("the agent gets no messages: its mail is on a path that this program does not read", "error", why)
+	return l.tellPath("No message from Envoy comes into this conversation now, also none for this session's role. "+
+		"The session's mail moved to another path, or is moving, and the program beside this agent cannot read it there. Envoy says: \""+said.Error+"\". "+
+		"This conversation hears when its messages come again.", true)
+}
+
+func (l *link) served() {
+	l.elsewhere = time.Time{}
+	if cutOff := l.wants().CutOff; cutOff != "" && l.forget(cutOff) {
+		l.said(cutOff)
+		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", false)
+	}
+}
+
+func (l *link) tellPath(text string, cutOff bool) bool {
+	one := news{ID: pathNews + id.New(), Text: text, Wakes: cutOff}
+	err := l.change(func(a *asked) {
+		a.forgetPath()
+		a.News = append(a.News, one)
+		if cutOff {
+			a.CutOff = one.ID
+		}
+	})
+	if err != nil {
+		l.Log.Error("the agent does not hear of the path of its mail", "error", err)
+		return false
+	}
+	l.say(one)
+	return true
+}
+
+func (a *asked) forgetPath() {
+	a.News = slices.DeleteFunc(a.News, func(each news) bool { return strings.HasPrefix(each.ID, pathNews) })
+	a.CutOff = ""
+}
+
 func (l *link) roleOf(a asked) string { return cmp.Or(l.Role, a.Role) }
 
 const replacedHolds = 6 * time.Minute
@@ -281,6 +373,9 @@ func (l *link) before(own asked, holder string) string {
 
 func (l *link) withhold(lost string) (back bool, done func()) {
 	back = lost != "" && l.takeBack(lost)
+	if back {
+		l.said(lost)
+	}
 	return back, func() {
 		still := l.wants()
 		for _, one := range still.News {

@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { type BlockItemKind, isBlockItemKind } from "./block-reference";
 
 export function blockItem(

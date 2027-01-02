@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -909,6 +911,75 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	}
 }
 
+func TestTheWordsThatADecisionTakesOutStandInAVersion(t *testing.T) {
+	t.Parallel()
+	type saved struct{ text, actor string }
+	for _, row := range []struct {
+		name, kind, state string
+		typed             []string
+		versions          []saved
+	}{
+		{"an accept over words that a page has just changed", "replace", "accepted", []string{"browner"},
+			[]saved{{"The quick browner fox\n", "alice"}, {"The quick red fox\n", "bob"}}},
+		{"an accept over words that stand in a version", "replace", "accepted", nil,
+			[]saved{{"The quick red fox\n", "bob"}}},
+		{"a reject of inserted words that a page has just changed", "insert", "rejected", []string{"browner"},
+			[]saved{{"The quick browner fox\n", "alice"}}},
+		{"a reject of inserted words that stand in a version", "insert", "rejected", nil, nil},
+		{"an accept over approved words that a page has just changed and put back", "replace", "accepted", []string{"browner", "brown"},
+			[]saved{{"The quick red fox\n", "bob"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			documentService, handler, database := testserver.BrowserDocumentService(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decide over an edit", "The quick brown fox")
+			document := issue.PrimaryArtifactID
+			apitest.ReviewDocument(t, handler, document, "alice", "approved", "")
+			apitest.WriteCraftedMark(t, database, documentService, document, apitest.BrowserSuggestion("m-decided", "user:alice", row.kind), "brown")
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+				"body": "Decide this.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-decided"}, "suggestion": map[string]string{"replace_with": "red"},
+			}, "alice")
+			stands, before := "brown", apitest.LastEventID(t, database)
+			for _, typed := range row.typed {
+				apitest.ReplaceTextAsABrowserDoes(t, documentService, document, stands, typed)
+				stands = typed
+			}
+
+			if decided := apitest.PutCommentState(t, handler, comment.ID, row.state, "bob"); decided.Code != http.StatusOK {
+				t.Fatalf("decide the suggestion: status=%d body=%s", decided.Code, decided.Body.String())
+			}
+
+			text, err := documentService.Text(context.Background(), document)
+			if err != nil {
+				t.Fatalf("read the decided document: %v", err)
+			}
+			if strings.Contains(text, "brown") {
+				t.Fatalf("the decision leaves %q, want the words gone", text)
+			}
+			rows, err := database.Pool.Query(context.Background(), `
+				select version.markdown, event.actor->>'id'
+				from artifact_versions version
+				join events event on event.type = 'artifact.version' and event.id > $2
+					and event.payload->>'artifact_id' = version.artifact_id::text and (event.payload->'version'->>'number')::int = version.number
+				where version.artifact_id = $1 order by version.number`, document, before)
+			if err != nil {
+				t.Fatalf("read the versions: %v", err)
+			}
+			versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (version saved, err error) {
+				return version, row.Scan(&version.text, &version.actor)
+			})
+			if err != nil {
+				t.Fatalf("read the versions: %v", err)
+			}
+			if !slices.Equal(versions, row.versions) {
+				t.Errorf("the versions after the edit, each with its event, are\n\t%q\nwant\n\t%q", versions, row.versions)
+			}
+			if stored := apitest.DocumentVersions(t, handler, document); len(stored) != 1+len(versions) {
+				t.Errorf("the document has %d versions, want its first and the %d that have events", len(stored), len(versions))
+			}
+		})
+	}
+}
+
 func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1562,9 +1633,9 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifactRefSources != 3 {
 		t.Fatalf("artifact reference sources = %d; want ask, comment, and message", artifactRefSources)
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":false`) {
-		t.Fatalf("session message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); event.Notify {
+		t.Fatalf("the session message's comment.created = %+v, want notify false", event)
 	}
 }
 

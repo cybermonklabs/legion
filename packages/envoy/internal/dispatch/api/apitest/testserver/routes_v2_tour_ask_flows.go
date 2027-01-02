@@ -27,7 +27,7 @@ func askFlowTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				before(t, tour, issue)
-				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: map[string]any{"ops": []map[string]any{op}}, As: alice}
+				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: tour.EditBody(t, issue, op), As: alice}
 			},
 		}
 	}
@@ -175,7 +175,7 @@ func askFlowTourSteps() []TourStep {
 			func(t *testing.T, tour *RouteTour) (string, map[string]any) {
 				issue := tour.Issue(t)
 				written(t, tour, issue)
-				return issue.Document, map[string]any{"ops": []map[string]any{remove}}
+				return issue.Document, tour.EditBody(t, issue, remove)
 			}),
 	)
 }
@@ -183,8 +183,17 @@ func askFlowTourSteps() []TourStep {
 func (tour *RouteTour) Edit(t *testing.T, issue apitest.TourIssue, op map[string]any) {
 	t.Helper()
 	apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.Document+"/edits",
-		map[string]any{"ops": []map[string]any{op}}, http.StatusOK)
+		tour.EditBody(t, issue, op), http.StatusOK)
 	AwaitSettled(t, tour.Database, issue.Document)
+}
+
+func (tour *RouteTour) EditBody(t *testing.T, issue apitest.TourIssue, op map[string]any) map[string]any {
+	t.Helper()
+	body := map[string]any{"ops": []map[string]any{op}}
+	if op["op"] == "delete" {
+		body["precondition"] = map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, issue.Document).Token}
+	}
+	return body
 }
 
 func (tour *RouteTour) Answer(t *testing.T, ask, text string) {

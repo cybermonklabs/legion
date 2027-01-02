@@ -8,24 +8,23 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.
 var ErrDispatchProjectUnread = errors.New("the project of the Dispatch message cannot be read")
 
 // ErrProtectedProjectsUnread identifies a Dispatch message whose list of protecting projects
-// (contracts.ProtectedProjectsField) is no list of project keys. Nobody gets such a message, also while no
-// project is private: a later build can hold it to other readers in a form that this one does not know.
+// (contracts.ProtectedProjectsField) is not one that native.ParseProtectedProjects reads. Nobody gets such a
+// message, also while no project is private: a later build can hold it to other readers in a form that this
+// one does not know.
 var ErrProtectedProjectsUnread = errors.New("the projects that protect the Dispatch message cannot be read")
-
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // The two events that say which projects they are of in a member for the listener alone
 // (contracts.ListenerFields).
@@ -41,8 +40,14 @@ const (
 // Event and Delivery are nil for a message that is not Dispatch's. Owner is the project of the event, and
 // Second the other project of an event that is of two. Undelivered are the projects of the event that a
 // role.undelivered tells of, and it is empty where the event does not say them. Protected are the projects
-// that the event lists as protecting its item (contracts.ProtectedProjectsField). They are set also where
-// EventErr is ErrDispatchProjectUnread, since an event of no project can list them.
+// that the event lists as protecting its item (contracts.ProtectedProjectsField), each of which a reader has
+// to see, and Login is what the same list asks of the reader's login. No method counts Login's projects as
+// projects of the message. Both are set also where EventErr is ErrDispatchProjectUnread, since an event of no
+// project can list them.
+//
+// SourceProjects are what WithoutListenerFields returned when the text was stored without them. The caller sets
+// them, since the text no longer says them, and leaves them empty where nobody knows them. A reader who sees them
+// all sees each result of a check and each changed reference of the text that does not say its project.
 type Text struct {
 	Data []byte
 
@@ -60,7 +65,10 @@ type Text struct {
 	Owner, Second string
 	Undelivered   []string
 	Protected     []string
+	Login         native.LoginEntry
 	EventErr      error
+
+	SourceProjects []string
 }
 
 // Read reads the text of a message once.
@@ -101,9 +109,12 @@ func (t *Text) readEvent() {
 		return
 	}
 	if t.Event != nil {
-		if t.Protected, t.EventErr = protectedProjects(t.Event); t.EventErr != nil {
+		protected, err := protectedProjects(t.Event)
+		if err != nil {
+			t.EventErr = err
 			return
 		}
+		t.Protected, t.Login = protected.Projects, protected.Login
 		t.Owner, t.Second, t.Undelivered, t.EventErr = dispatchEventProjects(t.Event)
 	}
 	if t.EventErr == nil && t.Owner == "" {
@@ -136,34 +147,37 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func protectedProjects(event map[string]json.RawMessage) ([]string, error) {
+func protectedProjects(event map[string]json.RawMessage) (native.ProtectedProjects, error) {
 	raw, named := event[contracts.ProtectedProjectsField]
 	if !named {
-		return nil, nil
+		return native.ProtectedProjects{}, nil
 	}
-	var projects []string
-	if json.Unmarshal(raw, &projects) != nil || projects == nil ||
-		slices.ContainsFunc(projects, func(project string) bool { return !projectKey.MatchString(project) }) {
-		return nil, ErrProtectedProjectsUnread
+	var entries []string
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
 	}
-	return projects, nil
+	protected, err := native.ParseProtectedProjects(entries)
+	if err != nil {
+		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
+	}
+	return protected, nil
 }
 
-// ProtectedProjects returns the projects that the Dispatch event of a stored message lists as protecting
-// its item (contracts.ProtectedProjectsField), and none for a message that lists none. An error means that
-// the message can list some that cannot be read. An event of no readable project is no such error.
-func ProtectedProjects(data []byte) ([]string, error) {
+// ProtectedProjects returns what the Dispatch event of a stored message lists as protecting its item
+// (contracts.ProtectedProjectsField), and nothing for a message that lists none. An error means that the
+// message can list some that cannot be read. An event of no readable project is no such error.
+func ProtectedProjects(data []byte) (native.ProtectedProjects, error) {
 	if !bytes.Contains(data, []byte(contracts.ProtectedProjectsField)) {
-		return nil, nil
+		return native.ProtectedProjects{}, nil
 	}
 	text := Read(data)
 	switch {
 	case text.SourceErr != nil:
-		return nil, text.SourceErr
+		return native.ProtectedProjects{}, text.SourceErr
 	case text.EventErr != nil && !errors.Is(text.EventErr, ErrDispatchProjectUnread):
-		return nil, text.EventErr
+		return native.ProtectedProjects{}, text.EventErr
 	}
-	return text.Protected, nil
+	return native.ProtectedProjects{Projects: text.Protected, Login: text.Login}, nil
 }
 
 func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, undelivered []string, err error) {

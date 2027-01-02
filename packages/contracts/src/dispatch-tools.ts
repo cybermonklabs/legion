@@ -20,7 +20,6 @@ export {
   ISSUE_UPDATE_PATCH_FIELDS,
   isBareCommentReply,
   isJsonObjectText,
-  isSessionMoveAPIPath,
   isSessionMoveRoute,
   issueStatusOptionsOf,
   POINTER_KINDS,
@@ -28,8 +27,10 @@ export {
   READ_MENTIONS_PAGE_LIMIT,
   SEARCH_KIND_DEPTH,
   SEARCH_QUERY_HINT,
+  SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
   STEP_ANSWERS_MAX,
+  sessionMoveReservationMethod,
   withoutOwnerRule,
 } from "./dispatch-tools/shared";
 export * from "./dispatch-tools-constants";

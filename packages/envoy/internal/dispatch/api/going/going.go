@@ -213,8 +213,6 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 
 var errGoingRunNodeHeld = errors.New("the run's interaction node is held by another transaction")
 
-const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
-
 func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
 	if err != nil || locked {
@@ -227,7 +225,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	if !written.Held {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
+	taken, err := tx.Exec(ctx, graphstore.TryNodeRowLockSQL, graphstore.KindInteraction, requestID)
 	if err != nil {
 		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
 	}
@@ -327,17 +325,15 @@ func (s *Server) RecordGoingSources(ctx context.Context, requestID string, hits 
 		return nil
 	}
 	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
-	var comments, messages []string
+	var posts []string
 	for _, hit := range hits {
 		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
 		switch refs.ItemKind(hit.Kind) {
-		case refs.ItemComment:
-			comments = append(comments, hit.ID)
-		case refs.ItemMessage:
-			messages = append(messages, hit.ID)
+		case refs.ItemComment, refs.ItemMessage:
+			posts = append(posts, hit.ID)
 		}
 	}
 	for _, key := range counted {
@@ -349,11 +345,9 @@ func (s *Server) RecordGoingSources(ctx context.Context, requestID string, hits 
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
 			on conflict do nothing
 		)
-		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($4::uuid[]) as post
-		union all
-		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
-	`, requestID, kinds, ids, comments, messages)
+		insert into going_request_posts (request_id, comment_id)
+		select $1::uuid, post from unnest($4::uuid[]) as post
+	`, requestID, kinds, ids, posts)
 }
 
 func scanGoingRequest(row pgx.Row) (GoingRequest, error) {

@@ -265,7 +265,7 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 		if err != nil {
 			return err
 		}
-		if isWorkerShim(cmdline) {
+		if isPaneProgram(cmdline) {
 			if uids[0] != uids[1] || uids[1] != uids[2] || uids[2] != uids[3] {
 				return fmt.Errorf("the worker shim %d runs with real, effective, saved and filesystem uids %v, which do not agree", current.pid, uids)
 			}
@@ -306,13 +306,13 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 	return shims[0].pid, shims[0].uid, nil
 }
 
-func isWorkerShim(cmdline []byte) bool {
+func isPaneProgram(cmdline []byte) bool {
 	_, rest, ok := bytes.Cut(bytes.TrimRight(cmdline, "\x00"), []byte{0})
 	if !ok {
 		return false
 	}
 	second, _, _ := bytes.Cut(rest, []byte{0})
-	return string(second) == "worker-shim"
+	return slices.Contains(panePrograms, string(second))
 }
 
 func (r *Runtime) childOf(parent, pid int) (incarnation, error) {

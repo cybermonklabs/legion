@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "humaserve",
+    srcs = [
+        "errors.go",
+        "handler.go",
+        "request.go",
+        "route.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/humaserve",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/github",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)
+
+go_test(
+    name = "humaserve_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "errors_hooks_test.go",
+        "errors_test.go",
+        "mount_test.go",
+        "request_test.go",
+        "route_test.go",
+    ],
+    deps = [
+        ":humaserve",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchhandlers",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchops",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/logtest",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

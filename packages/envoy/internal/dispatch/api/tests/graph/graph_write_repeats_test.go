@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -49,6 +50,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	rig := testserver.NewBrokerTokenRig(t)
 	own := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 	under := "/api/v1/issues/" + own.Issue
+	lenses := "/api/v2/issues/" + own.Issue + "/lenses"
 	spec := "dispatch://" + own.Issue + "/spec"
 	var withheldMu sync.Mutex
 	withheldKeys := map[string]int{}
@@ -94,7 +96,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	lensOf := func(t *testing.T, as caller, kind, visibility string) issues.LensInvokedForTest {
 		t.Helper()
-		written := as(t, http.MethodPost, under+"/lenses", "", map[string]any{"on": spec, "kind": kind, "visibility": visibility})
+		written := as(t, http.MethodPost, lenses, "", map[string]any{"on": spec, "kind": kind, "visibility": visibility})
 		apitest.RequireTaken(t, "the "+visibility+" "+kind+" lens", written, http.StatusCreated)
 		return apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 	}
@@ -185,7 +187,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	pointerTo := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
-		return apitest.DecodeBody[issues.PointerWrittenForTest](t, response).To.Address
+		return apitest.DecodeBody[nodes.PointerWrittenForTest](t, response).To.Address
 	}
 	riskAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -224,7 +226,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		return document, path, body, first
 	}
 
-	bothVersions, v1Only := []string{"v1", "v2"}, []string{"v1"}
+	bothVersions, v2Only := []string{"v1", "v2"}, []string{"v2"}
 	for _, row := range []struct {
 		name, key string
 		status    int
@@ -232,12 +234,12 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		write     func(t *testing.T, routes apitest.NodeRoutes) (method, path string, body map[string]any)
 		written   func(t *testing.T, response *httptest.ResponseRecorder) string
 	}{
-		{"lens", "repeat-lens", http.StatusCreated, bothVersions, func(_ *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
-			return http.MethodPost, routes.Under(own.Issue, "/lenses"), map[string]any{"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor}
+		{"lens", "repeat-lens", http.StatusCreated, v2Only, func(_ *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return http.MethodPost, routes.Lenses(own.Issue), map[string]any{"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor}
 		}, lensAddress},
-		{"lens on a recorded result", "repeat-lens-on-result", http.StatusCreated, v1Only, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+		{"lens on a recorded result", "repeat-lens-on-result", http.StatusCreated, v2Only, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
 			result := refs.StoreRef(refs.ResultNodeKind, testserver.SeedCheckResult(t, rig, own).Result)
-			return http.MethodPost, routes.Under(own.Issue, "/lenses"), map[string]any{"on": result, "kind": "botec", "visibility": graphstore.VisibilityAuthor}
+			return http.MethodPost, routes.Lenses(own.Issue), map[string]any{"on": result, "kind": "botec", "visibility": graphstore.VisibilityAuthor}
 		}, lensAddress},
 		{"finding", "repeat-finding", http.StatusCreated, bothVersions, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
 			return http.MethodPost, routes.Under(own.Issue, apitest.NodePath(graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityProject).ID, "findings")),
@@ -363,7 +365,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	jobKeyLogin := func(t *testing.T, probe string) string {
 		t.Helper()
 		apitest.RequireTaken(t, "the writing session's keyed lens",
-			writer(t, http.MethodPost, under+"/lenses", probe, map[string]any{"on": spec, "kind": "botec"}), http.StatusCreated)
+			writer(t, http.MethodPost, lenses, probe, map[string]any{"on": spec, "kind": "botec"}), http.StatusCreated)
 		var login string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select login from request_keys where idempotency_key = $1`, probe).Scan(&login); err != nil {
 			t.Fatalf("read the login the job's keys are kept under: %v", err)
@@ -477,9 +479,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		const key = "repeat-earlier-twice"
 		login := jobKeyLogin(t, "repeat-earlier-twice-login")
 		finding := refuseFinding(t, "Every reader of the project would see this, twice over.")
-		path, body := under+"/lenses", map[string]any{"on": spec, "kind": "botec"}
+		path, body := lenses, map[string]any{"on": spec, "kind": "botec"}
 		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
-			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/lenses", Status: &badRequest,
+			Login: login, Key: key, Pattern: "/api/v2/issues/{key}/lenses", Status: &badRequest,
 			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue}),
 		})
 		apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
@@ -584,7 +586,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 
 	t.Run("the other session's repeat of a lens whose finding a person then takes to gone", func(t *testing.T) {
 		const key, text = "repeat-finding-gone", "The heathmoor index drifts by a day."
-		path, body := under+"/lenses", map[string]any{"on": spec, "kind": "inversion", "visibility": graphstore.VisibilityProject, "findings": []string{text}}
+		path, body := lenses, map[string]any{"on": spec, "kind": "inversion", "visibility": graphstore.VisibilityProject, "findings": []string{text}}
 		first := writer(t, http.MethodPost, path, key, body)
 		apitest.RequireTaken(t, "the writing session's lens with a finding", first, http.StatusCreated)
 		requireKept(t, "the other session's repeat while the finding stands", first, other(t, http.MethodPost, path, key, body), lensAddress)
@@ -597,7 +599,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	t.Run("the other session's repeat of a project lens that the writer's own lens triggered", func(t *testing.T) {
 		const key = "repeat-lens-triggered"
 		trigger := lens(t, "trade-off", graphstore.VisibilityAuthor)
-		path, body := under+"/lenses", map[string]any{"on": spec, "kind": "second-order", "visibility": graphstore.VisibilityProject, "triggered_by": trigger.Address}
+		path, body := lenses, map[string]any{"on": spec, "kind": "second-order", "visibility": graphstore.VisibilityProject, "triggered_by": trigger.Address}
 		first := writer(t, http.MethodPost, path, key, body)
 		apitest.RequireTaken(t, "the writing session's project lens", first, http.StatusCreated)
 		apitest.RequireTaken(t, "the other session's read of the project lens", read(t, other, lensAddress(t, first)), http.StatusOK)
@@ -649,11 +651,11 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	t.Run("the other session's repeat of a project lens that a person then takes to gone", func(t *testing.T) {
 		const key, verdict = "repeat-gone-later", "The marramfield rollout waits a week."
 		body := map[string]any{"on": spec, "kind": "second-order", "verdict": verdict}
-		first := writer(t, http.MethodPost, under+"/lenses", key, body)
+		first := writer(t, http.MethodPost, lenses, key, body)
 		apitest.RequireTaken(t, "the writing session's project lens", first, http.StatusCreated)
-		requireKept(t, "the other session's repeat while the lens stands", first, other(t, http.MethodPost, under+"/lenses", key, body), lensAddress)
+		requireKept(t, "the other session's repeat while the lens stands", first, other(t, http.MethodPost, lenses, key, body), lensAddress)
 		takeToGone(t, graphstore.KindLens+"/"+apitest.DecodeBody[issues.LensInvokedForTest](t, first).ID)
-		requireWithheld(t, "the other session's repeat once the lens is gone", first, other(t, http.MethodPost, under+"/lenses", key, body), verdict)
+		requireWithheld(t, "the other session's repeat once the lens is gone", first, other(t, http.MethodPost, lenses, key, body), verdict)
 	})
 
 	t.Run("the other session's repeat of a lens whose kind is then taken to gone", func(t *testing.T) {
@@ -679,7 +681,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			}, time.Now().UTC())
 			return err
 		})
-		path, body := under+"/lenses", map[string]any{"on": spec, "kind": kind, "visibility": graphstore.VisibilityProject}
+		path, body := lenses, map[string]any{"on": spec, "kind": kind, "visibility": graphstore.VisibilityProject}
 		first := writer(t, http.MethodPost, path, key, body)
 		apitest.RequireTaken(t, "the writing session's lens of the added kind", first, http.StatusCreated)
 		requireKept(t, "the other session's repeat while the kind stands", first, other(t, http.MethodPost, path, key, body), lensAddress)
@@ -692,7 +694,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			return err
 		})
 		apitest.RequireTaken(t, "the other session's read of the lens once its kind is gone", read(t, other, lensAddress(t, first)), http.StatusOK)
-		apitest.RequireRefusedNaming(t, "the other session's fresh lens of the gone kind", other(t, http.MethodPost, path, "", body),
+		apitest.RequireRefused(t, other(t, http.MethodPost, path, "", body),
 			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), kind)
 		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body), kind)
 	})
@@ -752,9 +754,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	t.Run("a sign-in's repeat of what her session wrote", func(t *testing.T) {
 		const key = "repeat-her-lens"
 		body := map[string]any{"on": spec, "kind": "conway", "visibility": graphstore.VisibilityAuthor}
-		first := hers(t, http.MethodPost, under+"/lenses", key, body)
+		first := hers(t, http.MethodPost, lenses, key, body)
 		apitest.RequireTaken(t, "the person's session's lens", first, http.StatusCreated)
-		requireKept(t, "the person's sign-in's repeat", first, person(t, http.MethodPost, under+"/lenses", key, body), lensAddress)
+		requireKept(t, "the person's sign-in's repeat", first, person(t, http.MethodPost, lenses, key, body), lensAddress)
 	})
 }
 
@@ -788,7 +790,7 @@ func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T)
 	}
 	lensOn := func(t *testing.T, at watched, key, on string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.KeyedRequest(t, at.handler, http.MethodPost, "/api/v1/issues/"+at.issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice", key)
+		return apitest.KeyedRequest(t, at.handler, http.MethodPost, "/api/v2/issues/"+at.issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice", key)
 	}
 	requireRead := func(t *testing.T, at watched, what, on string, want bool) {
 		t.Helper()

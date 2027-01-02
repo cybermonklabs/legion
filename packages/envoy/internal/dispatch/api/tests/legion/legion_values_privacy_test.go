@@ -41,10 +41,7 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 		return *value
 	}
 	boards, issues = map[string]legionReading{}, map[string]legionReading{}
-	for what, body := range map[string][]byte{
-		"the v1 board": get("/api/v1/projects/SEEN/legion/board"), "the v2 board": get("/api/v2/projects/SEEN/legion/board"),
-		"the live board": world.liveBoard(t, login),
-	} {
+	for what, body := range world.boardsOf(t, login) {
 		var board core.LegionBoardResponseForTest
 		if err := json.Unmarshal(body, &board); err != nil {
 			t.Fatalf("%s of %s: %v: %s", what, login, err, body)
@@ -57,15 +54,9 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 			failure: text(board.Header.ReadError), note: text(board.Telemetry.Note), body: string(body),
 		}
 	}
-	var parts struct {
-		Legion json.RawMessage `json:"legion"`
-	}
-	if err := json.Unmarshal(get("/api/v2/issues/"+issue+"?include=legion"), &parts); err != nil {
-		t.Fatal(err)
-	}
+	legionPart := apitest.LegionOfIssue(t, login+"'s read of "+issue, get("/api/v2/issues/"+issue+"?include=legion"))
 	for what, body := range map[string][]byte{
-		"the v1 Legion part": get("/api/v1/issues/" + issue + "/legion"), "the v2 Legion part": parts.Legion,
-		"the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
+		"the Legion part": legionPart, "the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
 	} {
 		part := apitest.DecodeLegionIssue(t, body)
 		if part.State == nil || part.Read == nil {
@@ -101,7 +92,7 @@ func TestALegionWaitForADocumentIsShownOnlyToWhoSeesTheDocument(t *testing.T) {
 	apitest.SeedLegionObservation(t, database, "SEEN", unread, legion.FieldWaitingOn,
 		fmt.Sprintf(`{"kind":"gate","artifactId":%q,"gateVersion":"2"}`, hidden), at)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
-	for _, login := range []string{"alice", "full@example.com", "limited@example.com"} {
+	for _, login := range []string{"alice", "full@example.com", limitedReader} {
 		boards, _ := world.readings(t, login, unread)
 		for what, got := range boards {
 			if want := login == "alice"; got.waits != want {
@@ -163,11 +154,11 @@ func TestTheWordsOfAFailedReadReachOnlyAReaderOfEveryProject(t *testing.T) {
 	}
 	require("with every project public", "alice", true)
 	require("with every project public", "full@example.com", true)
-	require("with every project public", "limited@example.com", false)
+	require("with every project public", limitedReader, false)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
 	require("with the other project private", "alice", true)
 	require("with the other project private", "full@example.com", false)
-	require("with the other project private", "limited@example.com", false)
+	require("with the other project private", limitedReader, false)
 }
 
 // TestTheTimeOfADaemonsReadFollowsWhatItsReaderSees records a whole read, a batch about the visible project, a batch about both
@@ -200,9 +191,9 @@ func TestTheTimeOfADaemonsReadFollowsWhatItsReaderSees(t *testing.T) {
 	}
 	require("with every project public", "alice", last)
 	require("with every project public", "full@example.com", last)
-	require("with every project public", "limited@example.com", visible)
+	require("with every project public", limitedReader, visible)
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
 	require("with the other project private", "alice", last)
 	require("with the other project private", "full@example.com", visible)
-	require("with the other project private", "limited@example.com", visible)
+	require("with the other project private", limitedReader, visible)
 }

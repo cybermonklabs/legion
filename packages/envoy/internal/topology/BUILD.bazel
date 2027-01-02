@@ -33,8 +33,11 @@ go_library(
         "apply.go",
         "check.go",
         "create.go",
+        "denials.go",
         "filestore.go",
         "identity.go",
+        "lanes.go",
+        "leftovers.go",
         "readers.go",
         "topology.go",
     ],
@@ -54,11 +57,14 @@ go_test(
     name = "topology_test",
     size = "small",  # keep
     srcs = [
-        "accounts_test.go",
+        "byte_cap_test.go",
         "create_test.go",
+        "denials_test.go",
         "export_test.go",
         "identity_test.go",
         "isolation_test.go",
+        "lanes_test.go",
+        "leftovers_test.go",
         "presence_row_test.go",
         "readers_test.go",
         "session_records_row_test.go",
@@ -75,11 +81,13 @@ go_test(
     deadline = 60,  # keep
     embed = [":topology"],
     env = _CALLOUTD_ENV,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -197,7 +205,7 @@ go_control_run_test(
     patch = "faults/fanout-store-without-identity.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep

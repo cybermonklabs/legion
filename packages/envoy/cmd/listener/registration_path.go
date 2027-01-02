@@ -215,6 +215,11 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 }
 
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects session.TokenProjects, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
+	// The unchanged path looks for no consumer, so the record would go on without the name of the one
+	// that such a registration has not found.
+	if registered.entry.PromisedStart() > 0 {
+		return
+	}
 	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return
 	}

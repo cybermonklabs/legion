@@ -1,10 +1,13 @@
 import type { RefObject } from "react";
-import { putTheBoxAt } from "../doc/readers-place";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import {
+  KEYBOARD_MIN_HEIGHT,
+  type KeyboardWrites,
+  unmagnifiedHeight,
+  useKeyboardFrame,
+} from "../../hooks/useKeyboardFit";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
-
-const KEYBOARD_MIN_HEIGHT = 150;
 
 export const KEYBOARD_VIEW_CLASSES =
   "group/live data-[keyboard=up]:fixed data-[keyboard=up]:inset-x-0 data-[keyboard=up]:px-6 data-[keyboard=up]:py-2";
@@ -36,7 +39,8 @@ function layOverVisualViewport(element: HTMLElement, viewport: VisualViewport): 
       }
       const height = Math.max(tallest.get(window.innerWidth) ?? 0, window.innerHeight);
       tallest.set(window.innerWidth, height);
-      const up = phone.matches && typing && viewport.height <= height - KEYBOARD_MIN_HEIGHT;
+      const up =
+        phone.matches && typing && unmagnifiedHeight(viewport) <= height - KEYBOARD_MIN_HEIGHT;
       if (up) {
         element.dataset.keyboard = "up";
         element.style.top = `${viewport.offsetTop}px`;

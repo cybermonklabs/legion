@@ -5,6 +5,7 @@ package lists
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,188 @@ func TestANewMailboxCutsTheRecordWithItsGap(t *testing.T) {
 		require.True(t, gaps[0].OpenStart)
 		require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since)
 	})
+}
+
+func TestALossOfTheMailboxesThatRenewsTheLogTooIsToldOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.others(4)
+	r.places(4)
+	r.handled("ses_a", 10)
+	lostAt := uint64(time.Now().Add(-5 * time.Hour).UnixMilli())
+	r.recovers(native.MailboxStream, "mail-b", lostAt)
+
+	key, err := native.FanoutLossKey(native.FanoutLossStoreMailboxes)
+	require.NoError(t, err)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket)
+	slow := r.replica(relay.URL())
+	relay.DropCarrying(key, 0)
+	release := make(chan struct{})
+	relay.HoldNext(release)
+	ctx, settled := r.ctx(), make(chan error, 1)
+	go func() {
+		_, err := slow.Settle(ctx, slow.store, "ses_a", Ask{AllSlices: true})
+		settled <- err
+	}()
+	testwait.Until(t, "the question for the loss value of the mailboxes", func() (int, bool) { return relay.Sent(), relay.Sent() == 1 })
+	log, mailboxes := r.losses[native.FanoutLossStoreLog], r.losses[native.FanoutLossStoreMailboxes]
+	r.draws(native.FanoutLossStoreLog, native.FanoutLoss{Value: hex32("a2"), Before: log.Value, Through: r.last(), At: lostAt + 1000, StreamID: "log-a"})
+	r.draws(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: hex32("b2"), Before: mailboxes.Value, Through: 7, At: lostAt, StreamID: "mail-b"})
+	r.places(4)
+	r.compared()
+	records, err := r.js.StreamInfo("KV_" + topology.SessionRecordsBucket)
+	require.NoError(t, err)
+	close(release)
+	require.NoError(t, testwait.Receive(t, "the session to settle", settled))
+
+	at, record, gaps := r.recordOf("ses_a")
+	require.Equal(t, []string{r.logID(), r.mailID()}, []string{record.LogID, record.MailboxID})
+	require.Len(t, gaps, 1)
+	require.Equal(t, int64(lostAt), gaps[0].Since)
+	require.False(t, gaps[0].OpenStart)
+	require.Equal(t, records.State.LastSeq+1, at.Value.Seq, "one write names both stores")
+}
+
+func (r *rig) recovers(stream, identity string, at uint64) {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(stream)
+	require.NoError(r.t, err)
+	info.Config.Metadata = map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": info.Config.Metadata[bus.StreamIDMetadataKey],
+		"envoy_recovery.through": "7", "envoy_recovery.at": time.UnixMilli(int64(at)).UTC().Format(time.RFC3339Nano),
+	}
+	_, err = r.js.UpdateStream(&info.Config)
+	require.NoError(r.t, err)
+}
+
+func TestALossOfTwoServersIsToldOnceFromItsStart(t *testing.T) {
+	t.Parallel()
+	const away, running, stopped, replaced, replacing = "ses_away", "ses_run", "ses_stop", "ses_old", "ses_new"
+	r := newRig(t)
+	r.others(4)
+	last := map[string]State{}
+	for _, session := range []string{away, running, stopped, replaced} {
+		last[session] = r.stores(session, "one")
+	}
+	r.reads(away, running, stopped, replaced)
+	first := r.losses[native.FanoutLossStoreLog]
+	r.draws(native.FanoutLossStoreLog, native.FanoutLoss{Value: hex32("a2"), Before: first.Value, At: first.At, StreamID: first.StreamID})
+	r.places(r.last())
+	r.compared()
+	for _, session := range []string{running, stopped, replaced} {
+		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
+		require.NoError(t, err)
+		last[session] = at
+		r.confirms(session)
+	}
+
+	copied, _ := r.copyOf(replaced)
+	recorded, _, _ := r.recordOf(replaced)
+	last[replacing] = r.stores(replacing, "one")
+	r.handsOver(replaced, replacing)
+	r.reads(running, stopped, replaced, replacing)
+	r.put(recordsSubject+copied.Key, copied.Value.Data)
+	r.put(recordsSubject+recorded.Key, recorded.Value.Data)
+	r.delete("list." + replacing)
+	r.delete("session." + replacing)
+
+	before, _ := r.present()
+	lostAt := uint64(time.Now().Add(-5 * time.Hour).UnixMilli())
+	r.recovers("KV_"+native.FanoutBucket, "fanout-b", lostAt)
+	r.recovers("KV_"+topology.SessionRecordsBucket, "records-b", lostAt+1000)
+	r.recovers(native.MailboxStream, "mail-b", lostAt+2000)
+	log, mailboxes := r.losses[native.FanoutLossStoreLog], r.losses[native.FanoutLossStoreMailboxes]
+	r.draws(native.FanoutLossStoreLog, native.FanoutLoss{Value: hex32("a3"), Before: log.Value, Through: r.last(), At: lostAt + 2000, StreamID: "log-a"})
+	r.draws(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: hex32("b2"), Before: mailboxes.Value, Through: 7, At: lostAt + 2000, StreamID: "mail-b"})
+	r.places(r.last())
+	now, seen := r.present()
+	now.RecordsID, seen.RecordsID = "records-b", "records-b"
+	r.duty(before, seen)
+	r.service = r.replica(r.cluster.URL())
+
+	comesBack := func(session string) (State, error) {
+		return r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true, Base: position(last[session]), BaseWrite: last[session].Newest.WriteID})
+	}
+	for _, session := range []string{running, replaced, replacing} {
+		_, err := comesBack(session)
+		requireAgain(t, err)
+	}
+	for session := range last {
+		require.NoError(t, r.Compare(r.ctx(), r.store, session))
+	}
+	r.duty(now, seen)
+	_, _, gaps := r.recordOf(away)
+	require.Len(t, gaps, 1)
+	require.True(t, gaps[0].OpenStart, "the first of two changes can have been a loss in the log")
+	require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since)
+	_, still := r.copyOf(away)
+	require.NotNil(t, still.WholeWanted)
+	require.True(t, still.WholeWanted.Every)
+
+	r.clock.Advance(time.Hour)
+	for _, heard := range []struct {
+		session string
+		since   uint64
+	}{{running, lostAt}, {stopped, lostAt}, {replaced, lostAt}, {replacing, lostAt + 1000}} {
+		t.Run(heard.session, func(t *testing.T) {
+			at, err := comesBack(heard.session)
+			require.NoError(t, err)
+			require.False(t, at.BaseLost)
+			require.Nil(t, at.Mark)
+			require.True(t, aListCounts(at))
+			_, _, gaps := r.recordOf(heard.session)
+			require.Len(t, gaps, 1)
+			require.EqualValues(t, heard.since, gaps[0].Since)
+			require.False(t, gaps[0].OpenStart)
+			r.confirms(heard.session)
+			r.stores(heard.session, "one", "two")
+			_, _, gaps = r.recordOf(heard.session)
+			require.Empty(t, gaps, "the next list tells the loss once more")
+		})
+	}
+}
+
+func TestAnOpenSessionGoesByTheStoresOfItsLastComparison(t *testing.T) {
+	t.Parallel()
+	const session = "ses_a"
+	for _, name := range []string{"compared", "left open", "left open by an older build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.stores(session, "one")
+			r.reads(session)
+			r.delete("list." + session)
+			r.delete("session." + session)
+			compared, seen := r.present()
+			lostAt := time.Now().Add(-5 * time.Hour).UnixMilli()
+			r.recovers("KV_"+topology.SessionRecordsBucket, "records-b", uint64(lostAt))
+			seen.RecordsID = "records-b"
+			duty := stores.Duty{DoneFor: r.encoded(compared), FirstSeen: r.encoded(seen)}
+			if name != "compared" {
+				duty.DoneFor, duty.Open = r.encoded(stores.Compared{LogID: seen.LogID, RecordsID: seen.RecordsID}), []string{session}
+			}
+			if name == "left open" {
+				duty.OpenFrom = r.encoded(compared)
+			}
+			r.says(duty)
+			r.service = r.replica(r.cluster.URL())
+
+			require.NoError(t, r.Compare(r.ctx(), r.store, session))
+			_, _, gaps := r.recordOf(session)
+			require.Len(t, gaps, 1)
+			_, copied := r.copyOf(session)
+			if name != "left open by an older build" {
+				require.Equal(t, lostAt, gaps[0].Since)
+				require.False(t, gaps[0].OpenStart)
+				require.Nil(t, copied.WholeWanted)
+				return
+			}
+			require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since, "nobody knows in which records it was last compared")
+			require.True(t, gaps[0].OpenStart)
+			require.NotNil(t, copied.WholeWanted)
+			require.True(t, copied.WholeWanted.Every)
+		})
+	}
 }
 
 func TestANewLogKeepsAListThatStillStands(t *testing.T) {
@@ -695,10 +878,7 @@ func TestEachNewListWritesTheRecord(t *testing.T) {
 			return nil
 		})
 		require.NoError(t, err)
-		_, err = r.Write(r.ctx(), r.store, older, Next{List: list("three"), Kind: "list", Why: Change})
-		requireAgain(t, err)
-		r.clock.Advance(WriterHas)
-		got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		got, err := r.Write(r.ctx(), r.store, older, Next{List: list("three"), Kind: "list", Why: Change})
 		require.NoError(t, err)
 		require.Equal(t, []string{"three"}, got.NewestList.Topics)
 		_, record, _ := r.recordOf("ses_a")
@@ -742,9 +922,9 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	r.put(recordsSubject+"replaced.ses_a", names)
 
 	r.clock.Advance(7 * time.Hour)
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", as(Attendance{Present: true}), true)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Equal(t, Renewed, renewed.Did)
 	_, record, gaps := r.recordOf("ses_a")
 	require.Equal(t, []string{"ses_y", "ses_z"}, record.Unfinished)
 	require.Equal(t, []int{0, 1}, record.Leaving.At)
@@ -879,4 +1059,71 @@ func TestALossAlwaysFindsRoomAndAnotherGapNeedsIt(t *testing.T) {
 		require.Equal(t, at.Gap.ID, gaps[32].ID)
 		require.Equal(t, int64(5-i), gaps[32].Since)
 	}
+}
+
+func TestASessionThatWentBackLeavesTheUnfinishedOnes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at, err := r.Reopen(r.ctx(), r.store, r.stores("ses_a", "one"), []string{"ses_back", "ses_x"})
+	require.NoError(t, err)
+	full := make([]stores.StoredGap, 32)
+	for i := range full {
+		full[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentTo, Session: "ses_x", MailboxID: r.mailID(), Since: 1, To: "ses_y", Noted: true}
+	}
+	at, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) (err error) {
+		record.Gaps, err = stores.EncodeGaps(full)
+		return err
+	})
+	require.NoError(t, err)
+	goes := func(from State, since int64) (State, stores.StoredGap) {
+		t.Helper()
+		got, err := r.NoteWentBack(r.ctx(), r.store, from, "ses_back", since)
+		require.NoError(t, err)
+		_, record, gaps := r.recordOf("ses_a")
+		require.Equal(t, []string{"ses_x"}, record.Unfinished)
+		require.Len(t, gaps, 33)
+		return got, gaps[32]
+	}
+	at, first := goes(at, 500)
+	require.Equal(t, native.SessionMailGapKindWentBack, first.Kind)
+	require.Equal(t, "ses_back", first.Session)
+	require.Equal(t, r.mailID(), first.MailboxID)
+	require.EqualValues(t, 500, first.Since)
+
+	version := r.version("ses_a")
+	_, same := goes(at, 900)
+	require.Equal(t, first, same)
+	require.Equal(t, version, r.version("ses_a"), "a repeat writes nothing")
+
+	at, err = r.Reopen(r.ctx(), r.store, at, []string{"ses_back"})
+	require.NoError(t, err)
+	_, joined := goes(at, 900)
+	require.EqualValues(t, 500, joined.Since, "it has come and gone once more")
+	require.NotEqual(t, first.ID, joined.ID)
+}
+
+func TestAWayBackThatTheRecordCannotTakeIsToldToTheCaller(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at, err := r.Reopen(r.ctx(), r.store, r.stores("ses_a", "one"), []string{"ses_back"})
+	require.NoError(t, err)
+	at, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
+		body, err := stores.EncodeSession(*record)
+		if record.Fields == nil {
+			record.Fields = map[string]json.RawMessage{}
+		}
+		record.Fields["later"] = json.RawMessage(`"` + strings.Repeat("x", 344_064-len(body)-64) + `"`)
+		return err
+	})
+	require.NoError(t, err)
+	r.heard.take()
+
+	_, err = r.NoteWentBack(r.ctx(), r.store, at, "ses_back", 500)
+	requireAgain(t, err)
+	require.ErrorIs(t, err, stores.ErrRecordTooLarge)
+	cases, _, _ := r.heard.take()
+	require.Equal(t, []Case{ValueTooLarge}, cases)
+	_, record, gaps := r.recordOf("ses_a")
+	require.Equal(t, []string{"ses_back"}, record.Unfinished)
+	require.Empty(t, gaps)
 }

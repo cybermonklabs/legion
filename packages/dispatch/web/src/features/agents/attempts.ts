@@ -1,19 +1,20 @@
+import type { CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import type { AgentComment } from "../../api/read-shapes";
 
-import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
-import type { TargetedMessageAttempt } from "../conversation/delivery-headline";
+import { failedText, type TargetedMessageAttempt } from "../conversation/delivery-headline";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 export function withdrawnFromSession(
-  deliveries: readonly MessageDelivery[] | null | undefined,
+  deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): boolean {
   if (deliveries == null) return false;
@@ -24,13 +25,59 @@ export function withdrawnFromSession(
   return false;
 }
 
+export function latestAttempt(
+  source: AgentComment,
+  sessionId: string
+): CommentDelivery | undefined {
+  const attempts = source.deliveries ?? [];
+  const targets = new Set(
+    attempts
+      .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)
+      .map((tried) => tried.target)
+  );
+  return attempts
+    .filter(
+      (tried) =>
+        tried.session_id === sessionId ||
+        ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
+    )
+    .at(-1);
+}
+
+export function failedSend(source: AgentComment, latest: CommentDelivery): string | undefined {
+  if (latest.state !== "failed" || latest.withdrawn_at != null) return undefined;
+  const accepted = latest.accepted_as === "user_turn";
+  if (!accepted && (source.author.kind !== "user" || latest.reply_id != null)) return undefined;
+  const [attempt] = deliveryAttempts([latest], "");
+  return attempt === undefined ? undefined : failedText(attempt);
+}
+
+type StoredAttempt = Pick<
+  CommentDelivery,
+  | "attempt"
+  | "created_at"
+  | "delivery"
+  | "duplicate"
+  | "envelope_id"
+  | "error"
+  | "first_tried_at"
+  | "state"
+  | "stopped_at"
+> & {
+  readonly accepted_as?: string | null;
+  readonly session_id: string | null;
+  readonly target?: string;
+  readonly withdrawn_at?: string | null;
+};
+
 export function deliveryAttempts(
-  deliveries: readonly MessageDelivery[],
+  deliveries: readonly StoredAttempt[],
   targetName: AgentPart,
-  target: string | null
+  target?: string | null
 ): TargetedMessageAttempt[] {
   return deliveries.map((attempt) => {
     const state = deliveryOutcomeState(attempt.state);
+    const sessionId = attempt.session_id ?? "";
     return {
       acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
       attempt: attempt.attempt,
@@ -41,13 +88,11 @@ export function deliveryAttempts(
       error: attempt.error,
       firstTriedAt: attempt.first_tried_at,
       neverTried: sendNeverTried(attempt),
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      keptForRole: state === "queued" && keptForRole(attempt.target ?? target, sessionId),
       state,
       stoppedAt: attempt.stopped_at,
-      targetName:
-        attempt.session_id === ""
-          ? targetName
-          : { sessionId: attempt.session_id, storedTitle: undefined },
+      target: attempt.target ?? target,
+      targetName: sessionId === "" ? targetName : { sessionId, storedTitle: undefined },
       withdrawnAt: attempt.withdrawn_at,
     };
   });

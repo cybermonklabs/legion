@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The daemon reads Envoy's report `delivery_ready`, which says that messages reach a session again
+    after they may not have. An agent that has a task it did not read is then told of that task
+    again at once. No release of Envoy sends the report yet.
+time: 2027-01-01T14:04:29Z
+custom:
+    Issue: INFRA-8609

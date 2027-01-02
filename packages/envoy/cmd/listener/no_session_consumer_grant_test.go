@@ -60,7 +60,6 @@ authorization {
 const (
 	besideDispatchMachine  = "dispatch"
 	grantedListenerMachine = "granted-hub"
-	unrelayedMachine       = "elsewhere"
 )
 
 func violations(log string) []string {
@@ -156,18 +155,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	}
 	waitForSessions(t, reaper)
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
-}
-
-func (l *grantedListener) awaitRelayPassEnd(t *testing.T) {
-	t.Helper()
-	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
-		l.relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
-		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
-			l.relays.eventsMu.Lock()
-			defer l.relays.eventsMu.Unlock()
-			return len(l.relays.events), len(l.relays.events) == 0
-		})
-	}
 }
 
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
@@ -304,7 +291,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
 				}
 			})
-			calls := 0
+			calls, admin := 0, relayRigClient(t, adminURL)
 			callers := []struct {
 				name          string
 				probes, lists bool
@@ -320,11 +307,28 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 						t.Errorf("%s would read the session's consumer; want the copy acknowledged, as under a refusal", name)
 					}
 				}},
+				{name: "a reap of an expired role claim", probes: true, ask: func(name string) {
+					calls++
+					holder, freed := fmt.Sprintf("%sfreed_%d", prefix, calls), fmt.Sprintf("freed-%s-%t-%d", beside.kind, noGrant, calls)
+					claimRoleFor(t, l.deps.registry, l.deps.sessions, holder, freed, nil)
+					ageRoleClaimBy(t, admin, freed, 2*session.LiveWindow)
+					recordFreedRoles(l.deps.registry, *l.deps.delivery)
+					isAlive := func(sessionID string) bool { return sessionID != holder }
+					if sweep, err := l.deps.registry.ReapRoleClaims(ctx, isAlive, l.deps.sessions.TTL(), session.LiveWindow); err != nil || sweep != (store.RoleClaimSweep{Reaped: 1}) {
+						t.Errorf("%s answered %+v (%v); want the claim of %s reaped", name, sweep, err, holder)
+					}
+					if records, err := admin.TakeoverRecords(ctx, freed); err != nil || len(records) != 1 {
+						t.Errorf("%s left %d takeover records of %s (%v); want one, as where a holder's mail cannot be read", name, len(records), freed, err)
+					}
+					if err := l.deps.sessions.Delete(ctx, holder); err != nil {
+						t.Fatalf("delete the record of %s: %v", holder, err)
+					}
+				}},
 				{name: "a registration", ask: func(name string) {
 					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false, nil, sessionAsked{})
+					}, store.InterestPlan{}, nil, sessionAsked{})
 					unlock()
 					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
 						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
@@ -339,7 +343,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
 					l.relays.clearOwned(nil)
 					l.relays.setOwned(endlessTerm())
-					l.awaitRelayPassEnd(t)
+					awaitRelayPassEnd(t, l.relays)
 				}},
 				{name: "an unsubscribe's filter write for a session its consumer delivers", ask: func(name string) {
 					calls++

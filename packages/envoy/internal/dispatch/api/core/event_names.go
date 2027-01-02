@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,16 +66,18 @@ func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-func (s *Server) ReadablePosts(ctx context.Context, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
-	results, unread := s.readableResultRoles(ctx, viewer, cuts)
-	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
-	cited, unplaced := s.readableCitedItems(ctx, viewer, cuts)
-	attempts, uncounted := s.attemptsSeen(ctx, viewer, cuts)
+// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
+// server's pool, or the request pool under viewer.
+func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
+	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
+	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
+	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
+	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
 	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
-	names, err := s.ReadablePosts(ctx, viewer, cuts)
+	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, cuts)
 	if err != nil {
 		return err
 	}
@@ -86,7 +89,10 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	names.SeesSession = func(session string) bool { return sessions[session] }
+	hides := AgentsHiddenFrom(viewer, sessions)
+	names.SeesSession = func(session string) bool {
+		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
 		if err := cut.apply(viewer, seesEveryProject, names); err != nil {
@@ -136,7 +142,8 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	}
 	answeredHidden, reasonHidden := cut.hideAnswered(names.Answered), cut.hideReason(names.seesSession)
 	recounted := cut.recountAttempt(names.Attempts, seesEveryProject)
-	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden {
+	prioritiesHidden := !viewer.Open && hidePriorities(kind, cut.payload)
+	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -153,15 +160,16 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	return nil
 }
 
-// gaveReason is the session that said in the event of a direct message why its delivery failed. It need not be the one that the
+// gaveReason is the session that said in the event of a direct post why its delivery failed. It need not be the one that the
 // delivery names: another agent that took its place reports for it. The event of an attempt that a retry replaced names the one that
 // tried again, but its reason is Dispatch's own.
 func (cut EventCut) gaveReason() (session string) {
-	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" {
+	delivery := cut.event.Type == model.MessageDeliveryEvent.Type() || cut.event.Type == model.CommentDeliveryEvent.Type()
+	if !delivery || !DirectConversationEvent(*cut.event) || cut.event.Actor.Kind != "session" {
 		return ""
 	}
 	switch cut.text("error") {
-	case "", UntriedReplacedText, PossiblySentReplacedText:
+	case "", UntriedReplacedText, PossiblySentReplacedText, SupersededText("post", true), SupersededText("post", false):
 		return ""
 	}
 	return cut.event.Actor.ID
@@ -213,7 +221,11 @@ func (cut EventCut) answered() (message string, repeated bool) {
 	}
 	_, body := cut.payload["reply_body"]
 	block := cut.payload["reply_block"]
-	return cut.text("in_reply_to"), body || block != nil && string(block) != "null"
+	answered := cut.text("in_reply_to")
+	if strings.HasPrefix(cut.event.Type, "comment.") {
+		answered = cmp.Or(cut.text("answers"), cut.text("reply_to"))
+	}
+	return answered, body || block != nil && string(block) != "null"
 }
 
 func (cut EventCut) hideAnswered(readable map[string]bool) bool {
@@ -239,7 +251,7 @@ func (cut EventCut) recountAttempt(attempts map[string]int, seesEveryProject fun
 	return true
 }
 
-func (s *Server) attemptsSeen(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]int, error) {
+func attemptsSeen(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]int, error) {
 	runs := map[string]string{}
 	for _, cut := range cuts {
 		if cut.event.Type == model.StepRecordedEventType {
@@ -250,7 +262,7 @@ func (s *Server) attemptsSeen(ctx context.Context, viewer model.Viewer, cuts []E
 		return nil, nil
 	}
 	ctx = WithHeldViewer(asof.WithoutCut(ctx), viewer)
-	steps, err := workflowstore.IssuesStepReads(ctx, s.Deps.Store.Pool, slices.Compact(slices.Sorted(maps.Values(runs))))
+	steps, err := workflowstore.IssuesStepReads(ctx, q, slices.Compact(slices.Sorted(maps.Values(runs))))
 	if err != nil {
 		return nil, fmt.Errorf("count the attempts that the events name: %w", err)
 	}
@@ -262,7 +274,7 @@ func (s *Server) attemptsSeen(ctx context.Context, viewer model.Viewer, cuts []E
 	return attempts, nil
 }
 
-func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
+func (s *Server) readableAnsweredMessages(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	var ids []string
 	for _, cut := range cuts {
 		if message, repeated := cut.answered(); repeated && apiform.CanonicalUUID(message) {
@@ -272,7 +284,7 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.View
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	readable, err := s.readableIDs(ctx, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
+	readable, err := s.readableIDs(ctx, q, `select c.id::text from comments c where c.id = any($1::uuid[]) and `+access.PostClause("c", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
@@ -292,7 +304,7 @@ func citedItem(reference contracts.DispatchReference) (id, table string) {
 	return "", ""
 }
 
-func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
+func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	cited := map[string][]string{}
 	for _, cut := range cuts {
 		raw := cut.payload["references_changed"]
@@ -315,7 +327,7 @@ func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cu
 	if len(cited) == 0 {
 		return nil, nil
 	}
-	readable, err := s.readableIDs(ctx, `select a.id::text from `+askrows.Seen("$3", askrows.ID)+` a where a.id = any($1::uuid[])
+	readable, err := s.readableIDs(ctx, q, `select a.id::text from `+askrows.Seen("$3", askrows.ID)+` a where a.id = any($1::uuid[])
 		union all
 		select d.id::text from artifacts d where d.id = any($2::uuid[]) and `+access.DocumentClause("d", "$3"),
 		cited["asks"], cited["artifacts"], access.VisibilityArgument(viewer))
@@ -325,9 +337,9 @@ func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cu
 	return readable, nil
 }
 
-func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any) (map[string]bool, error) {
+func (s *Server) readableIDs(ctx context.Context, q Queryer, query string, arguments ...any) (map[string]bool, error) {
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +352,7 @@ func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any
 	return readable, err
 }
 
-func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]string, error) {
+func (s *Server) readableResultRoles(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]string, error) {
 	var ids []string
 	for _, cut := range cuts {
 		var named []string
@@ -364,7 +376,7 @@ func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, c
 		return nil, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
+	rows, err := q.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the results that the events name: %w", err)

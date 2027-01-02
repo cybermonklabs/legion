@@ -8,6 +8,7 @@ import {
   type Service,
   type Timing,
 } from "../../test/native/list-services";
+import { beat, idle, known, list, STORED, saveAll } from "../../test/native/session-bench";
 
 const AT_ONCE: Timing = { answerMs: 0, saveMs: 0 };
 const T_AND_U = { beats: [{ log: "l1", seq: 2, off: ["T", "U"] }] };
@@ -39,7 +40,7 @@ describe("rule 11: a clean stored and a changed with the removals that saved lef
       { first: "changed", inTurn: [changed, stored] },
     ].flatMap(({ first, inTurn }) =>
       TIMINGS.map(({ what, timing }) => {
-        const isEnding = logs === "two logs" && first === "stored" && timing.saveMs === 0;
+        const isEnding = logs === "two logs" && first === "stored";
         return { logs, first, what, beginning, inTurn, timing, isEnding };
       })
     )
@@ -49,7 +50,7 @@ describe("rule 11: a clean stored and a changed with the removals that saved lef
     ({ beginning, inTurn, timing, isEnding }) => {
       const { atOnce, each } = listRuns(beginning, { inTurn }, timing);
       expect(atOnce).toBeLessThanOrEqual(6);
-      if (isEnding) expect(each).toEqual([1]);
+      if (isEnding) expect(each).toEqual(timing.saveMs === 0 ? [1] : [2, 1]);
       else expect(each.length).toBeGreaterThan(3);
       expect(Math.max(...each)).toBeLessThanOrEqual(2);
     }
@@ -116,12 +117,47 @@ describe("rule 11: services that once got one list after the other", () => {
         { ...lower, log: "l2", seq: 3, step: 1 },
         { ...clean, off: "the named", topics: [] },
       ],
-      times: [0, 0, 5, 5, 5, 5, 10, 10, 20, 20, 40, 40, 70, 70, 100, 100],
+      times: [0, 0, 10, 10, 10, 10, 15, 15, 25, 25, 45, 45, 75, 75],
     },
   ];
   test.each([...ROUNDS])("$name", ({ beginning, times, first = [], inTurn }) => {
     expect(listRuns(beginning, { first, inTurn }, AT_ONCE).times).toEqual([...times]);
   });
+});
+
+const offOf = (list_seq: bigint, topic: string, log_id = list.log_id) => ({
+  ...list,
+  log_id,
+  list_seq,
+  taken_off: new Map([["no_right", [topic]]]),
+});
+
+test("rule 7: a list that only a slow save has held counts as none that waited, and the next one for removals waits its pause", () => {
+  const rig = idle();
+  beat(rig, { ...known(), list_seq: 2n });
+  rig.answer("list", { status: "changed", context_id: "c", list: offOf(2n, "T") });
+  saveAll(rig.advance(5_000));
+  expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+  const sent = rig.calls("list").length;
+  saveAll(rig.answer("list", { ...STORED, list: offOf(3n, "U") }));
+  rig.advance(9_999);
+  expect(rig.calls("list")).toHaveLength(sent);
+  rig.advance(10_000);
+  expect(rig.calls("list").slice(sent)).toMatchObject([{ request: { request: { saved: ["U"] } } }]);
+});
+
+test("rule 7: a changed to a question leaves nothing to repeat, and a later list for removals waits its pause", () => {
+  const rig = idle();
+  const { taken_off } = offOf(2n, "T");
+  saveAll(beat(rig, { ...known(), list_seq: 2n, taken_off }));
+  saveAll(rig.answer("list", { status: "changed", context_id: "c", list: offOf(2n, "T", "l2") }));
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, saved: ["T"] } });
+  const sent = rig.calls("list").length;
+  saveAll(rig.answer("list", { ...STORED, list: offOf(3n, "U", "l2") }));
+  rig.advance(4_999);
+  expect(rig.calls("list")).toHaveLength(sent);
+  rig.advance(5_000);
+  expect(rig.calls("list").slice(sent)).toMatchObject([{ request: { request: { saved: ["U"] } } }]);
 });
 
 describe("rule 11: random services that give one to three answers in turn", () => {

@@ -16,6 +16,7 @@ import (
 )
 
 func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		required        string
@@ -54,7 +55,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 				    'conflict', 'MERGEABLE', 'review', $8::text, 'open_review_requests', 0, 'non_candidate', $9::boolean,
 				    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint,
 				    'rules', jsonb_build_object('ref', 'main', 'required', $7::jsonb, 'checks', jsonb_build_object('read', true),
-				        'reviews', jsonb_build_object('approvals', 0), 'policy_at', (select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1)),
+				        'reviews', jsonb_build_object('approvals', 0)),
 				    'head_checks', jsonb_build_object('commit', $3::text, 'contexts', '[]'::jsonb)))
 				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)

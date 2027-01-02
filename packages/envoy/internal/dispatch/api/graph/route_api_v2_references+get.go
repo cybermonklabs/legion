@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/references", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
+		Method: http.MethodGet, Pattern: "/references", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
+		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (DocsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. Some edges have two names, and " +
@@ -23,8 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"keeps the depends_on edges of that kind alone, under either name, and each of them between components answers its " +
 			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
 			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
+			"An edge that ends at a retired document of the issue names the issue there. " +
 			"It takes kind=prevented_by,part_of or one of the two, where part_of is the place of a lens or a constraint and not that of a " +
-			"block, a document or a child issue; no kind, another kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
+			"block, a document or a child issue; no kind, another kind, dependency_kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
 			"With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
@@ -43,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
 			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
 		Handler:  (&Server{Server: s}).listReferencesV2,
-		Resource: "references", Kind: core.KindLogForAPI, Position: sourceSeqPosition,
+		Resource: "references", Kind: routing.KindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencesV2{}},
 		Refusals: core.ListRefusals(core.PositionRefusal, referenceInvalidRefusal,

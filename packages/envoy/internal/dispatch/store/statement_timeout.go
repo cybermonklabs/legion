@@ -65,6 +65,19 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
+// ErrLockBound ends a transaction whose locks together took longer than it may wait for them
+// (PastLockBound).
+var ErrLockBound = errors.New("the time for all its locks together has passed")
+
+// PastLockBound is err, an ErrLockBound where the statement_timeout that bounded the locks ended the
+// statement.
+func PastLockBound(ctx context.Context, err error) error {
+	if ReadCancellation(ctx, err) != TimedOut {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrLockBound, err)
+}
+
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
@@ -84,6 +97,8 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
 // its lock (queueLiftDefaultStatementTimeout): it lifts the statement_timeout in force where that
 // is the session's default, and sets a bound the transaction or the session set of its own again.
+// In the same statement it sets a client_connection_check_interval of 1s where none is in force, so
+// the wait ends within a second once its client is gone, even where its cancel is lost.
 // It is the registry's lift (advisorystore.LiftDefaultStatementTimeout). A take that waits in a
 // timed batch sends the same set_config with the server's clock beside it.
 //
@@ -92,12 +107,13 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 const LiftDefaultStatementTimeout = advisorystore.LiftDefaultStatementTimeout
 
 const (
-	// SaveStatementTimeout keeps the statement_timeout in force in a setting of the transaction's
-	// own, transaction-local, for RestoreStatementTimeout (QueueStatementTimeout): the registry's
-	// save (advisorystore.SaveStatementTimeout).
+	// SaveStatementTimeout keeps the statement_timeout and the client_connection_check_interval in
+	// force in settings of the transaction's own, transaction-local, for RestoreStatementTimeout
+	// (QueueStatementTimeout): the registry's save (advisorystore.SaveStatementTimeout).
 	SaveStatementTimeout = advisorystore.SaveStatementTimeout
-	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local: the registry's restore (advisorystore.RestoreStatementTimeout).
+	// RestoreStatementTimeout sets the statement_timeout and the client_connection_check_interval
+	// SaveStatementTimeout kept, transaction-local: the registry's restore
+	// (advisorystore.RestoreStatementTimeout).
 	RestoreStatementTimeout = advisorystore.RestoreStatementTimeout
 )
 
@@ -136,8 +152,10 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
-// whose end cancels the statement, and under any lock_timeout in force. The statements after it in
-// tx run under the statement_timeout in force before it.
+// whose end cancels the statement, and under any lock_timeout in force. Where that cancel is lost,
+// the backend sees within a second that its client is gone and ends, as the lift has it check its
+// client during the wait (LiftDefaultStatementTimeout). The statements after it in tx run under
+// the statement_timeout and the client check in force before it.
 //
 // In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
 // such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
@@ -146,14 +164,6 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // store's helpers until they move to the registry: the take lifts the default by itself.
 // Send any other lock of a session, on a connection that holds no transaction, through
 // `ExecSessionLockWait`.
-// The move of the delivery changes (`DrainPending` in `internal/dispatch/delivery`) queues its lock
-// wait itself, in a pipeline that runs outside a transaction block and whose lock ends with it:
-// `SaveStatementTimeout`, `LiftDefaultStatementTimeout`, the statement of the registry's take
-// (`Take.SQL`) and `RestoreStatementTimeout`, and then the move, which so runs under the bound that
-// was in force before the wait.
-// Queue a lock wait that way only where no statement of the pipeline names a table, because pgx
-// prepares them all before the lift runs, and the prepare of a statement that names a table can
-// wait for that table's lock.
 // No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
@@ -180,6 +190,7 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
+	locks advisorystore.Batch
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -190,6 +201,11 @@ func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
 // QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
 func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
+}
+
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
@@ -229,13 +245,15 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	lifted := false
 	for start := 0; start < len(queued); {
 		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
-		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+		if err := b.locks.Send(ctx, tx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
 		start, lifted = end, nextLifted
 	}
 	return nil
 }
+
+const graphQLSlotSQLKey = advisorystore.GitHubGraphQLSlotKey
 
 var sessionLockExecutionOnlyStatements = [...]string{
 	`select pg_advisory_lock(hashtext($1))`,

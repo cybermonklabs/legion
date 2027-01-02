@@ -186,6 +186,8 @@ func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, 
 	return OwnerLock{tx: tx, owner: owner}, err
 }
 
+const IssueProjectAndOpenSQL = `select project_key, closed_at is null from issues where key = $1`
+
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
 	return LockOwnersAndRead(ctx, tx, []Owner{owner}, read, args, dest...)
 }

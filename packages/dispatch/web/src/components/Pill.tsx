@@ -6,20 +6,9 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { ArtifactApproval } from "../api/types";
-import {
-  approvalPill,
-  pageHairBorder,
-  pageLabelChip,
-  pageMarkBg,
-  pagePaperBg,
-  statusPill,
-  surfaceMutedStrongBg,
-} from "../theme/classes";
+import { pageLabelChip, pageMarkBg, statusPill, surfaceMutedStrongBg } from "../theme/classes";
 import {
   pageInkText,
-  pageMutedText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
@@ -120,29 +109,4 @@ export function LabelPill({
       {children}
     </Pill>
   );
-}
-
-function isApprovalTone(state: string): state is keyof typeof approvalPill {
-  return Object.hasOwn(approvalPill, state);
-}
-
-function approvalTone(state: string): keyof typeof approvalPill {
-  return isApprovalTone(state) ? state : "draft";
-}
-
-type ApprovalPillSize = "compact" | "default";
-
-function approvalPillShape(size: ApprovalPillSize): string {
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${size === "compact" ? "min-h-6 py-0" : "py-1"} text-center text-xs font-medium [overflow-wrap:anywhere]`;
-}
-
-export function approvalPillClassName(
-  state: ArtifactApproval["state"],
-  size: ApprovalPillSize = "default"
-): string {
-  return `${approvalPillShape(size)} ${approvalPill[approvalTone(state)]}`;
-}
-
-export function pageDraftPillClassName(size: ApprovalPillSize): string {
-  return `${approvalPillShape(size)} border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`;
 }

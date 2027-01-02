@@ -231,9 +231,9 @@ func TestAReadyGrandchildCountsForSignOffUnderASignedOffRoot(t *testing.T) {
 	}
 }
 
-// ruling: end-child words are the custody fold text (api/issue_fold.go)
+// ruling: end-child words are the custody fold text (api/issues/issue_fold.go)
 const testChildCloseAdvice = "The child's managing architect records a fold in Dispatch. From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'."
-const testChildStatusDeliveryAdvice = "Check read_record before you rely on Legion having applied that status."
+const testChildStatusDeliveryAdvice = "Check Legion's record of the child before you rely on Legion having applied that status."
 
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()

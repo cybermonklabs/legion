@@ -1,9 +1,9 @@
+import type { Project } from "@legion/contracts";
 import { Button, CONTROL_GAP, CONTROL_ROW, IconButton } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   prioritySummaryQuery,
@@ -11,9 +11,8 @@ import {
   type SignedInUser,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { Project } from "../../api/types";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { heldPress } from "../../components/held-press";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
@@ -34,8 +33,10 @@ import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { NavCount } from "./NavCount";
 import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
+import { NAV_CORNER, NAV_ROWS } from "./nav-look";
 
-const LIST = `flex min-w-0 flex-col ${CONTROL_GAP}`;
+const PEEK =
+  "absolute inset-y-0 right-0 flex items-center opacity-0 group-focus-within/peek:opacity-100 group-hover/peek:opacity-100 any-pointer-coarse:static any-pointer-coarse:opacity-100";
 
 function projectWords(projects: readonly Project[]) {
   const named = new Map<string, number>();
@@ -86,7 +87,7 @@ function PinnedAgentRow({
       ) : null}
       <Tooltip label={`Unpin ${name} from the sidebar`} shortcut="Enter">
         <IconButton
-          aria-pressed
+          filled
           icon="pin"
           label={`Unpin ${name} from the sidebar`}
           {...heldPress(false, onUnpin)}
@@ -136,54 +137,61 @@ export function Sidebar({
     : parseIssuePath(pathname)?.key;
   const projectKey = parseProjectPath(pathname)?.project;
   const { count, pending } = useDrawnInboxCount();
+  const peek = routeIsInbox(pathname) ? undefined : onOpenInboxDrawer;
   return (
     <NavSurface>
       {onHide ? (
-        <div className="absolute top-5 right-5">
+        <div className={`absolute ${NAV_CORNER}`}>
           <Tooltip label="Hide sidebar" shortcut="Shift+S">
             <IconButton icon="chevron-left" label="Hide sidebar" onClick={onHide} />
           </Tooltip>
         </div>
       ) : null}
-      <div className={`${CONTROL_ROW} min-w-0`}>
+      <div className={NAV_ROWS}>
+        <div className={`${CONTROL_ROW} ${peek ? "group/peek" : ""} relative min-w-0`}>
+          <NavRow
+            active={routeIsInbox(pathname)}
+            attention
+            count={count || undefined}
+            icon="inbox"
+            label="Inbox"
+            onNavigate={onNavigate}
+            pending={pending}
+            shortcut="g i"
+            to="/"
+          />
+          {peek ? (
+            <div className={PEEK}>
+              <Tooltip label="Peek at the inbox without leaving this page" shortcut="i">
+                <Button
+                  aria-label="Peek at the inbox without leaving this page"
+                  onClick={peek}
+                  onFocus={preloadInboxDrawer}
+                  onPointerEnter={preloadInboxDrawer}
+                  variant="plain"
+                >
+                  Peek
+                </Button>
+              </Tooltip>
+            </div>
+          ) : null}
+        </div>
         <NavRow
-          active={routeIsInbox(pathname)}
-          attention
-          count={count || undefined}
-          label="Inbox"
+          active={pathname === "/agents"}
+          icon="agents"
+          label="Agents"
           onNavigate={onNavigate}
-          pending={pending}
-          shortcut="g i"
-          to="/"
+          shortcut="g a"
+          to="/agents"
         />
-        {onOpenInboxDrawer && !routeIsInbox(pathname) ? (
-          <Tooltip label="Peek at the inbox without leaving this page" shortcut="i">
-            <Button
-              aria-label="Peek at the inbox without leaving this page"
-              onClick={onOpenInboxDrawer}
-              onFocus={preloadInboxDrawer}
-              onPointerEnter={preloadInboxDrawer}
-              variant="plain"
-            >
-              Peek
-            </Button>
-          </Tooltip>
-        ) : null}
       </div>
-      <NavRow
-        active={pathname === "/agents"}
-        label="Agents"
-        onNavigate={onNavigate}
-        shortcut="g a"
-        to="/agents"
-      />
       <NavSection controls="rail-pinned-agents" label="Pinned agents" name="agents" read={agents}>
         {pinnedAgents.length === 0 ? (
-          <p className="text-sm text-text-muted" id="rail-pinned-agents">
+          <p className="px-2 text-sm text-text-muted" id="rail-pinned-agents">
             Pin an agent on the Agents page, or in its live view, to keep it here.
           </p>
         ) : (
-          <ul className={LIST} id="rail-pinned-agents">
+          <ul className={NAV_ROWS} id="rail-pinned-agents">
             {pinnedAgents.map((id) => (
               <PinnedAgentRow
                 key={id}
@@ -198,17 +206,25 @@ export function Sidebar({
           </ul>
         )}
       </NavSection>
-      {workspace?.shown !== true && hasOpenAgents ? (
-        <NavRow label="Agent workspace" onNavigate={onNavigate} to={AGENT_WORKSPACE_PATH} />
-      ) : null}
-      <NavRow
-        active={pathname === PRIORITIES_PATH || pathname.startsWith(`${PRIORITIES_PATH}/`)}
-        count={faults}
-        description="Priorities and the work under them"
-        label="Priorities"
-        onNavigate={onNavigate}
-        to={PRIORITIES_PATH}
-      />
+      <div className={NAV_ROWS}>
+        {workspace?.shown !== true && hasOpenAgents ? (
+          <NavRow
+            icon="rows"
+            label="Agent workspace"
+            onNavigate={onNavigate}
+            to={AGENT_WORKSPACE_PATH}
+          />
+        ) : null}
+        <NavRow
+          active={pathname === PRIORITIES_PATH || pathname.startsWith(`${PRIORITIES_PATH}/`)}
+          count={faults}
+          description="Priorities and the work under them"
+          icon="priorities"
+          label="Priorities"
+          onNavigate={onNavigate}
+          to={PRIORITIES_PATH}
+        />
+      </div>
       <NavSection
         controls="rail-pinned-issues"
         empty={pinned.isSuccess && pinned.data.length === 0}
@@ -217,7 +233,7 @@ export function Sidebar({
         next={projectRegion}
         read={pinned}
       >
-        <ul className={LIST} id="rail-pinned-issues">
+        <ul className={NAV_ROWS} id="rail-pinned-issues">
           {pinned.data?.map((issue) => (
             <li key={issue.key}>
               <NavRow
@@ -240,7 +256,7 @@ export function Sidebar({
         read={projects}
         region={projectRegion}
       >
-        <ul className={LIST} id="rail-projects">
+        <ul className={NAV_ROWS} id="rail-projects">
           {projects.data?.map((project) => (
             <li key={project.key}>
               <NavRow
@@ -257,6 +273,7 @@ export function Sidebar({
       {user.kind === "user" ? (
         <NavRow
           active={pathname === "/settings"}
+          icon="settings"
           label="Settings"
           onNavigate={onNavigate}
           shortcut="g s"

@@ -24,21 +24,9 @@ interface OpenApiDocument {
   >;
 }
 
-const checkoutDocument = JSON.parse(
+const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
-
-const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
-if (answeredAsACommentReply === undefined) {
-  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
-}
-const document: OpenApiDocument = {
-  ...checkoutDocument,
-  paths: {
-    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
-    ...checkoutDocument.paths,
-  },
-};
 
 interface Version {
   readonly id: string;
@@ -72,7 +60,7 @@ function versionOf(route: string): Version {
 }
 
 function resolved(schema: Schema, held = document): Schema {
-  const ref = schema.$ref;
+  const ref = schema["$ref"];
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
   const target = held.components.schemas[name];
@@ -85,8 +73,8 @@ export type Extent = "least" | "most";
 const MOST_DEPTH = 6;
 
 function stringOf(schema: Schema): string {
-  if (Array.isArray(schema.enum)) return String(schema.enum[0]);
-  switch (schema.format) {
+  if (Array.isArray(schema["enum"])) return String(schema["enum"][0]);
+  switch (schema["format"]) {
     case "date-time":
       return "2026-11-17T01:00:00Z";
     case "uuid":
@@ -96,7 +84,9 @@ function stringOf(schema: Schema): string {
     case "uri":
       return "https://example.org/";
     default:
-      return "x".repeat(typeof schema.minLength === "number" ? Math.max(schema.minLength, 1) : 1);
+      return "x".repeat(
+        typeof schema["minLength"] === "number" ? Math.max(schema["minLength"], 1) : 1
+      );
   }
 }
 
@@ -107,10 +97,13 @@ export function instance(
   held: OpenApiDocument
 ): unknown {
   const schema = resolved(raw, held);
-  if ("const" in schema) return schema.const;
-  const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
+  if ("const" in schema) return schema["const"];
+  const branches = (schema["anyOf"] ?? schema["oneOf"]) as Schema[] | undefined;
   if (branches !== undefined) {
-    if (extent === "least" && branches.some((branch) => resolved(branch, held).type === "null")) {
+    if (
+      extent === "least" &&
+      branches.some((branch) => resolved(branch, held)["type"] === "null")
+    ) {
       return null;
     }
     const values = branchesOf(schema, held);
@@ -121,40 +114,43 @@ export function instance(
     }
     return values[0] === undefined ? null : instance(values[0], extent, depth, held);
   }
-  if (Array.isArray(schema.allOf)) {
+  if (Array.isArray(schema["allOf"])) {
     return Object.assign(
       {},
-      ...(schema.allOf as Schema[]).map((part) => instance(part, extent, depth, held) as object)
+      ...(schema["allOf"] as Schema[]).map((part) => instance(part, extent, depth, held) as object)
     );
   }
-  const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
+  const types = Array.isArray(schema["type"]) ? (schema["type"] as string[]) : [schema["type"]];
   if (extent === "least" && types.includes("null")) return null;
-  const type = types.find((name) => name !== "null") ?? (schema.properties ? "object" : undefined);
+  const type =
+    types.find((name) => name !== "null") ?? (schema["properties"] ? "object" : undefined);
   switch (type) {
     case "object": {
-      const required = new Set((schema.required as string[] | undefined) ?? []);
-      const properties = (schema.properties ?? {}) as Record<string, Schema>;
+      const required = new Set((schema["required"] as string[] | undefined) ?? []);
+      const properties = (schema["properties"] ?? {}) as Record<string, Schema>;
       const out: Record<string, unknown> = {};
       for (const [name, member] of Object.entries(properties)) {
         const wanted = required.has(name) || (extent === "most" && depth < MOST_DEPTH);
         if (wanted)
           out[name] = instance(member, required.has(name) ? extent : "most", depth + 1, held);
       }
-      if (extent === "most" && typeof schema.additionalProperties === "object") {
-        out.k = instance(schema.additionalProperties as Schema, extent, depth + 1, held);
+      if (extent === "most" && typeof schema["additionalProperties"] === "object") {
+        out["k"] = instance(schema["additionalProperties"] as Schema, extent, depth + 1, held);
       }
       return out;
     }
     case "array":
       return extent === "least" || depth >= MOST_DEPTH
         ? []
-        : [instance((schema.items ?? {}) as Schema, extent, depth + 1, held)];
+        : [instance((schema["items"] ?? {}) as Schema, extent, depth + 1, held)];
     case "string":
       return stringOf(schema);
     case "integer":
     case "number": {
-      const minimum = typeof schema.minimum === "number" ? schema.minimum : 1;
-      return typeof schema.exclusiveMinimum === "number" ? schema.exclusiveMinimum + 1 : minimum;
+      const minimum = typeof schema["minimum"] === "number" ? schema["minimum"] : 1;
+      return typeof schema["exclusiveMinimum"] === "number"
+        ? schema["exclusiveMinimum"] + 1
+        : minimum;
     }
     case "boolean":
       return extent === "most";
@@ -178,7 +174,7 @@ function mediaTypeOf(route: string, status: number): string {
 
 function answerSchema(route: string, status: number): Schema {
   const answer = operationOf(route).operation.responses[String(status)];
-  const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
+  const schema = (answer?.["content"] as Record<string, { schema: Schema }> | undefined)?.[
     mediaTypeOf(route, status)
   ]?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON body for ${status}`);
@@ -193,7 +189,7 @@ export function readsKey(route: string): boolean {
 
 function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
   const schema = resolved(part, held);
-  const properties = (schema.properties ?? {}) as Record<string, Schema>;
+  const properties = (schema["properties"] ?? {}) as Record<string, Schema>;
   const union = Object.entries(properties).find(
     ([, member]) => branchesOf(member, held).length > 1
   );
@@ -201,7 +197,7 @@ function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
   const [name, member] = union;
   const { anyOf, oneOf } = resolved(member, held);
   const nulls = ((anyOf ?? oneOf) as Schema[]).filter(
-    (branch) => resolved(branch, held).type === "null"
+    (branch) => resolved(branch, held)["type"] === "null"
   );
   return branchesOf(member, held).flatMap((branch) =>
     memberBranches(
@@ -218,23 +214,54 @@ export interface DeclaredAnswer {
   readonly held: OpenApiDocument;
 }
 
-export function answersOf(route: string): DeclaredAnswer[] {
+export function answersOf(route: string, component?: string): DeclaredAnswer[] {
   const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
   const { responses } = operationOf(route).operation;
   const declared = Object.keys(responses).filter(
-    (status) => status.startsWith("2") && responses[status]?.content !== undefined
+    (status) => status.startsWith("2") && responses[status]?.["content"] !== undefined
   );
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status);
     const top = resolved(schema, held);
-    const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
-    const parts = (branches ?? [schema]).flatMap((part) => memberBranches(part, held));
-    for (const [branch, part] of parts.entries()) {
-      out.push({ status, branch, schema: part, held });
+    const branches = (top["anyOf"] ?? top["oneOf"]) as Schema[] | undefined;
+    const parts = (branches ?? [schema]).flatMap((part) =>
+      memberBranches(part, held).map((schema) => ({ schema, ref: part["$ref"] }))
+    );
+    for (const [branch, { schema, ref }] of parts.entries()) {
+      if (component !== undefined && ref !== `#/components/schemas/${component}`) continue;
+      out.push({ status, branch, schema, held });
     }
   }
   return out;
+}
+
+export function milestonePatchBody(
+  { schema, held }: DeclaredAnswer,
+  extent: Extent,
+  key: string,
+  id: string,
+  fields: { readonly name?: string } | null
+): Record<string, unknown> {
+  const milestone = {
+    ...(instance({ $ref: "#/components/schemas/MilestoneRead" }, extent, 0, held) as object),
+    id,
+    ...(fields?.name === undefined ? {} : { name: fields.name }),
+  };
+  const change =
+    fields === null
+      ? milestone
+      : {
+          ...milestone,
+          created: extent === "least",
+          ...(extent === "most" ? { dropped_tasks: ["T1"] } : {}),
+        };
+  return {
+    ...(instance(schema, extent, 0, held) as object),
+    key,
+    milestones: fields === null ? [] : [milestone],
+    milestones_change: { [id]: change },
+  };
 }
 
 export function onRoute(template: string, path: string): boolean {
@@ -265,7 +292,8 @@ export function leastAnswerFor(
 ): { readonly status: number; readonly body: unknown } | undefined {
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
-  const answer = answersOf(route)[branch];
+  const creates = ({ status }: DeclaredAnswer) => Number(status === 201);
+  const answer = answersOf(route).sort((one, other) => creates(other) - creates(one))[branch];
   if (answer === undefined) return undefined;
   return { status: answer.status, body: instance(answer.schema, "least", 0, answer.held) };
 }
@@ -311,7 +339,7 @@ export function requestErrors(
   if (requestBody === undefined) {
     return body === undefined ? errors : [...errors, "the route takes no body"];
   }
-  const schema = (requestBody.content as Record<string, { schema: Schema }>)["application/json"]
+  const schema = (requestBody["content"] as Record<string, { schema: Schema }>)["application/json"]
     ?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON request body`);
   const stray = undeclaredMember(schema, body, "", versionOf(route).document);
@@ -324,25 +352,25 @@ export function requestErrors(
 
 function branchesOf(raw: Schema, held = document): Schema[] {
   const schema = resolved(raw, held);
-  const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
+  const branches = (schema["anyOf"] ?? schema["oneOf"]) as Schema[] | undefined;
   if (branches === undefined) return [schema];
   return branches
-    .filter((branch) => resolved(branch, held).type !== "null")
+    .filter((branch) => resolved(branch, held)["type"] !== "null")
     .flatMap((branch) => branchesOf(branch, held));
 }
 
 function objectParts(branch: Schema | undefined, held: OpenApiDocument): Schema[] {
   if (branch === undefined) return [];
   const schema = resolved(branch, held);
-  if (Array.isArray(schema.allOf)) {
-    return (schema.allOf as Schema[]).flatMap((part) => objectParts(part, held));
+  if (Array.isArray(schema["allOf"])) {
+    return (schema["allOf"] as Schema[]).flatMap((part) => objectParts(part, held));
   }
   return [schema];
 }
 
 function declaredIn(parts: readonly Schema[], name: string): Schema | undefined {
   return parts
-    .map((part) => (part.properties as Record<string, Schema> | undefined)?.[name])
+    .map((part) => (part["properties"] as Record<string, Schema> | undefined)?.[name])
     .find((declared) => declared !== undefined);
 }
 
@@ -391,7 +419,9 @@ function undeclaredIn(
 ): string | undefined {
   const parts = objectParts(branch, held);
   if (Array.isArray(value)) {
-    const items = parts.find((part) => part.items !== undefined)?.items as Schema | undefined;
+    const items = parts.find((part) => part["items"] !== undefined)?.["items"] as
+      | Schema
+      | undefined;
     if (items === undefined) return undefined;
     for (const [index, item] of value.entries()) {
       const found = undeclaredMember(items, item, `${at}.${index}`, held);
@@ -402,8 +432,8 @@ function undeclaredIn(
   if (typeof value !== "object" || value === null) return undefined;
   const open = parts.some(
     (part) =>
-      part.properties === undefined ||
-      (part.additionalProperties !== undefined && part.additionalProperties !== false)
+      part["properties"] === undefined ||
+      (part["additionalProperties"] !== undefined && part["additionalProperties"] !== false)
   );
   if (open) return undefined;
   for (const [name, member] of Object.entries(value)) {

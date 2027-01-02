@@ -60,6 +60,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -67,5 +68,5 @@ go_test(
 # keep
 exports_files(
     ["testdata/dispatch-answers.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )

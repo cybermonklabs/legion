@@ -15,13 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -176,7 +173,6 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 				t.Fatalf("scan the batch: %v", err)
 			}
 			want := []string{
-				contracts.LegacyDispatchIssueSubject("T-1", written.kind),
 				contracts.DispatchIssueSubject("TT", "T-1", written.kind),
 				contracts.LegacyAgentSubject(written.reached),
 			}
@@ -486,7 +482,7 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 	publisher.mu.Lock()
 	publisher.failTopics = nil
 	publisher.mu.Unlock()
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, event); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, event); err != nil {
 		t.Fatalf("make the backed-off event due: %v", err)
 	}
 	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
@@ -502,49 +498,81 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 	}
 }
 
-// T-1's events are edits, which events_person_words_destinations does not key, so their record holds
-// the subject of its 3,000-byte session. Each role's issue
-// gets a person's comments, whose subjects that index keys, and the issue of the role past the cap
-// gets a person's edit too, which that index does not key. The role past the cap gets its row and
-// its copy of both; only a comment's record leaves its subject out.
+func TestARetryRepeatsNoCopyToALongSubject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const author = "session-author"
+	role := randRole(3000 - len(subjectnamestest.RoleTopic("")))
+	claimant := randRole(3000 - len(contracts.AgentTopicPrefix))
+	seedIssue(t, database, "T-1", new("role:"+role))
+	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: claimant})
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	root := seedThreadComment(t, database, "T-1", "", model.Actor{Kind: "session", ID: author}, nil)
+	reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: map[string]any{"id": reply, "reply_to": root}}).ID
+	publisher := &recordingPublisher{failTopic: contracts.LegacyAgentSubject(author)}
+	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
+	instance := holding(t, deps).instance
+
+	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+		t.Fatalf("scan the first batch: %v", err)
+	}
+	if row := readEventRow(t, database, event); row.publishedAt != nil || row.attempts != 1 {
+		t.Fatalf("after the first batch the comment has published_at %v and %d attempts, want it backed off once", row.publishedAt, row.attempts)
+	}
+	publisher.setFailTopic("")
+	dueNow(t, database, event)
+	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+		t.Fatalf("scan the retry: %v", err)
+	}
+
+	row := readEventRow(t, database, event)
+	if row.publishedAt == nil || !slices.Contains(row.destinations, contracts.LegacyAgentSubject(author)) {
+		t.Fatalf("after the retry the comment has published_at %v, want it published, having reached %s", row.publishedAt, author)
+	}
+	for _, long := range []struct{ name, subject string }{
+		{"role", subjectnamestest.RoleTopic(role)},
+		{"claimant", contracts.LegacyAgentSubject(claimant)},
+	} {
+		if !slices.Contains(row.destinations, long.subject) {
+			t.Errorf("the comment does not record the %s's subject of %d bytes", long.name, len(long.subject))
+		}
+		copies := slices.DeleteFunc(publisher.all(), func(item contracts.Envelope) bool { return item.Topic != long.subject })
+		if len(copies) != 1 {
+			t.Errorf("the %s was sent the comment %d times, want once", long.name, len(copies))
+		}
+	}
+}
+
+// Only a session's row has a bound, Envoy's on a session id. The session past it gets its copy and no
+// row, and the role of the same length gets both.
 func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	// Incompressible, since an index row compresses a run of one byte under the bound (randRole).
 	far := randRole(3000)
 	seedIssue(t, database, "T-1", new("session:"+far))
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	ids := make([]int64, 2)
-	for index := range ids {
-		ids[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString()}}).ID
+	var ids []int64
+	for _, eventType := range []string{"comment.created", "comment.edited"} {
+		ids = append(ids, insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: eventType, Actor: alice,
+			Payload: map[string]any{"id": uuid.NewString()}}).ID)
 	}
-	routeIssue := func(key string, number int, role string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `
-			insert into issues (key, project_key, number, title, route, created_by, rank)
-			values ($1, 'TT', $2, 'A routed issue', $3, '{"kind":"user","id":"alice"}', $4)
-		`, key, number, "role:"+role, fmt.Sprintf("W%d", number)); err != nil {
-			t.Fatalf("route %s to a role of %d bytes: %v", key, len(role), err)
-		}
+	role := randRole(3000)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, route, created_by, rank)
+		values ('T-2', 'TT', 2, 'A routed issue', $1, '{"kind":"user","id":"alice"}', 'W2')
+	`, "role:"+role); err != nil {
+		t.Fatalf("route T-2 to a role of %d bytes: %v", len(role), err)
 	}
-	personsComment := func(key string) int64 {
-		t.Helper()
-		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString()}}).ID
+	var routed []int64
+	for _, eventType := range []string{"comment.created", "comment.created", "comment.edited"} {
+		routed = append(routed, insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-2"), Type: eventType, Actor: alice,
+			Payload: map[string]any{"id": uuid.NewString()}}).ID)
 	}
-	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
-	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
-	atCap := randRole(2696 - len(subjectnamestest.RoleTopic("")))
-	routeIssue("T-2", 2, atCap)
-	routed := personsComment("T-2")
-	overCap := randRole(len(atCap) + 1)
-	routeIssue("T-3", 3, overCap)
-	pastCap := []int64{personsComment("T-3"), personsComment("T-3")}
-	edit := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-3"), Type: "comment.edited", Actor: alice,
-		Payload: map[string]any{"id": uuid.NewString()}}).ID
 
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -557,219 +585,49 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	for _, id := range ids {
 		row := readEventRow(t, database, id)
 		if row.publishedAt == nil {
-			t.Fatalf("the batch did not publish edit %d: %+v", id, row)
+			t.Fatalf("the batch did not publish event %d: %+v", id, row)
 		}
 		got := agentTopics(row.destinations)
 		slices.Sort(got)
 		if !slices.Equal(got, reached) {
-			t.Errorf("edit %d reached %v, want the route's session and the claimant, %v", id, got, reached)
+			t.Errorf("event %d reached %v, want the route's session and the claimant, %v", id, got, reached)
 		}
 		var rows []storetest.RecipientRow
 		for _, recipient := range recorded[id] {
 			rows = append(rows, storetest.RecipientRow{Kind: recipient.Kind, Addressee: recipient.Addressee, Reason: recipient.Reason})
 		}
 		if want := []storetest.RecipientRow{{Kind: "session", Addressee: "session-claimant", Reason: "claimant"}}; !slices.Equal(rows, want) {
-			t.Errorf("edit %d has the rows %+v, want the claimant's alone, %+v", id, rows, want)
+			t.Errorf("event %d has the rows %+v, want the claimant's alone, %+v", id, rows, want)
 		}
 	}
 
-	if row := readEventRow(t, database, routed); row.publishedAt == nil {
-		t.Fatalf("the batch did not publish the comment %d on the issue of the role at the cap", routed)
-	}
-	requireRows(t, database, routed, "the comment on the issue of the role at the cap", routeRow(atCap))
-	if !roleForwarded(publisher, routed) {
-		t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", routed, len(atCap))
-	}
-	for _, id := range pastCap {
+	for _, id := range routed {
 		row := readEventRow(t, database, id)
 		if row.publishedAt == nil {
-			t.Errorf("the batch did not publish the comment %d on the issue of the role of %d bytes", id, len(overCap))
+			t.Errorf("the batch did not publish event %d on the issue of the role of %d bytes", id, len(role))
 			continue
 		}
-		if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
-			t.Errorf("the comment %d records a role's subject among its destinations, want none past the cap", id)
+		if !slices.Contains(row.destinations, subjectnamestest.RoleTopic(role)) {
+			t.Errorf("event %d records no subject of the role of %d bytes among its destinations", id, len(role))
 		}
-		requireRows(t, database, id, "the comment on the issue of the role past the cap", routeRow(overCap))
+		requireRows(t, database, id, fmt.Sprintf("event %d on the role's issue", id), routeRow(role))
 		if !roleForwarded(publisher, id) {
-			t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", id, len(overCap))
+			t.Errorf("event %d was forwarded to no holder of the role of %d bytes", id, len(role))
 		}
 	}
-
-	row := readEventRow(t, database, edit)
-	if row.publishedAt == nil {
-		t.Fatalf("the batch did not publish the edit %d on the issue of the role of %d bytes", edit, len(overCap))
-	}
-	if !slices.Contains(row.destinations, subjectnamestest.RoleTopic(overCap)) {
-		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
-	}
-	requireRows(t, database, edit, "the edit on the issue of the role past the cap", routeRow(overCap))
-	if !roleForwarded(publisher, edit) {
-		t.Errorf("the edit %d was forwarded to no holder of the role of %d bytes", edit, len(overCap))
-	}
 }
 
-// A session's subject past model.MaxRecordedSubjectBytes stays out of the record of a person's
-// comment, with one warning, and holds back no later event of the issue. The session gets its copy of
-// both events.
-func TestASessionWhoseSubjectIsPastTheRecordsBoundHoldsBackNoLaterEvent(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name     string
-		bytes    int
-		recorded bool
-	}{
-		{"a subject at the bound", model.MaxRecordedSubjectBytes, true},
-		{"a subject a byte past it", model.MaxRecordedSubjectBytes + 1, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			database := storetest.Open(t)
-			session := randRole(tt.bytes - len(contracts.AgentTopicPrefix))
-			subject := contracts.LegacyAgentSubject(session)
-			seedIssue(t, database, "T-1", new("session:"+session))
-			write := func(eventType string) int64 {
-				return insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: eventType,
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}}).ID
-			}
-			comment, later := write("comment.created"), write("comment.edited")
-			logs := &logtest.Buffer{}
-			publisher := &countingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Logger: slog.New(slog.NewTextHandler(logs, nil))})
-			if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
-				t.Fatalf("scan the batch: %v", err)
-			}
-
-			first, second := readEventRow(t, database, comment), readEventRow(t, database, later)
-			if first.publishedAt == nil || second.publishedAt == nil {
-				t.Fatalf("the comment has published_at %v and the later edit %v, want both published", first.publishedAt, second.publishedAt)
-			}
-			if got := slices.Contains(first.destinations, subject); got != tt.recorded {
-				t.Errorf("the comment records the session's subject of %d bytes: %t, want %t", len(subject), got, tt.recorded)
-			}
-			if !slices.Contains(second.destinations, subject) {
-				t.Errorf("the edit, which the index does not key, records no subject of the session")
-			}
-			if sent := len(slices.DeleteFunc(publisher.attempted(), func(topic string) bool { return topic != subject })); sent != 2 {
-				t.Errorf("the session was sent %d copies, want one of each event", sent)
-			}
-			lines := slices.Collect(strings.Lines(logs.Lines("too long for published_destinations")))
-			if tt.recorded {
-				if len(lines) != 0 {
-					t.Errorf("the log names a left-out subject in %.600q, want none at the bound", lines)
-				}
-				return
-			}
-			if want := fmt.Sprintf("event_id=%d kind=session reason=route bytes=%d copy=sent", comment, len(subject)); len(lines) != 1 || !strings.Contains(lines[0], want) {
-				t.Errorf("the log names the left-out subject in %.600q, want one line with %q", lines, want)
-			}
-		})
-	}
-}
-
-// The batch that reaches a role past model.MaxRecordedSubjectBytes logs the subject, though it backs the
-// event off: the batch that publishes the event can skip the role, whose new holder has the comment
-// by its own mention. Each batch that reaches the role logs it, so one such batch gives one line.
-func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	const next, claimant = "session-next-holder", "session-claimant"
-	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
-	roleSubject, claimantSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(claimant)
-	comment := uuid.NewString()
-	seedMentionDelivery(t, database, comment, next, "sent")
-	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": comment, "mentions": []any{map[string]any{"target": "session:" + next, "delivery": "steer", "session_id": next}}}})
-	storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
-		{Kind: "role", Addressee: role, Reason: model.RecipientReasonRoute, Place: 1},
-		{Kind: "session", Addressee: claimant, Reason: model.RecipientReasonClaimant, Place: 2},
-	})
-	insertPendingMentionIntent(t, database, event, comment, next)
-	if _, err := database.Pool.Exec(ctx, `update delivery_intents set state = 'sent', settled_at = now() where event_id = $1`, event.ID); err != nil {
-		t.Fatalf("settle the mention of %s: %v", next, err)
-	}
-	logs := &logtest.Buffer{}
-	publisher := &countingPublisher{failTopics: map[string]error{claimantSubject: errors.New("the stream answered that its storage is full")}}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Logger: slog.New(slog.NewTextHandler(logs, nil))}
-	instance := holding(t, deps).instance
-	scanWithRoleHeldBy := func(holder string) {
-		t.Helper()
-		deps.RoleClaims, deps.Sessions = liveClaim(holder), liveClaim(holder)
-		if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
-			t.Fatalf("scan the batch with the role held by %s: %v", holder, err)
-		}
-	}
-
-	scanWithRoleHeldBy("session-first-holder")
-	if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 1 || !slices.Contains(publisher.attempted(), roleSubject) {
-		t.Fatalf("after the first batch the comment has published_at %v and %d attempts, want it backed off once, having reached the role",
-			row.publishedAt, row.attempts)
-	}
-	publisher.mu.Lock()
-	publisher.failTopics = nil
-	publisher.mu.Unlock()
-	dueNow(t, database, event.ID)
-	scanWithRoleHeldBy(next)
-
-	row := readEventRow(t, database, event.ID)
-	if row.publishedAt == nil || !slices.Contains(row.destinations, claimantSubject) {
-		t.Fatalf("after the second batch the comment has published_at %v, want it published, having reached %s", row.publishedAt, claimant)
-	}
-	if slices.Contains(row.destinations, roleSubject) {
-		t.Errorf("the comment records the role's subject of %d bytes among its destinations, want it left out", len(roleSubject))
-	}
-	if reached := len(slices.DeleteFunc(publisher.attempted(), func(topic string) bool { return topic != roleSubject })); reached != 1 {
-		t.Fatalf("the role was sent the comment %d times, want the first batch's copy alone", reached)
-	}
-	lines := slices.Collect(strings.Lines(logs.Lines(fmt.Sprintf("bytes=%d", len(roleSubject)))))
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d ", event.ID)) || !strings.Contains(lines[0], "copy=sent") {
-		t.Errorf("the log names the left-out subject in %.600q, want one line with the event, the subject's length and its copy sent", lines)
-	}
-}
-
-func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
-	roleSubject := subjectnamestest.RoleTopic(role)
-	seedIssue(t, database, "T-1", new("role:"+role))
-	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "message.created",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
-	logs := &logtest.Buffer{}
-	publisher := &countingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: unclaimedRoles, Sessions: unclaimedRoles,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))}
-	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-		t.Fatalf("scan the batch: %v", err)
-	}
-
-	if row := readEventRow(t, database, event.ID); row.publishedAt == nil || slices.Contains(row.destinations, roleSubject) {
-		t.Fatalf("the message has published_at %v and records the role's subject: %t, want it published without that subject",
-			row.publishedAt, slices.Contains(row.destinations, roleSubject))
-	}
-	if slices.Contains(publisher.attempted(), roleSubject) {
-		t.Fatal("the role that nobody claims was sent a copy")
-	}
-	lines := slices.Collect(strings.Lines(logs.Lines("too long for published_destinations")))
-	if want := `copy="not sent: the role has no claim"`; len(lines) != 1 || !strings.Contains(lines[0], want) {
-		t.Errorf("the log names the left-out subject in %.600q, want one line with %s", lines, want)
-	}
-}
-
-// The row of a role past model.MaxRecordedSubjectBytes is all that the event's record holds of the role's
-// copy, so a batch that lost the hold writes it though it records nothing else of the event: the next
-// holder's batch reads the route as it stands then and writes the row of its addressee alone.
-func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
+// A batch that lost the hold still records the copy that the role got by a single send, its row and its
+// subject, and counts no attempt. The next holder's batch reads the route as it stands then and adds the
+// row of its addressee alone.
+func TestALostHoldKeepsTheRowAndSubjectOfARoleItReached(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	const movedTo = "session-the-route-moved-to"
-	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
+	role := randRole(3000)
 	roleSubject := subjectnamestest.RoleTopic(role)
 	owners := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 	}
 	seedIssue(t, database, "T-1", new("role:"+role))
@@ -792,8 +650,8 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	if _, err := scanBatch(ctx, deps, unfenced{}, lost); err != nil {
 		t.Fatalf("scan the batch that loses the hold: %v", err)
 	}
-	if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 0 || len(row.destinations) != 0 || !slices.Contains(publisher.attempted(), roleSubject) {
-		t.Fatalf("after the lost hold the message has published_at %v, %d attempts and %d destinations, want none of them, having reached the role",
+	if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 0 || !slices.Equal(row.destinations, []string{roleSubject}) {
+		t.Fatalf("after the lost hold the message has published_at %v, %d attempts and %d destinations, want it open and uncounted, with the role's subject alone",
 			row.publishedAt, row.attempts, len(row.destinations))
 	}
 	requireRows(t, database, event.ID, "after the lost hold the message", routeRow(role))
@@ -808,7 +666,8 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 		t.Fatalf("scan the next holder's batch: %v", err)
 	}
 	row := readEventRow(t, database, event.ID)
-	if want := append(owners, contracts.LegacyAgentSubject(movedTo)); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
+	want := slices.Concat([]string{roleSubject}, owners, []string{contracts.LegacyAgentSubject(movedTo)})
+	if row.publishedAt == nil || !slices.Equal(row.destinations, want) {
 		t.Fatalf("after the next holder's batch the message has published_at %v and the destinations %v, want it published to %v", row.publishedAt, row.destinations, want)
 	}
 	moved := routeRow(role)
@@ -821,7 +680,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 	for _, marked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marked=%t", marked), func(t *testing.T) {
 			t.Parallel()
-			scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+			scene := newLaneScene(t)
 			scene.routeToReader(t)
 			written := make([]model.Event, 5)
 			comments := make([]string, len(written))
@@ -878,7 +737,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 					})
 				} else if index == 0 {
 					want = append(want, storetest.RecipientRow{
-						Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+						Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 					})
 				}
 				if !slices.Equal(rows[event.ID], want) {
@@ -917,7 +776,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 			rows = storetest.ReadRecipientRows(t, scene.database, ids)
 			for index, event := range written {
 				want := storetest.RecipientRow{
-					Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+					Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 				}
 				if marked {
 					want.Place, want.AtCommit = 1, true
@@ -957,8 +816,8 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 }
 
 func routeRow(role string) storetest.RecipientRow {
-	const placeAfterTheOwnersTwoTopics = 3
-	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTwoTopics}
+	const placeAfterTheOwnersTopic = 2
+	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTopic}
 }
 
 func requireRows(t *testing.T, database *store.Store, event int64, what string, want ...storetest.RecipientRow) {
@@ -1045,7 +904,7 @@ func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing
 			`, event.ID, caughtUp); err != nil {
 				t.Fatalf("write the catch-up pass's row: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
 			}
 
@@ -1134,7 +993,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			}
 			var open bool
 			var published []string
-			if err := database.Pool.QueryRow(ctx, `select published_at is null, published_destinations from events where id = $1`,
+			if err := database.Pool.QueryRow(ctx, `select published_at is null, published_destinations from event_delivery where id = $1`,
 				event.ID).Scan(&open, &published); err != nil {
 				t.Fatalf("read the event after the late record: %v", err)
 			}
@@ -1153,7 +1012,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			if got, want := next.attempted(), []string{contracts.LegacyAgentSubject(settled)}; !slices.Equal(got, want) {
 				t.Errorf("the successor sends to %v, want the settled recipient alone, %v", got, want)
 			}
-			if err := database.Pool.QueryRow(ctx, `select published_at is null from events where id = $1`, event.ID).Scan(&open); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select published_at is null from event_delivery where id = $1`, event.ID).Scan(&open); err != nil {
 				t.Fatalf("read the event after the successor's batch: %v", err)
 			}
 			if open {
@@ -1222,7 +1081,7 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 		t.Errorf("the late record: %v", err)
 	}
 	var ended int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from events where id = any($1) and published_at is not null`, ids).Scan(&ended); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from event_delivery where id = any($1) and published_at is not null`, ids).Scan(&ended); err != nil {
 		t.Fatalf("read which events ended: %v", err)
 	}
 	if ended != 2 {

@@ -78,20 +78,6 @@ func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	l.latest[artifactID] = pending
 }
 
-func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
-	if l.owedAuthors == nil {
-		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
-	}
-	owed := l.owedAuthors[artifactID]
-	if owed == nil {
-		owed = make(map[string]model.Actor, len(authors))
-		l.owedAuthors[artifactID] = owed
-	}
-	for _, author := range authors {
-		mergeAuthor(owed, author.actor)
-	}
-}
-
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Stored, authors []model.Actor, summary *string) (model.Version, error) {
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err
@@ -100,7 +86,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if !held || prepared.markdown != stored.Markdown {
 		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns, prepared.layout)
 }
 
 type ledgerVersion struct {

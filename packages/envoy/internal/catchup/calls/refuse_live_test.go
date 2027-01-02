@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -103,9 +104,8 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, record, first[0].subject)
 	require.Equal(t, "refusal.catchup."+word, first[0].id)
 
-	status, err := stopsAt(recordsBucket + "session." + session)
-	require.NoError(t, err)
-	require.Equal(t, native.SessionRefuseStatusRefused, status, "both writes stand, so only the mark is missing")
+	_, err = stopsAt(recordsBucket + "session." + session)
+	require.ErrorAs(t, err, &again, "both writes stand, but a page would still bring the copy")
 	require.Equal(t, reserved, s.refused(session))
 	both := s.letters()
 	require.Len(t, both, 2)
@@ -117,7 +117,7 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, word, told.EventID)
 	require.Zero(t, s.fate(Rejected))
 
-	status, err = s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+	status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusRefused, status)
 	require.Equal(t, both, s.letters(), "the sender hears once")
@@ -203,6 +203,36 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.Equal(t, Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: mailIdentity}, *refused)
 }
 
+func TestARefusalGoesByTheListOfItsAnswer(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.listsPrivate()
+	s.signIn(session, ownTopic)
+	open, waits := s.holdsEvent(session, "ALPHA").Seq, s.holdsEvent(session, "ALPHA").Seq
+	status, err := s.refusalOf(s.replica, session, fullScope, session, open)
+	require.NoError(t, err)
+	require.Equal(t, native.SessionRefuseStatusRefused, status, "an event of the session's own project")
+	told, refused := s.letters(), s.refused(session)
+
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
+	slow := s.equips(s.startReplica(relay.URL()))
+	release, ctx := make(chan struct{}), s.context()
+	relay.HoldNext(release)
+	answers := make(chan error, 1)
+	go func() {
+		_, err := s.refusalWithin(ctx, slow, session, fullScope, session, waits)
+		answers <- err
+	}()
+	testwait.Until(t, "the get of the copy", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+	s.unfinishesList()
+	close(release)
+	var again *lists.TryAgain
+	require.ErrorAs(t, testwait.Receive(t, "the refusal", answers), &again)
+	require.Equal(t, told, s.letters(), "nobody is told")
+	require.Equal(t, refused, s.refused(session))
+}
+
 func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
@@ -271,6 +301,27 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 		require.Equal(t, native.DeadLetterSenderRouting{SessionID: sentFrom, Subject: found[1].subject}, stored.SenderRouting, row.name)
 		require.Contains(t, string(found[1].body), contracts.LegacyAgentSubject(session), "%s: the topic is the log's", row.name)
 	}
+}
+
+func TestTheSenderHearsOfAnUnreadableCopyOfTheLogBeforeThePresentOne(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	laterKind := func(copied *nats.Msg) { copied.Header[native.HeaderKind] = []string{"later_kind"} }
+	shared, above := s.holds(session, laterKind), s.holds(session, laterKind)
+	s.loses(native.FanoutLossStoreLog, native.FanoutLoss{Value: strings.Repeat("9", 32), Before: lossValue, Through: shared.LogSeq, At: 1, StreamID: "log-a"})
+
+	lettersFor := func(copied native.SessionPlace) int {
+		t.Helper()
+		before := len(s.letters())
+		status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+		require.NoError(t, err)
+		require.Equal(t, native.SessionRefuseStatusRefused, status)
+		return len(s.letters()) - before
+	}
+	require.Equal(t, 2, lettersFor(shared), "the record of the refusal and the notice to the sender")
+	require.Equal(t, 1, lettersFor(above), "the number there can be of another message now")
 }
 
 func TestARefusalInAReplacedMailboxGoesIntoItsRecord(t *testing.T) {

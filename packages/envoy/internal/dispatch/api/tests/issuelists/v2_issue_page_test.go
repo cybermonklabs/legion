@@ -25,8 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -106,7 +105,7 @@ type v2PageForm struct {
 	values         url.Values
 	pinned         bool
 	chains         bool
-	filtered       issues.V2IssueFilterSetForTest
+	filtered       lists.V2IssueFilterSetForTest
 	across         bool
 	count          string
 	countArguments []any
@@ -223,6 +222,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 				select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`,
 			countArguments: []any{issuelistseed.Login(0)},
 		},
+		{
+			name: "check_in", values: url.Values{"check_in": {corpus.CheckInSession}}, board: true,
+			count: issues + ` and exists (
+				select 1 from check_ins c where c.issue_key = i.key and c.session_id = $2 and c.state <> 'removed')`,
+			countArguments: []any{corpus.CheckInSession},
+		},
 		{name: "claim=unclaimed", values: url.Values{"claim": {"unclaimed"}}, board: true, count: issues + ` and i.claimed_by is null`},
 		{
 			name: "claim=takeable", values: url.Values{"claim": {"takeable"}}, board: true,
@@ -243,12 +248,12 @@ func v2PageQForm(name, q string) v2PageForm {
 
 func v2PageFilteredForms(corpus issuelistseed.Corpus) []v2PageForm {
 	return []v2PageForm{
-		{name: "ancestor", values: url.Values{"ancestor": {cmp.Or(corpus.LargestSubtree, corpus.Root)}}, filtered: issues.V2IssueFilterSetForTest{Ancestor: true}},
-		{name: "key", values: url.Values{"key": corpus.Keys}, filtered: issues.V2IssueFilterSetForTest{Key: true}},
-		{name: "ref", values: url.Values{"ref": {corpus.Leaf}}, filtered: issues.V2IssueFilterSetForTest{Key: true}, across: true},
+		{name: "ancestor", values: url.Values{"ancestor": {cmp.Or(corpus.LargestSubtree, corpus.Root)}}, filtered: lists.V2IssueFilterSetForTest{Ancestor: true}},
+		{name: "key", values: url.Values{"key": corpus.Keys}, filtered: lists.V2IssueFilterSetForTest{Key: true}},
+		{name: "ref", values: url.Values{"ref": {corpus.Leaf}}, filtered: lists.V2IssueFilterSetForTest{Key: true}, across: true},
 		{
 			name: "changed_after", values: url.Values{"changed_after": {strconv.FormatInt(corpus.ChangedAfter, 10)}},
-			filtered: issues.V2IssueFilterSetForTest{ChangedAfter: true},
+			filtered: lists.V2IssueFilterSetForTest{ChangedAfter: true},
 		},
 	}
 }
@@ -423,10 +428,18 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 // a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
 // statement and counts them in another, and each statement is run again under the plan made for its
-// arguments and under the generic plan. The keys read scans issues_list_order, or
-// issues_project_list_order for one project, reads at most the offset and the limit of its entries,
-// and reads no row of any other relation or index; the count reads issues by an index-only scan,
-// so it reads no row of the table, and reads no summary or component relation.
+// arguments and under the generic plan. The keys read scans issues_status_list_order, or
+// issues_project_status_list_order for one project, reads at most the offset, the limit and one of its
+// entries more, which shows that another page follows, and reads no row of any other relation or index;
+// the count reads issues by an index-only scan, so it reads no row of the table, and reads no summary or
+// component relation.
+//
+// By sort=created, up and down, the first page and the page that the next of the one at that offset
+// names read issues_created_order, or issues_project_created_order, and no more entries than a first
+// page does: the place in page_token is where the scan starts. They are read under the plan made for
+// their arguments alone, which is the only one that the server asks for (PlainReadSettings): the
+// generic plan also tests the filter by status that the request leaves out, and these two indexes hold
+// no status.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
@@ -449,16 +462,38 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 	vacuumV2PageCorpus(t, database)
 	names := testserver.V2TextNames()
 	project := "/api/v2/projects/" + corpus.LargestProject + "/issues"
-	for _, page := range []struct {
-		name, path, index string
-		offset            int
-	}{
-		{"the first page of every project", "/api/v2/issues", "issues_list_order", 0},
-		{fmt.Sprintf("the page of every project at offset %d", offset), "/api/v2/issues", "issues_list_order", offset},
-		{"the first page of " + corpus.LargestProject, project, "issues_project_list_order", 0},
-		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), project, "issues_project_list_order", offset},
+	type pageRead struct {
+		name, target, index string
+		offset              int
+		customPlan          bool
+	}
+	at := func(path string, offset int, query string) string {
+		return fmt.Sprintf("%s?limit=%d&offset=%d%s", path, limit, offset, query)
+	}
+	pages := []pageRead{
+		{"the first page of every project", at("/api/v2/issues", 0, ""), "issues_status_list_order", 0, false},
+		{fmt.Sprintf("the page of every project at offset %d", offset), at("/api/v2/issues", offset, ""), "issues_status_list_order", offset, false},
+		{"the first page of " + corpus.LargestProject, at(project, 0, ""), "issues_project_status_list_order", 0, false},
+		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), at(project, offset, ""), "issues_project_status_list_order", offset, false},
+	}
+	for _, list := range []struct{ name, path, index string }{
+		{"every project", "/api/v2/issues", "issues_created_order"},
+		{corpus.LargestProject, project, "issues_project_created_order"},
 	} {
-		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, limit, page.offset)
+		for _, sort := range []string{"created", "-created"} {
+			deep := at(list.path, offset, "&sort="+sort)
+			before, _ := rig.sendRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, deep, nil, issuelistseed.Login(0)))
+			next := apitest.DecodeV2IssueListPage(t, before).Next
+			if next == nil {
+				t.Fatalf("%s names no next page", deep)
+			}
+			pages = append(pages,
+				pageRead{"the first page of " + list.name + " by " + sort, at(list.path, 0, "&sort="+sort), list.index, 0, true},
+				pageRead{fmt.Sprintf("the page of %s by %s that follows the one at offset %d", list.name, sort, offset), *next, list.index, 0, true})
+		}
+	}
+	for _, page := range pages {
+		target := page.target
 		response, report := rig.measureRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
 		if items := len(apitest.DecodeV2IssueListPage(t, response).Items); items != limit {
 			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, limit)
@@ -469,7 +504,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 			name := cmp.Or(names[statement.Sql], "a text the /api/v2 builder does not write")
 			sent = append(sent, name)
 			switch {
-			case strings.HasSuffix(name, "_keys"):
+			case strings.Contains(name, "_keys"):
 				keys = append(keys, statement)
 			case strings.HasSuffix(name, "_count"):
 				counts = append(counts, statement)
@@ -480,8 +515,11 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				page.name, target, sent, report.summary())
 			continue
 		}
-		bound := float64(page.offset + limit)
+		bound := float64(page.offset + limit + 1)
 		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
+			if page.customPlan && plan.kind != "custom" {
+				continue
+			}
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
 			for _, node := range plan.nodes {
@@ -498,7 +536,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				}
 			}
 			if entries == 0 || entries-rounding > bound {
-				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset and its limit",
+				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset, its limit and the entry that shows a next page",
 					page.name, plan.kind, entries, page.index, bound)
 			}
 		}
@@ -747,10 +785,13 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. The first
 // page of advances= reads the cut roots (v2_cut_roots), and every statement
 // that reads them binds a reader who may not read every project (v2ReaderCuts).
-// Each statement a page sent is run again under the plan made
-// for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
-// as its relations are small enough that the planner reads them whole however a statement is
-// written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
+// Each statement a page sent that names the issues or a relation of an item's summary, a filter's
+// own read among them, is run again under the plan made for its arguments and under the generic
+// plan, on AccessTree's corpus with sequential scans off, as its relations are small enough that the
+// planner reads them whole however a statement is written. A statement that finds the event horizon
+// and names events alone of these is left out (v2IssueScanMeasures): it reads the log's newest
+// event, and no issue's.
+// No statement reads a row of a relation of an item's summary (v2PageRelations), its
 // components and its advances relations among them, but the page's items' own and, for the chained
 // ones, those of the issues above them, nor more children than the page's items have, nor more of
 // its items' own rows than the page holds where it reads for them, nor more blockers' rows than its
@@ -977,7 +1018,7 @@ func (run v2PageStatementRun) holdCutRoots(t *testing.T, target string, statemen
 		t.Fatalf("%s: a statement that reads v2_cut_roots binds %d arguments, want the reader's visibility at $19", target, len(statement.Arguments))
 	}
 	var cuts bool
-	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(issues.V2ReaderCutsForTest, "$19", "$1"), statement.Arguments[18]).Scan(&cuts); err != nil {
+	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(lists.V2ReaderCutsForTest, "$19", "$1"), statement.Arguments[18]).Scan(&cuts); err != nil {
 		t.Fatalf("%s: read whether the reader of a statement that reads v2_cut_roots may read every project: %v", target, err)
 	}
 	if !cuts {
@@ -1166,14 +1207,15 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
-// 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
-// are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
-// two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
-// GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test and the Job's
-// scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// They read the gathering text's whole answer once for each form and hold each page to its slice of
-// it, where AccessTree's read that text at each page's own offset.
+// 574fc92a hold none of the filters q, roots, open_asks, unread, claim and check_in, so their forms
+// (board) are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
+// TestEachBoardFilterAnswersPBsMemberOnlyWhatItMayRead and the outsider's test beside it hold all
+// but check_in to the access rule.
+// Each corpus's two routes are a test each, so that none holds Bazel's 60 s case cap: this test is
+// AccessTree's GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test
+// and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// (requireIssueListScaleTests). They read the gathering text's whole answer once for each form and
+// hold each page to its slice of it, where AccessTree's read that text at each page's own offset.
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
@@ -1200,7 +1242,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	t.Helper()
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile)
-	roster := api.ServerRouteRosterOrUnknownForTest(c.served, ctx)
+	roster := api.ServerRouteRosterOrUnknownForTest(c.served, ctx, nil)
 	if !core.RouteRosterAnsweredForTest(&roster) {
 		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", core.RouteRosterReasonForTest(&roster))
 	}
@@ -1242,16 +1284,16 @@ type v2GatheringComparison struct {
 	arguments []any
 }
 
-func (cmpr v2GatheringComparison) Read(t *testing.T, target string) issues.IssueListPageV2ForTest {
+func (cmpr v2GatheringComparison) Read(t *testing.T, target string) lists.IssueListPageV2ForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, cmpr.corpus.handler, http.MethodGet, target, nil, cmpr.reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%.300s", target, cmpr.reader, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[issues.IssueListPageV2ForTest](t, response)
+	return apitest.DecodeBody[lists.IssueListPageV2ForTest](t, response)
 }
 
-func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []issues.IssueListItemV2ForTest) {
+func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []lists.IssueListItemV2ForTest) {
 	t.Helper()
 	gotItems, err := json.Marshal(got)
 	if err != nil {
@@ -1279,21 +1321,21 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 		arguments = append(arguments, []string{cmpr.form.values.Get("ref")})
 	case cmpr.form.filtered.Key:
 		paged = v2GatheringKeyPaged
-		arguments = append(arguments, issues.DedupeTrimmedKeysForTest(cmpr.form.values["key"]))
+		arguments = append(arguments, lists.DedupeTrimmedKeysForTest(cmpr.form.values["key"]))
 	case cmpr.form.pinned:
 		paged, unpaged = v2GatheringPinnedPaged, v2GatheringPinnedUnpaged
 		arguments = append(arguments, cmpr.reader)
 	}
 	status := cmpr.form.routeStatus()
-	var routed []issues.IssueListItemV2ForTest
+	var routed []lists.IssueListItemV2ForTest
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
 		v2AttachRosterJudgement(routed, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
-		routed = slices.DeleteFunc(routed, func(item issues.IssueListItemV2ForTest) bool {
+		routed = slices.DeleteFunc(routed, func(item lists.IssueListItemV2ForTest) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
 	}
-	var whole []issues.IssueListItemV2ForTest
+	var whole []lists.IssueListItemV2ForTest
 	if status == "" && cmpr.whole {
 		var total int
 		whole, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.corpus.corpus.Issues, 0), true)
@@ -1305,7 +1347,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	for offset := 0; ; offset += cmpr.limit {
 		target := cmpr.route.Target(cmpr.form, cmpr.limit, offset, 0)
 		got := cmpr.Read(t, target)
-		var want []issues.IssueListItemV2ForTest
+		var want []lists.IssueListItemV2ForTest
 		var total int
 		switch {
 		case status != "":
@@ -1330,7 +1372,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
-	horizon, _, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, issues.ChangedAfterSinceWaitForTest)
+	horizon, _, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, lists.ChangedAfterSinceWaitForTest)
 	if err != nil {
 		t.Fatalf("read the horizon: %v", err)
 	}
@@ -1345,7 +1387,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		}
 		target := cmpr.route.Target(cmpr.form, cmpr.limit, 0, cursor)
 		got := cmpr.Read(t, target)
-		want := []issues.IssueListItemV2ForTest{}
+		want := []lists.IssueListItemV2ForTest{}
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
@@ -1358,7 +1400,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 				if err := cmpr.corpus.database.Pool.QueryRow(ctx, examined, append(examinedArguments, cursor, horizon)...).Scan(&count, &largest); err != nil {
 					t.Fatalf("run the examined count: %v", err)
 				}
-				through, complete = issues.ChangedAfterCursorForTest(count, largest, horizon)
+				through, complete = lists.ChangedAfterCursorForTest(count, largest, horizon)
 			}
 		}
 		if got.Total != nil || got.ChangedThrough == nil || *got.ChangedThrough != through || got.ChangedComplete == nil || *got.ChangedComplete != complete {
@@ -1376,19 +1418,15 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
-	labels, err := issuekit.NormalizeLabelsForTest(values["label"], issues.LabelFilterLimitForTest)
+	picks, err := core.LabelFilter(values["label"])
 	if err != nil {
 		t.Fatalf("labels %v: %v", values["label"], err)
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKeyForTest(label)
-	}
-	labelsFrom, labelsTo := issues.LabelFoldMapForTest(labels)
-	priorities, unsetPriority, err := issues.ParsePriorityFilterForTest(values["priority"])
+	priorities, unsetPriority, err := lists.ParsePriorityFilterForTest(values["priority"])
 	if err != nil {
 		t.Fatalf("priority %v: %v", values["priority"], err)
 	}
-	advances, noAdvances, anyAdvances, err := issues.ParseAdvancesFilterForTest(values["advances"])
+	advances, noAdvances, anyAdvances, err := lists.ParseAdvancesFilterForTest(values["advances"])
 	if err != nil {
 		t.Fatalf("advances %v: %v", values["advances"], err)
 	}
@@ -1404,41 +1442,41 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 		return store.MicrosecondCeiling(&at)
 	}
 	return []any{
-		projects, issues.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
-		moment("updated_from"), labels, values.Get("open") == "true" || values.Get("route_status") != "",
+		projects, lists.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
+		moment("updated_from"), picks.Keys, values.Get("open") == "true" || values.Get("route_status") != "",
 		priorities, unsetPriority,
 		moment("closed_from"), moment("closed_to"),
 		advances, noAdvances, anyAdvances,
-		values.Get("moved") == "true", values.Get("own") == "true", labelsFrom, labelsTo,
+		values.Get("moved") == "true", values.Get("own") == "true", picks.From, picks.To,
 		moment("updated_to"),
 		viewer,
 	}
 }
 
-func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]issues.IssueListItemV2ForTest, int) {
+func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]lists.IssueListItemV2ForTest, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), text, arguments...)
 	if err != nil {
 		t.Fatalf("run the gathering text: %v", err)
 	}
 	defer rows.Close()
-	items := []issues.IssueListItemV2ForTest{}
+	items := []lists.IssueListItemV2ForTest{}
 	total := 0
 	for rows.Next() {
-		var row issues.IssueListRowV2ForTest
+		var row lists.IssueListRowV2ForTest
 		var inPage bool
 		var leading []any
 		if paged {
 			leading = []any{&total, &inPage}
 		}
-		targets := append(frozenSummaryTargets(&(*issues.IssueListRowV2IssueSummaryRowForTest(&row)), leading...), &(*issues.IssueListRowV2LastEventIDForTest(&row)))
+		targets := append(frozenSummaryTargets(&(*lists.IssueListRowV2IssueSummaryRowForTest(&row)), leading...), &(*lists.IssueListRowV2LastEventIDForTest(&row)))
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan the gathering text's row: %v", err)
 		}
 		if paged && !inPage {
 			continue
 		}
-		item, err := issues.IssueListRowV2ResolveForTest(&row, nil)
+		item, err := lists.IssueListRowV2ResolveForTest(&row, nil)
 		if err != nil {
 			t.Fatalf("resolve the gathering text's row: %v", err)
 		}
@@ -1461,7 +1499,7 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	return items, total
 }
 
-func fillGatheringEligibility(t *testing.T, database *store.Store, items []issues.IssueListItemV2ForTest) {
+func fillGatheringEligibility(t *testing.T, database *store.Store, items []lists.IssueListItemV2ForTest) {
 	t.Helper()
 	places := make(map[string]int, len(items))
 	for place, item := range items {
@@ -1488,7 +1526,7 @@ func fillGatheringEligibility(t *testing.T, database *store.Store, items []issue
 	}
 }
 
-func v2AttachRosterJudgement(items []issues.IssueListItemV2ForTest, roster core.RouteRosterForTest, now time.Time) {
+func v2AttachRosterJudgement(items []lists.IssueListItemV2ForTest, roster core.RouteRosterForTest, now time.Time) {
 	for index := range items {
 		core.RouteRosterJudgeForTest(roster, &items[index].IssueSummary, now)
 	}

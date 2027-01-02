@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -135,14 +136,19 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		core.WriteJSON(w, http.StatusOK, rows)
 	})
 	mux.HandleFunc("GET /v1/sessions/{session}/successors", func(w http.ResponseWriter, r *http.Request) {
+		session := r.PathValue("session")
+		if state.SuccessorsPending(session) {
+			core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: []string{}, ReadPending: true})
+			return
+		}
 		state.Mu.Lock()
 		defer state.Mu.Unlock()
-		successors, replaced := state.Successors[r.PathValue("session")]
+		successors, replaced := state.Successors[session]
 		if !replaced {
 			http.NotFound(w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: r.PathValue("session"), Successors: successors})
+		core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: successors})
 	})
 	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
@@ -151,6 +157,12 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if state.RefuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
+		}
+		for _, session := range state.Sessions {
+			if session["session_id"] == sessionID {
+				core.WriteJSON(w, http.StatusOK, session)
+				return
+			}
 		}
 		stopped, known := state.StoppedSessions[sessionID]
 		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
@@ -199,7 +211,7 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
 	return mux
 }
 

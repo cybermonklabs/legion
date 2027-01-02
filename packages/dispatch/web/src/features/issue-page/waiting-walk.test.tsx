@@ -1,11 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  DecisionEntry,
+  GraphReferences,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+  IssueReferences,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
+import { documentReadHandler } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -17,16 +28,6 @@ import {
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
-import type {
-  Comment,
-  GraphReferences,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  IssueReferences,
-  MyRepliesResponse,
-} from "../../api/types";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
 import coverageBody from "../dashboard/fixtures/coverage.json";
@@ -99,7 +100,7 @@ function six(): Store {
   store.decisions = {
     ...store.decisions,
     entries: (store.decisions.entries ?? []).filter(
-      (decision) => !reviewed.slice(1).includes(decisionBlockId(decision) ?? decision.node.id)
+      (decision) => !reviewed.slice(1).includes(decision.node.id)
     ),
   };
   const kinds = itemsOf(store).map((item) => item.kind);
@@ -167,14 +168,12 @@ function serve(store: Store): void {
     }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
-      throw new Error("no thread read here");
     })
   );
+  const recordOf = (id: string) => store.issue.artifacts?.find((each) => each.id === id);
   answerRequests(
-    artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    artifactRecordHandler(recordOf),
+    documentReadHandler(recordOf),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],
@@ -325,9 +324,7 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "decision":
       store.decisions = {
         ...store.decisions,
-        entries: (store.decisions.entries ?? []).filter(
-          (decision) => (decisionBlockId(decision) ?? decision.node.id) !== item.id
-        ),
+        entries: (store.decisions.entries ?? []).filter((decision) => decision.node.id !== item.id),
       };
       return refresh(client, ["decisions", KEY]);
     case "thread":
@@ -596,6 +593,59 @@ test("the header's count is the length of Dashboard's list at every state", asyn
     await expectCounts(keys.length - 1);
     await answered(view.client, store, items[5] as WaitingItem);
     await expectCounts(keys.length - 2);
+  } finally {
+    view.unmount();
+  }
+});
+
+function otherDocumentsD1(store: Store): { held: DecisionEntry; again: DecisionEntry } {
+  const held = itemsOf(store).find((item) => item.kind === "decision");
+  const other = store.issue.artifacts?.find(
+    (one) => one.id === store.issue.verification_artifact_id
+  );
+  if (held?.kind !== "decision" || other === undefined) throw new Error("the seed lacks a part");
+  const block = decisionBlockId(held.decision) ?? "";
+  const node = `${KEY}/${other.slug}#${block}`;
+  const ref = `dispatch://${KEY}/artifact/${other.slug}`;
+  const again: DecisionEntry = {
+    ...held.decision,
+    document: { artifact_id: other.id, block: node, block_id: block, ref },
+    node: { id: node, kind: "block" },
+    ref: `${ref}#b-${block}`,
+  };
+  return { again, held: held.decision };
+}
+
+test("two documents that each hold a decision with one block id: both counts and the walk meet each once", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const length = keysOf(store).length + 1;
+  const { again } = otherDocumentsD1(store);
+  store.decisions = { ...store.decisions, entries: [...(store.decisions.entries ?? []), again] };
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(length, { list: false });
+    await walk(user, keysOf(store), length + 1);
+    await expectCounts(length);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("of two documents' d1, the one whose decisions read says overtaken leaves both counts and the walk", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const length = keysOf(store).length;
+  const { again, held } = otherDocumentsD1(store);
+  const entries = (store.decisions.entries ?? []).map((entry) =>
+    entry.node.id === held.node.id ? { ...entry, state: "overtaken" as const } : entry
+  );
+  store.decisions = { ...store.decisions, entries: [...entries, again] };
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(length, { list: false });
+    await walk(user, keysOf(store), length + 1);
+    await expectCounts(length);
   } finally {
     view.unmount();
   }

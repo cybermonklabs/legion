@@ -45,13 +45,19 @@ type heldStop struct {
 
 func newHeldStop(t *testing.T) *heldStop {
 	t.Helper()
+	database := storetest.Open(t)
+	return newHeldStopOf(t, database, docs.New(docs.Deps{Store: database, Events: events.NewBroker()}))
+}
+
+func newHeldStopOf(t *testing.T, database *store.Store, documents *docs.Service) *heldStop {
+	t.Helper()
 	stop := &heldStop{
-		clock: clocktest.New(stopBegan), database: storetest.Open(t), after: func() {},
+		clock: clocktest.New(stopBegan), database: database, after: func() {},
 		heldSince: stopBegan.Add(httpDrainBeforeDocuments + 3*time.Second), done: make(chan struct{}),
 	}
 	stop.plan = shutdownPlan{
-		progress: stopProgressOn(t, stop.clock), server: &http.Server{}, pool: stop.database.Pool,
-		documents:     docs.New(docs.Deps{Store: stop.database, Events: events.NewBroker()}),
+		progress: stopProgressOn(t, stop.clock), server: &http.Server{}, pool: database.Pool,
+		documents:     documents,
 		background:    []stopStep{{"the job that ends", func() { stop.clock.Set(stop.heldSince) }}},
 		stopAdmission: func() {}, running: noneRunning, deregister: func() {},
 		httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),

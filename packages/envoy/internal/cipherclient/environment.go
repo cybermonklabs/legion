@@ -40,6 +40,7 @@ const (
 	DefaultSignInIssuer = "https://accounts.google.com"
 
 	IdentityKubernetes    = "kubernetes"
+	IdentityOIDC          = "oidc"
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
@@ -129,8 +130,8 @@ func refuseOwnKeyIdentity(getenv func(string) string, program string) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
-		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s, %s or %s",
+		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
 func machineIdentity(getenv func(string) string, client *http.Client) (Source, error) {
@@ -144,6 +145,12 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 			return nil, err
 		}
 		return NewProjectedToken(path), nil
+	case IdentityOIDC:
+		path, err := required(getenv, MachineTokenFileVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return NewOIDCToken(path), nil
 	case IdentityMetadata:
 		audience, err := required(getenv, MachineAudienceVar, kind)
 		if err != nil {
@@ -203,8 +210,8 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 		}
 		return &PaneIdentity{registrar: registrar}, nil
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityDeviceLogin, IdentityPane)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityDeviceLogin, IdentityPane)
 	}
 }
 
@@ -240,6 +247,29 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 	return nil
 }
 
+// NewMachineClient trades the identity that the environment names for a login of one session.
+func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	subject, err := OwnKeyIdentity(getenv, "envoy")
+	if err != nil {
+		return nil, err
+	}
+	if subject == nil {
+		return nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", IdentityVar)
+	}
+	projects, err := TradeProjects(getenv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := OwnKeyMachineKey(getenv, "envoy")
+	if err != nil {
+		return nil, err
+	}
+	return New(Config{
+		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
+		Projects: projects, NoLauncherCredential: true, HTTP: HTTPClient(),
+	})
+}
+
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	if kind == IdentityDeviceLogin {
@@ -253,7 +283,7 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	if kind == IdentityTokenFile && dir == "" {
 		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
 	}
-	if kind != IdentityTokenFile && (dir == "" || kind != IdentityKubernetes && kind != IdentityPane) {
+	if kind != IdentityTokenFile && (dir == "" || kind != IdentityKubernetes && kind != IdentityOIDC && kind != IdentityPane) {
 		return proof.NewKey()
 	}
 	return readRoleKey(dir)

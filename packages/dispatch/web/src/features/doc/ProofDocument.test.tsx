@@ -1,9 +1,18 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
+import { Link } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -16,18 +25,10 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type {
-  Artifact,
-  Ask,
-  IssueDetails,
-  IssueReferenceSummary,
-  ReferenceTarget,
-  Version,
-} from "../../api/types";
+import { appKeymap } from "../../hooks/keymap";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
@@ -334,7 +335,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -766,13 +767,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     unsettled: false,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
-      type: "application/json",
-    }),
-    mime: "application/json",
-    version: 1,
-  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(fileVersion(1));
   const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {
@@ -1652,6 +1647,33 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
+test("a link that names the whole block brings a document opened by the short one back to it", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Link to={`#b-${WHOLE_BLOCK}`}>Source document</Link>
+      </>
+    ),
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    const link = within(view.container).getByRole("link", { name: "Source document" });
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]);
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1662,6 +1684,7 @@ test("a hash change on the page already open focuses the block it names, whole a
   const follow = async (fragment: string) => {
     await act(async () => {
       window.history.replaceState(null, "", fragment);
+      window.dispatchEvent(new PopStateEvent("popstate"));
       window.dispatchEvent(new Event("hashchange"));
     });
   };

@@ -98,9 +98,9 @@ func (h *hub) connect(t *testing.T, url string) *nats.Conn {
 
 func (h *hub) put(t *testing.T, subject string, body []byte) uint64 {
 	t.Helper()
-	seq, err := kvpublish.Put(testnats.Context(t), h.admin, subject, body)
+	ack, err := h.js.Publish(subject, body, nats.Context(testnats.Context(t)))
 	require.NoError(t, err, subject)
-	return seq
+	return ack.Sequence
 }
 
 func (h *hub) logLast(t *testing.T) uint64 {
@@ -122,6 +122,26 @@ func (h *hub) lose(t *testing.T, store, digit string) {
 	body, err := loss.Encode()
 	require.NoError(t, err)
 	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) renews(t *testing.T, digit string, at int64) {
+	t.Helper()
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	require.NoError(t, err)
+	body, err := native.FanoutLoss{Value: strings.Repeat(digit, 32), At: uint64(at), StreamID: "log-a"}.Encode()
+	require.NoError(t, err)
+	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) recovers(t *testing.T, stream, identity string, at int64) {
+	t.Helper()
+	info, err := h.js.StreamInfo(stream)
+	require.NoError(t, err)
+	info.Config.Metadata = map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": info.Config.Metadata[bus.StreamIDMetadataKey],
+		"envoy_recovery.through": "7", "envoy_recovery.at": time.UnixMilli(at).UTC().Format(time.RFC3339Nano),
+	}
+	testnats.UpdateStream(t, h.js, info.Config)
 }
 
 func logName(digit string) string { return "log-a." + strings.Repeat(digit, 32) }

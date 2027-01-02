@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) run_server_dir=${BASH_SOURCE[0]%/*} ;; *) run_server_dir=. ;; esac
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -256,6 +257,7 @@ if [ -n "$server_bin" ]; then
 fi
 
 migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+covered_migrations_build="${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}"
 
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 
@@ -364,11 +366,10 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
-migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
-cd "$(dirname "$0")/../../envoy"
+envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
-  server_bin=./dispatch-e2e
+  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
+  server_bin=$envoy_dir/dispatch-e2e
 fi
 probed=0
 listed_names=''
@@ -421,13 +422,24 @@ fi
 
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help >/dev/null; then
+  if ! (
+    cd "$envoy_dir" &&
+      env -i "$server_bin" migrate --help >/dev/null
+  ); then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  if [ -n "$covered_migrations_build" ]; then
+    DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+      bash "$run_server_dir/migrate-database.sh" \
+        "$covered_migrations_build/envoy-dispatch" "$database_url" "$covered_migrations_build/web"
+  fi
+  DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+    bash "$run_server_dir/migrate-database.sh" \
+      "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
+cd "$envoy_dir"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"

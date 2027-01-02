@@ -30,7 +30,8 @@ var (
 
 // CommentWriteRefusals adds the refusals of a comment that can anchor to a document's text.
 func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal)...)...)
+	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal,
+		apicode.Refusal{Condition: apicode.CommentVisibilityInvalid, Code: apicode.InvalidAttributeValue})...)...)
 }
 
 // UnanchoredCommentRefusals adds the refusals of a comment that reads no document.
@@ -46,8 +47,8 @@ func UnanchoredCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -68,14 +69,12 @@ func HeldV2(ctx context.Context, q core.Queryer, id, what, exists string, more .
 	return held, nil
 }
 
-const MessageHeldSQL = `select exists (select 1 from messages where id = $1)`
-
 func MissingMessageV2(id string) error {
 	return core.Errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
 func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "message", MessageHeldSQL, MissingMessageV2(id))
+	return s.RequireHeldV2(w, r, id, "message", core.CommentHeldSQL, MissingMessageV2(id))
 }
 
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner core.Owner, artifactFilter string, query core.PageQuery) (core.Page[model.Comment], error) {
@@ -117,7 +116,7 @@ func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 	if err := rows.Err(); err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
-	if comments, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
+	if comments, err = s.HydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
 		return core.Page[model.Comment]{}, err
 	}
 	return core.NewPage(comments, total, query), nil

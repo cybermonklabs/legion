@@ -12,12 +12,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,6 +49,9 @@ func (s *Server) judgeHolder(
 	judged := issuekit.Judgement{Holder: holder}
 	if !errors.Is(issuekit.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), issuekit.ErrHolderUnjudged) {
 		return judged, nil
+	}
+	if held, asked := issuekit.HeldJudgement(ctx); asked {
+		return held, nil
 	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
@@ -94,13 +100,13 @@ type claimApplied struct {
 	issue               model.Issue
 	legionManagedStatus *bool
 	event               model.Event
+	checkInEvents       []model.Event
 }
 
 const claimWalkTimeout = 500 * time.Millisecond
 
 func (s *Server) boundClaimWalk() string {
-	bound := cmp.Or(s.ClaimWalkBound, claimWalkTimeout)
-	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
+	return store.StatementTimeoutSetting(cmp.Or(s.ClaimWalkBound, claimWalkTimeout))
 }
 
 func (s *Server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
@@ -177,7 +183,19 @@ func (s *Server) claimWrite(
 		}); err != nil {
 			return claimApplied{}, err
 		}
-		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+		moved, err := s.moveCheckInsOnTakeover(ctx, tx, key, actor, change)
+		if err != nil {
+			return claimApplied{}, err
+		}
+		last := *appended
+		if len(moved) > 0 {
+			last = moved[len(moved)-1]
+		}
+		after.LastSeq = last.Seq
+		if last.CreatedAt.After(after.UpdatedAt) {
+			after.UpdatedAt = last.CreatedAt
+		}
+		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended, checkInEvents: moved}
 	}
 	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
 		return claimApplied{}, err
@@ -186,6 +204,21 @@ func (s *Server) claimWrite(
 		return claimApplied{}, err
 	}
 	return applied, nil
+}
+
+func (s *Server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key string, actor model.Actor, change claimChange) ([]model.Event, error) {
+	if change.reason != "takeover" && change.reason != "forced" || change.holder == nil {
+		return nil, nil
+	}
+	previous, next := IssueClaimSession(change.previous), core.SessionOf(*change.holder)
+	if previous == "" || next == "" || previous == next {
+		return nil, nil
+	}
+	changes, err := checkins.Reassign(ctx, tx, access.PersonReachesSessionSQL, key, previous, next, s.CheckInClock().Now())
+	if err != nil {
+		return nil, err
+	}
+	return s.AppendCheckInChanges(ctx, tx, actor, key, changes...)
 }
 
 var errClaimContended = errors.New("the issue's claim changed under every attempt")
@@ -218,10 +251,10 @@ func (s *Server) claimCycle(
 		return
 	}
 	if applied.event.ID != 0 {
-		s.Publish(r.Context(), applied.event)
+		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
 type ClaimIssueInput struct {

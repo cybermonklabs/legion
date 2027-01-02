@@ -29,7 +29,6 @@ type stateOnlyLane struct {
 func newStateOnlyLane(t *testing.T, options ...envoybustest.ConnectOption) *stateOnlyLane {
 	t.Helper()
 	scene := newLaneScene(t, options...)
-	activateStateOnly(t, scene.database)
 	return &stateOnlyLane{laneScene: scene, original: map[int64][3]string{}}
 }
 
@@ -48,7 +47,7 @@ func (s *stateOnlyLane) assertEvents(t *testing.T) {
 	for id := range s.original {
 		written = append(written, model.Event{ID: id})
 	}
-	deliveryWriteAssertEvents(t, s.database, "state-only", s.original, written)
+	deliveryWriteAssertEvents(t, s.database, s.original, written)
 }
 
 func stateOnlyRefusedRow(t *testing.T, database *store.Store, id int64) refusedRow {
@@ -132,7 +131,7 @@ func TestStateOnlyAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	if !run.end.failed {
 		t.Fatalf("the pass whose record was refused ended %+v, want it failed", run.end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
 	allow()
 	before := scene.mark()
@@ -175,9 +174,9 @@ func TestStateOnlyAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T)
 
 func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newStateOnlyLane(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newStateOnlyLane(t)
 	allow := scene.refuseMarks(t)
-	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
+	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	scene.outbox.holdClock = clocktest.New(time.Now().Add(time.Hour))
 	stopped := takeHold(t, scene.outbox)
@@ -213,7 +212,7 @@ func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	held.Release()
 	pings.Release()
 	testwait.Receive(t, "the first holder's scan to return", late.done)
-	scene.requireCovered(t, 10)
+	scene.requireCovered(t, 5)
 	if !late.end.fenced {
 		t.Fatalf("the first holder's scan ended %+v, want it fenced by its record", late.end)
 	}
@@ -234,7 +233,7 @@ func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 func TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
 	t.Parallel()
 	scene := newStateOnlyLane(t)
-	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer held.Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
@@ -252,9 +251,9 @@ func TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *t
 	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
 		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
-	scene.requireCounted(t, 40, 0)
+	scene.requireCounted(t, 20, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
@@ -265,7 +264,7 @@ func TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *t
 	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
-	scene.requireCounted(t, 80, 20)
+	scene.requireCounted(t, 40, 20)
 }
 
 func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
@@ -274,7 +273,6 @@ func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	broker := events.NewBroker()
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
-	activateStateOnly(t, database)
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
 	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
 	event := appendEvent(t, database, broker, model.Event{
@@ -299,7 +297,7 @@ func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
-	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
+	waitFor(t, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
 	atRest("the holder to rest after the failing authoritative record write")
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
@@ -312,7 +310,7 @@ func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if len(row.refused) != 0 || len(row.destinations) != 0 || row.attempts != 0 || row.publishedAt != nil || row.nextAttempt != nil {
 		t.Fatalf("the failed record left authoritative progress: %+v", row)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{event})
+	deliveryWriteAssertEvents(t, database, original, []model.Event{event})
 	if _, err := database.Pool.Exec(t.Context(), `drop trigger refuse_destination on event_delivery_state`); err != nil {
 		t.Fatal(err)
 	}
@@ -321,8 +319,8 @@ func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		return stateOnlyPublishedAt(t, database, event.ID) != nil
 	})
 	row = stateOnlyRefusedRow(t, database, event.ID)
-	if len(row.destinations) != 4 || row.attempts != 0 {
-		t.Fatalf("after retry: authoritative state %+v, want four destinations and no attempt", row)
+	if len(row.destinations) != 3 || row.attempts != 0 {
+		t.Fatalf("after retry: authoritative state %+v, want three destinations and no attempt", row)
 	}
 	stop()
 	row = stateOnlyRefusedRow(t, database, event.ID)
@@ -332,7 +330,7 @@ func TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if count := publishedTotal(t, registry); count != 1 {
 		t.Fatalf("the successful retry counted %v events published, want 1", count)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{event})
+	deliveryWriteAssertEvents(t, database, original, []model.Event{event})
 }
 
 func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testing.T) {
@@ -341,7 +339,6 @@ func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	activateStateOnly(t, database)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "sent on a silent connection"}},
@@ -355,7 +352,7 @@ func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once", probes)
 	}
-	if records := len(tracer.matching(batchRecord)); records != 1 {
+	if records := len(tracer.Matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
@@ -372,7 +369,7 @@ func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails
 	if want := (scanEnd{natsLost: true, failed: true}); end != want {
 		t.Fatalf("the scan ended %+v, want %+v", end, want)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{event})
+	deliveryWriteAssertEvents(t, database, original, []model.Event{event})
 }
 
 func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *testing.T) {
@@ -388,9 +385,8 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	activateStateOnly(t, database)
 	original := deliveryWriteEvents(t, database, seeded)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	const wantOnDestinations, wantKept = count + count/2, count
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_mark() returns trigger language plpgsql as $$
 		begin
@@ -423,7 +419,7 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 	if left := unpublished(); left != count {
 		t.Fatalf("%d events were marked despite every authoritative mark failing", count-left)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, seeded)
+	deliveryWriteAssertEvents(t, database, original, seeded)
 	dead := uuid.New()
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + make_interval(secs => $3))
@@ -479,5 +475,5 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 	}
 	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
-	deliveryWriteAssertEvents(t, database, "state-only", original, seeded)
+	deliveryWriteAssertEvents(t, database, original, seeded)
 }

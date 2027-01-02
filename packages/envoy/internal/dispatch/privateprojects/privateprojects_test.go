@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -203,8 +202,8 @@ func TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain(t *testin
 			r.requireKeys(t, row.left...)
 			said, deletion := r.databaseSays(t, row.key), r.stored(t, row.key)
 			require.Equal(t, "public", r.visibility(t, row.key))
-			unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
-			unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, row.key), -1)
+			unread := envoybustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+			unread.Fail(envoybustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, row.key), -1)
 			r.server = unread.URL()
 			r.bucket = r.connect(t, "beside an unread deletion")
 			writer := r.writer(time.Hour, nil)
@@ -526,8 +525,8 @@ func TestAKeyThatAPassLostEndsNoWait(t *testing.T) {
 	r.setVisibility(t, "PRIV", "private")
 	r.writer(time.Hour, nil).pass(t.Context())
 	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
-	unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
-	unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
+	unread := envoybustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+	unread.Fail(envoybustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
 	r.server = unread.URL()
 	writer, held := r.withheldWriter(t, "PRIV")
 	type answer struct {

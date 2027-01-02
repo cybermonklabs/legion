@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -71,6 +72,7 @@ func TestAReceiptMovesThePlaceOnceAndForward(t *testing.T) {
 			s.confirms(s.upTo(own[order.held]))
 			require.Equal(t, own[order.ends].Seq, h.recordOf(s.id).Place.Seq, "the place never goes back")
 			require.Equal(t, own[order.ends], s.confirms(s.upTo(own[order.next]))[s.id])
+			require.Equal(t, seqsOf(own[order.ends+1:]), numbersOf(s.mail(nil)), "what is confirmed does not come again, and all else does")
 			copies := counted(t, "confirmed", first, second)
 			require.NoError(t, first.stop(t))
 			require.NoError(t, second.stop(t))
@@ -312,6 +314,25 @@ func TestARefusalTellsTheSender(t *testing.T) {
 		require.NoError(t, second.stop(t))
 	})
 
+	t.Run("the refusals of two copies cross", func(t *testing.T) {
+		signed, places := h.signsIn(l, 3, "ses_cross")
+		s, own := signed[0], places[0]
+		var late func() rejected
+		first, held := h.standsStillBefore(letters(s.id), func() { late = s.asksToRefuse(s.id, own[1].Seq, native.SessionRefuseReason{}) })
+		second := h.run(runsAs{old: h.box})
+		require.Equal(t, native.SessionRefuseStatusRefused, s.refuses(s.id, own[2].Seq))
+		held.Release()
+		got := late()
+		require.Nil(t, got.Refusal, "%+v", got.Refusal)
+		require.Equal(t, native.SessionRefuseStatusRefused, got.Result.Status)
+		require.Equal(t, seqsOf(own[:1]), numbersOf(s.mail(nil)), "a refused copy does not come again, and every other does")
+		h.requireHeardOnce(own[1].Seq, native.DeadLetterFormSession, hostRefused)
+		h.requireHeardOnce(own[2].Seq, native.DeadLetterFormSession, hostRefused)
+		require.EqualValues(t, 2, counted(t, "refused", first, second), "each copy counts as refused once")
+		require.NoError(t, first.stop(t))
+		require.NoError(t, second.stop(t))
+	})
+
 	t.Run("the service stops between the record and the notice", func(t *testing.T) {
 		signed, places := h.signsIn(l, 2, "ses_stops")
 		s, own := signed[0], places[0]
@@ -356,6 +377,7 @@ func TestARefusalTellsTheSender(t *testing.T) {
 		h.requireHeardOnce(later.Seq, native.DeadLetterFormSession, newer.DeadLetterReason)
 
 		h.private("HIDDEN")
+		r.knowsList(t, visible.ListWhole, "HIDDEN")
 		r.clock.Advance(2 * time.Minute)
 		private := h.keeps(s.id, posted{project: "HIDDEN"})
 		require.Equal(t, native.SessionRefuseStatusRefused, s.refuses(s.id, private.Seq), "a message to the session from a session of a private project")

@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "stores",
     srcs = [
+        "absences.go",
         "auxiliary.go",
         "conns.go",
         "control_values.go",
@@ -31,12 +32,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/catchup/stores",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/jsonobject",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/kvpublish",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -48,6 +49,8 @@ go_test(
     name = "stores_test",
     size = "small",
     srcs = [
+        "absences_live_test.go",
+        "absences_test.go",
         "auxiliary_live_test.go",
         "auxiliary_test.go",
         "conns_test.go",
@@ -79,6 +82,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":stores"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -86,10 +90,10 @@ go_test(
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",

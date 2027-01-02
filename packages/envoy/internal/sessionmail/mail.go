@@ -119,12 +119,15 @@ type Report struct {
 	LogID             StoreID        `json:"log_id"`
 	Unread            []Word         `json:"unread"`
 	Reasons           []Reason       `json:"reasons"`
+	ReasonsLeftOut    *Number        `json:"reasons_left_out"`
 	Mailboxes         []Mailbox      `json:"mailboxes"`
 	MailboxesLeftOut  *Number        `json:"mailboxes_left_out"`
 	AtHost            []Copy         `json:"at_host"`
 	AtHostLeftOut     *Number        `json:"at_host_left_out"`
 	RefusedAbovePlace []Refused      `json:"refused_above_place"`
+	RefusedLeftOut    *Number        `json:"refused_left_out"`
 	Gaps              []Gap          `json:"gaps"`
+	GapsLeftOut       *Number        `json:"gaps_left_out"`
 	GivenAgain        List[Progress] `json:"given_again"`
 	Late              *Number        `json:"late"`
 	Fanout            List[Fanout]   `json:"fanout"`
@@ -242,6 +245,20 @@ func (o Outcome) ExitCode() int {
 	}
 }
 
+// PlaceSet is what became of a request to repair a session's place. Place is there after set and right.
+type PlaceSet struct {
+	Status Word   `json:"status"`
+	Place  *Place `json:"place"`
+}
+
+// ExitCode is the command's exit code for the answer.
+func (s PlaceSet) ExitCode() int {
+	if s.Status == "set" || s.Status == "right" {
+		return 0
+	}
+	return 1
+}
+
 // FailureKind is how a request ended without a result.
 type FailureKind int
 
@@ -287,7 +304,7 @@ func (f *Failure) Error() string {
 }
 
 // MayHaveTakenEffect reports whether the read service can have carried out the try that ended in err.
-// Only a repeat with the same request id is safe then. It says nothing of an earlier try with that id.
+// Only a repeat of a give-again with the same request id is safe then. It says nothing of an earlier try with that id.
 func MayHaveTakenEffect(err error) bool {
 	var failure *Failure
 	if !errors.As(err, &failure) {

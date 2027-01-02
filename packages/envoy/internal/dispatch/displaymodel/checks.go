@@ -63,7 +63,9 @@ type CheckPassStands struct {
 // Dispatch numbered it under that request and check when it recorded it
 // (`<request id>/<check issue>/<check block id>/<n>`); each is absent where the request named
 // none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
-// the request did not say.
+// the request did not say. CommitRepoID is GitHub's id of the check's repository, as GitHub answered
+// for its name when an after_merge or default_branch result was written in it (CommitRepo empty or
+// naming it), and 0 where the write did not learn it.
 type CheckResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`
@@ -95,6 +97,7 @@ type CheckResult struct {
 	Ran             *bool                       `json:"ran,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
+	CommitRepoID    int64                       `json:"-"`
 	CheckSubject    string                      `json:"-"`
 	CheckProgram    string                      `json:"-"`
 	ObservedTree    DisplayTree                 `json:"observed_tree,omitempty"`
@@ -144,8 +147,8 @@ type CheckResultSupersession struct {
 // answers, since a fail at another head, or an answer that leaves Subjects out, hides that head. In
 // a read at a named commit, the CI of another commit does not count. It is absent where no CI read
 // failed, on a check that CI does not prove, and in a read at a cut. Text is the block's
-// words with each link's text and no link target: every word that writes a URL with a scheme
-// is dropped, and each dispatch:// address stays as written; TextTree is the block's own
+// words joined by single blanks, with each link's text and no link target: a bare URL, an
+// autolink and a dispatch:// address stay as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is

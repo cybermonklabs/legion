@@ -43,11 +43,15 @@ func sizedRecord(t *testing.T, body []byte, size int) []byte {
 	return []byte(start + strings.Repeat("a", padding) + end)
 }
 
-func fullSession() Session {
+func fullSession() Session { return sessionWithFullLists(97, 200) }
+
+func replacedName(i, length int) string { return fmt.Sprintf("ses_%0*d", length-4, i) }
+
+func sessionWithFullLists(identity, nameLength int) Session {
 	const last = uint64(9_007_199_254_740_991)
-	mailbox, log, store := strings.Repeat("m", 97), strings.Repeat("l", 97), strings.Repeat("s", 64)
-	goneLog := strings.Repeat("g", 97)
-	name := func(i int) string { return fmt.Sprintf("ses_%0196d", i) }
+	mailbox, log, store := strings.Repeat("m", identity), strings.Repeat("l", identity), strings.Repeat("s", 64)
+	goneLog := strings.Repeat("g", identity)
+	name := func(i int) string { return replacedName(i, nameLength) }
 	raw := func(format string, args ...any) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(format, args...))
 	}
@@ -88,7 +92,8 @@ func fullSession() Session {
 	value.StatedRecordsID = store
 	value.OthersPlace, value.OthersPassedUnseen = copyAt, raw(`{"seq":%d,"by":%q,"told":true}`, last, name(0))
 	value.MaybeUpTo = raw(`{"mailbox_id":%q,"seq":%d}`, mailbox, last)
-	value.PlaceSetFor, value.FirstListOpen = last, true
+	value.FormerHandled = raw(`{"log_id":%q,"log_seq":%d}`, goneLog, last)
+	value.PlaceSetFor, value.FirstListOpen, value.MoveLost = last, true, last
 	value.NotedListLost, value.NotedListAgain = last, last
 	return value
 }
@@ -279,6 +284,37 @@ func TestASessionWithEveryListFullAndEightMoreLossesFitsItsRecord(t *testing.T) 
 	rewritten, err := EncodeSession(again)
 	require.NoError(t, err)
 	require.Equal(t, body, rewritten)
+}
+
+func TestAThousandSessionsThatWentBackFitIntoARecord(t *testing.T) {
+	t.Parallel()
+	size := func(nameLength int) (int, error) {
+		t.Helper()
+		const identity = 65
+		value := sessionWithFullLists(identity, nameLength)
+		value.Unfinished, value.Leaving = nil, nil
+		gaps, err := DecodeGaps(value.Gaps)
+		require.NoError(t, err)
+		for i := range 1_000 {
+			gaps = append(gaps, StoredGap{
+				ID: fmt.Sprintf("%032x", i+100), Kind: "went_back", Session: replacedName(i, nameLength), MailboxID: value.MailboxID,
+				Since: 9_007_199_254_740_991, Noted: true,
+			})
+		}
+		value.Gaps, err = EncodeGaps(gaps)
+		require.NoError(t, err)
+		body, err := EncodeSession(value)
+		return len(body), err
+	}
+	taken, err := size(36)
+	require.NoError(t, err)
+	t.Logf("with ids of 36 characters the record takes %d of 344064 bytes", taken)
+	longest := 36
+	for ; err == nil; longest++ {
+		_, err = size(longest + 1)
+	}
+	require.ErrorIs(t, err, ErrRecordTooLarge)
+	require.Equal(t, 54, longest-1, "the longest id with which a record has room for all of them")
 }
 
 func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {

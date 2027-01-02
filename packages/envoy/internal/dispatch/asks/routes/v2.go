@@ -89,14 +89,18 @@ func (i including) showing() asking.Showing { return asking.Showing{Threads: i.t
 
 func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
+	return id, h.holds(w, r, id, NoAsk(id))
+}
+
+func (h *Routes) holds(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
 	held, err := h.Asks.Reads.Held(r.Context(), id)
 	switch {
 	case err != nil:
 		h.Kit.Refuse(w, r, fmt.Errorf("read whether the ask exists: %w", err))
 	case !held:
-		h.Kit.Refuse(w, r, NoAsk(id))
+		h.Kit.Refuse(w, r, missing)
 	}
-	return id, held
+	return held
 }
 
 func (h *Routes) readableAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -219,8 +223,9 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	if err != nil {
 		return asking.Source{}, err
 	}
+	person, _ := refs.DirectPostReader(caller.Actor)
 	source.ID, err = h.Asks.Reads.SourceID(ctx, kind, id, caller.Actor.Recorded(), refs.Viewer{
-		Human: caller.Human, Origins: h.Asks.Origins, Projects: viewer,
+		Human: person, Origins: h.Asks.Origins, Projects: viewer,
 	})
 	return source, err
 }
@@ -232,11 +237,6 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	if _, err := uuid.Parse(id); err != nil {
-		h.Kit.Refuse(w, r, NoAsk(id))
-		return
-	}
 	if slices.Contains(query.Include, marked) {
 		if _, held := h.heldAsk(w, r); !held {
 			return
@@ -246,10 +246,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
-	if errors.Is(err, asks.ErrNone) {
-		err = NoAsk(id)
-	}
+	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), include.showing())
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -268,6 +265,17 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	h.Kit.Answer(w, http.StatusOK, rows[0])
 }
 
+func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, showing asking.Showing) (asking.Shown, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return asking.Shown{}, NoAsk(id)
+	}
+	found, err := h.Asks.Show(ctx, nil, reader, asks.One(id), showing)
+	if errors.Is(err, asks.ErrNone) {
+		err = NoAsk(id)
+	}
+	return found, err
+}
+
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
 func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Owner, query IssueAsksV2Query) {
 	caller, ok := h.caller(w, r)
@@ -280,7 +288,6 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 			h.Kit.Refuse(w, r, err)
 			return
 		}
-		held = nil
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {

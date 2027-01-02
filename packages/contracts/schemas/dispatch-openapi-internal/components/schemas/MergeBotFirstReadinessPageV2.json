@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotFirstReadinessV2"
+      },
+      "type": "array"
+    },
+    "next": {
+      "description": "Always null: the caller names at most 100 pull requests and gets every one in this page.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

@@ -248,8 +248,9 @@ func TestAnHourLongCarriedCallsWatchSendsGitHubNoRequest(t *testing.T) {
 					refreshed = e.fake.Now()
 				}
 				e.watchTick(t)
+				// A move while the reading runs would end its reads at watchReadBound.
+				awaitWatchesArmed(t, e.rig, e.fake.Now().Add(watchInterval))
 			}
-			awaitWatchesArmed(t, e.rig, e.fake.Now().Add(watchInterval))
 			carried(t)
 			hour := e.github()
 			values, checks := e.counted.values.Load(), e.counted.checks.Load()

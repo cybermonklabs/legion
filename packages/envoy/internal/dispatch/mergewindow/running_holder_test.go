@@ -120,18 +120,21 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	r.issue("ACME-2", "ACME", 2, bRank)
 	r.a = h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
 	h.OpenLinked(1, "ACME-1", r.a, "b1", "main")
-	decision := opts.decision
-	if decision == "" {
-		decision = mergewindow.ReviewDecisionApproved
-	}
-	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable, p.ReviewDecision = mergewindow.MergeableYes, decision })
+	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
+		p.Mergeable = mergewindow.MergeableYes
+		if opts.decision != "" {
+			p.ReviewDecision = opts.decision
+		}
+	})
 	first := holderStart()
 	if opts.first != nil {
 		first = *opts.first
 	}
 	r.firstRead = h.Clock.Now()
 	r.read(1, r.a, first)
-	h.Approve(1, r.a)
+	if opts.decision == "" {
+		h.Approve(1, r.a)
+	}
 	r.b = r.open(2, "ACME-2", true, "s.txt")
 	if opts.bInFlight {
 		r.read(2, r.b, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "failure", holderActions)}})
@@ -308,7 +311,7 @@ func (r *holderRig) wouldTake() mergewindow.BotTake {
 	if i < 0 {
 		r.t.Fatal("#1 is not in the last pass's snapshot")
 	}
-	return r.h.Evaluator.Bot.WouldTake(r.t.Context(), s, s.PullRequests[i])
+	return r.h.Evaluator.Bot.WouldTake(r.t.Context(), s, s.PullRequests[i], mergewindow.BaseHeads(s)[s.PullRequests[i].BaseRef])
 }
 
 func (r *holderRig) mergeMain(head string) string {
@@ -419,7 +422,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 	}{
 		{"failed_frees", []string{"failure"}},
 		{"cancelled_frees", []string{"cancelled"}},
-		{"ended_without_pass_frees", []string{"neutral", "skipped"}},
+		{"ended_without_pass_frees", []string{"timed_out", "action_required"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,13 +441,13 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		})
 	}
 
-	t.Run("unpinned_neutral_beside_pending_frees", func(t *testing.T) {
+	t.Run("unpinned_failure_beside_pending_frees", func(t *testing.T) {
 		t.Parallel()
-		first := holderStart(completedRun("legacy", "neutral", holderOther))
+		first := holderStart(completedRun("legacy", "failure", holderOther))
 		first.statuses = map[string]string{"legacy": "pending"}
 		r := newHolderRig(t, holderOptions{unpinned: true, first: &first})
 		r.pass(false)
-		r.requireFreed("legacy, pinned to no App, neutral beside a pending legacy status")
+		r.requireFreed("legacy, pinned to no App, failed beside a pending legacy status")
 	})
 
 	t.Run("status_only_starts_limit", func(t *testing.T) {
@@ -522,6 +525,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.read(1, merge, holderStart())
 		r.h.Approve(1, merge)
 		r.a = merge
+		r.h.ReadGitHub(2)
 		r.at(start, 80*time.Minute)
 		r.pass(false)
 		restart := r.requireHolds("the merge of main at 80 minutes", "ci-ok shows it", merge)
@@ -562,14 +566,14 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 		e, s := r.last(t)
 		i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
-		admission := mergewindow.Admission{Number: 1, Head: r.a, Kind: mergewindow.NotJudged}
 		if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 }); k >= 0 {
-			admission = e.Admissions[k]
+			t.Fatalf("the window admits #1, a running holder whose ci-ok runs: %+v", e.Admissions[k])
 		}
+		admission := mergewindow.Admission{Number: 1, Head: r.a, Kind: mergewindow.Free}
 		results := mergebot.IssueResults{Read: true}
-		ready := mergebot.Ready(s.PullRequests[i], admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+		ready := mergebot.Ready(s.PullRequests[i], admission, results, s.DefaultBranch, mergewindow.BaseHeads(s)[s.PullRequests[i].BaseRef], s.Producer.DispatchApp)
 		if ready.Ready || ready.Reason != mergebot.LeftOutCIOKNotPassed {
-			t.Fatalf("the bot's readiness of #1, a running holder, is %+v; want it refused for ci-ok", ready)
+			t.Fatalf("the bot's readiness of #1, a running holder, as free is %+v; want it refused for ci-ok", ready)
 		}
 		group := mergebot.Build(mergebot.Input{Repo: mergewindowtest.Repo, ID: uuid.Must(uuid.NewV7()), Now: r.h.Clock.Now(), Mode: mergebot.ModeStage,
 			Snapshot: s, Evaluation: e, Results: map[int]mergebot.IssueResults{1: results, 2: results}, Size: 4})
@@ -695,6 +699,33 @@ func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(
 	r.requireHolds("c1 of ci_repo "+strings.ToUpper(mergewindowtest.Repo)+" alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
 }
 
+// TestARunningHoldersSentenceNamesEachCheckItWaitsOnOnceAndInOrder: #22 ranks above #23, conflicts
+// with it, and holds it as a running holder: its required check ci-ok runs at its head, and the
+// merge bot's running take of #22 waits on its own ci, which has no run yet, and on check c1 of its
+// issue. #23's line names what #22 waits on: the required check first, then its own ci with the
+// record that shows it, then c1, each once. The merge bot's answer of #22 is read for this line in
+// one place with the bot's other answers, so this pins the words across that move.
+func TestARunningHoldersSentenceNamesEachCheckItWaitsOnOnceAndInOrder(t *testing.T) {
+	t.Parallel()
+	s := window(pull(22, issueAt("ACME", 5), func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	}), pull(23, issueAt("ACME", 20)))
+	s.RunningHolderLimit = 90 * time.Minute
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{
+		22: {Running: true, OwnCI: mergewindow.RunningCheck{Name: "ci", Evidence: "the CI record of h22"}, Checks: []string{"c1"}},
+		23: {Take: true},
+	}}
+	heads := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(23), headOf(22))...)).Heads
+	requireKind(t, heads, 23, mergewindow.Held, "", 22)
+	h, v := verdictOf(t, heads, 23)
+	const want = "#22's CI still runs at its head: ci-ok shows it; ci has no run yet, and the CI record of h22 shows it; " +
+		"c1 shows it, and a before_merge result of its issue waits for it. #22 holds as a running holder"
+	if !strings.Contains(v.Line, want) || strings.Count(h.Summary, "ci has no run yet") != strings.Count(h.Summary, "#22's CI still runs") {
+		t.Fatalf("#23's line = %q; want it to contain %q, naming the own ci of #22 once\nsummary:\n%s", v.Line, want, h.Summary)
+	}
+}
+
 func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	required := []string{"ci-ok", checknames.MergeBotCheck}
@@ -770,9 +801,47 @@ func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
 	r.at(r.firstRead, time.Hour)
 	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", appX), queuedRun("ci-ok", appY), completedRun("pr-title", "success", holderActions)}})
 	r.h.PinChecks(appY, "ci-ok")
+	r.h.ReadGitHub(1, 2)
 	r.pass(false)
 	r.requireHeld(t, "the rules take ci-ok from App Y at T+60m, whose run is queued", 2, 1)
 	r.at(r.firstRead, holderLimit+time.Minute)
 	r.pass(false)
 	r.requireFreed("the first pass after T+90m, the limit from T")
+}
+
+// A required merge-window run of Dispatch's own App that still runs is no running required check:
+// the window posts that check, and readiness does not count it, so #1, whose ci-ok passed, is
+// ready with no running check. Each row requires merge-window, pinned to Dispatch's App or to no
+// App, with its newest run in progress.
+//
+// Fails where RunningHolder counts the window's own run as a running required check.
+func TestTheWindowsOwnRunIsNoRunningRequiredCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		pins []int64
+	}{
+		{"pinned_to_dispatchs_app", []int64{mergewindowtest.DispatchApp}},
+		{"unpinned", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := pull(1, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, checknames.MergeWindowCheck)
+				if row.pins != nil {
+					o.Rules.Checks.CheckApps[checknames.MergeWindowCheck] = row.pins
+				}
+				o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+					Name: checknames.MergeWindowCheck, App: mergewindowtest.DispatchApp, Run: 7, State: "IN_PROGRESS",
+				})
+			})
+			producer := mergewindow.AdmissionProducer{DispatchApp: mergewindowtest.DispatchApp}
+			checks, ok := mergewindow.RunningHolder(p, "base", producer, mergewindow.BranchRulesAdmission)
+			if !ok || len(checks) != 0 {
+				t.Fatalf("RunningHolder is %v, ok %t; want no running check, ok true", checks, ok)
+			}
+		})
+	}
 }
