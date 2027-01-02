@@ -1,4 +1,4 @@
-# INFRA-10507, reviewer: state at 2027-01-02 08:32Z
+# INFRA-10507, reviewer: state at 2027-01-02 08:48Z
 
 Side pull requests: `submit_review` with `pull_request` and the full `head`, and no `handoff_complete`. Only #20148 gets `handoff_complete`.
 Where `submit_review` answers REVIEW_HEAD_MOVED with an older head, the daemon's record is behind: ask the architect for `assign_review` at GitHub's head.
@@ -63,3 +63,10 @@ Closed: #22171 had landed the same file on main.
 - I run api/tests/search:search_test at d25a01fdebef myself (started 08:27Z): the merge solved related_terms_test.go by hand.
 - The tester runs store_test and all of c-values-kept at d25a01fdebef beside v102.6.0 (production now) and v102.7.1, and carries the runs beside v102.0.0 and v102.3.0 from c5aef536659d. store_test at c5aef536659d had eight red parts: one ours (shard 28), seven from a slow machine.
 - review-20148.md is the draft of the review. Fill the places TESTER and SEARCH, then submit_review with the full head, then handoff_complete.
+
+## 08:48Z
+- search_test at d25a01fdebef: run 20270102T082600Z-d25a01fdebef-2814, exit 0, six shards passed: False. The draft review holds it; only the places TESTER are left.
+- #22573 at 5311d24188b4: ci and merge-window green, GitHub counts my approval. My process reads that head now (LEGION_REVIEW_HEAD); give #20148's pull_request and full head by hand.
+- #22573 and #22835 were not merged at 08:38Z; the architect handles the merge train.
+- Nobody has approved #20148. At 08:38Z c-values-kept had no result there.
+- Second update round of the pod: ends 09:00:34Z.
