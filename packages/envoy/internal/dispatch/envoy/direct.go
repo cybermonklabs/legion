@@ -231,7 +231,11 @@ func (d *Direct) running(ctx context.Context, sessionID string, process *string)
 	case read.State == listenerwire.ResolvedUnknown && present:
 		return found, record, nil
 	}
-	return Session{}, native.Presence{}, lookupNotFoundError{handoff: read.Handoff}
+	absent := lookupNotFoundError{handoff: read.Handoff}
+	if read.State == listenerwire.ResolvedGone {
+		absent.goneLastSeen = read.LastSeen
+	}
+	return Session{}, native.Presence{}, absent
 }
 
 // presentSession is the session that held records, and not present where its newest record is past

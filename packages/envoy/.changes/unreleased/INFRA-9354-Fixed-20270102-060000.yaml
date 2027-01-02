@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SESSION_DELIVERY=envoy`, Dispatch's outbox and API read from Envoy's presence
+  whether the session that holds a role runs. Before, they read the listener's session store, which
+  has no record of a session that is registered on the new path alone: a project's controller feed
+  waited and never went to such a controller, and the answer to a write named such a holder as one
+  that gets its copy later.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-9354
