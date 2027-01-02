@@ -25,25 +25,17 @@ import (
 // SEEN), their agents, agents without a project, broker tokens, a service-account token, the shared token and an anonymous
 // caller make searches, and each reader reads them by the server's rules (searchRecordSeenWhereSQL) and by the row policy
 // on the request role, first while nothing is private and then with HIDDEN and SEEN9 private to alice. The readers include
-// a service-account token and the shared token. The rule of the list is compared with every search, and the rule of an
-// opened hit (searchRecordOfItsMakerSeenSQL) with the reader's own searches, the only ones whose hit the route records. The
-// policy gives more only in eight named cases: a personal token that names no session reads its person's searches without
-// a project filter; a full member reads the search of an agent that has worked in a project the reader does not see,
-// though not when it searched, for an agent with a project of its own and for one without; a reader of every project reads
-// the search of an agent that was never recorded; while nothing is private, a reader that does not see every project reads
-// a search whose list of projects was cut off; a restricted member reads their own key search; the maker reads a key search
-// whose key names a project that was made after it; and a restricted member, and their agent, read their own search without
-// a project filter, which only the rule of an opened hit gives them, while tess and rita's agent do not read rita's. It
-// gives less only while a project is private: to a full member a search whose filter names a project that does not exist,
-// the search of an agent recorded only after it, and to a service-account token, for a hit it opened, its own search
-// without a project filter. Each case must happen here.
+// a service-account token, the shared token and a second agent of rita. The rule of the list is compared with every search,
+// and the rule of an opened hit (searchRecordOfItsMakerSeenSQL) with the searches that each credential of the reader made,
+// the only ones whose hit the route records. They differ only in the cases that differences names, the wider ones as the
+// comment on searchRecordPredicate lists them, and each case must happen here.
 func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	const dave, rita, tess = "dave@example.com", "rita@example.com", "tess@example.com"
 	const alicesAgent, davesAgent, ritasAgent, roaming, recordedLate = "alices-agent", "daves-agent", "ritas-agent", "roaming-agent", "recorded-late-agent"
-	const neverRecorded, service = "never-recorded-agent", "ci/lantern-indexer"
+	const neverRecorded, service, ritasSecondAgent = "never-recorded-agent", "ci/lantern-indexer", "ritas-second-agent"
 	for _, project := range []string{"SEEN", "HIDDEN"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Lanternwick roster", "Notes on the roster.")
 	}
@@ -62,6 +54,7 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 		{Session: alicesAgent, Person: "alice", Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
 		{Session: davesAgent, Person: dave, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
 		{Session: ritasAgent, Person: rita, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
+		{Session: ritasSecondAgent, Person: rita, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
 		{Session: roaming},
 	} {
 		if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
@@ -99,6 +92,7 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 		{"rita's search for the key SEEN-1", "user", rita, `{"project_count":1}`, "", "SEEN-1"},
 		{"dave's search for the key SEEN99, made before SEEN9", "user", dave, `{"project_count":2}`, "", "SEEN99"},
 		{"alice's broker token's search", "broker-token", "alice", `{}`, alicesAgent, ""},
+		{"the search that rita's agent made for her with its broker token", "broker-token", rita, `{}`, ritasAgent, ""},
 		{"the search of a service's broker token", "broker-token", "service:lantern", `{}`, "", ""},
 		{"the search of a results token", "broker-token", "ci-results:run-7", `{}`, "", ""},
 		{"the service-account token's search", "service", service, `{}`, "", ""},
@@ -196,12 +190,13 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 	sees := func(viewer model.Viewer, keys ...string) bool {
 		return !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(viewer.Sees, key) })
 	}
+	const ofTheList, ofAnOpenedHit = "the server's rule of the list", "the server's rule of an opened hit"
 	type difference struct {
-		name      string
-		wider     bool
-		openedHit bool
-		holds     func(hiddenPrivate bool, viewer model.Viewer, made search) bool
-		seen      int
+		name  string
+		wider bool
+		only  string
+		holds func(hiddenPrivate bool, viewer model.Viewer, made search) bool
+		seen  int
 	}
 	elsewhere := func(agent string) func(bool, model.Viewer, search) bool {
 		return func(_ bool, viewer model.Viewer, made search) bool {
@@ -232,9 +227,9 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
 				return hiddenPrivate && made.words == "SEEN99" && made.caller == viewer.Person && !sees(viewer, "SEEN9")
 			}},
-		{name: "a restricted member, and their agent, read their own search without a project filter, which the rule of an opened hit gives them too", wider: true,
+		{name: "a restricted member, and their agent, read their own search without a project filter, which the rule of an opened hit gives them too", wider: true, only: ofTheList,
 			holds: func(_ bool, viewer model.Viewer, made search) bool {
-				return !viewer.Open && made.filters == `{}` && (made.kind == "session" && made.caller == viewer.Session ||
+				return !viewer.Open && made.filters == `{}` && (viewer.Session != "" && (made.kind == "session" && made.caller == viewer.Session || made.acting == viewer.Session) ||
 					viewer.Session == "" && slices.Contains([]string{"user", "token", "broker-token"}, made.kind) && made.caller == viewer.Person)
 			}},
 		{name: "a full member does not read a search whose filter names a project that does not exist",
@@ -245,7 +240,7 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
 				return hiddenPrivate && viewer.Open && made.caller == recordedLate
 			}},
-		{name: "a service-account token does not read, for a hit it opened, its own search without a project filter", openedHit: true,
+		{name: "a service-account token does not read, for a hit it opened, its own search without a project filter", only: ofAnOpenedHit,
 			holds: func(hiddenPrivate bool, _ model.Viewer, made search) bool {
 				return hiddenPrivate && made.kind == "service" && made.filters == `{}`
 			}},
@@ -259,50 +254,52 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 		token := withoutHidden(alice)
 		token.AtOwnSignIn = false
 		for _, reader := range []struct {
-			name   string
-			viewer model.Viewer
-			opener caller
+			name    string
+			viewer  model.Viewer
+			openers []caller
 		}{
-			{"alice at her sign-in", alice, caller{"user", "alice"}},
-			{"alice's agent", agentOf(withoutHidden(alice), alicesAgent), caller{"session", alicesAgent}},
-			{"alice's personal token", token, caller{"token", "alice"}},
-			{"dave", daveAtSignIn, caller{"user", dave}},
-			{"rita", ritaAtSignIn, caller{"user", rita}},
-			{"rita's agent", agentOf(ritaAtSignIn, ritasAgent), caller{"session", ritasAgent}},
-			{"tess", tessAtSignIn, caller{"user", tess}},
-			{"the service-account token", resolve(serviceToken), caller{"service", service}},
-			{"the shared token", resolve(sharedToken), caller{"shared-token", ""}},
+			{"alice at her sign-in", alice, []caller{{"user", "alice"}}},
+			{"alice's agent", agentOf(withoutHidden(alice), alicesAgent), []caller{{"session", alicesAgent}, {"broker-token", "alice"}}},
+			{"alice's personal token", token, []caller{{"token", "alice"}}},
+			{"dave", daveAtSignIn, []caller{{"user", dave}}},
+			{"rita", ritaAtSignIn, []caller{{"user", rita}}},
+			{"rita's agent", agentOf(ritaAtSignIn, ritasAgent), []caller{{"session", ritasAgent}, {"broker-token", rita}}},
+			{"rita's second agent", agentOf(ritaAtSignIn, ritasSecondAgent), []caller{{"session", ritasSecondAgent}, {"broker-token", rita}}},
+			{"tess", tessAtSignIn, []caller{{"user", tess}}},
+			{"the service-account token", resolve(serviceToken), []caller{{"service", service}}},
+			{"the shared token", resolve(sharedToken), []caller{{"shared-token", ""}}},
 		} {
 			policy := byPolicy(reader.name, reader.viewer)
-			opened := func(read []string) []string {
-				return slices.DeleteFunc(slices.Clone(read), func(id string) bool {
-					return named[id].kind != reader.opener.kind || named[id].caller != reader.opener.id
-				})
-			}
-			for _, rule := range []struct {
-				name           string
-				openedHit      bool
+			type comparison struct {
+				rule           string
 				server, policy []string
-			}{
-				{"the server's rule of the list", false, byServer(reader.viewer, nil), policy},
-				{"the server's rule of an opened hit", true, opened(byServer(reader.viewer, &reader.opener)), opened(policy)},
-			} {
-				for _, id := range slices.Concat(rule.server, rule.policy) {
-					wider := slices.Contains(rule.policy, id)
-					if wider == slices.Contains(rule.server, id) {
+			}
+			comparisons := []comparison{{ofTheList, byServer(reader.viewer, nil), policy}}
+			for _, opener := range reader.openers {
+				madeByIt := func(read []string) []string {
+					return slices.DeleteFunc(slices.Clone(read), func(id string) bool {
+						return named[id].kind != opener.kind || named[id].caller != opener.id
+					})
+				}
+				comparisons = append(comparisons, comparison{ofAnOpenedHit, madeByIt(byServer(reader.viewer, &opener)), madeByIt(policy)})
+			}
+			for _, compared := range comparisons {
+				for _, id := range slices.Concat(compared.server, compared.policy) {
+					wider := slices.Contains(compared.policy, id)
+					if wider == slices.Contains(compared.server, id) {
 						continue
 					}
 					made := named[id]
 					at := slices.IndexFunc(differences, func(known *difference) bool {
-						return known.wider == wider && (rule.openedHit || !known.openedHit) && known.holds(hiddenPrivate, reader.viewer, made)
+						return known.wider == wider && (known.only == "" || known.only == compared.rule) && known.holds(hiddenPrivate, reader.viewer, made)
 					})
 					switch {
 					case at >= 0:
 						differences[at].seen++
 					case wider:
-						t.Errorf("%s, the row policy gives %s %q, which %s does not list", state, reader.name, made.name, rule.name)
+						t.Errorf("%s, the row policy gives %s %q, which %s does not list", state, reader.name, made.name, compared.rule)
 					default:
-						t.Errorf("%s, the row policy does not give %s %q, which %s lists", state, reader.name, made.name, rule.name)
+						t.Errorf("%s, the row policy does not give %s %q, which %s lists", state, reader.name, made.name, compared.rule)
 					}
 				}
 			}
