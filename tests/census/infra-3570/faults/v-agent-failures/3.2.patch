@@ -1,0 +1,11 @@
+Fault: A child architect's repeated failure also sends the controller a copy of its parent's remedy obligation in the joined scenario.
+Expect: the child architect's repeated failure queued [1-9][0-9]* controller notices, want none: its remedy is its parent's
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec558..db9cb0d9739 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -257,3 +257,3 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx,
+ 	}
+-	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths || !claim.IsTreeRoot(c.Issue, c.Tree) {
++	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths {
+ 		return err
