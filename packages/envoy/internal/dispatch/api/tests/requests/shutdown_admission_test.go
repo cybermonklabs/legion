@@ -495,7 +495,7 @@ func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestio
 	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
 		t.Fatalf("the sweep pass once detached work closed returned %v, want nil", err)
 	}
-	if keys := apitest.KeysOf(sends); len(keys) != 0 {
+	if keys := apitest.KeysOf(listener); len(keys) != 0 {
 		t.Fatalf("the sweep pass once detached work closed sent %v, want nothing", keys)
 	}
 	var owed bool
