@@ -61,7 +61,7 @@ type turnedGaps struct {
 	first   int
 }
 
-func fanoutWorldAt(t *testing.T, start State, follow func(slice.State, *gate) slice.State) *fanoutWorld {
+func fanoutWorldAt(t *testing.T, start State, follow func(*fanoutRig, slice.State) slice.State) *fanoutWorld {
 	t.Helper()
 	w := &fanoutWorld{fanoutRig: newFanoutRig(t), replicas: map[string]*replica{}, turned: map[string]turnedGaps{}}
 	w.follow = follow
@@ -140,7 +140,11 @@ func (a loopArm) Carry(ctx context.Context, step Step) error {
 	case "pause", "resume", "followTail":
 		return nil
 	case "push":
-		_, err := a.sent(ctx, newIn(step.After.InFlight, step.Before.InFlight)[0])
+		w, sends := newIn(step.After.InFlight, step.Before.InFlight)
+		if !sends {
+			return errNoWrite
+		}
+		_, err := a.sent(ctx, w)
 		return err
 	case "storeApply":
 		return a.stores(ctx, step)
@@ -159,10 +163,10 @@ func (a loopArm) Carry(ctx context.Context, step Step) error {
 	case "takeover":
 		return a.takeover(name, step.After)
 	case "writeM":
-		_, err := a.place(ctx, name, step.After.Bucket.MailboxPlace, 0)
+		_, err := a.place(ctx, name, 0, step)
 		return err
 	case "writePlace":
-		return a.writePlace(ctx, name, step.After.Bucket)
+		return a.writePlace(ctx, name, step)
 	}
 	session, err := Pick[string](step, "s")
 	if err != nil {
@@ -195,25 +199,23 @@ func (a loopArm) takeover(name string, after State) error {
 	return nil
 }
 
-// newIn gives the writes of a that b lacks.
-func newIn(a, b Set[Write]) []Write {
-	var added []Write
-	for _, w := range a {
-		found := false
-		for _, other := range b {
-			found = found || other.ID == w.ID && other.Stage == w.Stage
-		}
-		if !found {
-			added = append(added, w)
-		}
+var errNoWrite = errors.New("the model has no write in this step")
+
+// newIn gives the first write of a that b lacks.
+func newIn(a, b Set[Write]) (Write, bool) {
+	at := slices.IndexFunc(a, func(w Write) bool {
+		return !slices.ContainsFunc(b, func(other Write) bool { return other.ID == w.ID && other.Stage == w.Stage })
+	})
+	if at < 0 {
+		return Write{}, false
 	}
-	return added
+	return a[at], true
 }
 
 // handle compares the write of a session's next log number with the model's. Where the model only passes the number, no
 // copy of it may wait.
 func (a loopArm) handle(ctx context.Context, name, session string, step Step) error {
-	for _, w := range newIn(step.After.InFlight, step.Before.InFlight) {
+	if w, sends := newIn(step.After.InFlight, step.Before.InFlight); sends {
 		_, err := a.sent(ctx, w)
 		return err
 	}
@@ -271,31 +273,99 @@ func sameEntry(header native.CopyHeader, gap native.FanoutGap, log, gapLog, gapT
 }
 
 func (a loopArm) stores(ctx context.Context, step Step) error {
-	w := newIn(step.Before.InFlight, step.After.InFlight)[0]
+	w, lands := newIn(step.Before.InFlight, step.After.InFlight)
+	if !lands {
+		return errNoWrite
+	}
 	held, err := a.sent(ctx, w)
 	if err != nil {
 		return err
 	}
 	held.unheard = step.After.Env.Budget["lost"] < step.Before.Env.Budget["lost"]
-	return a.keeps(ctx, a.replicas[w.Replica].gate, held, step)
+	return a.keeps(ctx, w.Replica, held, step)
 }
 
 func (a loopArm) missingRowGap(ctx context.Context, name, session string, step Step) error {
-	at := a.replicas[name].gate
-	held, err := at.next(ctx, copyWrite, a.session(session))
+	held, err := a.replicas[name].gate.next(ctx, copyWrite, a.session(session))
 	if err != nil {
 		return err
 	}
 	if held.gap.Reason == native.FanoutGapStoodStill {
 		a.turned[session] = turnedGaps{name, step.After.Mailbox.Last}
 	}
-	return a.keeps(ctx, at, held, step)
+	return a.keeps(ctx, name, held, step)
+}
+
+// looks is how often the slice looks at the log before a write of it lands. Two would do, but the first one that ends
+// can have begun before the write came to the gate, and the slice reads the mailboxes beside its looks.
+const looks = 4
+
+// looksAgain gives the slice the time to send a place that counts the next write as stored: it sends one only after a
+// look at the log. Each place that it sends until then lands, since a place at the gate keeps back the next one.
+func (a loopArm) looksAgain(ctx context.Context, name string, step Step) error {
+	r := a.replicas[name]
+	from := r.Counts().Looks
+	return until(ctx, "its next looks at the log", func() (bool, error) {
+		over := r.Counts().Looks >= from+looks
+		select {
+		case <-r.ended:
+			over = true
+		default:
+		}
+		held, _ := r.gate.find(func(w *heldWrite) bool { return w.kind == placeWrite })
+		if held == nil {
+			return over, nil
+		}
+		from = r.Counts().Looks
+		return false, a.passes(ctx, r.gate, held, step.Before)
+	})
+}
+
+// passes lets a place land that passes nothing but what is stored: each list by the row of its session, each message by
+// the row of each session that it is for, and each number of the mailboxes by the row of its session. What the stored
+// place has passed was judged as that place came.
+func (a loopArm) passes(ctx context.Context, at *gate, sent *heldWrite, before State) error {
+	stood, _, err := a.states.ReadPlace(ctx, replayedSlice)
+	if err != nil {
+		return err
+	}
+	for session := range before.Bucket.Rows {
+		row, err := a.rowOf(ctx, session)
+		if err != nil {
+			return err
+		}
+		for seq := stood.LogSeq + 1; seq <= sent.place.LogSeq; seq++ {
+			entry := before.Log.Entries[int(seq)]
+			lists := entry.Kind == "list" && entry.Session == session && row.list < seq
+			if lists || int(seq) >= before.Log.First && row.log < seq && slices.Contains(before.Ghost.Due[entry.UID], session) {
+				return fmt.Errorf("the slice sends %s before the row of %s for log number %d is stored", sent, session, seq)
+			}
+		}
+		for _, c := range before.Mailbox.Copies {
+			if seq := uint64(c.Seq); c.Session == session && seq > max(stood.MailboxSeq, row.copy) && seq <= sent.place.MailboxSeq {
+				return fmt.Errorf("the slice sends %s before the row of %s for copy %d is stored", sent, session, seq)
+			}
+		}
+	}
+	if held, _ := at.find(func(w *heldWrite) bool {
+		gap := w.gap.LastLostLogSeq
+		return w.kind == copyWrite && (sent.place.MailboxSeq > w.end || gap > stood.LogSeq && gap <= sent.place.LogSeq)
+	}); held != nil {
+		return fmt.Errorf("the slice sends %s before %s is stored", sent, held)
+	}
+	return at.land(ctx, sent, true)
 }
 
 // keeps lets a copy or a gap land and compares the mailboxes. No row and no place may count it as stored before.
-func (a loopArm) keeps(ctx context.Context, at *gate, held *heldWrite, step Step) error {
+func (a loopArm) keeps(ctx context.Context, name string, held *heldWrite, step Step) error {
+	if err := a.looksAgain(ctx, name, step); err != nil {
+		return err
+	}
+	at := a.replicas[name].gate
 	if through := max(held.copy.LogSeq, held.gap.LastLostLogSeq); through > 0 {
-		if early := at.covering(held.session, through); early != nil {
+		if early, _ := at.find(func(w *heldWrite) bool {
+			return w.kind == rowWrite && w.session == held.session && w.row.LogSeq >= through
+		}); early != nil {
 			return fmt.Errorf("the slice sends %s before %s is stored", early, held)
 		}
 	}
@@ -306,12 +376,12 @@ func (a loopArm) keeps(ctx context.Context, at *gate, held *heldWrite, step Step
 }
 
 func (w *fanoutWorld) holdsCopies(ctx context.Context, want Mailbox) error {
-	info, err := w.raw.StreamInfo(native.MailboxStream, nats.Context(ctx))
+	end, err := w.mailboxEnd(ctx)
 	if err != nil {
 		return err
 	}
-	if info.State.LastSeq != uint64(want.Last) {
-		return fmt.Errorf("the mailboxes end at %d, and the model's at %d", info.State.LastSeq, want.Last)
+	if end != uint64(want.Last) {
+		return fmt.Errorf("the mailboxes end at %d, and the model's at %d", end, want.Last)
 	}
 	copies, _ := w.asTurned(want.Copies)
 	for _, c := range copies {
@@ -363,33 +433,42 @@ func modelRow(log Log, row Row) rowNumbers {
 }
 
 // keepsUp says that a row of the slice holds what the model's row does. The slice names a list as soon as it reads it,
-// and the model only after each earlier message of the session, so a later list that stands in the log is right too.
-func (n rowNumbers) keepsUp(want rowNumbers, log Log, session string) bool {
-	if n.copy != want.copy || n.log != want.log || n.list < want.list {
-		return false
+// and the model only after each earlier message of the session, so a later list is right too.
+func (n rowNumbers) keepsUp(want rowNumbers) bool {
+	return n.copy == want.copy && n.log == want.log && n.list >= want.list
+}
+
+// gives says whether a session can have a row: its list is one of the session, and with its copy comes the highest log
+// number that the session's mailbox tells of up to there.
+func (w *fanoutWorld) gives(session string, row rowNumbers, state State) bool {
+	stands, highest := row.copy == 0, 0
+	copies, _ := w.asTurned(state.Mailbox.Copies)
+	for _, c := range copies {
+		if c.Session != session || uint64(c.Seq) > row.copy {
+			continue
+		}
+		stands, highest = stands || uint64(c.Seq) == row.copy, max(highest, c.LogSeq)
+		if c.GapLog != 0 {
+			highest = max(highest, c.GapTo)
+		}
 	}
-	entry := log.Entries[int(n.list)]
-	return n.list == want.list || entry.Kind == "list" && entry.Session == session
+	list := state.Log.Entries[int(row.list)]
+	return stands && row.log == uint64(highest) && list.Kind == "list" && list.Session == session
 }
 
 // writeRow lets the slice's rows land until the store, or for a former owner the refused write, has come to the model's.
 func (a loopArm) writeRow(ctx context.Context, name, session string, step Step) error {
 	at, keeps := a.replicas[name].gate, step.After.Bucket.RowRevisions[session] > step.Before.Bucket.RowRevisions[session]
-	stood := modelRow(step.Before.Log, step.Before.Bucket.Rows[session])
 	want := modelRow(step.After.Log, step.After.Bucket.Rows[session])
 	if !keeps {
 		want = modelRow(step.Before.Log, step.Before.Replicas[name].Rows[session])
-	}
-	named := want.list
-	if want.log > stood.log {
-		named = max(named, want.log)
 	}
 	for {
 		got, err := a.rowOf(ctx, session)
 		if err != nil {
 			return err
 		}
-		if keeps && got.keepsUp(want, step.After.Log, session) {
+		if keeps && got.keepsUp(want) {
 			return nil
 		}
 		held, err := at.next(ctx, rowWrite, a.session(session))
@@ -397,16 +476,16 @@ func (a loopArm) writeRow(ctx context.Context, name, session string, step Step) 
 			return err
 		}
 		next := numbersOf(held.row)
-		if next.copy > want.copy || next.log > want.log || next.list > want.list && !next.keepsUp(rowNumbers{next.copy, next.log, want.list}, step.After.Log, session) {
+		if next.copy > want.copy || next.log > want.log || !a.gives(session, next, step.Before) {
 			return fmt.Errorf("the slice stores %s, and the model's row is %+v", held, want)
 		}
-		if early := at.covering("", named); early != nil && want != stood {
-			return fmt.Errorf("the slice sends %s before %s is stored", early, held)
+		if err := a.looksAgain(ctx, name, step); err != nil {
+			return err
 		}
 		if err := at.land(ctx, held, keeps); err != nil {
 			return err
 		}
-		if !keeps && next.keepsUp(want, step.After.Log, session) {
+		if !keeps && next.keepsUp(want) {
 			return nil
 		}
 	}
@@ -420,9 +499,10 @@ func (w *fanoutWorld) rowOf(ctx context.Context, session string) (rowNumbers, er
 	return numbersOf(row), err
 }
 
-// place waits for a place that reaches both numbers, and lets each lower one land before it.
-func (a loopArm) place(ctx context.Context, name string, mailbox, log int) (*heldWrite, error) {
-	at := a.replicas[name].gate
+// place waits for a place that reaches the log number and the mailbox number of the model, and lets each lower one land
+// before it.
+func (a loopArm) place(ctx context.Context, name string, log int, step Step) (*heldWrite, error) {
+	at, mailbox := a.replicas[name].gate, step.After.Bucket.MailboxPlace
 	for {
 		held, err := at.next(ctx, placeWrite, "")
 		if err != nil {
@@ -434,14 +514,15 @@ func (a loopArm) place(ctx context.Context, name string, mailbox, log int) (*hel
 		if held.place.MailboxSeq == uint64(mailbox) && held.place.LogSeq >= uint64(log) {
 			return held, nil
 		}
-		if err := at.land(ctx, held, true); err != nil {
+		if err := a.passes(ctx, at, held, step.Before); err != nil {
 			return nil, err
 		}
 	}
 }
 
-func (a loopArm) writePlace(ctx context.Context, name string, want Bucket) error {
-	held, err := a.place(ctx, name, want.MailboxPlace, want.PlaceSeq)
+func (a loopArm) writePlace(ctx context.Context, name string, step Step) error {
+	want := step.After.Bucket
+	held, err := a.place(ctx, name, want.PlaceSeq, step)
 	if err != nil {
 		return err
 	}
@@ -476,21 +557,28 @@ func (w *fanoutWorld) nothingLeft(end State) error {
 	return w.holdsCopies(w.ctx, end.Mailbox)
 }
 
-// placeFirst answers that a row is stored before it is, and stores it only once the slice has sent the place that covers
-// it.
-type placeFirst struct {
-	slice.State
-	gate *gate
+// rowsAnswered tells the slice that a row is stored as soon as the slice sends it.
+type rowsAnswered struct{ slice.State }
+
+func (s rowsAnswered) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (state.Answer, error) {
+	go func() { _, _ = s.State.WriteRow(context.WithoutCancel(ctx), slice, session, row, revision) }()
+	return state.Answer{Outcome: state.Stored, Seq: revision + 1}, nil
 }
 
-func (s placeFirst) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (state.Answer, error) {
-	go func() {
-		_, err := s.gate.await(context.WithoutCancel(ctx), func(w *heldWrite) bool { return w.kind == placeWrite && w.place.LogSeq >= row.List.LogSeq })
-		if err == nil {
-			_, _ = s.State.WriteRow(context.WithoutCancel(ctx), slice, session, row, revision)
-		}
-	}()
-	return state.Answer{Outcome: state.Stored, Seq: revision + 1}, nil
+// endPassed puts the last number of the mailboxes into each place. The slice hears of no answer, so it sends its place
+// again after each look.
+type endPassed struct {
+	slice.State
+	rig *fanoutRig
+}
+
+func (s endPassed) WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner state.Owner) (state.Answer, error) {
+	end, err := s.rig.mailboxEnd(ctx)
+	if err == nil {
+		place.MailboxSeq = end
+		_, err = s.State.WritePlace(ctx, slice, place, owner)
+	}
+	return state.Answer{}, err
 }
 
 func (w *fanoutWorld) replays(trace Trace) error {
@@ -523,12 +611,28 @@ func TestTheSliceKeepsTheWayAModel(t *testing.T) {
 }
 
 // TestThePlaceBeforeTheRowDisagreesWithTheModel replays the smallest history on code that follows one rule other than the
-// model's: it stores the place before the row.
+// model's: a number of the place passes what no row holds yet, and the place comes with the slice's next look.
 func TestThePlaceBeforeTheRowDisagreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	trace := tracesOf[State](t, "fanout_replay.qnt", "wayAOneCopy", 1, 11)[0]
-	w := fanoutWorldAt(t, trace.Start, func(s slice.State, g *gate) slice.State { return placeFirst{State: s, gate: g} })
-	err := w.replays(trace)
-	require.ErrorContains(t, err, "step 3 (writeRow)")
-	require.ErrorContains(t, err, "the slice sends a place with log number 1 and mailbox number 0 before a row with copy 0, log number 0")
+	for _, fault := range []struct {
+		name, step, place string
+		follow            func(*fanoutRig, slice.State) slice.State
+	}{
+		{
+			"the log number", "step 3 (writeRow)", "the slice sends a place with log number 1 and mailbox number 0 before the row of s1 for log number 1 is stored",
+			func(_ *fanoutRig, s slice.State) slice.State { return rowsAnswered{s} },
+		},
+		{
+			"the mailbox number", "step 9 (writeRow)", "the slice sends a place with log number 1 and mailbox number 1 before the row of s1 for copy 1 is stored",
+			func(r *fanoutRig, s slice.State) slice.State { return endPassed{State: s, rig: r} },
+		},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			err := fanoutWorldAt(t, trace.Start, fault.follow).replays(trace)
+			require.ErrorContains(t, err, fault.step)
+			require.ErrorContains(t, err, fault.place)
+		})
+	}
 }

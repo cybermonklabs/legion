@@ -8,9 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,10 +21,10 @@ func TestANewOwnerCopiesMailBelowTheListThatTheRowNames(t *testing.T) {
 			rig := newRig(t)
 			rig.begun()
 			session := rig.name(0)
-			both := rightsOf{context: fanouttest.FixtureContext(session + " with both projects"), projects: []string{"ACME", "BETA"}}
-			then := both
+			both, one, names := rig.twoRights(session)
+			then, under := both, "both"
 			if narrower {
-				then = rightsOf{context: fanouttest.FixtureContext(session + " with one project"), projects: []string{"ACME"}}
+				then, under = one, "one"
 			}
 			earlier := rig.listWith(session, both, "notifications.dispatch.issue.BETA.>")
 			held := make(chan route.Copy, 8)
@@ -54,26 +51,17 @@ func TestANewOwnerCopiesMailBelowTheListThatTheRowNames(t *testing.T) {
 			last := rig.issueEvent("ACME")
 			rig.passed(last)
 			want := []string{
-				fmt.Sprintf("message of %d by list %d under %s", owed[0], earlier, both.context),
-				fmt.Sprintf("message of %d by list %d under %s", owed[1], earlier, both.context),
-				fmt.Sprintf("message of %d by list %d under %s", last, later, then.context),
+				fmt.Sprintf("message of %d by list %d under both", owed[0], earlier),
+				fmt.Sprintf("message of %d by list %d under both", owed[1], earlier),
+				fmt.Sprintf("message of %d by list %d under %s", last, later, under),
 			}
 			if narrower {
-				want = slices.Insert(want, 2, fmt.Sprintf("project_removed of %d by list %d under %s", later, later, then.context))
+				want = slices.Insert(want, 2, fmt.Sprintf("project_removed BETA of %d by list %d under one", later, later))
 			}
-			copies := rig.copies(session)
-			var got []string
-			for _, c := range copies {
-				raw, err := rig.raw.GetMsg(native.MailboxStream, c.seq, nats.Context(rig.ctx))
-				if err != nil {
-					t.Fatal(err)
-				}
-				under := strings.TrimPrefix(raw.Subject, native.SessionMailboxPrefix+session+".")
-				got = append(got, fmt.Sprintf("%s of %d by list %d under %s", c.header.Kind, c.header.LogSeq, c.header.ListSeq, under))
-			}
-			if !slices.Equal(got, want) {
+			if got := rig.heldBy(session, names); !slices.Equal(got, want) {
 				t.Fatalf("the mailbox holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
+			copies := rig.copies(session)
 			if row, _ := rig.row(session); row.Copy != copies[len(copies)-1].seq || row.LogSeq != last || row.List == nil || row.List.LogSeq != later {
 				t.Fatalf("the row ends as %+v, want copy %d of message %d and list %d", row, copies[len(copies)-1].seq, last, later)
 			}

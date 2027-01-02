@@ -56,7 +56,7 @@ type fanoutRig struct {
 	keeping  sync.Mutex
 	lists    []slice.StoredList
 	// follow, where a test sets it, puts code with a rule of its own between the slice and the gate.
-	follow func(slice.State, *gate) slice.State
+	follow func(*fanoutRig, slice.State) slice.State
 }
 
 // placeTimes gives the places of the slices that no test runs as written just now.
@@ -270,6 +270,14 @@ func (r *fanoutRig) entryAt(ctx context.Context, seq uint64) (session string, he
 	return r.sessionOf(raw.Subject), header, gap, err
 }
 
+func (r *fanoutRig) mailboxEnd(ctx context.Context) (uint64, error) {
+	info, err := r.raw.StreamInfo(native.MailboxStream, nats.Context(ctx))
+	if err != nil {
+		return 0, err
+	}
+	return info.State.LastSeq, nil
+}
+
 // standing gives the log's list entries. The pass over old mail reads them while the rig writes more.
 func (r *fanoutRig) standing() []slice.StoredList {
 	r.keeping.Lock()
@@ -406,6 +414,7 @@ type replica struct {
 	gate  *gate
 	begin func()
 	stop  func()
+	ended chan struct{}
 }
 
 // replayConfig has no margin below the time of a loss. The margin is there for servers whose clocks differ, and is
@@ -425,7 +434,7 @@ func (r *fanoutRig) take(process string) (slice.Start, error) {
 func (r *fanoutRig) runs(process string, start slice.Start, set func(*slice.Dependencies, *gate)) *replica {
 	ctx, kill := context.WithCancel(r.ctx)
 	held := newGate(ctx.Done())
-	writer := copywrite.New(gatedMail{JetStream: r.js, gate: held, of: r.sessionOf}, copywrite.Config{
+	writer := copywrite.New(gatedMail{JetStream: r.js, gate: held, rig: r}, copywrite.Config{
 		MailboxID: start.Stores.Mailboxes.ID(), QuietOpen: 4, RequestTimeout: time.Hour,
 	})
 	mailboxes := look.NewStreamLeader(r.js, native.MailboxStream)
@@ -442,10 +451,13 @@ func (r *fanoutRig) runs(process string, start slice.Start, set func(*slice.Depe
 		},
 	}
 	set(&d, held)
-	p := &replica{Runner: slice.New(replayConfig, d), from: start, gate: held}
+	p := &replica{Runner: slice.New(replayConfig, d), from: start, gate: held, ended: make(chan struct{})}
 	var running sync.WaitGroup
 	p.begin = func() {
-		running.Go(func() { r.t.Logf("the run of %s ends: %v", process, p.Run(ctx, start)) })
+		running.Go(func() {
+			defer close(p.ended)
+			r.t.Logf("the run of %s ends: %v", process, p.Run(ctx, start))
+		})
 	}
 	p.stop = func() {
 		kill()
@@ -465,7 +477,7 @@ func (r *fanoutRig) takes(process string) (*replica, error) {
 	p := r.runs(process, start, func(d *slice.Dependencies, held *gate) {
 		d.State = &gatedState{State: r.states, gate: held, placed: start.Place}
 		if r.follow != nil {
-			d.State = r.follow(d.State, held)
+			d.State = r.follow(r, d.State)
 		}
 	})
 	p.begin()
