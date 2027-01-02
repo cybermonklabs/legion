@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  In the reading pane of the Inbox and of an issue's Threads tab, a person can edit their own comment or reply: "Edit" stands with Pin and Resolve, and opens the same editor and follows the same rules as in the margin's comment card. Only the author sees it, only while the issue is open, and not on a deleted comment. The typed words stay when the reader moves to another row and back, when a reply arrives, and when the window changes between one and two columns. Escape asks to discard the edit, and a save that Dispatch refuses keeps the words and says why.
+  The issue outline's own copy of the editor is removed; the outline, the margin and the pane use one editor part.
+time: 2027-01-02T05:29:35Z
+custom:
+  Issue: INFRA-9221
