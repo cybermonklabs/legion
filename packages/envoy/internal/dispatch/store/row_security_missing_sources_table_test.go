@@ -512,7 +512,7 @@ func (s *sourceTrial) store(ctx context.Context, db pgx.Tx, row tableRow) (strin
 func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (trialReading, error) {
 	class := RowSecurityClasses[table]
 	complete := sourceRuleKeyCheck(class)
-	if class.Class != RowSecurityServer {
+	if !class.SourceRule || class.Class != RowSecurityServer {
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
 		if err != nil {
 			return trialReading{}, err

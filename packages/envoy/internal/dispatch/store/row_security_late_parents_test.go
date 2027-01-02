@@ -126,7 +126,7 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a result, a component or a handoff",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"graph_nodes", "graph_tuples", "message_block_refs", "workflow_tuples"},
 		parents:  []string{"projects"},
 		on:       "kind = 'project'",
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
@@ -144,20 +144,20 @@ var judgedEdges = []judgedEdge{
 		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
 	},
 	{
-		children: []string{"graph_tuples", "refs"},
-		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
+		children: []string{"graph_tuples"},
+		parents:  []string{"graph_nodes"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"graph_tuples", "message_block_refs", "workflow_tuples"},
 		parents:  []string{"asks", "check_results", "comments", "handoffs", "messages"},
 		on:       "t.to_id",
 		why:      "the server draws the id of such an item in the transaction that writes it, so nothing earlier can name it",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
+		children: []string{"graph_tuples", "message_block_refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
 		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk, a constraint, a requirement and a check " +

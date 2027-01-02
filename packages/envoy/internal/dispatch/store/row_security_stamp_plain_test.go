@@ -338,10 +338,12 @@ func TestEveryStampWithAShortWayIsCompared(t *testing.T) {
 // against it. A row behind an end that neither way reads, such as the node of a message whose block cites, changes nothing.
 func TestTheShortWayOfAStampGivesTheKeysOfItsFullWay(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	ends := seedPlainEnds(t, database)
 	for _, name := range slices.Sorted(maps.Keys(plainStampTables)) {
-		t.Run(name, func(t *testing.T) { requireShortWay(t, database, name, ends) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			requireShortWay(t, database, name, seedPlainEnds(t, database))
+		})
 	}
 }
 

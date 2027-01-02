@@ -33,8 +33,23 @@ func suggestANodeOfAnotherProject(t *testing.T, database *Store) {
 	changeRow(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('SEEDA', 'KEYCASE-1', now(), 'implementer', 'KEYCASE-2', 'out_of_tree', 'KEYCASE-2')`)
 }
 
+func nameAnIssueBeforeItIsThere(t *testing.T, database *Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into issue_facts (project_key, issue_key, root_key) values ('SEEDA', 'KEYCASE-9', 'KEYCASE-2')`,
+		`insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('SEEDA', 'KEYCASE-9', now(), 'implementer', 'KEYCASE-2', 'out_of_tree', 'KEYCASE-2')`,
+		`insert into issue_sessions (issue_key, session_id, first_at) values ('KEYCASE-9', 'session-9', now())`,
+		`insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-9', 1, 'KEYCASE-9 first')`,
+		`insert into question_owner_revisions (issue_key, weight) values ('KEYCASE-9', 1)`,
+		`insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDA', 9, 'comes after its rows', '00000000000000000009', '{"kind":"user","id":"carol"}')`,
+	} {
+		changeRow(t, database, statement)
+	}
+}
+
 // TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers: the release before stamps a suggestion without the graph node that it
-// names, and its walk over the suggestions can have ended, so nothing else would give that row its keys.
+// names, and leaves a row that came before its issue as it is when the issue comes. Its walk over such a table can have ended, so
+// nothing else would give that row its keys.
 func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 	t.Parallel()
 	before := joinedBefore(t)
@@ -44,6 +59,7 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 			database := openMigratedTestStore(t, before)
 			fillClock(t, database)
 			suggestANodeOfAnotherProject(t, database)
+			nameAnIssueBeforeItIsThere(t, database)
 			setKeyFillSteps(t, database, nil, 0, ended)
 			changeRow(t, database, `update key_fills set next_block = 9 where started_at is not null`)
 			changeRow(t, database, unpauseKeyFill)
@@ -60,8 +76,10 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 			if want == nil {
 				return
 			}
-			if stale, err := database.MisKeyedRowsForTest(t.Context(), "write_suggestions"); err != nil || len(stale) == 0 {
-				t.Errorf("before the walk the suggestion has the keys of its node already: %v (%v)", stale, err)
+			for _, table := range judgedAnewHere {
+				if stale, err := database.MisKeyedRowsForTest(t.Context(), table); err != nil || len(stale) == 0 {
+					t.Errorf("before the walk the rows of %s have the keys of what they name already: %v (%v)", table, stale, err)
+				}
 			}
 			changeRow(t, database, unpauseKeyFill)
 			if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
@@ -105,9 +123,14 @@ func TestTheFillMovesTheKeysOfMessagesCommentsAndQuestionsWithTheirNodes(t *test
 				if held := projects(); !slices.Equal(held, []string{"SEEDA"}) {
 					t.Fatalf("before the move the node of the %s is in %v, want the project of its issue", kind, held)
 				}
-				storedByAnEarlierRelease(t, database, `update `+table+` set issue_key = 'KEYCASE-2' where id = '`+id+`'; delete from key_fills`)
-
 				steps := stepsOver(classes, table)
+				var again []string
+				for _, step := range steps {
+					again = append(again, cmp.Or(step.progress, step.table))
+				}
+				storedByAnEarlierRelease(t, database, `update `+table+` set issue_key = 'KEYCASE-2', project_key = null where id = '`+id+`';
+					delete from key_fills where table_name in (`+QuoteLiterals(again)+`)`)
+
 				err := database.fillKeys(testwait.Context(t), discardLog, classes, steps)
 				if name != "the nodes count" {
 					if !errors.Is(err, ErrKeyFillStrayed) {

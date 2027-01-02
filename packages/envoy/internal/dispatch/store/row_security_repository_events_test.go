@@ -67,7 +67,7 @@ func TestADeploysEventsFollowTheirIssueOrProjectAlone(t *testing.T) {
 		('VISA', null, 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', 9001, 'repo', 'acme/free', 'program', 'web', 'commit', $1::text), false),
 		(null, 'VISA-1', 2, 'deploy.recorded', '{"kind":"system","id":"test"}', jsonb_build_object('repo', 'acme/free', 'program', 'web', 'commit', $1::text, 'number', 11), false)`, head)
 	contentWant(t, database, `select string_agg(concat_ws(' ', type, subject_project, target_project_keys, target_owner_required, target_parties, source_rule_required, words_unread), ', ' order by type)
-		from events where type like 'deploy.%'`, "deploy.recorded VISA {} f {} f f, deploy.written VISA {} f {} f f")
+		from events where type like 'deploy.%'`, "deploy.recorded VISA {} f {}, deploy.written VISA {} f {}")
 }
 
 func TestAnEventStoredBeforeItsPullRequestTakesItsKeysWhenItComes(t *testing.T) {

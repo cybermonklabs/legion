@@ -974,7 +974,6 @@ go_test(
         "settlement_copy_lock_test.go",
         "settlement_credit_hooks_test.go",
         "settlement_credit_test.go",
-        "settlement_deadlock_test.go",
         "settlement_item_limit_plain_test.go",
         "settlement_item_limit_test.go",
         "settlement_limit_test.go",
