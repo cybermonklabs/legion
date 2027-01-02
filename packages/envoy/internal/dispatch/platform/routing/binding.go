@@ -154,6 +154,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
 // caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
 //
+// Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
+// one has such a repeat refused, since the server knows only that the write stands.
+//
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
 // without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
 // the rule. The hook finds the body in request.Body and its members in request.Members, whether the server's decoder
@@ -164,6 +167,7 @@ type Hooks struct {
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
 	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 }
 
@@ -192,6 +196,7 @@ type HookNeeds struct {
 type Binding struct {
 	facts    OperationFacts
 	shape    inputShape
+	output   reflect.Type
 	hooks    Hooks
 	typed    bool
 	handled  bool
@@ -242,7 +247,7 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		}
 		return output, err
 	}
-	return Binding{facts: facts, shape: shape, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, shape.complete)
 		}, func(ctx context.Context) (*O, error) {
@@ -255,7 +260,7 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 // chain gives it, and reads its input with Operation.Input; Huma's own read and write steps never run.
 func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
 	facts, shape := op.Facts(), op.input()
-	return Binding{facts: facts, shape: shape, hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
 		register[I, O](api, facts, shape, nil, func(context.Context) (*O, error) {
 			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
@@ -339,6 +344,11 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 				return fmt.Errorf("%s %s of module %s at %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, at.Huma.Path, err)
 			}
 		}
+		if recovery := binding.hooks.Recovery; recovery != nil {
+			if err := recovery.fits(binding); err != nil {
+				return fmt.Errorf("%s %s of module %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, err)
+			}
+		}
 		needs := layer.Needs(facts)
 		for _, hook := range []struct {
 			name   string
@@ -373,10 +383,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	registered := facts
 	registered.Huma.RequestBody = nil
 	if facts.Reader == ReadByHuma {
-		// The chain holds the body to the policy's limit and the server's deadlines, before Huma has it.
 		registered.Huma.MaxBodyBytes = -1
-		// passedOver names the keys that the operation declares, which Huma's own refusal does not. Huma's stays
-		// behind it, so that no key passes if the two ever read the input otherwise.
 		registered.Huma.RejectUnknownQueryParameters = true
 		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {

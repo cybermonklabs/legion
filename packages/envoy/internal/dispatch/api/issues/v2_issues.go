@@ -44,6 +44,10 @@ const stepMembersText = "rating and " +
 const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
 	"project, and attempt counts the runs that are left. "
 
+const continuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
+	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
+	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
+
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
 	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
