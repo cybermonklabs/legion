@@ -1,5 +1,5 @@
 Fault: a request for changes on GitHub is taken as a reset, so the planned passes end
-Expect: after a request for changes at .* the original receipts .*join:.* no longer stand; want every planned pass kept
+Expect: join.s receipt .* is "stale" at the unchanged head .*; want pass
 diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
 index d5ff0ff56a73..929e6b4fb261 100644
 --- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
