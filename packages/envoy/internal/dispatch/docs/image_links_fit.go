@@ -41,7 +41,7 @@ func fitWithoutImageLinks(refused error, before, after renderedTree, working sti
 }
 
 func (u uploadReading) tooLarge(liveMarkdown string) bool {
-	return refuseGrowth(growth{before: liveMarkdown, after: u.stored.markdown, unchanged: u.live != nil && liveMarkdown == u.stored.markdown, serverState: func() bool {
+	return refuseGrowth(growth{before: liveMarkdown, after: u.stored.markdown, measured: u.stored.measured(), unchanged: u.live != nil && liveMarkdown == u.stored.markdown, serverState: func() bool {
 		return u.live != nil && u.stored.tree.EqualOutsideServerState(u.live)
 	}}) != nil
 }
