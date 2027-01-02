@@ -5288,7 +5288,6 @@ go_test(
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
-    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     services = ["postgres_pg_stat"],
     deps = [
         "//packages/envoy/clock/clocktest",
