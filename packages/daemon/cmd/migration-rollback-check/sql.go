@@ -914,8 +914,8 @@ func shadowOf(node *pgquery.Node, existing, temporary map[string]bool) error {
 // refusal. relation says it is a relation, which an enum is not. temporary says it is in the session's
 // own temporary schema, as a temporary table or view is, and an index or a sequence of one.
 type createdRelation struct {
-	schema, name, object string
-	relation, temporary  bool
+	schema, name, object            string
+	relation, temporary, constraint bool
 }
 
 // createdRelations lists the relations and types that a statement creates in a schema it can name:
@@ -938,7 +938,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 	// table describes the table rel, a temporary one where temp says so or rel is.
 	table := func(rel *pgquery.RangeVar, temp bool) createdRelation {
 		schema := rel.GetSchemaname()
-		return createdRelation{schema, rel.GetRelname(), qualified(schema, rel.GetRelname()), true, temp || rel.GetRelpersistence() == "t"}
+		return createdRelation{schema, rel.GetRelname(), qualified(schema, rel.GetRelname()), true, temp || rel.GetRelpersistence() == "t", false}
 	}
 	// owned adds what constraint creates with table, in its schema: the index of a PRIMARY KEY, UNIQUE
 	// or EXCLUDE constraint, and the sequence of an identity constraint on the column colname. unnamed
@@ -948,9 +948,9 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 		case pgquery.ConstrType_CONSTR_PRIMARY, pgquery.ConstrType_CONSTR_UNIQUE, pgquery.ConstrType_CONSTR_EXCLUSION:
 			switch name := constraint.GetConname(); {
 			case name != "":
-				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), true, table.temporary})
+				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), true, table.temporary, true})
 			case unnamed:
-				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, true, table.temporary})
+				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, true, table.temporary, true})
 			}
 		case pgquery.ConstrType_CONSTR_IDENTITY:
 			var names []*pgquery.Node
@@ -962,12 +962,12 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 			switch {
 			case len(names) > 1:
 				schema, name := names[len(names)-2].GetString_().GetSval(), names[len(names)-1].GetString_().GetSval()
-				created = append(created, createdRelation{schema, name, "sequence " + qualified(schema, name), true, false})
+				created = append(created, createdRelation{schema, name, "sequence " + qualified(schema, name), true, false, false})
 			case len(names) == 1:
 				name := names[0].GetString_().GetSval()
-				created = append(created, createdRelation{table.schema, name, "sequence " + qualified(table.schema, name), true, table.temporary})
+				created = append(created, createdRelation{table.schema, name, "sequence " + qualified(table.schema, name), true, table.temporary, false})
 			case unnamed:
-				created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + colname, true, table.temporary})
+				created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + colname, true, table.temporary, false})
 			}
 		}
 	}
@@ -976,7 +976,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 	columnDef := func(table createdRelation, def *pgquery.ColumnDef, unnamed bool) {
 		names := def.GetTypeName().GetNames()
 		if unnamed && len(names) == 1 && serialTypes[names[0].GetString_().GetSval()] {
-			created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + def.GetColname(), true, table.temporary})
+			created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + def.GetColname(), true, table.temporary, false})
 		}
 		for _, constraint := range def.GetConstraints() {
 			owned(table, constraint.GetConstraint(), def.GetColname(), unnamed)
@@ -1005,7 +1005,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 		}
 		if len(names) > 0 {
 			name := names[len(names)-1].GetString_().GetSval()
-			created = append(created, createdRelation{schema, name, qualified(schema, name), false, false})
+			created = append(created, createdRelation{schema, name, qualified(schema, name), false, false, false})
 		}
 	case *pgquery.Node_IndexStmt:
 		rel := typed.IndexStmt.GetRelation()
@@ -1164,7 +1164,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		for _, created := range createdRelations(stmt, temporary) {
 			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
 				schema := made(created.schema, created.temporary)
-				own(schema, created.name, indexOwner{schema, rel.GetRelname(), strings.HasPrefix(created.object, "index ")})
+				own(schema, created.name, indexOwner{schema, rel.GetRelname(), created.constraint})
 			}
 		}
 	}
