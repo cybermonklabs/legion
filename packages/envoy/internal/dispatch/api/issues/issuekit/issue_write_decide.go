@@ -29,9 +29,6 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	w.locks.restoresRank = mutation != nil && mutation.Rank != nil
 	err := w.server.nameIssueWrite(ctx, tx)
 	if err == nil {
-		err = w.readRankVisibility(ctx, tx)
-	}
-	if err == nil {
 		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, w.call)
 	}
 	if err != nil {
@@ -308,6 +305,9 @@ func (w *issueWrite) readLocked(ctx context.Context) (*IssueWriteResult, error) 
 		return nil, err
 	}
 	if err := IssueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
+		if seeErr := requireRankNeighboursSeen(ctx, tx, call); seeErr != nil {
+			return nil, seeErr
+		}
 		return nil, err
 	}
 	if err := legionkit.CheckIssueAdmission(ctx, tx, call, before); err != nil {
@@ -485,7 +485,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 	if w.locks.restoresRank {
 		set("rank", *core.GoingMutation(ctx).Rank)
 	} else if input.Rank != nil {
-		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
+		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.Writer.Caller, w.locks.rankPlan); err != nil {
 			return nil, err
 		}
 		if err = requireRankNeighboursSeen(ctx, tx, call); err != nil {

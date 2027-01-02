@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,8 +54,9 @@ type Placed struct {
 	Rewritten []Position
 }
 
-var neighbourStatement = `select n.key, n.project_key, n.rank, n.created_at from issues n
-	where n.key = $1 and (n.project_key = $2 or ` + access.IssueProjectClause("n.key", "$3") + `)`
+var neighboursStatement = `with writer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	select n.key, n.project_key, n.rank, n.created_at from issues n cross join writer
+	where n.key = any($1::text[]) and (n.project_key = $2 or ` + access.IssueProjectClause("n.key", "writer.arg") + `)`
 
 const (
 	selfStatement = `select key, project_key, rank, created_at from issues where key = $1`
@@ -71,36 +73,64 @@ const (
 		order by rank, created_at, key collate "C"`
 )
 
-func neighbour(ctx context.Context, q Queryer, visibility []byte, self Position, key string) (Position, error) {
-	if key == "" || key == self.Key {
-		return Position{}, ErrSelfNeighbour
+// NamedNeighbourKeys returns the distinct keys that can name neighbours of self.
+func NamedNeighbourKeys(self string, after, before *string) []string {
+	var keys []string
+	for _, key := range []*string{after, before} {
+		if key != nil && *key != "" && *key != self && !slices.Contains(keys, *key) {
+			keys = append(keys, *key)
+		}
 	}
-	p, err := scanPosition(q.QueryRow(ctx, neighbourStatement, key, self.Project, visibility))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Position{}, ErrMissingNeighbour
-	}
-	return p, err
+	return keys
 }
 
-func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, after, before *string) (Plan, error) {
+func namedNeighbours(ctx context.Context, q Queryer, caller model.Actor, self Position, after, before *string) (map[string]*Position, error) {
+	keys := NamedNeighbourKeys(self.Key, after, before)
+	positions := make(map[string]*Position, len(keys))
+	if len(keys) > 0 {
+		credential, err := access.CredentialArgument(caller)
+		if err != nil {
+			return nil, err
+		}
+		defer access.Span(ctx)()
+		rows, err := q.Query(ctx, neighboursStatement, keys, self.Project, credential)
+		if err != nil {
+			return nil, err
+		}
+		var position Position
+		if _, err := pgx.ForEachRow(rows, []any{&position.Key, &position.Project, &position.Rank, &position.CreatedAt}, func() error {
+			positions[position.Key] = new(position)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if len(positions) != len(keys) {
+			return nil, ErrMissingNeighbour
+		}
+	}
+	for _, key := range []*string{after, before} {
+		if key != nil && positions[*key] == nil {
+			return nil, ErrSelfNeighbour
+		}
+	}
+	return positions, nil
+}
+
+func PlanMove(ctx context.Context, q Queryer, caller model.Actor, self string, after, before *string) (Plan, error) {
 	selfAt, err := scanPosition(q.QueryRow(ctx, selfStatement, self))
 	if err != nil {
 		return Plan{}, fmt.Errorf("read the moved issue %s: %w", self, err)
 	}
+	positions, err := namedNeighbours(ctx, q, caller, selfAt, after, before)
+	if err != nil {
+		return Plan{}, err
+	}
 	plan := Plan{self: selfAt, namedAfter: after, namedBefore: before, RankProjects: []string{selfAt.Project}}
 	if after != nil {
-		p, err := neighbour(ctx, q, visibility, selfAt, *after)
-		if err != nil {
-			return Plan{}, err
-		}
-		plan.After = &p
+		plan.After = positions[*after]
 	}
 	if before != nil {
-		p, err := neighbour(ctx, q, visibility, selfAt, *before)
-		if err != nil {
-			return Plan{}, err
-		}
-		plan.Before = &p
+		plan.Before = positions[*before]
 	}
 	switch {
 	case plan.After != nil && plan.Before != nil:

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,7 +51,7 @@ func oneOrder(t *testing.T, database *store.Store) []string {
 	return keys
 }
 
-var everyProject = access.VisibilityArgument(model.Viewer{All: true})
+var boardReader = model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}}
 
 func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T) {
 	t.Parallel()
@@ -60,7 +59,7 @@ func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T)
 	ctx := context.Background()
 	seedBoard(t, database, [3]any{"AA-1", "M", 1}, [3]any{"BB-1", "M", 2}, [3]any{"CC-1", "M", 3}, [3]any{"DD-1", "N", 4}, [3]any{"PP-1", "z", 5})
 	after, before := "AA-1", "BB-1"
-	plan, err := PlanMove(ctx, database.Pool, everyProject, "PP-1", &after, &before)
+	plan, err := PlanMove(ctx, database.Pool, boardReader, "PP-1", &after, &before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +73,7 @@ func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T)
 			plan.Equal, run, plan.Owners, plan.RankProjects)
 	}
 	tx := begin(t, database)
-	placed, err := Allocate(ctx, tx, everyProject, plan)
+	placed, err := Allocate(ctx, tx, boardReader, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,13 +104,13 @@ func TestAllocateAnswersErrPlanChangedWhenTheRunChanged(t *testing.T) {
 	ctx := context.Background()
 	seedBoard(t, database, [3]any{"AA-1", "M", 1}, [3]any{"BB-1", "M", 2}, [3]any{"CC-1", "M", 4}, [3]any{"PP-1", "z", 5})
 	after, before := "AA-1", "BB-1"
-	plan, err := PlanMove(ctx, database.Pool, everyProject, "PP-1", &after, &before)
+	plan, err := PlanMove(ctx, database.Pool, boardReader, "PP-1", &after, &before)
 	if err != nil {
 		t.Fatal(err)
 	}
 	seedBoard(t, database, [3]any{"DD-1", "M", 3})
 	tx := begin(t, database)
-	if _, err := Allocate(ctx, tx, everyProject, plan); !errors.Is(err, ErrPlanChanged) {
+	if _, err := Allocate(ctx, tx, boardReader, plan); !errors.Is(err, ErrPlanChanged) {
 		t.Fatalf("Allocate after DD-1 joined the run: %v, want ErrPlanChanged", err)
 	}
 }
@@ -127,7 +126,7 @@ func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 		after, before *string
 		owner         string
 	}{{"before DD-1", nil, &before, "CC-1"}, {"after CC-1", &after, nil, "DD-1"}} {
-		plan, err := PlanMove(ctx, database.Pool, everyProject, "RR-1", row.after, row.before)
+		plan, err := PlanMove(ctx, database.Pool, boardReader, "RR-1", row.after, row.before)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,13 +135,13 @@ func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 				row.name, plan.Equal, plan.Owners, row.owner)
 		}
 	}
-	plan, err := PlanMove(ctx, database.Pool, everyProject, "RR-1", nil, &before)
+	plan, err := PlanMove(ctx, database.Pool, boardReader, "RR-1", nil, &before)
 	if err != nil {
 		t.Fatal(err)
 	}
 	seedBoard(t, database, [3]any{"EE-1", "M", 2})
 	tx := begin(t, database)
-	if _, err := Allocate(ctx, tx, everyProject, plan); !errors.Is(err, ErrPlanChanged) {
+	if _, err := Allocate(ctx, tx, boardReader, plan); !errors.Is(err, ErrPlanChanged) {
 		t.Fatalf("Allocate after EE-1 came between CC-1 and DD-1: %v, want ErrPlanChanged", err)
 	}
 }
