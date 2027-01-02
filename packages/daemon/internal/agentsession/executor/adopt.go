@@ -91,3 +91,79 @@ func delegatedPath(instance *reaper.Instance, scope cgroupScope) string {
 	}
 	return instance.Path()
 }
+
+// adoptTickets closes the rights an earlier incarnation consumed in the adopted generation and
+// never closed, through that generation's surviving reaper. The reaper claimed each attempt
+// before its right was consumed and kept a record before every clone, so it can say what became
+// of each one:
+//
+//   - a started attempt is handed off against the child the reaper recorded for it;
+//   - an attempt the reaper holds that never cloned is aborted there, and closed with the
+//     reaper's proof that no clone was made;
+//   - an attempt the reaper does not hold, or one whose clone it cannot name, stays open, and
+//     the incarnation keeps owing. Nothing is aborted for an attempt the reaper does not hold:
+//     the abort would be read as proof where there is only an absence.
+//
+// The log checks each close against this reaper's identity, which must be the forker the right
+// was consumed with, so only the process that held the right can account for it.
+func (e *Executor) adoptTickets(ctx context.Context, reporter sessionlog.ExecutorCredential, session uuid.UUID, wait sessionlog.EvidenceWait, gen *generation) error {
+	original := wait.Incarnation.Incarnation
+	open, err := e.cfg.Log.OpenLaunchTickets(ctx, session, wait.Incarnation.ExecutorID, original)
+	if err != nil {
+		return err
+	}
+	var consumed []sessionlog.OpenTicket
+	for _, t := range open {
+		if t.State == "consumed" && !t.Outside && t.Generation == gen.number &&
+			(t.LaunchKind == "call" || t.LaunchKind == "helper") {
+			consumed = append(consumed, t)
+		}
+	}
+	if len(consumed) == 0 {
+		return nil
+	}
+	identity, err := gen.launcher.Identity()
+	if err != nil {
+		return fmt.Errorf("executor: read the adopted reaper's identity: %w", err)
+	}
+	held, err := gen.launcher.Attempts()
+	if err != nil {
+		return fmt.Errorf("executor: read the adopted reaper's attempts: %w", err)
+	}
+	byAttempt := make(map[uuid.UUID]reaper.Attempt, len(held))
+	for _, at := range held {
+		byAttempt[at.AttemptID] = at
+	}
+	var owed []error
+	for _, t := range consumed {
+		what := t.LaunchKind + " " + t.CallID
+		if t.LaunchKind != "call" {
+			what = t.LaunchKind + " attempt " + t.AttemptID.String()
+		}
+		detail := what + ", adopted from incarnation " + original.String() + " through its reaper"
+		at, listed := byAttempt[t.AttemptID]
+		switch {
+		case !listed:
+			owed = append(owed, fmt.Errorf("%s: the adopted reaper holds no record of attempt %s", what, t.AttemptID))
+			continue
+		case at.State == reaper.StateStarted && at.Child.PID > 0:
+			err = e.cfg.Log.AdoptLaunchTicket(ctx, session, reporter, original, t.AttemptID, t.LauncherID,
+				detail, forkerOf(identity), forkerOf(at.Child))
+		case at.State == reaper.StateStarted || at.State == reaper.StateFailed || at.Cloned:
+			// A clone was made, and the reaper names no child for it: the log's adoption needs
+			// one, and no abort can be proved. The right stays open.
+			owed = append(owed, fmt.Errorf("%s: attempt %s cloned and its reaper names no child for it", what, t.AttemptID))
+			continue
+		default:
+			var proof string
+			proof, err = noForkProof(gen.launcher, t.AttemptID, detail)
+			if err == nil {
+				err = e.cfg.Log.AdoptAbortLaunchTicket(ctx, session, reporter, original, t.AttemptID, t.LauncherID, proof, forkerOf(identity))
+			}
+		}
+		if err != nil {
+			owed = append(owed, fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	return errors.Join(owed...)
+}

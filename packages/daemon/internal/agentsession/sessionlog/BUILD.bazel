@@ -23,6 +23,7 @@ go_library(
         "stop.go",
         "stops.go",
         "stoptree.go",
+        "tickets.go",
         "upgrade_stop.go",
         "upgrade_stop_checkpoint.go",
         "upgrade_stop_legacy.go",

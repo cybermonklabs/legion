@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "reaper",
     srcs = [
+        "attempts_linux.go",
         "calleaf_linux.go",
         "cgroup_linux.go",
         "drain_linux.go",

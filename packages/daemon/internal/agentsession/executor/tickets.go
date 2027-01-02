@@ -1,0 +1,190 @@
+//go:build linux
+
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+// A consumed launch right keeps its incarnation's evidence owed until it is closed, so a stop can
+// never complete on a right that is still open. This executor closes each right it took as soon
+// as the launch has an answer: handed off against the child the reaper made, or aborted with the
+// reaper's proof that no clone was made. A close the log or the reaper cannot take yet is kept,
+// and tried again before this executor reports on a stop.
+
+// closeTimeout bounds one close. A close runs after the launch it closes, whatever became of the
+// caller's context, so it needs a bound of its own.
+const closeTimeout = 10 * time.Second
+
+// ticketClose is one launch right this executor took and has still to close.
+type ticketClose struct {
+	session  uuid.UUID
+	gen      *generation
+	attempt  uuid.UUID
+	launcher uuid.UUID
+	// what names the launch. It is the handoff's detail, so it is the same on every try, and a
+	// try the log took whose answer was lost is taken again rather than refused.
+	what string
+	// child is the process the reaper answered the launch with.
+	child *reaper.Child
+	// refused is the reaper's refusal of the launch, when it answered with one raised before any
+	// clone, or a failure of this executor's own before the reaper was asked to launch.
+	refused error
+}
+
+// ticketCloses is every close this executor still owes, by session.
+type ticketCloses struct {
+	mu      sync.Mutex
+	pending map[uuid.UUID][]ticketClose
+}
+
+func (t *ticketCloses) keep(c ticketClose) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pending == nil {
+		t.pending = map[uuid.UUID][]ticketClose{}
+	}
+	t.pending[c.session] = append(t.pending[c.session], c)
+}
+
+func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	owed := t.pending[session]
+	delete(t.pending, session)
+	return owed
+}
+
+// closeLaunch closes one launch right now, and keeps the close to try again when the log or the
+// reaper cannot take it yet.
+func (e *Executor) closeLaunch(ctx context.Context, c ticketClose) {
+	if err := e.tryClose(ctx, c); err != nil {
+		e.closeFailed(c, err)
+	}
+}
+
+// closeFailed keeps a close that may succeed later. A right the log says it has no open ticket
+// for is closed already, or was never this executor's to close, and trying again cannot change it.
+func (e *Executor) closeFailed(c ticketClose, err error) {
+	if errors.Is(err, sessionlog.ErrNoTicket) {
+		e.cfg.Logf("executor: the log holds no open right for %s (attempt %s): %v", c.what, c.attempt, err)
+		return
+	}
+	e.cfg.Logf("executor: close the launch right of %s (attempt %s), kept to close again: %v", c.what, c.attempt, err)
+	e.closes.keep(c)
+}
+
+// retryCloses tries again every close this executor still owes for the session. Each close also
+// settles the evidence it was holding back, when that evidence is already written.
+func (e *Executor) retryCloses(ctx context.Context, session uuid.UUID) {
+	for _, c := range e.closes.take(session) {
+		if err := e.tryClose(ctx, c); err != nil {
+			e.closeFailed(c, err)
+		}
+	}
+}
+
+// tryClose closes one right against what became of its launch. When the launch itself did not
+// say, the reaper's own record does: it is kept before every clone, so it never reads a launch
+// that cloned as one that did not.
+func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+	reporter, err := e.credential()
+	if err != nil {
+		return err
+	}
+	if c.child != nil {
+		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, c.what, forkerOf(*c.child))
+	}
+	if c.refused != nil && !errors.Is(c.refused, reaper.ErrStarted) {
+		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was refused before any clone: "+c.refused.Error())
+		if err != nil {
+			return err
+		}
+		return e.cfg.Log.AbortLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, proof)
+	}
+	at, err := attemptIn(c.gen.launcher, c.attempt)
+	if err != nil {
+		return err
+	}
+	switch {
+	case at.State == reaper.StateStarted:
+		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, c.what, forkerOf(at.Child))
+	case at.Cloned || at.State == reaper.StateFailed:
+		// The clone was made and its exec failed inside it, and the reaper reaped it before the
+		// launch answered. Go's Start gives no pid for such a clone, so the handoff names none;
+		// the stop's drain evidence is what discharges it.
+		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher,
+			c.what+": its clone's exec failed ("+at.ExecError+") and the reaper reaped it", sessionlog.Forker{})
+	default:
+		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was never cloned by the reaper")
+		if err != nil {
+			return err
+		}
+		return e.cfg.Log.AbortLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, proof)
+	}
+}
+
+// noForkProof aborts the attempt in its reaper and asks the reaper to prove that no clone was made
+// under it. The abort is irreversible and kept before it is answered, so no launch can follow the
+// proof. A reaper that cannot prove it leaves the right open: an attempt that cloned is never
+// closed as one that did not.
+func noForkProof(launcher *reaper.Client, attempt uuid.UUID, why string) (string, error) {
+	if launcher == nil {
+		return "", ErrNoReaperLaunch
+	}
+	if err := launcher.Abort(attempt); err != nil {
+		return "", fmt.Errorf("executor: abort attempt %s in its reaper: %w", attempt, err)
+	}
+	proved, err := launcher.NoFork(attempt)
+	if err != nil {
+		return "", fmt.Errorf("executor: ask the reaper whether attempt %s cloned: %w", attempt, err)
+	}
+	if !proved {
+		return "", fmt.Errorf("executor: the reaper aborted attempt %s but does not prove that nothing was cloned under it", attempt)
+	}
+	return fmt.Sprintf("the reaper aborted attempt %s and proved that no clone was made under it: %s", attempt, why), nil
+}
+
+// attemptIn is the reaper's record of one attempt. An attempt the reaper does not list is
+// ErrNoClaim: no record, which is never read as no clone.
+func attemptIn(launcher *reaper.Client, attempt uuid.UUID) (reaper.Attempt, error) {
+	if launcher == nil {
+		return reaper.Attempt{}, ErrNoReaperLaunch
+	}
+	held, err := launcher.Attempts()
+	if err != nil {
+		return reaper.Attempt{}, fmt.Errorf("executor: read the reaper's record of attempt %s: %w", attempt, err)
+	}
+	for _, at := range held {
+		if at.AttemptID == attempt {
+			return at, nil
+		}
+	}
+	return reaper.Attempt{}, fmt.Errorf("executor: attempt %s: %w", attempt, reaper.ErrNoClaim)
+}
+
+// ticketsOpen says whether the incarnation still holds a launch right the log has not closed.
+// A right that cannot be read is counted as open: the incarnation is then reported as owing,
+// which is the answer that cannot complete a stop wrongly.
+func (e *Executor) ticketsOpen(ctx context.Context, session uuid.UUID, executorID string, incarnation uuid.UUID) bool {
+	open, err := e.cfg.Log.OpenLaunchTickets(ctx, session, executorID, incarnation)
+	if err != nil {
+		e.cfg.Logf("executor: read the open launch rights of %s: %v", incarnation, err)
+		return true
+	}
+	for _, t := range open {
+		e.cfg.Logf("executor: incarnation %s still owes: its %s right %s is %s", incarnation, t.LaunchKind, t.AttemptID, t.State)
+	}
+	return len(open) > 0
+}

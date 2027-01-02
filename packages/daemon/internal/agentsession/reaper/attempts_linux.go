@@ -1,0 +1,166 @@
+package reaper
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/google/uuid"
+)
+
+// Attempts are kept beside the socket, one JSON line per transition, appended and fsynced before
+// the transition is answered or acted on: a claim, an abort, the mark that a clone is about to be
+// made, the child the clone became, and an exec that failed inside the clone. A reaper that
+// restarts on this socket reads them back, so it answers for every right it ever held.
+//
+// Memory alone is not enough. A restarted reaper that forgot a claim would answer ErrNoClaim for
+// a right it may already have used, and a tombstone it then wrote for that attempt would be a
+// false proof that nothing was cloned.
+const attemptsName = "attempts.jsonl"
+
+// The transitions an attempt's line can record.
+const (
+	opClaim   = "claim"
+	opAbort   = "abort"
+	opCloned  = "cloned"
+	opStarted = "started"
+	opFailed  = "failed"
+)
+
+type attemptLine struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	Op        string    `json:"op"`
+	// Child is the process a clone became, on a started line.
+	Child *Child `json:"child,omitempty"`
+	// ExecError is why the clone's exec failed, on a failed line.
+	ExecError string `json:"exec_error,omitempty"`
+}
+
+func attemptsPath(socket string) string { return filepath.Join(filepath.Dir(socket), attemptsName) }
+
+// keepAttempt appends one transition durably. The caller holds s.mu. The first append also syncs
+// the directory, so the journal's name survives a crash as well as its lines.
+func (s *Supervisor) keepAttempt(line attemptLine) error {
+	f, err := os.OpenFile(s.attemptsPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
+	}
+	body, err := json.Marshal(line)
+	if err != nil {
+		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
+	}
+	if _, err := f.Write(append(body, '\n')); err != nil {
+		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
+	}
+	if err := f.Sync(); err != nil {
+		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
+	}
+	if !s.attemptsSynced {
+		if err := syncDir(filepath.Dir(s.attemptsPath)); err != nil {
+			return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
+		}
+		s.attemptsSynced = true
+	}
+	return nil
+}
+
+// readAttempts reads back every attempt an earlier reaper on this socket held.
+//
+// A last line with no newline is an append a crash cut short, and it is dropped. Nothing rested
+// on it: every line is synced before its transition is answered, and a clone follows only a
+// synced cloned line, so a transition whose line never completed was never acted on. The torn
+// tail is cut off the file too, so the next append starts a line of its own rather than
+// completing the torn one into a line nobody can read.
+func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
+	held := map[uuid.UUID]*attempt{}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return held, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reaper: read attempts: %w", err)
+	}
+	defer f.Close()
+	lines := bufio.NewReader(f)
+	var whole int64
+	for {
+		line, err := lines.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			if len(line) > 0 {
+				if err := f.Truncate(whole); err != nil {
+					return nil, fmt.Errorf("reaper: cut the torn attempt line: %w", err)
+				}
+				if err := f.Sync(); err != nil {
+					return nil, fmt.Errorf("reaper: cut the torn attempt line: %w", err)
+				}
+			}
+			return held, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reaper: read attempts: %w", err)
+		}
+		whole += int64(len(line))
+		var entry attemptLine
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return nil, fmt.Errorf("reaper: read attempts: %w", err)
+		}
+		if entry.AttemptID == uuid.Nil {
+			return nil, errors.New("reaper: a kept attempt names no attempt")
+		}
+		at, known := held[entry.AttemptID]
+		if !known {
+			// The first line of an attempt is its claim, or the tombstone of an abort that came
+			// before any claim: either way the attempt is held from here on.
+			at = &attempt{state: StateClaimed}
+			held[entry.AttemptID] = at
+		}
+		switch entry.Op {
+		case opClaim:
+		case opAbort:
+			// Abort refuses an attempt that cloned, so an abort line after a clone is never
+			// written; if one is found anyway, the clone is what the record keeps.
+			if at.state == StateClaimed && !at.cloned {
+				at.state, at.abortKept = StateAborted, true
+			}
+		case opCloned:
+			at.cloned = true
+		case opStarted:
+			at.cloned, at.state = true, StateStarted
+			if entry.Child != nil {
+				at.child = *entry.Child
+			}
+		case opFailed:
+			at.cloned, at.state, at.execError = true, StateFailed, entry.ExecError
+		default:
+			return nil, fmt.Errorf("reaper: a kept attempt records the unknown transition %q", entry.Op)
+		}
+	}
+}
+
+// repinLeaves pins again the call leaf of every attempt that cloned, for a reaper that restarted:
+// a leaf that still exists may hold a call's processes, and only a pinned leaf is killed and read
+// by the drain. A leaf that is gone was retired empty, so there is nothing to pin.
+func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
+	if instance == nil {
+		return
+	}
+	for id, at := range held {
+		if !at.cloned {
+			continue
+		}
+		path := filepath.Join(instance.Path(), callLeafPrefix+id.String())
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if leaf, err := Pin(path); err == nil {
+			at.leaf = leaf
+		}
+	}
+}
