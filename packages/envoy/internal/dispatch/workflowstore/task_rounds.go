@@ -478,9 +478,6 @@ func (w *TaskWorkflow) roundMemberSettled(round TaskFailureRound, a *TaskAttempt
 		return false
 	}
 	state := w.roundMemberState(a)
-	if state.Excused {
-		return true
-	}
 	if slices.Contains(round.Released, a.ID) && (a.Report == nil || a.Decision == report.TaskWaiting) {
 		return slices.Contains(round.Members, state.Selected) && !slices.Contains(round.Released, state.Selected)
 	}
