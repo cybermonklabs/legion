@@ -6,6 +6,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { indexDirName } from "./origin.mjs";
 
+// The checkout's index directories: CODEGRAPH_DIR's when it is set, else every directory .codegraph or .codegraph-*,
+// with or without a database (one without counts UNKNOWN: an index the instrument cannot read is not a zero).
 function indexDirs(checkout, env) {
   if (env.CODEGRAPH_DIR?.trim()) return [path.join(checkout, indexDirName(env))];
   let names = [];
@@ -16,10 +18,18 @@ function indexDirs(checkout, env) {
   } catch {}
   return names
     .map((name) => path.join(checkout, name))
-    .filter((dir) => fs.existsSync(path.join(dir, "codegraph.db")));
+    .filter((dir) => {
+      try {
+        return fs.statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
 }
 
 function countIndex(dir, since) {
+  if (!fs.existsSync(path.join(dir, "codegraph.db")))
+    return { index: path.basename(dir), fullBuilds: "UNKNOWN", files: null };
   try {
     const handle = new DatabaseSync(path.join(dir, "codegraph.db"), { readOnly: true });
     try {
@@ -71,8 +81,62 @@ export function countFullBuilds(args, env = process.env) {
   };
 }
 
-// The live-demo instrument: once a second, every process running CodeGraph's CLI with init or index, by argv, printed
-// once per process as a JSON line; at the end a summary. --duration 0 runs until killed.
+// CodeGraph 1.6.4's program options, which commander takes out of the arguments wherever they stand before a "--".
+const PROGRAM_FLAGS = new Set(["--color", "--no-color"]);
+// install's options that take a value (bin/codegraph.js: -t/--target, -l/--location, --print-config).
+const INSTALL_VALUES = new Set(["--target", "--location", "--print-config"]);
+const INSTALL_VALUE_LETTERS = new Set(["t", "l"]);
+
+// Whether install's arguments run init, as commander parses them for 1.6.4: --init, or -i in a group before any t or
+// l (whose value is the rest of the group, else the next argument, whatever it is); --print-config and --refresh
+// return before init, and so does help. An option 1.6.4 does not know is passed over, so an unknown spelling errs
+// toward a recorded build; everything after a "--" is an operand.
+function installRunsInit(args) {
+  let init = false;
+  let returns = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      const name = eq < 0 ? arg : arg.slice(0, eq);
+      if (INSTALL_VALUES.has(name)) {
+        if (eq < 0) i++;
+        if (name === "--print-config") returns = true;
+      } else if (arg === "--init") init = true;
+      else if (arg === "--refresh" || arg === "--help") returns = true;
+      continue;
+    }
+    if (!arg.startsWith("-") || arg === "-") continue;
+    const letters = arg.slice(1);
+    for (let j = 0; j < letters.length; j++) {
+      const letter = letters[j];
+      if (INSTALL_VALUE_LETTERS.has(letter)) {
+        if (j === letters.length - 1) i++;
+        break;
+      }
+      if (letter === "i") init = true;
+      else if (letter === "h") returns = true;
+    }
+  }
+  return init && !returns;
+}
+
+// What the arguments after CodeGraph's bin/codegraph.js build in full: "init", "index", "install --init" (install
+// with its init flag runs init in the working directory), or null.
+export function fullBuildOf(args) {
+  const end = args.indexOf("--");
+  const rest = args.filter((arg, i) => !(PROGRAM_FLAGS.has(arg) && (end < 0 || i < end)));
+  const at = rest[0] === "--" ? 1 : 0;
+  const command = rest[at];
+  if (command === "init" || command === "index") return command;
+  if (command === "install" && installRunsInit(rest.slice(at + 1))) return "install --init";
+  return null;
+}
+
+// The live-demo instrument: once a second, every process running CodeGraph's CLI with a full build (init, index,
+// install with its init flag), by argv, printed once per process as a JSON line; at the end a summary. --duration 0
+// runs until killed.
 export async function sampleFullBuilds(args) {
   let interval = 1;
   let duration = 0;
@@ -89,12 +153,12 @@ export async function sampleFullBuilds(args) {
       if (!/^\d+$/.test(name)) continue;
       let argv;
       try {
-        argv = fs.readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
+        argv = fs.readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").slice(0, -1);
       } catch {
         continue;
       }
       const at = argv.findIndex((a) => a.endsWith("/lib/dist/bin/codegraph.js"));
-      if (at < 0 || !["init", "index"].includes(argv[at + 1])) continue;
+      if (at < 0 || !fullBuildOf(argv.slice(at + 1))) continue;
       let started;
       try {
         started = fs.readFileSync(`/proc/${name}/stat`, "utf8").split(") ")[1].split(" ")[19];

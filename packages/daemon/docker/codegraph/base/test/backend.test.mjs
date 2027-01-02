@@ -91,8 +91,12 @@ function fakeGcs() {
         return;
       }
       if (url.searchParams.get("alt") === "media") {
-        // GCS names the CRC32C of the object in x-goog-hash; corruptMedia sends other bytes under it, noHash none.
-        const headers = { "x-goog-generation": String(version.generation) };
+        // beforeMedia runs before the answer (another writer can land there); noGeneration leaves out the
+        // x-goog-generation header, which a proxy or a client library can drop.
+        if (state.beforeMedia) await state.beforeMedia(bucket, name, generation);
+        const headers = state.noGeneration
+          ? {}
+          : { "x-goog-generation": String(version.generation) };
         if (!state.noHash)
           headers["x-goog-hash"] =
             `crc32c=${crc32cBase64(crc32c(version.data))},md5=AAAAAAAAAAAAAAAAAAAAAA==`;
@@ -289,6 +293,87 @@ describe("GCS client details", () => {
     endpoint = `http://127.0.0.1:${fake.server.address().port}`;
   });
   after(() => new Promise((resolve) => fake.server.close(resolve)));
+
+  test("a media read with no x-goog-generation reads the object's generation first, pins the media read to it, and the next write names it", async () => {
+    const backend = createGcsBackend({ endpoint, token: async () => fake.state.token });
+    const first = await backend.upload(
+      "b3",
+      "v1/index.json",
+      { data: Buffer.from('{"entries":["a"]}') },
+      { ifGenerationMatch: 0 }
+    );
+    fake.state.noGeneration = true;
+    const seen = fake.state.requests.length;
+    try {
+      const got = await backend.read("b3", "v1/index.json");
+      assert.equal(got.generation, first.generation);
+      assert.equal(got.data.toString(), '{"entries":["a"]}');
+      assert.ok(
+        fake.state.requests
+          .slice(seen)
+          .some((r) => r.includes(`generation=${first.generation}`) && r.includes("alt=media")),
+        "the media read names the generation"
+      );
+      const written = await updateJson(backend, "b3", "v1/index.json", (old) => ({
+        entries: [...old.entries, "b"],
+      }));
+      assert.equal(written.written, true);
+      assert.equal(written.attempts, 1);
+      const writes = fake.state.requests.slice(seen).filter((r) => r.startsWith("POST "));
+      assert.deepEqual(
+        writes.map((r) =>
+          new URL(r.split(" ")[1], "http://x").searchParams.get("ifGenerationMatch")
+        ),
+        [String(first.generation)]
+      );
+    } finally {
+      fake.state.noGeneration = false;
+    }
+  });
+
+  test("a pinned media read returns the bytes of the generation it names when a writer lands in between", async () => {
+    const backend = createGcsBackend({ endpoint, token: async () => fake.state.token });
+    const first = await backend.upload(
+      "b3",
+      "v1/raced.json",
+      { data: Buffer.from("one") },
+      { ifGenerationMatch: 0 }
+    );
+    fake.state.noGeneration = true;
+    let raced = null;
+    fake.state.beforeMedia = async (_bucket, name, generation) => {
+      if (name !== "v1/raced.json" || !generation || raced) return;
+      // Another writer replaces the object after the metadata read and before the pinned media read.
+      raced = await createGcsBackend({ endpoint, token: async () => fake.state.token }).upload(
+        "b3",
+        "v1/raced.json",
+        { data: Buffer.from("two") },
+        { ifGenerationMatch: first.generation }
+      );
+    };
+    try {
+      const got = await backend.read("b3", "v1/raced.json");
+      assert.ok(raced, "CONTROL: the other writer landed between the two reads");
+      assert.deepEqual(
+        { data: got.data.toString(), generation: got.generation },
+        { data: "one", generation: first.generation }
+      );
+    } finally {
+      fake.state.noGeneration = false;
+      fake.state.beforeMedia = null;
+    }
+  });
+
+  test("refuses to send an upload whose ifGenerationMatch is not a generation", async () => {
+    const backend = createGcsBackend({ endpoint, token: async () => fake.state.token });
+    const seen = fake.state.requests.length;
+    for (const bad of [Number.NaN, -1, 1.5, "7"])
+      await assert.rejects(
+        backend.upload("b3", "v1/bad.json", { data: Buffer.from("x") }, { ifGenerationMatch: bad }),
+        /ifGenerationMatch/
+      );
+    assert.deepEqual(fake.state.requests.slice(seen), [], "no request left the client");
+  });
 
   test("reads an object at the generation it names, not the live one", async () => {
     const backend = createGcsBackend({ endpoint, token: async () => fake.state.token });
