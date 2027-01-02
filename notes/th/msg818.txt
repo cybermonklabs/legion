@@ -1,3 +1,5 @@
-test(dispatch): the reply cases of the typing hold wait until the thread can be answered (INFRA-7364)
+test(dispatch): two browser tests wait for the page before they act on it (INFRA-7364)
 
-The reading pane shows the reply's box before it has read the thread, and until then a press on Control+Enter sends nothing. Three browser cases pressed once without waiting for that, and one of them ran out of its time when the read was slow. The helper that opens the box now waits until the page offers to send.
+The reply cases of the typing hold pressed Control+Enter once, although the reading pane shows the reply's box before it has read the thread, and until then a press sends nothing. One of them ran out of its time when the read was slow. The helper that opens the box now waits until the page offers to send.
+
+The test of a document in a hidden tab moved its clock on by a minute while the page still waited for the answer to a write of its own, the id of the document's heading. The page then took its live connection for a dead one and opened a second. The document of that test now has no heading, so the page writes nothing by itself.
