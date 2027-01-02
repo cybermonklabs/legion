@@ -46,17 +46,23 @@ function sessionOf(body: Body, headers: Headers): string {
     if (typeof session_id === "string") return session_id;
   } catch {}
   const named = /_session_([0-9a-f-]{36})$/.exec(user)?.[1];
-  return named ?? headers.get("session-id") ?? headers.get("session_id") ?? body.prompt_cache_key ?? "";
+  return (
+    named ?? headers.get("session-id") ?? headers.get("session_id") ?? body.prompt_cache_key ?? ""
+  );
 }
 
 function firstOf(body: Body): string {
   const said = body.messages ?? body.input ?? [];
   if (typeof said === "string") return said;
-  const answered = said.findIndex(({ role, type }) => role === "assistant" || (!role && type !== "message"));
+  const answered = said.findIndex(
+    ({ role, type }) => role === "assistant" || (!role && type !== "message")
+  );
   return said
     .slice(0, answered < 0 ? undefined : answered)
     .filter(({ role }) => role === "user")
-    .flatMap(({ content }) => (typeof content === "string" ? [content] : (content ?? []).map(({ text }) => text ?? "")))
+    .flatMap(({ content }) =>
+      typeof content === "string" ? [content] : (content ?? []).map(({ text }) => text ?? "")
+    )
     .join("\n");
 }
 
@@ -80,7 +86,10 @@ export function serve(port: number, upstream: string) {
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       if (pathname.startsWith(own)) return ordered(pathname.slice(own.length), request);
-      const sent = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+      const sent =
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : await request.arrayBuffer();
       let record: Asked | undefined;
       if (sent && isModelRequest.test(pathname)) {
         const body = JSON.parse(new TextDecoder().decode(sent)) as Body;
@@ -94,7 +103,10 @@ export function serve(port: number, upstream: string) {
         };
         asked.push(record);
         if (record.status !== null) {
-          const error = { type: kinds[record.status] ?? "api_error", message: `model-route answers ${record.status}` };
+          const error = {
+            type: kinds[record.status] ?? "api_error",
+            message: `model-route answers ${record.status}`,
+          };
           return Response.json({ type: "error", error }, { status: record.status });
         }
       }
@@ -114,7 +126,10 @@ export function serve(port: number, upstream: string) {
     },
     error(error) {
       console.error("model-route: a request was not handed on:", error);
-      return Response.json({ type: "error", error: { type: "api_error", message: String(error) } }, { status: 502 });
+      return Response.json(
+        { type: "error", error: { type: "api_error", message: String(error) } },
+        { status: 502 }
+      );
     },
   });
 }
@@ -122,7 +137,10 @@ export function serve(port: number, upstream: string) {
 async function order(path: string, body?: unknown): Promise<unknown> {
   const at = process.env.MODEL_ROUTE_URL;
   if (!at) throw new Error("set MODEL_ROUTE_URL");
-  const answer = await fetch(new URL(own + path, at), { method: "POST", body: JSON.stringify(body ?? null) });
+  const answer = await fetch(new URL(own + path, at), {
+    method: "POST",
+    body: JSON.stringify(body ?? null),
+  });
   if (!answer.ok) throw new Error(`the route answers ${answer.status}`);
   return answer.json();
 }
@@ -133,7 +151,9 @@ async function selfTest() {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
-      reached.push(`${new URL(request.url).pathname} ${request.headers.get("x-api-key")} ${(await request.text()).length > 2}`);
+      reached.push(
+        `${new URL(request.url).pathname} ${request.headers.get("x-api-key")} ${(await request.text()).length > 2}`
+      );
       return new Response("data: one\n\n", { headers: { "content-type": "text/event-stream" } });
     },
   });
@@ -144,7 +164,13 @@ async function selfTest() {
     metadata: { user_id: JSON.stringify({ account_uuid: "x", session_id: "s-1" }) },
     tools: [{ name: "Bash" }],
     messages: [
-      { role: "user", content: [{ type: "text", text: "rules" }, { type: "text", text: "go" }] },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "rules" },
+          { type: "text", text: "go" },
+        ],
+      },
       { role: "assistant", content: "well" },
       { role: "user", content: "later" },
     ],
@@ -170,11 +196,19 @@ async function selfTest() {
   };
   const got: unknown[] = [await ask("/v1/messages", claude)];
   await order("answer", { status: "429", agent: "s-1" });
-  got.push(await ask("/v1/messages", claude), await ask("/v1/responses", codex), await ask("/v1/messages/count_tokens", claude));
+  got.push(
+    await ask("/v1/messages", claude),
+    await ask("/v1/responses", codex),
+    await ask("/v1/messages/count_tokens", claude)
+  );
   await order("answer", { status: "none", agent: "" });
   got.push(await ask("/v1/messages", claude));
   const record = (await order("requests")) as Asked[];
-  got.push(record.map(({ agent, status, tools, first }) => [agent, status, tools.join(), first]), reached.length, reached[0]);
+  got.push(
+    record.map(({ agent, status, tools, first }) => [agent, status, tools.join(), first]),
+    reached.length,
+    reached[0]
+  );
   const one = ["s-1", 200, "Bash", "rules\ngo"];
   const want = [
     "200 data: one",
@@ -187,15 +221,18 @@ async function selfTest() {
     "/gateway/v1/messages key true",
   ];
   await Promise.all([route.stop(true), model.stop(true)]);
-  if (!Bun.deepEquals(got, want)) throw new Error(`got ${JSON.stringify(got)}\nwant ${JSON.stringify(want)}`);
+  if (!Bun.deepEquals(got, want))
+    throw new Error(`got ${JSON.stringify(got)}\nwant ${JSON.stringify(want)}`);
   console.log("ok self-test");
 }
 
 if (import.meta.main) {
   const [verb, ...words] = process.argv.slice(2);
   if (verb === "serve" && words.length === 2) serve(Number(words[0]), words[1] ?? "");
-  else if (verb === "answer" && words.length === 3) await order("answer", { status: words[0], agent: words[2] });
-  else if (verb === "requests" && words.length === 1) console.log(JSON.stringify(await order("requests")));
+  else if (verb === "answer" && words.length === 3)
+    await order("answer", { status: words[0], agent: words[2] });
+  else if (verb === "requests" && words.length === 1)
+    console.log(JSON.stringify(await order("requests")));
   else if (verb === "--self-test") await selfTest();
   else {
     console.error(usage);

@@ -88,7 +88,7 @@ The project must then be configured before the case can show more.
 
 ## On a copy of the system
 
-With `STAGING_RUN_TARGET=scratch`, the script works on a copy of the whole system that [`agent-system.ts`](agent-system.md) runs on the same machine.
+With `STAGING_RUN_TARGET=scratch`, the script works on a copy of the whole system that `scripts/e2e/agent-system.ts` runs on the same machine.
 It reads the namespace and the Deployment of the daemon from the file that `AGENT_SYSTEM` names.
 Each address must be one of this machine or of the copy: a Dispatch with an `https` address is refused.
 
