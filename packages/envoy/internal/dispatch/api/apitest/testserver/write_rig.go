@@ -280,14 +280,20 @@ var callRefusals struct {
 	contract *TourContract
 }
 
-func holdCallRefusal(t *testing.T, served *api.ServerForTest, name string, response *httptest.ResponseRecorder) {
+func holdCallRefusal(t *testing.T, _ *api.ServerForTest, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	callRefusals.mu.Lock()
 	defer callRefusals.mu.Unlock()
 	if callRefusals.contract == nil {
 		callRefusals.contract = NewTourContract(t)
 	}
-	callRefusals.contract.HoldStatusOrDefault(t, servedRoute(t, served, name), response)
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if route.Method+" "+route.Pattern == name {
+			callRefusals.contract.HoldStatusOrDefault(t, route, response)
+			return
+		}
+	}
+	t.Fatalf("the table holds no %s", name)
 }
 
 // MakeCall sends the call that command makes with arguments as class, and added to its body.

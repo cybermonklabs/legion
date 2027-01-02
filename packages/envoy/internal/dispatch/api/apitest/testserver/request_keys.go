@@ -160,9 +160,15 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 }
 
 // RequestDigestOf is the digest that served keeps of request under its key, at the route of pattern.
-func RequestDigestOf(t testing.TB, served *api.ServerForTest, request *http.Request, pattern string) string {
+func RequestDigestOf(t testing.TB, _ *api.ServerForTest, request *http.Request, pattern string) string {
 	t.Helper()
-	return requestDigest(t, servedRoute(t, served, request.Method+" "+pattern), request)
+	asked := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: request.Method, Pattern: pattern, BodyLimit: core.JsonBodyLimitForTest}}
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if route.Method == request.Method && route.Pattern == pattern {
+			asked.BodyLimit = route.BodyLimit
+		}
+	}
+	return requestDigest(t, asked, request)
 }
 
 func requestDigest(t testing.TB, route core.ApiRouteForTest, request *http.Request) string {
