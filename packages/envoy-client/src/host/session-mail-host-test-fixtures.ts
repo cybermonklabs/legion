@@ -389,6 +389,7 @@ export class World {
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
+  readonly rejects = new Set<string>();
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
@@ -751,7 +752,7 @@ export class Process {
         effect.reject(new NeverShownError("the harness cannot show it"));
         return;
       }
-      if (world.rejectsOnce.delete(text)) {
+      if (world.rejects.has(text) || world.rejectsOnce.delete(text)) {
         const error = new Error("the harness takes nothing now");
         admitted.reject(error);
         effect.reject(error);
