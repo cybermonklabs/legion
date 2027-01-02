@@ -28,3 +28,12 @@
 - A refused request at a second address: the key is inserted and deleted again inside the request, so no row stays.
 - The world 10 entry with no difference is a pair whose times differ in form alone (`time_form`).
 - Scratch base: d81c036da44741330d256b2e7bb1583d5b430cfe. The tool's pairing of `txid_current()` columns is in the writes' branch with its test, and belongs in the pull request of the writes.
+
+## The second whole comparison (sbs4, 10:34 UTC on 2 January; report in pr/side-by-side-sbs4.md)
+
+1157 requests in 14 worlds (11 with requests), base d81c036da4, head 45c54838e4. 43 requests differ:
+- 37 are refused with 400 by both, with another code or text, or with another use of the request key (no row stays).
+- 4 get 403 `PROJECT_SCOPE` where the base gives 400 `QUERY_KEY_UNKNOWN`: a session of another project with an unknown query key.
+- 2 (requests 209 and 210) come from the scratch base's own refusal at the old address; 8be6fca640 takes that away.
+So no request that the base accepts differs, but for the `revision` that is no number, which the scratch base refuses on purpose: the pull request states it beside the run.
+Run it once more at the final head of the writes, with the new scratch base.
