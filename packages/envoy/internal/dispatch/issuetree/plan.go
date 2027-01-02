@@ -32,7 +32,7 @@ var planDocuments = `select distinct on(a.issue_key) a.id::text,v.number,b.versi
 from artifacts a
 join lateral (select number from artifact_versions where artifact_id=a.id order by number desc limit 1) v on true
 left join document_block_versions b on b.artifact_id=a.id
-where a.issue_key=any($1) and a.kind='doc' and (a.role='plan' or a.slug='plan-md') and ` + visibleDocumentWith("a", "$2", "$3") + `
+where a.issue_key=any($1) and a.kind='doc' and (a.role='plan' or a.slug='plan-md') and ` + VisibleDocumentWith("a", "$2", "$3") + `
 order by a.issue_key,(a.role is not distinct from 'plan') desc,a.created_at desc,a.id`
 
 var planBlocks = `with recursive plans(artifact_id,version) as (
@@ -65,7 +65,7 @@ left join artifacts a on a.id=target.artifact_id
 left join issues i on i.key=a.issue_key
 where (link.kind='needs' and link.to_id=any($1)) or
 	(link.kind='serves' and target.type='requirement' and ` + refs.VisibleKind("block", "target.node_id", "$4") + ` and ` +
-	visibleDocumentWith("a", "$4", "$5") + ` and ` + VisibleIssue("i", "$4", "$5") + `)
+	VisibleDocumentWith("a", "$4", "$5") + ` and ` + VisibleIssue("i", "$4", "$5") + `)
 order by source.id,link.kind,link.to_id`
 
 // planNeedRows reads the stored qualified plan needs of the Plan's issues ($1) into other issues
@@ -452,7 +452,7 @@ var planIndexOwed = `with behind as materialized (
 	join block_refs r on r.artifact_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
 	join artifacts a on a.ref_key=split_part(r.to_id,'#',1) and a.kind='doc'
 	join issues i on i.key=a.issue_key
-	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + VisibleIssue("i", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+	where task.node_id=any($1) and ` + VisibleDocumentWith("a", "$2", "$3") + ` and ` + VisibleIssue("i", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
 )
 select ` + refs.IndexOwed("behind")
 

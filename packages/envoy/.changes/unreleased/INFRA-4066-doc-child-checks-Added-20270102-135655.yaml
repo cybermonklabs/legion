@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A `check` block of the Verification document of an issue below, at any depth, whose `serves` names
+  a `requirement` block of an issue's spec now stands under that block in the issue's reads.
+  `GET /api/v2/issues/{key}/tree` (with no view) gives each `requirement` block of the spec, and
+  `GET /api/v1/issues/{key}/coverage` and `GET /api/v2/issues/{key}/coverage` give each requirement,
+  `served_by_descendants`: each such check in the order they were made, with its block address as the
+  checks read gives it, its issue, `parent` (the block it stands in, else its issue), its words, its
+  author, `made_at`, its block's node `state`, an empty `revision`, the requirements it serves that
+  the reader sees and its check fields; it is absent where there is none. A check that serves two
+  requirements stands under each. A check that is gone or still proposed, one the reader may not see,
+  one of a document or an issue the reader may not see and one of an issue below one the reader may
+  not see are left out. Each read finds them in one statement. `state` of a `served_by_descendants`
+  entry can now also be `live` or `overtaken`.
+time: 2027-01-02T13:56:55.000000Z
+custom:
+  Issue: INFRA-4066

@@ -163,6 +163,9 @@ type IssueTreeDocumentNode struct {
 // each check of an issue below this one that serves the requirement, in the order they were made,
 // as IssueTreeServingCheck gives it. A check that is gone, one the reader may not see and one of an
 // issue the reader may not see are left out, and so is every issue below one the reader may not see.
+// On the read with no view it is on a `requirement` block of the issue's spec, absent where it holds
+// none: each check block of the Verification document of an issue below this one whose serves names
+// the block, in the same order and with the same rows left out.
 //
 // A supersession (graphstore.KindSupersession) is no node of the read. Supersession is the mark on the
 // head of its branch: an ask or a comment, or, with of answer, an ask whose current answer is

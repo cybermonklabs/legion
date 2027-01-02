@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"`plan_task` blocks of any document of the issue or of any descendant issue, at any status, name it in " +
 			"serves. gaps is one line per gap - `<block id> has no check`, and `<block id> has no plan task` only once " +
 			"the issue has a plan document - or the single line `the spec marks no requirements` for an issue with no " +
-			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
+			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. " + documentkit.ServedBelowWords + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getIssueCoverageV2,
 		Resource: "coverage", Kind: routing.KindReport,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},

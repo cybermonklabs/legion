@@ -416,7 +416,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	serving := apitest.DecodeBody[model.Issue](t, write("a child whose documents serve the issue's spec", http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.DriveProject, "title": "Its documents serve its parent's spec", "parent": issue}, http.StatusCreated)).Key
 	serves := apitest.CheckServing("k1", refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"]))
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves.md", serves)
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "verification.md", serves)
 	named := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves-and-named.md", serves).Artifact
 	write("a comment of the issue naming a document that serves its spec", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)

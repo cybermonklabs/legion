@@ -23,13 +23,17 @@ type IssueCoverage struct {
 	IndexOwed      *IndexOwed            `json:"index_owed,omitempty"`
 }
 
+// RequirementCoverage is one requirement of an issue's spec as the coverage read gives it.
+// DescendantChecks is each check of the Verification document of an issue below the issue that
+// serves the requirement, as documentkit.ServedBelow gives it, absent where it holds none.
 type RequirementCoverage struct {
-	BlockID   string      `json:"block_id"`
-	Ref       string      `json:"ref"`
-	Text      string      `json:"text"`
-	TextTree  DisplayTree `json:"text_tree,omitempty"`
-	State     string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	Checks    int         `json:"checks"`
-	PlanTasks int         `json:"plan_tasks"`
-	Gaps      []string    `json:"gaps"`
+	BlockID          string                  `json:"block_id"`
+	Ref              string                  `json:"ref"`
+	Text             string                  `json:"text"`
+	TextTree         DisplayTree             `json:"text_tree,omitempty"`
+	State            string                  `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Checks           int                     `json:"checks"`
+	PlanTasks        int                     `json:"plan_tasks"`
+	Gaps             []string                `json:"gaps"`
+	DescendantChecks []IssueTreeServingCheck `json:"served_by_descendants,omitempty"`
 }

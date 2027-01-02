@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -18,8 +19,9 @@ import (
 
 type IssueTreeTextSource struct {
 	issuetree.Rows
-	Query store.Queryer `json:"-" dispatch:"private"`
-	Trees bool          `json:"-" dispatch:"private"`
+	Query store.Queryer                `json:"-" dispatch:"private"`
+	Trees bool                         `json:"-" dispatch:"private"`
+	Below *documentkit.ServedBelowOnce `json:"-" dispatch:"private"`
 	held  heldDocument
 }
 
@@ -29,6 +31,13 @@ type heldDocument struct {
 }
 
 func (s *IssueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.IssueTreeNode, allowance int) error {
+	if s.Below != nil && node.Kind == refs.BlockNodeKind && node.Supertag == "requirement" && node.Document != nil {
+		checks, err := s.Below.Of(ctx, node.ID)
+		if err != nil {
+			return err
+		}
+		node.DescendantChecks = checks
+	}
 	if !s.Trees {
 		return nil
 	}
@@ -84,6 +93,12 @@ func (s *IssueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.Is
 			node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
 		}
 		node.AttributeTrees[field] = tree
+	}
+	for index := range node.DescendantChecks {
+		check := &node.DescendantChecks[index]
+		if err := assign(&check.TextTree, check.Text, texttrees.ModeOfKind(refs.BlockNodeKind), len(`,"text_tree":`), false); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and each node names its visible child_count and a children_cursor where more remain. " +
 			"Send that cursor beside the same branch to read its next children. " +
 			"A node of a document carries document.position, which rises through the document: sort by it, but it has gaps and is no index. " +
+			"On a read with no view, the next sentences hold of each `requirement` block of the issue's spec. " + documentkit.ServedBelowWords + " " +
 			"The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 " +
 			"direct child issues with status, claim holder and direct-child counts. " +
 			"Each child's plan_needs names the stored qualified needs of its selected plan whose issue the reader may see; " +

@@ -68,7 +68,10 @@ func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID strin
 
 func visible(kind, id string) string { return refs.VisibleKind(kind, id, "$4") }
 
-func visibleDocumentWith(a, actor, viewer string) string {
+// VisibleDocumentWith is the SQL test that a reader may see the document row a, one that is neither
+// retired nor deleted: actor and viewer name the parameters that hold the reader and the projects
+// they see.
+func VisibleDocumentWith(a, actor, viewer string) string {
 	return refs.VisibleKind("artifact", a+".ref_key", actor) + ` and ` + access.DocumentClause(a, viewer) +
 		` and not exists (select from artifact_retirements r where r.artifact_id=` + a + `.id)` +
 		` and not exists (select from artifact_deletions d where d.artifact_id=` + a + `.id and d.deleted_at is not null)`
@@ -203,7 +206,7 @@ func (s *StoreSource) place(ctx context.Context, positions []Position) error {
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
 	rows, err := s.q.Query(ctx, `select a.id::text,a.slug,a.is_primary,coalesce(a.role,''),
 		case when `+roleDocument+` then 0 else (select count(*) from document_blocks d where d.artifact_id=a.id and `+refs.VisibleKind("block", "d.node_id", "$2")+`) end
-		from artifacts a where a.issue_key=$1 and a.kind='doc' and `+visibleDocumentWith("a", "$2", "$3")+`
+		from artifacts a where a.issue_key=$1 and a.kind='doc' and `+VisibleDocumentWith("a", "$2", "$3")+`
 		order by a.created_at,a.id`, s.issue, s.actor, s.viewer)
 	if err != nil {
 		return nil, nil, err
@@ -235,7 +238,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 
 var treeIndexOwed = `with behind as materialized (
 	select a.id,a.issue_key,a.slug,a.ref_key,true as named
-	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + VisibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
 )
 select ` + refs.IndexOwed(`(
 	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
@@ -266,7 +269,7 @@ func (s *StoreSource) indexOwed(ctx context.Context, statement string, args ...a
 }
 
 func visibleDocument(a string) string {
-	return visibleDocumentWith(a, "$4", "$5")
+	return VisibleDocumentWith(a, "$4", "$5")
 }
 
 var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
@@ -293,12 +296,12 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 		when 'artifact' then exists (
 			select from artifacts placement_document
 			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `
-			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
+			and ` + VisibleDocumentWith("placement_document", actor, viewer) + `)
 		when 'block' then exists (
 			select from document_blocks placement_block join artifacts placement_document on placement_document.id=placement_block.artifact_id
 			where placement_block.node_id=` + id + ` and placement_document.issue_key=` + issue + ` and placement_document.kind='doc'
 			and ` + refs.VisibleKind("block", "placement_block.node_id", actor) + `
-			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
+			and ` + VisibleDocumentWith("placement_document", actor, viewer) + `)
 		when 'comment' then exists (
 			select from comments placement_comment where placement_comment.id=` + store.CanonicalUUID(id) + ` and placement_comment.issue_key=` + issue + `
 			and placement_comment.deleted_at is null and ` + refs.VisibleKind("comment", "placement_comment.id::text", actor) + `)
