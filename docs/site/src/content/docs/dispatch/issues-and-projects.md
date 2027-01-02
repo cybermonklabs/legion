@@ -697,8 +697,9 @@ If the issue's due date falls inside that range, the line adds **It may be late:
 If the due date comes before the range starts, it adds **Late: due 1 Jan.**
 After it, the line says how many tasks have no estimate, and how many have no date and are not counted,
 such as **1 task has no estimate, and 1 task has no date and is not counted.**
-While an unfinished task has a step with a result and no end time, other than a plan or retrospective step, its hours count only what is known, so the finish may come sooner:
-the line says **Expected to finish about 11 Jan or sooner.** with no range, says at most **It may be late**, and says **Late** only once the due day has passed.
+While a step other than a plan step has a result and no end time, in the issue's tasks or in those of the issues under it, the timeline does not know how long the step ran, so the finish may come sooner:
+the line says **Expected to finish about 11 Jan or sooner.** with no range, and adds **It may be late: due 8 Jan.** only when that day is after the due day.
+Once the due day has passed, an open issue says **Late: due 1 Jan.** in red, with or without a finish date.
 When the timeline leaves tasks or issues under it out, the issue has no finish date, and the line says why, such as **No finish date: 12 tasks are not shown.**
 Press the line to see where its hours come from and how many tasks it lets run at once.
 Red means worse than planned: late, more hours than expected, or sent back.
@@ -754,6 +755,7 @@ On a wide window, an arrow runs right from the end of the unfinished task it nee
 point at the row or focus it to see an arrow from each task it needs.
 A task with no estimate, or in a circle of tasks that need each other, has no expected day,
 and neither has any task that waits for it, directly or through other tasks; each such row says why.
+No arrow runs to or from a task with no expected day.
 A running task with no expected day keeps its place among the tasks at once until it ends.
 While such tasks take every place, the tasks that wait for a place have no expected day,
 and the line above the rows says **No finish date** and why.

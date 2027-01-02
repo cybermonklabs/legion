@@ -107,7 +107,7 @@ export const TIMELINE_WORDS = {
   finish_late: (due: string) => `Late: due ${due}.`,
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_sooner:
-    "A run with a result and no end time counts only its known hours, so the work may finish sooner and is late only past the due day.",
+    "A run with a result and no end time counts only its known time, so the work may finish sooner.",
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",

@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { IssueTimeline, TimelineRun } from "@legion/contracts/dispatch-api-v2";
+import type { IssueTimeline, TimelineRun, TimelineTask } from "@legion/contracts/dispatch-api-v2";
 import { contrastRatio } from "@legion/design/checks/contrast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -4072,7 +4072,7 @@ test("a child row whose read left out some of its runs says at least before its 
   expect(TIMELINE_WORDS.agent_count(2, true)).toBe("at least 2 agents");
 });
 
-test("a run with a result and no end counts only its known hours: the finish says or sooner and at most may be late, with no range, no chain of late tasks and no red until the due day has passed", () => {
+test("a run with a result and no end: the finish says or sooner, with no range, no chain of late tasks and no red finish line, and only an overdue issue's words are red", () => {
   const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
   const seen = (last: TimelineRun, extra: Partial<IssueTimeline>) =>
     withHeadWidth(1000, () => {
@@ -4114,7 +4114,7 @@ test("a run with a result and no end counts only its known hours: the finish say
   });
   expect(seen(unended, { due_date: dueDay(yesterday) })).toMatchObject({
     chain: false,
-    red: [TIMELINE_WORDS.finish_late(day(yesterday)), true],
+    red: [TIMELINE_WORDS.finish_late(day(yesterday)), false],
     words: `${sooner} ${TIMELINE_WORDS.finish_late(day(yesterday))}`,
   });
   const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
@@ -4180,4 +4180,51 @@ test("an issue under it whose read left some of its tasks out is never red for g
   };
   expect(hours(1)).toEqual([`2h${TIMELINE_WORDS.of_expected("1h")}`, true]);
   expect(hours(2)).toEqual(["2h", false]);
+});
+
+test("while a run the forecast counts has a result and no end, the finish's only verdict comes from the day it shows, and an open issue past its due day is red Late whatever its forecast", () => {
+  const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  const seen = (tasks: readonly TimelineTask[], extra: Partial<IssueTimeline> = {}) => {
+    const view = renderTimeline(timelineRead(tasks, { due_date: dueDay(TIMELINE_NOW), ...extra }));
+    try {
+      const line = view.container.querySelector("[data-timeline-finish]");
+      return [line?.textContent ?? null, line?.querySelector(".text-page-failed")?.textContent];
+    } finally {
+      view.unmount();
+    }
+  };
+  const run = (to: number | null) => timelineRun("test", -3, to, { result: "passed" });
+  const beside = (to: number | null, extra: Partial<TimelineTask> = {}) => [
+    timelineTask("y", { done_at: hoursFromNow(-2), runs: [timelineRun("implement", -4, -2)] }),
+    timelineTask("a", { estimate_minutes: 180 }),
+    timelineTask("b", { estimate_minutes: 180 }),
+    timelineTask("x", { estimate_minutes: null, runs: [run(to)], ...extra }),
+  ];
+  const sooner = (hours: number) =>
+    `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + hours * HOUR), true)}.`;
+  const mayBeLate = ` ${TIMELINE_WORDS.finish_may_be_late(day(TIMELINE_NOW))}`;
+  const uncounted = ` ${TIMELINE_WORDS.finish_uncounted(1, 0)}`;
+  const yesterday = TIMELINE_NOW - 24 * HOUR;
+  const late = TIMELINE_WORDS.finish_late(day(yesterday));
+  expect(seen(beside(-2))).toEqual([
+    `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 3 * HOUR))}.${uncounted}`,
+    undefined,
+  ]);
+  expect(seen(beside(null))).toEqual([`${sooner(6)}${mayBeLate}${uncounted}`, undefined]);
+  expect(seen(beside(null, { done_at: hoursFromNow(-1) }))).toEqual([
+    `${sooner(6)}${mayBeLate}`,
+    undefined,
+  ]);
+  const quartile = timelineTask("q", {
+    estimate_minutes: 240,
+    runs: [timelineRun("implement", -10, -9), run(null)],
+  });
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  expect(seen([quartile], { estimate_ratio: ratio })).toEqual([sooner(3), undefined]);
+  const alone = [timelineTask("x", { estimate_minutes: null, runs: [run(null)] })];
+  expect(seen(alone, { due_date: dueDay(yesterday) })).toEqual([late, late]);
+  expect(seen(beside(null), { due_date: dueDay(yesterday) })).toEqual([
+    `${sooner(6)} ${late}${uncounted}`,
+    late,
+  ]);
 });

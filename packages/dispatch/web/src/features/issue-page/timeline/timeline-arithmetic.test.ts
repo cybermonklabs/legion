@@ -1256,7 +1256,7 @@ test("a task with a bar whose need names a key no row has draws no arrow, though
   ]);
 });
 
-test("a run with a result and no end counts only its known hours: 10h expected, 1h known and 5h to the due date may be late, and is late only once the due day has passed", () => {
+test("while a run the forecast counts has a result and no end, the finish may come sooner, has no range, and may be late only when its own day is past the due day", () => {
   const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
   const finish = (last: TimelineRun, due: number, with_: typeof ratio | null = null) => {
     const tasks = [
@@ -1270,7 +1270,7 @@ test("a run with a result and no end counts only its known hours: 10h expected, 
   const unended = timelineRun("test", -8, null, { result: "passed" });
   expect(finish(unended, at(5))).toEqual({
     at: at(9),
-    early: NOW,
+    early: at(9),
     last: at(9),
     lateness: "may_be_late",
     sooner: true,
@@ -1278,23 +1278,58 @@ test("a run with a result and no end counts only its known hours: 10h expected, 
     unestimated: 0,
   });
   expect(finish(unended, at(9) + 1)?.lateness).toBe("in_time");
-  expect(finish(unended, NOW)?.lateness).toBe("late");
-  expect(finish(unended, at(3), ratio)).toMatchObject({ early: NOW, lateness: "may_be_late" });
+  expect(finish(unended, NOW)?.lateness).toBe("may_be_late");
+  expect(finish(unended, at(12), ratio)).toMatchObject({ last: at(9), lateness: "in_time" });
   expect(finish(timelineRun("test", -8, -1), at(5))).toMatchObject({
     at: at(2),
     lateness: "in_time",
     sooner: false,
   });
-  for (const uncounted of [
-    timelineRun("plan", -8, null, { result: "passed" }),
-    timelineRun("review", -8, null, { result: "passed", retrospective: true }),
+  expect(finish(timelineRun("plan", -8, null, { result: "passed" }), at(5))).toMatchObject({
+    early: at(9),
+    lateness: "late",
+    sooner: false,
+  });
+});
+
+test("a run with a result and no end makes the finish sooner wherever the forecast counts it: in the tasks at once too, for a task done or not, a retrospective run, or a task of an issue under it", () => {
+  const rest = [
+    timelineTask("y", { done_at: hoursFromNow(-2), runs: [timelineRun("implement", -4, -2)] }),
+    timelineTask("a", { estimate_minutes: 180 }),
+    timelineTask("b", { estimate_minutes: 180 }),
+  ];
+  const finish = (beside: TimelineTask) => {
+    const tasks = [...rest, beside];
+    return finishOf(tasks, forecasts(tasks, NOW), at(5), NOW);
+  };
+  const run = (to: number | null, extra: Partial<TimelineRun> = {}) =>
+    timelineRun("test", -3, to, { result: "passed", ...extra });
+  const unestimated = (last: TimelineRun, extra: Partial<TimelineTask> = {}) =>
+    timelineTask("x", { estimate_minutes: null, runs: [last], ...extra });
+  expect(finish(unestimated(run(-2)))).toMatchObject({
+    at: at(3),
+    lateness: "in_time",
+    sooner: false,
+  });
+  for (const beside of [
+    unestimated(run(null)),
+    unestimated(run(null), { done_at: hoursFromNow(-1) }),
+    unestimated(run(null, { retrospective: true })),
+    childTask("A-1", "x", { runs: [run(null)] }),
   ]) {
-    expect(finish(uncounted, at(5))).toMatchObject({
-      early: at(9),
-      lateness: "late",
-      sooner: false,
+    expect(finish(beside)).toMatchObject({
+      at: at(6),
+      early: at(6),
+      last: at(6),
+      lateness: "may_be_late",
+      sooner: true,
     });
   }
+  expect(finish(unestimated(run(null, { role: "plan" })))).toMatchObject({
+    at: at(6),
+    lateness: "late",
+    sooner: false,
+  });
 });
 
 test("the issue's finish is a finish, or why it has none: tasks or issues under it left out of the read, or running tasks with no date holding every place", () => {

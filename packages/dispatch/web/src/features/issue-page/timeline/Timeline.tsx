@@ -505,10 +505,7 @@ function TimelineChart({
   const finish = ending === undefined || "reason" in ending ? undefined : ending;
   const noFinish = ending !== undefined && "reason" in ending ? ending : undefined;
   const late = useMemo(
-    () =>
-      finish?.lateness === "late" && !finish.sooner
-        ? lateChain(all, planned, due, now)
-        : new Set<string>(),
+    () => (finish?.lateness === "late" ? lateChain(all, planned, due, now) : new Set<string>()),
     [all, due, finish, now, planned]
   );
   const span = timeWindow(
@@ -528,9 +525,7 @@ function TimelineChart({
   const most = mostAtOnce(all, now);
   const ran = ranAtOnce(all, now);
   const holders = closed === undefined ? slotHolders(all, now).length : 0;
-  const ranUnknown = all.some((task) =>
-    task.runs.some((run) => run.role !== "plan" && endNotKnown(run))
-  );
+  const overdue = closed === undefined && due !== undefined && now >= due;
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyUnread = ratio === null && read.signs_incomplete === true;
   const historyFailed = historyUnread && read.folded_agent_spans !== null;
@@ -552,10 +547,18 @@ function TimelineChart({
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
   const between =
-    finish === undefined || finish.sooner || day(finish.early) === day(finish.last)
+    finish === undefined || day(finish.early) === day(finish.last)
       ? undefined
       : TIMELINE_WORDS.finish_between(days(finish.early, finish.last));
   const dueDay = due === undefined ? "" : day(due - 1);
+  const verdict =
+    overdue || finish?.lateness === "late" ? (
+      <span className="whitespace-nowrap text-page-failed">
+        {TIMELINE_WORDS.finish_late(dueDay)}
+      </span>
+    ) : finish?.lateness === "may_be_late" ? (
+      TIMELINE_WORDS.finish_may_be_late(dueDay)
+    ) : undefined;
   const finishDetail = [
     ...(ratio === null
       ? [
@@ -573,9 +576,9 @@ function TimelineChart({
           ),
           ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
         ]),
-    ran === 0 && !ranUnknown
+    ran === 0 && !finish?.sooner
       ? TIMELINE_WORDS.finish_one_at_once
-      : TIMELINE_WORDS.finish_at_once(most, ranUnknown),
+      : TIMELINE_WORDS.finish_at_once(most, finish?.sooner),
     ...(holders === 0 ? [] : [TIMELINE_WORDS.finish_held_slots(holders)]),
     ...(finish?.sooner ? [TIMELINE_WORDS.finish_sooner] : []),
   ].join(" ");
@@ -976,21 +979,17 @@ function TimelineChart({
           </p>
         )}
         {finish === undefined ? (
-          noFinish === undefined ? null : (
+          noFinish === undefined && verdict === undefined ? null : (
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
-              {noFinish.reason === "held"
-                ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
-                : TIMELINE_WORDS.no_finish(
-                    TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
-                  )}
-              {due !== undefined && now >= due ? (
-                <>
-                  {" "}
-                  <span className="whitespace-nowrap text-page-failed">
-                    {TIMELINE_WORDS.finish_late(dueDay)}
-                  </span>
-                </>
-              ) : null}
+              {noFinish === undefined
+                ? null
+                : noFinish.reason === "held"
+                  ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
+                  : TIMELINE_WORDS.no_finish(
+                      TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
+                    )}
+              {noFinish === undefined || verdict === undefined ? null : " "}
+              {verdict}
             </p>
           )
         ) : (
@@ -1004,18 +1003,8 @@ function TimelineChart({
                 open={finishOpen}
               >
                 {TIMELINE_WORDS.finish(day(finish.at), finish.sooner)}
-                {between === undefined ? null : ` ${between}`}.
-                {finish.lateness === "may_be_late"
-                  ? ` ${TIMELINE_WORDS.finish_may_be_late(dueDay)}`
-                  : null}
-                {finish.lateness === "late" ? (
-                  <>
-                    {" "}
-                    <span className="whitespace-nowrap text-page-failed">
-                      {TIMELINE_WORDS.finish_late(dueDay)}
-                    </span>
-                  </>
-                ) : null}
+                {between === undefined ? null : ` ${between}`}.{verdict === undefined ? null : " "}
+                {verdict}
               </DisclosureButton>
               {finish.unestimated + finish.undated === 0
                 ? null
