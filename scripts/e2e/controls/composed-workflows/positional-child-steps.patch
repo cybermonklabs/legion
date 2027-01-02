@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
+--- a/packages/envoy/internal/dispatch/api/issues/steps.go
++++ b/packages/envoy/internal/dispatch/api/issues/steps.go
+@@ -347,3 +347,8 @@
++type workflowViewsPositionalChild struct{}
++
+ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
++	if r.Header.Get("X-Workflow-Views-Control") == "positional" {
++		r = r.WithContext(context.WithValue(r.Context(), workflowViewsPositionalChild{}, true))
++	}
+ 	key := r.PathValue("key")
+ 	read, err := s.ReadIssueSteps(r.Context(), key)
+@@ -690,3 +695,3 @@
+-	if len(native) != 0 {
++	if len(native) != 0 && ctx.Value(workflowViewsPositionalChild{}) == nil {
+ 		recorded := make(map[string]bool, len(steps))
+ 		for _, step := range steps {

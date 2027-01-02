@@ -52,6 +52,7 @@ case "$control" in
   live-manager) control_case=unplanned-takeover ;;
   management-fence) control_case=handover ;;
   omit-shutdown|accept-late-report) control_case=outside-backlog ;;
+  positional-child-steps) control_case=views ;;
 esac
 if [[ -n "$control_case" ]]; then
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -79,9 +80,9 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task|views) ;;
       upgrade) upgrade_case=1 ;;
-      index|identity|views|disposition)
+      index|identity|disposition)
         refuse_input "case $item is not available in this driver" ;;
       *) refuse_input "unknown case $item" ;;
     esac
@@ -144,6 +145,7 @@ composed_report() {
   printf '%s\n' "$1" >>"$COMPOSED_WORKFLOWS_REPORTS/cases.txt"
   export XML_OUTPUT_FILE=$COMPOSED_WORKFLOWS_REPORTS/$1.xml
 }
+if [[ "${declared_cases:-}" == *,views,* ]]; then umask 077; fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
 target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
@@ -465,6 +467,7 @@ if [[ -n "$control" ]]; then
     management-fence) assertion='management-fence'; operation=management-management-fence ;;
     omit-shutdown) assertion='omit-shutdown: the original process stayed alive without a recorded execution end' ;;
     accept-late-report) assertion='accept-late-report: the late report changed the current result' ;;
+    positional-child-steps) assertion='workflow attempts disagree: child retry' ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"
@@ -480,6 +483,7 @@ if [[ -n "$control" ]]; then
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
+  if [[ "$control" == positional-child-steps ]]; then export LEGION_E2E_WORKFLOW_VIEWS_CONTROL=positional; fi
   env -u LEGION_E2E_PREBUILT_ENVOY -u LEGION_E2E_DRIVER -u LEGION_E2E_CHECKOUT_ROOT \
     bash "$scratch/control/scripts/e2e/composed-workflows.sh" \
     --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
@@ -492,6 +496,13 @@ if [[ -n "$control" ]]; then
     if [[ -n "${operation:-}" ]]; then
       jq -e '.status == 200' "$evidence/run/$control_case-$operation.json" >/dev/null ||
         refuse_input "control $control did not make the guarded operation succeed"
+    fi
+  fi
+  if [[ "$control" == positional-child-steps ]]; then
+    [[ -s "$evidence/run/views-steps-complete.json" ]] ||
+      refuse_input 'the child positional control never reached completed canonical work'
+    if awk '/workflow attempts disagree: parent|the parent (must|task must)/ { bad=1 } END { exit !bad }' "$evidence/control.log"; then
+      refuse_input 'the positional child control also failed the unchanged parent'
     fi
   fi
   sha256sum "$patch" >"$evidence/control-source.sha256"
@@ -507,6 +518,11 @@ if [[ -n "$control" ]]; then
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
   exit 0
+fi
+
+if [[ "${declared_cases:-}" == *,views,* ]]; then
+  (cd "$root/packages/dispatch" && bun run build:contracts && bun --bun run build:web) ||
+    refuse_input 'could not build the Dispatch web app for the views case'
 fi
 
 harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
@@ -588,7 +604,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task|views)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

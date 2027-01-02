@@ -19,10 +19,11 @@ import {
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
+import { watchLiveSockets } from "./live-socket-watch";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { expect, type Locator, NO_SERVER_STATE, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -1119,3 +1120,168 @@ test("Late Steps keep the title in view when the reader scrolls away from t2 @ph
 test("Late Steps reveal the first cell when the reader stays on t2 @phone", async ({ page }) => {
   await delayedCurrentSteps(page, "stay");
 });
+
+const liveViews = process.env.LEGION_E2E_WORKFLOW_VIEWS;
+if (liveViews !== undefined) {
+  test.describe("real daemon workflow views", { annotation: NO_SERVER_STATE }, () => {
+    test.use({
+      signedIn: false,
+      extraHTTPHeaders: { "X-Dispatch-User": "smoke" },
+    });
+
+    test("parent and child show the same live attempt and pending verification", async ({
+      context,
+      page: parent,
+    }, testInfo) => {
+      test.setTimeout(150_000);
+      const fixture: {
+        parent: string;
+        child: string;
+        parentTask: string;
+        work: string;
+        review: string;
+        check: string;
+        advance: string;
+      } = JSON.parse(liveViews);
+      const child = await context.newPage();
+      const errors: string[] = [];
+      for (const page of [parent, child]) {
+        page.on("pageerror", (error) => errors.push(error.message));
+      }
+      const parentLive = watchLiveSockets(parent);
+      const childLive = watchLiveSockets(child);
+      const parentPath = `/issues/${fixture.parent}/plan`;
+      const parentTask = (page: Page) =>
+        viewPanel(page, "Plan").locator(`[data-plan-task="${fixture.parentTask}"]`);
+      await parent.goto(parentPath);
+      await expect(parentTask(parent)).toContainText("Build the parser in its existing issue");
+      await child.goto(parentPath);
+      const childLink = parentTask(child).locator(`a[href^="/issues/${fixture.child}"]`);
+      await expect
+        .soft(childLink, "the parent task must link to its original child")
+        .toHaveCount(1, { timeout: 2000 });
+      if ((await childLink.count()) === 1) {
+        await childLink.click();
+      } else {
+        await openView(child, "Children");
+        await viewPanel(child, "Children")
+          .getByRole("link", { name: new RegExp(`^${fixture.child} · `) })
+          .click();
+      }
+      await expect(child).toHaveURL(new RegExp(`/issues/${fixture.child}(?:/|$)`));
+      if (process.env.LEGION_E2E_WORKFLOW_VIEWS_CONTROL === "positional") {
+        await child.setExtraHTTPHeaders({
+          "X-Dispatch-User": "smoke",
+          "X-Workflow-Views-Control": "positional",
+        });
+      }
+      await openView(child, "Plan");
+      const childPlan = viewPanel(child, "Plan");
+      await expect(childPlan.locator(`[data-plan-task="${fixture.work}"]`)).toContainText(
+        "Implement the parser"
+      );
+      await parentTask(parent).getByText("Steps and runs", { exact: true }).click();
+      for (const task of [fixture.work, fixture.review]) {
+        await childPlan
+          .locator(`[data-plan-task="${task}"]`)
+          .getByText("Steps and runs", { exact: true })
+          .click();
+      }
+      await expect.poll(() => parentLive.received).toContain("events_start");
+      await expect.poll(() => childLive.received).toContain("events_start");
+      let navigations = 0;
+      for (const page of [parent, child]) {
+        page.on("framenavigated", (frame) => {
+          if (frame === page.mainFrame()) navigations++;
+        });
+      }
+      const observations = [
+        { page: parent, side: "parent", task: parentTask(parent) },
+        { page: child, side: "child", task: childPlan },
+      ];
+      for (const [phase, states] of [
+        ["initial", { [fixture.work]: ["running"] }],
+        ["failed", { [fixture.work]: ["passed"], [fixture.review]: ["failed"] }],
+        ["retry", { [fixture.work]: ["passed", "running"], [fixture.review]: ["failed"] }],
+        [
+          "complete",
+          { [fixture.work]: ["passed", "passed"], [fixture.review]: ["failed", "passed"] },
+        ],
+      ] as const) {
+        const reply = await fetch(new URL(phase, fixture.advance), { method: "POST" });
+        expect(reply.ok, `${phase} fixture transition`).toBe(true);
+        const starts: Record<string, string[]> = await reply.json();
+        await Promise.all(
+          observations.map(async ({ page, side, task }) => {
+            for (const [id, want] of Object.entries(states)) {
+              if (want === undefined) continue;
+              const timestamps = starts[id];
+              if (timestamps === undefined)
+                throw new Error(`no canonical ${phase} attempts for ${id}`);
+              expect(timestamps, `canonical ${phase} attempts for ${id}`).toHaveLength(want.length);
+              const rows = task
+                .getByRole("table", { name: `Steps of task ${id}` })
+                .locator("tbody tr");
+              const mismatch = `workflow attempts disagree: ${side} ${phase} ${id}`;
+              await expect.soft(rows, mismatch).toHaveCount(want.length, { timeout: 2200 });
+              if ((await rows.count()) !== want.length) continue;
+              for (const [index, state] of want.entries()) {
+                const startedAt = timestamps[index];
+                if (startedAt === undefined)
+                  throw new Error(`no canonical start for ${id}/${index + 1}`);
+                const row = rows.nth(index);
+                const cells = row.getByRole("cell");
+                await expect
+                  .soft(cells.nth(5), mismatch)
+                  .toHaveText(String(index + 1), { timeout: 2200 });
+                await expect.soft(cells.nth(8), mismatch).toContainText(state, { timeout: 2200 });
+                await expect
+                  .soft(row.locator("time").first(), mismatch)
+                  .toHaveAttribute("datetime", startedAt, { timeout: 2200 });
+              }
+            }
+            await page.screenshot({
+              fullPage: true,
+              path: testInfo.outputPath(`${side}-${phase}.png`),
+            });
+          })
+        );
+      }
+      expect(navigations, "both pages must update without a reload or navigation").toBe(0);
+      await expect
+        .soft(
+          parentTask(parent),
+          "the parent must distinguish ready work from pending verification"
+        )
+        .toContainText(/pending verification|awaiting verification|unverified/i, { timeout: 2500 });
+      await openView(child, "Verification");
+      const production = child
+        .getByTestId("verification-check")
+        .filter({ hasText: "The deployed parser returns the corrected output." });
+      await expect(production, `${fixture.check} must be pending`).toHaveAttribute(
+        "data-pass-stands",
+        "unknown"
+      );
+      await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
+      await child.screenshot({
+        fullPage: true,
+        path: testInfo.outputPath("child-verification.png"),
+      });
+      for (const [side, page, issue, task] of [
+        ["parent", parent, fixture.parent, fixture.parentTask],
+        ["child", child, fixture.child, fixture.work],
+      ] as const) {
+        await page.goto(`/issues/${issue}/steps?task=${task}`);
+        await expect(page).toHaveURL(new RegExp(`/issues/${issue}/plan\\?task=${task}$`));
+        await expect(
+          viewPanel(page, "Plan").getByRole("table", { name: `Steps of task ${fixture.work}` })
+        ).toBeVisible();
+        await page.screenshot({
+          fullPage: true,
+          path: testInfo.outputPath(`${side}-old-steps.png`),
+        });
+      }
+      expect(errors).toEqual([]);
+    });
+  });
+}

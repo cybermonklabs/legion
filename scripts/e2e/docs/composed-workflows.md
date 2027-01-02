@@ -36,7 +36,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close`, `upgrade` and `views`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -66,6 +66,12 @@ It writes the count of the messages to each architect, by kind, to `nested-join-
 `pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
 A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
 Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
+The `views` case needs the Chromium installation for Dispatch's Playwright suite.
+Run `bash scripts/e2e/composed-workflows.sh --cases views --evidence-dir DIR` on the exact checkout to test.
+The case keeps the parent Plan and the child's steps open while an assigned worker reports a failure and completes the replacement attempt.
+It leaves the child's production check without a result and keeps screenshots from both pages in the private evidence directory.
+Use `--control positional-child-steps` with a different evidence directory to replace only the child's browser read with the older positional reader in a disposable copy.
+The control requires the child retry comparison to fail without a failure on the parent page.
 `upgrade` runs alone or after `readers`.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.

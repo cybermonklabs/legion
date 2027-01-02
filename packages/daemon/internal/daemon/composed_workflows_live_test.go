@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,8 +18,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -60,6 +63,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"cancel-last-task":              TestComposedCancelLastTaskLive,
 		"nested-join":                   composedNestedJoin,
 		"pod-plan-to-close":             composedPodPlanToClose,
+		"views":                         composedViews,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
@@ -76,6 +80,183 @@ func TestComposedWorkflowsLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func composedViews(t *testing.T) {
+	t.Log("workflow views: fixture entered")
+	const work, review, delegated = "parser", "inspect-parser", "parser-workflow"
+	const check = "parser-production"
+	github := new(swapPullGitHub)
+	f := newComposedOutsideWithGitHub(t, "views", github.serve)
+	parent := f.issue(f.home, "Parser release", "backlog", "")
+	child := f.issue(f.home, "Original parser work", "backlog", parent.Key)
+	r := &returnLifecycle{composedOutside: f, issue: child.Key, main: f.gitHome.Head(t, "main"), listener: f.deliveryListener()}
+	r.snapshots = observeSwapPullSnapshot(t, f, child.Key)
+	pull := r.openPull()
+	f.home.approve(f.home.uploadDocument(child.Key, "verification.md", `:::check{#parser-production when="after_merge" subject="production" program="parser" surface="browser" run="Read the deployed parser output." negative_control="The incorrect parser output fails this check."}
+The deployed parser returns the corrected output.
+:::
+`))
+	parentPlan := f.home.uploadDocument(parent.Key, "plan.md", fmt.Sprintf(`:::plan_task{#parser-workflow issue="dispatch://%s"}
+Build the parser in its existing issue.
+:::
+`, child.Key))
+	f.ownerPlan("parent-plan", parent.Key, parentPlan, 1,
+		map[string]any{"id": delegated, "role": "implementer", "child_issue": child.Key, "merges": false})
+	childPlan := f.home.uploadDocument(child.Key, "plan.md", `:::plan_task{#parser}
+Implement the parser.
+:::
+
+:::plan_task{#inspect-parser}
+Check the actual parser output.
+:::
+`)
+	implementation := composedOutsideTask(work)
+	implementation["merges"], implementation["repository"], implementation["pull_request"] = true, composedSourceRepo, pull.number
+	f.ownerPlan("child-plan", child.Key, childPlan, 1, implementation, returnLifecycleAttester(review, "reviewer", work))
+	f.home.boot()
+	r.prompts = tapReturnLifecyclePrompts(t, f.streams[f.home])
+	f.admitWithApprovedSpec(f.home, parent)
+	f.admitPlannedChild(f.home, child)
+	first := r.startSelected(work, claim.RoleImplementer, false)
+	t.Log("workflow views: original child worker started")
+
+	type browserRequest struct {
+		phase  string
+		answer chan map[string][]time.Time
+	}
+	requests := make(chan browserRequest)
+	serve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		request := browserRequest{phase: req.URL.Path, answer: make(chan map[string][]time.Time, 1)}
+		select {
+		case requests <- request:
+		case <-req.Context().Done():
+			return
+		}
+		select {
+		case times := <-request.answer:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(times)
+		case <-req.Context().Done():
+		}
+	}))
+	defer serve.Close()
+	launch, err := json.Marshal(map[string]string{
+		"parent": parent.Key, "child": child.Key, "parentTask": delegated,
+		"work": work, "review": review, "check": check, "advance": serve.URL + "/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserCtx, cancelBrowser := context.WithTimeout(t.Context(), 180*time.Second)
+	defer cancelBrowser()
+	evidence := filepath.Join(composedEvidence(t), "chromium")
+	cmd := exec.CommandContext(browserCtx, "bunx", "playwright", "test", "--config=e2e/playwright.config.ts",
+		"--project=chromium", "--workers=1", "--retries=0", "--reporter=list", "--output="+evidence,
+		"--grep", "^.*parent and child show the same live attempt and pending verification$", "e2e/steps.e2e.ts")
+	cmd.Dir = filepath.Join(liveCLICheckout(t), "packages", "dispatch")
+	cmd.Env = append(os.Environ(), "DISPATCH_E2E_REUSE_SERVERS=1", "PLAYWRIGHT_BASE_URL="+f.board.base,
+		"LEGION_E2E_WORKFLOW_VIEWS="+string(launch))
+	output := &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = output, output
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start Chromium through Dispatch's Playwright suite: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stage := func(want string) chan map[string][]time.Time {
+		select {
+		case request := <-requests:
+			if request.phase != "/"+want {
+				t.Fatalf("Chromium requested %s; want phase %s", request.phase, want)
+			}
+			return request.answer
+		case err := <-done:
+			t.Fatalf("Chromium exited before observing %s: %v\n%s", want, err, output.String())
+		case <-browserCtx.Done():
+			t.Fatalf("Chromium did not reach %s: %v\n%s", want, browserCtx.Err(), output.String())
+		}
+		return nil
+	}
+	stage("initial") <- composedViewStarts(t, r, parent.Key, "initial", first.start)
+	failedStage := stage("failed")
+	firstReport := r.workReport(first, pull, "First parser revision", true)
+	reviewer := r.startSelected(review, claim.RoleReviewer, false)
+	r.requireChecker(reviewer, firstReport, pull)
+	failure := r.submit(reviewer, composedWorkerReportInput{AwaitNextTask: true,
+		Facts: report.Facts{Summary: "Parser produced incorrect output", Verdict: "fail", Commit: pull.head, Body: `{"file":"parse.txt","expected":"correct"}`}})
+	r.requireDecision(failure, "fail", 0)
+	failedStage <- composedViewStarts(t, r, parent.Key, "failed", first.start, reviewer.start)
+	retryStage := stage("retry")
+	retry := r.firstReturn(work, first, failure, 1)
+	retryStage <- composedViewStarts(t, r, parent.Key, "retry", first.start, reviewer.start, retry.start)
+	completeStage := stage("complete")
+	pull = r.correctPull(pull, 1)
+	corrected := r.workReport(retry, pull, "Corrected parser output", false)
+	secondReview := f.nextWorkerDelivery(reviewer)
+	r.observeStart(review, secondReview.start)
+	r.requireChecker(secondReview, corrected, pull)
+	checks := testwait.Until(t, "the pre-merge check set at "+pull.head, func() (dispatch.WorkflowCheckSet, bool) {
+		for _, set := range r.snapshot("views-pre-merge-checks").Checks {
+			if set.Repository == composedSourceRepo && set.Head == pull.head {
+				return set, set.Current && set.Serial > 0
+			}
+		}
+		return dispatch.WorkflowCheckSet{}, false
+	})
+	if len(checks.Checks) != 0 {
+		t.Fatalf("the corrected head %s has unexpected pre-merge checks: %+v", pull.head, checks.Checks)
+	}
+	pass := r.submit(secondReview, composedWorkerReportInput{
+		Facts: report.Facts{Summary: "Parser replacement passes review", Verdict: "pass", Commit: pull.head, Body: `{}`}})
+	view := r.requireDecision(pass, "pass", checks.Serial)
+	r.requireReturnCount(view, work, 1)
+	landed := f.landDeliveryPull(r.listener, "protected-containing-merge", pull, true)
+	composedHTTP(t, f.home, "views-parser-deployment.json", http.MethodPost, "/api/v2/deploys",
+		map[string]string{"repo": landed.Repository, "program": "parser", "commit": landed.Merge}, http.StatusCreated)
+	close := f.readClose("pending-parser-production", child.Key)
+	if close.State != "open" || !slices.ContainsFunc(close.Blockers, func(blocker composedCloseBlocker) bool {
+		return blocker.Rule == "CLOSE_CHECK_PENDING" && slices.Contains(blocker.Keys, check)
+	}) {
+		t.Fatalf("verified close does not name the pending production check: %+v", close)
+	}
+	if slot := f.workflow("parent-after-child-work", parent.Key).slot(t, delegated); slot.Attempt != "" {
+		t.Fatalf("the parent executed a second copy of the child's work: %+v", slot)
+	}
+	t.Log("workflow views: pending production check observed")
+	completeStage <- composedViewStarts(t, r, parent.Key, "complete", first.start, reviewer.start, retry.start, secondReview.start)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Chromium workflow views: %v\n%s", err, output.String())
+		}
+	case <-browserCtx.Done():
+		t.Fatalf("Chromium did not finish: %v\n%s", browserCtx.Err(), output.String())
+	}
+	r.finish(r.starts, r.reports)
+}
+
+func composedViewStarts(t *testing.T, r *returnLifecycle, parent, phase string, starts ...composedWorkerStart) map[string][]time.Time {
+	t.Helper()
+	view := r.snapshot("views-" + phase)
+	times := make(map[string][]time.Time)
+	for _, start := range starts {
+		a := attestationAttempt(t, view, start.Attempt)
+		if view.Issue != start.Issue || a.TaskKey != start.Task || a.StartedAt == nil ||
+			!slices.ContainsFunc(a.Launches, func(launch dispatch.WorkflowLaunch) bool {
+				return launch.Number == start.Launch && launch.Session == start.Session
+			}) {
+			t.Fatalf("%s: canonical attempt %+v does not identify the actual launch %+v", phase, a, start)
+		}
+		times[a.Task] = append(times[a.Task], *a.StartedAt)
+	}
+	composedHTTP(t, r.home, "views-parent-steps-"+phase+".json", http.MethodGet, "/api/v1/issues/"+parent+"/steps", nil, http.StatusOK)
+	composedHTTP(t, r.home, "views-steps-"+phase+".json", http.MethodGet, "/api/v1/issues/"+r.issue+"/steps", nil, http.StatusOK)
+	return times
 }
 
 func composedReaders(t *testing.T) {
