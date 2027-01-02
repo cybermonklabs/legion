@@ -12,6 +12,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { CLOSED_ISSUE_DOCUMENT_REFUSAL } from "./CreateDocument";
+import { noteShownDocument } from "./fold-store";
 import { DOCUMENTS_DRAG_TYPE } from "./folder-tree";
 
 beforeAll(async () => {
@@ -455,5 +456,32 @@ test("on a fine pointer a row's grip drags it onto a folder, and a file dragged 
   } finally {
     tab.done();
     placeArtifact.mockRestore();
+  }
+});
+
+test("a filed document the reader comes back from stands unfolded in its folder with the focus on its link", async () => {
+  noteShownDocument("CORE-1", "id-old-notes");
+  const tab = renderTab();
+  try {
+    const row = await screen.findByTestId("artifact-old-notes");
+    expect(screen.getByRole("button", { name: /^Research/ })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    await waitFor(() => expect(within(row).getAllByRole("link")[0]).toHaveFocus());
+    expect(screen.getByRole("button", { name: /^Deep/ })).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    tab.done();
+  }
+});
+
+test("a document at the top that the reader comes back from unfolds nothing", async () => {
+  noteShownDocument("CORE-1", "id-plan");
+  const tab = renderTab();
+  try {
+    await screen.findByTestId("artifact-plan");
+    expect(screen.queryByRole("button", { expanded: true })).toBeNull();
+  } finally {
+    tab.done();
   }
 });

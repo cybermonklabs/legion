@@ -29,7 +29,7 @@ import {
 } from "../../theme/shell-classes";
 import { useListPages } from "../issue-page/details-leaves";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
-import { type Folds, useFolds } from "./fold-store";
+import { type Folds, takeShownDocument, useFolds } from "./fold-store";
 import {
   buildFolderTree,
   carriesDocuments,
@@ -76,6 +76,11 @@ export interface DocumentRowParts {
 }
 
 type DocumentRow = (artifact: ArtifactWithTrees, parts: DocumentRowParts) => ReactNode;
+
+interface FocusAfter {
+  readonly id: string;
+  readonly on: "checkbox" | "link";
+}
 
 interface Chooser {
   readonly fromSelection: boolean;
@@ -449,6 +454,7 @@ export function FolderTree({
   readonly visible: readonly ArtifactWithTrees[];
 }): ReactNode {
   const folds = useFolds(issueKey);
+  const { unfold } = folds;
   const fine = useMediaQuery("(pointer: fine)");
   const tree = useMemo(() => buildFolderTree(folders, documents), [folders, documents]);
   const flatTree = useMemo(
@@ -461,15 +467,24 @@ export function FolderTree({
   const [chooser, setChooser] = useState<Chooser | null>(null);
   const [dragging, setDragging] = useState<Selection | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
-  const [focusAfter, setFocusAfter] = useState<string | null>(null);
+  const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
   const [dropProblem, setDropProblem] = useState<string | undefined>(undefined);
   const moves = useMoveItems(issueKey);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const shown = takeShownDocument(issueKey);
+    const home = shown === undefined ? null : tree.folderOf(shown);
+    if (shown === undefined || home === null) return;
+    unfold(folderChain(home));
+    setFocusAfter({ id: shown, on: "link" });
+  }, [issueKey, tree, unfold]);
+
+  useEffect(() => {
     if (focusAfter === null) return;
-    const mark = box.current?.querySelector<HTMLElement>(
-      `[${ROW_ATTRIBUTE}="${CSS.escape(focusAfter)}"] [role="checkbox"]`
+    const row = box.current?.querySelector(`[${ROW_ATTRIBUTE}="${CSS.escape(focusAfter.id)}"]`);
+    const mark = row?.querySelector<HTMLElement>(
+      focusAfter.on === "link" ? "a[href]" : '[role="checkbox"]'
     );
     if (mark === null || mark === undefined) return;
     mark.focus();
@@ -495,7 +510,8 @@ export function FolderTree({
     setChooser(null);
     if (fromSelection) setSelection(NOTHING);
     if (destination !== null) folds.unfold(folderChain(tree.node(destination) ?? null));
-    setFocusAfter(plan.folders[0] ?? plan.documents[0] ?? null);
+    const first = plan.folders[0] ?? plan.documents[0];
+    setFocusAfter(first === undefined ? null : { id: first, on: "checkbox" });
   };
 
   const acts: TreeActs = {
@@ -512,7 +528,10 @@ export function FolderTree({
     fine,
     folds,
     issueKey,
-    onDelete: (node) => setFocusAfter(rowsOf(node)[0]?.id ?? null),
+    onDelete: (node) => {
+      const first = rowsOf(node)[0];
+      setFocusAfter(first === undefined ? null : { id: first.id, on: "checkbox" });
+    },
     openChooser: (items, opener) => {
       if (refusal !== undefined) return;
       moves.clearProblem();

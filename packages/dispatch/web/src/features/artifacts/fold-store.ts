@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 const NONE: ReadonlySet<string> = new Set();
 
 const unfolded = new Map<string, ReadonlySet<string>>();
+const lastShown = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -17,7 +18,18 @@ function change(issueKey: string, next: ReadonlySet<string>): void {
 
 export function resetFolds(): void {
   unfolded.clear();
+  lastShown.clear();
   for (const listener of listeners) listener();
+}
+
+export function noteShownDocument(issueKey: string, documentId: string): void {
+  lastShown.set(issueKey, documentId);
+}
+
+export function takeShownDocument(issueKey: string): string | undefined {
+  const documentId = lastShown.get(issueKey);
+  lastShown.delete(issueKey);
+  return documentId;
 }
 
 export interface Folds {
