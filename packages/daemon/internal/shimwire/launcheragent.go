@@ -193,8 +193,9 @@ type LauncherTurnEnded struct {
 // or a wait, although the launcher had asked it. Its Attempt is empty when the launcher knows only that the
 // agent did not start the task that waits for it. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
-// LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
+// LastTry says that the launcher does not try again by itself after a failed turn that saved nothing: the turn
+// used up the new tries after a model error, or its error is one that no new try clears, such as a bad request.
+// Compaction says that the turn was a compaction of the
 // conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
 // the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
 // out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.

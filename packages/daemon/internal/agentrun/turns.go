@@ -134,7 +134,7 @@ func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) 
 		return time.Time{}, true
 	}
 	if failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}, false
+		return time.Time{}, failure.Code != journal.CodeModelRefused
 	}
 	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {

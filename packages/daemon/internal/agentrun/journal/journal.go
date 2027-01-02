@@ -187,10 +187,12 @@ func Retryable(status int) *bool {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. LastTry says that the failure used up the new tries after a model
-// error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
-// ends as failed. Command says that the message of the turn was a command of the program: a failed
-// command is a failed compaction, so work that failed before it keeps its own new try.
+// and is zero when it does not. LastTry says that the launcher does not try again by itself, because the
+// failure used up the new tries after a model error or is one that no new try clears. A refusal of the
+// content by the model is no such error and, before the new tries are used up, sets neither. NextTry and
+// LastTry count only for a turn that ends as failed. Command says that the message of the turn was a
+// command of the program: a failed command is a failed compaction, so work that failed before it keeps
+// its own new try.
 //
 // Launches are those that the agent worked on in the turn: the one that it has, and the ones of the reports that it
 // saved. Silent is the one that the agent left open without a report or a wait, although the launcher had asked
