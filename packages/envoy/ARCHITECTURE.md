@@ -4108,8 +4108,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The committed `plan.recorded` event identifies its authenticated writer, which can be the daemon.
   A sidecar written in the same transaction identifies the verified architect who selected a new authored task-plan version for an issue in its own project.
-  Only the HTTP event log shows `selector_session`, and only to readers who can see the event, its writer and its selector.
-  Older readers, Envoy and live feeds never read the sidecar.
+  Authorized readers of both `GET /api/v1/events/log` and `GET /api/v2/events` get `selector_session`, since both read through `ReadEventLog`.
+  A reader gets it only when they can see the event, its writer and its selector.
+  Stored event payloads, Envoy publications, live feeds and owner-scoped event lists omit it.
 
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
   The event that took the project away names the project, so it goes only to those who still see it.
