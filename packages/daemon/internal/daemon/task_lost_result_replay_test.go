@@ -276,8 +276,10 @@ func newLostResultRig(t *testing.T, first supervise.Clock) *lostResultRig {
 	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID {
 		t.Fatalf("premise: the worker was sent %+v, want the one delivery of binding %s", prompts, launch.BindingID)
 	}
-	if asked := client.confirmationsAsked(); len(asked) != 1 {
-		t.Fatalf("premise: the launch asked Dispatch for %v, want one confirmation", asked)
+	// The launch confirms once, and once more to name the branch that its brief gives
+	// (report.Binding.Branch), which the daemon records only after the first answer.
+	if asked := client.confirmationsAsked(); len(asked) != 2 || asked[0] != asked[1] {
+		t.Fatalf("premise: the launch asked Dispatch for %v, want its confirmation and the one that names its branch", asked)
 	}
 	if calls := reserves.calls.Load(); calls != 1 {
 		t.Fatalf("premise: the launch called ReserveTaskLaunch %d times, want once (the counter does not see the call)", calls)
@@ -467,8 +469,8 @@ func (rig *lostResultRig) wantOneLaunch(after string) {
 	if calls := rig.reserves.calls.Load(); calls != 1 {
 		rig.t.Fatalf("after %s ReserveTaskLaunch was called %d times, want only the first launch's call", after, calls)
 	}
-	if asked := rig.client.confirmationsAsked(); len(asked) != 1 {
-		rig.t.Fatalf("after %s the daemon asked Dispatch for the confirmations %v, want only the first", after, asked)
+	if asked := rig.client.confirmationsAsked(); len(asked) != 2 {
+		rig.t.Fatalf("after %s the daemon asked Dispatch for the confirmations %v, want only the first launch's two", after, asked)
 	}
 }
 
