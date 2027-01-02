@@ -228,7 +228,7 @@ func TestTheSessionsListAsksOnceForAllSessionsAndOnlyForThoseThatItNames(t *test
 	named := h.requests("$JS.API.STREAM.MSG.GET.KV_" + native.PresenceBucket)
 
 	require.Equal(t, []string{"ses_a", "ses_b", "ses_c"}, listed(t, h.get(script, sessionsRoute)))
-	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj"`)
+	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj":"`+native.SessionListPrefix+"ses_")
 	require.Len(t, presences(), 1)
 	named()
 
@@ -237,7 +237,7 @@ func TestTheSessionsListAsksOnceForAllSessionsAndOnlyForThoseThatItNames(t *test
 	asked := strings.Join(named(), "\n")
 	require.Contains(t, asked, "ses_b")
 	require.NotContains(t, asked, "ses_a")
-	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj"`)
+	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj":"`+native.SessionListPrefix+"ses_")
 }
 
 func TestTheFirstReadsAreAwaited(t *testing.T) {

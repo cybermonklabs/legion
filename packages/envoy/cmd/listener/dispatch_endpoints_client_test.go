@@ -175,7 +175,7 @@ func TestDispatchsClientGetsItsFiveAnswersUnderTheGrantOfItsListener(t *testing.
 			message.Payload = &payload
 		}
 		item := contracts.AgentSendEnvelope(session, "k1", message)
-		answer, err := dispatch.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: session, Subject: item.Topic, Envelope: item, Project: project})
+		answer, err := dispatch.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: session, Subject: item.Topic, Envelope: item, Project: project}, nil)
 		require.NoError(t, err)
 		return answer
 	}
