@@ -1,1 +1,4 @@
 - Fault 6: the test has no case 10. Its commits in case1 and case11 carry no Legion-Role trailer, so they are a person's commits, as case 10 asks.
+- TestOneEventBeforeTheMergeReturnsOrKeepsTheAttestedWork carries the cases on one rig each, with real commits of named authors (case10 has no trailer).
+- 2.patch and 5.patch are new. 3.1.patch and 3.2.patch split 3.patch by GitHub event. 4.1.patch and 6.1.patch are 4.patch and 6.patch with an Expect on the new test.
+- In cases 5 and 6 a review event owes no settle, so the faults 3.1 and 3.2 show when the test runs the engine's return itself at the unchanged head.
