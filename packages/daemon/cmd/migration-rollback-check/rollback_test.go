@@ -90,6 +90,11 @@ alter table pull_requests drop column if exists forward_read;`,
 			name: "ignores an unread column and an identically named column on another table",
 			sql:  `alter table claims drop unused, drop old_column; alter table other drop suspended_by;`,
 		},
+		{
+			name: "drops a table the old daemon reads, one it only writes and one it never names",
+			sql:  `drop table claims; drop table if exists public.inbox; drop table probe_unread;`,
+			want: []string{"public.claims", "public.inbox"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := classifyMigration(tc.sql, "")
@@ -128,7 +133,8 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		sql  string
 		want string
 	}{
-		{"drop table", "drop table claims cascade;", "drops public.claims"},
+		{"drop table", "drop table claims cascade;", "drops public.claims and dependent objects"},
+		{"plain drop table", "drop table if exists public.probe_unread;", "drops public.probe_unread"},
 		{"rename table", "alter table claims rename to old_claims;", `renames public.claims to "old_claims"`},
 		{"drop view", "drop view dashboard.open_claims;", "drops dashboard.open_claims"},
 		{"rename view", "alter view dashboard.open_claims rename to history;", `renames dashboard.open_claims to "history"`},
@@ -2885,6 +2891,63 @@ func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t 
 	}
 	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
+	}
+}
+
+// TestAPlainDropRefusesOnlyATableThePreviousReleaseUses runs check on candidates that drop a table or
+// a view, against a previous release whose Go source reads claims in SQL, names probe_commented only in a
+// comment and names probe_tested only in the SQL of a test file. A plain drop of a table that the
+// previous release never names in the SQL of its production code passes, as a plain DROP COLUMN of
+// such a column does. A plain drop of claims refuses and names the read, and a drop with CASCADE
+// refuses even for a table that the previous release never names.
+func TestAPlainDropRefusesOnlyATableThePreviousReleaseUses(t *testing.T) {
+	const dropped = daemon + "/internal/store/migrations/20990101000003_probe_drop.up.sql"
+	previous := map[string]string{
+		daemon + "/store/claims.go":     claimsReader[daemon+"/store/claims.go"],
+		daemon + "/store/probe.go":      "package store\n\n// An older release ran: select note from probe_commented;\n",
+		daemon + "/store/probe_test.go": "package store\n\nconst tested = `select note from probe_tested where note <> ''`\n",
+	}
+	// The control release names both tables in the SQL of its production code.
+	named := map[string]string{
+		daemon + "/store/claims.go": claimsReader[daemon+"/store/claims.go"],
+		daemon + "/store/probe.go":  "package store\n\nconst commented = `select note from probe_commented`\n\nconst tested = `select note from probe_tested where note <> ''`\n",
+	}
+	for _, tc := range []struct {
+		name, sql, want, unrefused string
+		previous                   map[string]string
+	}{
+		{name: "a plain drop of a table the previous release never names", sql: "drop table if exists public.probe_unread;\n"},
+		{name: "a plain drop of a view and a materialized view the previous release never names",
+			sql: "drop view if exists probe_unread_view;\ndrop materialized view public.probe_unread_matview;\n"},
+		{name: "a plain drop of tables the previous release names only in a comment and in a test file",
+			sql: "drop table if exists probe_commented;\ndrop table public.probe_tested;\n"},
+		{name: "control: the same drops against a release that names both tables in the SQL of its production code",
+			sql: "drop table if exists probe_commented;\ndrop table public.probe_tested;\n", previous: named,
+			want: dropped + ": drops public.probe_commented (previous release uses it at " + daemon + "/store/probe.go:3:"},
+		{name: "control: a plain drop of a table the previous release reads in the SQL of its production code",
+			sql:  "drop table if exists public.probe_unread;\ndrop table probe_commented;\ndrop table probe_tested;\ndrop table claims;\n",
+			want: dropped + ": drops public.claims (previous release uses it at " + daemon + "/store/claims.go:3:", unrefused: "drops public.probe_"},
+		{name: "a drop with CASCADE of a table the previous release never names", sql: "drop table if exists probe_unread cascade;\n",
+			want: dropped + ": drops public.probe_unread and dependent objects"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := previous
+			if tc.previous != nil {
+				release = tc.previous
+			}
+			gitRepository(t, release, map[string]string{dropped: tc.sql})
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+			if tc.previous != nil && err != nil && !strings.Contains(err.Error(), dropped+": drops public.probe_tested (previous release uses it at "+daemon+"/store/probe.go:5:") {
+				t.Errorf("check = %v, want a refusal of probe_tested too, which the control release reads", err)
+			}
+			if tc.unrefused != "" && err != nil && strings.Contains(err.Error(), tc.unrefused) {
+				t.Errorf("check = %v, want no refusal that holds %q: the previous release names no probe table in the SQL of its production code", err, tc.unrefused)
+			}
+		})
 	}
 }
 
