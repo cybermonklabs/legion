@@ -1345,7 +1345,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		var wentOut bool
 		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
 		published = published || wentOut
-		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
+		if wait != again || err != nil {
 			if reply, refused := readyReply(replies, arrived); reply != nil || refused != nil {
 				return reply, refused
 			}
