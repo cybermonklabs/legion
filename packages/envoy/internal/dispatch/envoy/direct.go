@@ -23,6 +23,9 @@ import (
 
 const unrecordedReadsAtOnce = 8
 
+// CallWindow bounds each question to Envoy, and each send.
+const CallWindow = 5 * time.Second
+
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
 type SessionsClient interface {
@@ -36,10 +39,10 @@ type SessionsClient interface {
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-// Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
-// interfaces: the presence records, the endpoints for Dispatch, the role service and the stream.
+// Direct is the Directory over Envoy's public interfaces: the presence records, the endpoints for Dispatch, the
+// role service and the stream.
 //
-// Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
+// A failure with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
 // largest NATS message keeps it away. An ERROR line says so, but for the two rights that the client keeps
 // a state of (PresenceState and ReplyState), since the process names those. An endpoint that refuses a
@@ -52,8 +55,9 @@ type Direct struct {
 	logger    *slog.Logger
 }
 
-func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader) *Direct {
-	return &Direct{sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
+// NewDirect reads the roles' holders with roles. A Direct without one cannot say who holds a role.
+func NewDirect(sessions SessionsClient, publisher PublisherClient, roles *RoleReader, clk clock.Clock, logger *slog.Logger) *Direct {
+	return &Direct{sessions: sessions, publisher: publisher, roles: roles, clock: clk, logger: logger}
 }
 
 var _ Directory = (*Direct)(nil)

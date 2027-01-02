@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // RoleHolder is the session that holds a role, and its process that took the role, which is empty where that process
@@ -88,16 +87,6 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 	return RoleHolder{}, unreachable(fmt.Errorf("%w: who holds the role %s cannot be read: %w", ErrUnavailable, role, err))
 }
 
-// RoleClaim is Holder for a reader of claims (roleresolution.ClaimStore): a role that nobody holds has an empty claim
-// and no error.
-func (r *RoleReader) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
-	holder, err := r.Holder(ctx, role)
-	if errors.Is(err, ErrNoRoleHolder) {
-		return roleresolution.RoleClaim{}, nil
-	}
-	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
-}
-
 // Holders asks for every held role, page by page, each for at most CallWindow. It gives every page or an
 // error that matches ErrUnavailable and ErrUnreachable, and then nothing of the pages before it.
 func (r *RoleReader) Holders(ctx context.Context) (HeldRoles, error) {
@@ -170,27 +159,20 @@ func (r *RoleReader) fault(reason, words string) {
 	}
 }
 
-func (r *RoleReader) role(ctx context.Context, role string, session func(ctx context.Context, held RoleHolder) (Session, error)) (Session, error) {
-	held, err := r.Holder(ctx, role)
-	if err != nil {
-		return Session{}, err
-	}
-	holder, err := session(ctx, held)
-	if errors.Is(err, ErrNotFound) {
-		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
-	}
-	if err != nil {
-		return Session{}, err
-	}
-	holder.Roles, holder.HolderEpoch = []string{role}, held.Epoch
-	return holder, nil
-}
-
 // Role is the session that holds role and how it stands. A holder that no longer runs is gone and no
 // ErrNoRoleHolder: its claim stands, and the post that waits for the role can still come to it.
 func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
-	return d.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
-		holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
-		return holder, d.sessionFailure(held.SessionID, err)
-	})
+	held, err := d.roles.Holder(ctx, role)
+	if err != nil {
+		return Session{}, err
+	}
+	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		holder = Session{SessionID: held.SessionID, State: StateGone}
+	case err != nil:
+		return Session{}, d.sessionFailure(held.SessionID, err)
+	}
+	holder.Roles, holder.HolderEpoch = []string{role}, held.Epoch
+	return holder, nil
 }

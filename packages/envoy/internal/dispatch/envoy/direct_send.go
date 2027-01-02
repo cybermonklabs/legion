@@ -29,8 +29,7 @@ type requestRefusedError struct{ cause *envoybus.ErrBadRequest }
 func (e requestRefusedError) Error() string { return e.cause.Words }
 func (e requestRefusedError) Unwrap() error { return e.cause }
 
-// Send asks Envoy what the session is, and then stores the message itself. Its answers and its errors are the
-// Client's.
+// Send asks Envoy what the session is, and then stores the message itself.
 //
 // The endpoint refuses a message that is too large in words alone, so the small copy goes out after each refusal
 // of the request. The refusal of the small copy is final.

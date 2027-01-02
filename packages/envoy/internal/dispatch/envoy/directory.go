@@ -1,3 +1,6 @@
+// Package envoy is how Dispatch reads Envoy's sessions and sends to them (Directory, which Direct is), and how it
+// sends to roles and reads who holds one (RoleSender, RoleReader). It is the one place in Dispatch that uses the
+// names of Envoy's endpoints for Dispatch and of the role service's contract.
 package envoy
 
 import (
@@ -7,8 +10,8 @@ import (
 )
 
 // Directory is every question Dispatch asks Envoy about sessions, roles and follows, and every
-// message it sends through it. Where Dispatch reaches no Envoy, the holder of a Directory keeps the
-// interface itself nil, which its callers test for: one that holds a nil *Client is not nil.
+// message it sends through it. A Dispatch that runs without NATS has none, and keeps the interface itself nil,
+// which its callers test for.
 type Directory interface {
 	Sessions(ctx context.Context) ([]Session, error)
 	SessionsByID(ctx context.Context, ids []string) ([]Session, error)
@@ -25,8 +28,6 @@ type Directory interface {
 	Send(ctx context.Context, input SendInput) (SendResult, error)
 	Role(ctx context.Context, role string) (Session, error)
 }
-
-var _ Directory = (*Client)(nil)
 
 // Asker is who asks for the removal of a session's follows: the session that SessionID names, or a
 // person where it is empty.
