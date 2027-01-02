@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 
-import { placeInView } from "../features/doc/readers-place";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type MoreRowProps, PanelAction } from "./BarAction";
 import { CopyNote } from "./CopyNote";
@@ -19,6 +18,7 @@ import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";
+import { bringAnchorIntoSight } from "./panel-room";
 import { useTooltips } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
@@ -88,7 +88,7 @@ export function MoreMenu({
     trigger.current?.focus();
   };
   const open = (row: MenuEntry["row"], byKey: boolean) => {
-    if (byKey && trigger.current !== null) placeInView(trigger.current, { block: "nearest" });
+    if (byKey) bringAnchorIntoSight(trigger.current);
     setEntry({ row });
     setOpen(true);
   };
