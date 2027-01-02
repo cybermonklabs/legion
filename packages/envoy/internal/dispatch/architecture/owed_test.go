@@ -897,6 +897,31 @@ func reachTheSaveHold(t *testing.T, database *store.Store) {
 	}
 }
 
+func TestASettingsInsertFromThePreviousServerUsesTheNextUTCBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
+		t.Fatalf("create the project: %v", err)
+	}
+	boundary := settingsSaveWindow(t, database)
+	var owed, retry *time.Time
+	var marks int64
+	err := database.Pool.QueryRow(ctx, `
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+			read_owed_at, read_marks, read_retry_at)
+		values ('CORE', $1, 'main', true, 11, '{"kind":"user","id":"alice"}', now(), 1, now() + interval '5 minutes')
+		returning read_owed_at, read_retry_at, read_marks
+	`, archRepo).Scan(&owed, &retry, &marks)
+	if err != nil {
+		t.Fatalf("save a new source as the previous server: %v", err)
+	}
+	if owed == nil || retry == nil || !retry.Equal(boundary) || marks != 1 {
+		t.Fatalf("the previous server's insert left owed=%v, retry=%v and marks=%d; want one read owed at %v",
+			owed, retry, marks, boundary)
+	}
+}
+
 func saveArchitectureSourceAsOldReplica(t *testing.T, database *store.Store) {
 	t.Helper()
 	saveArchitectureSourceThrough(t, database.Pool.QueryRow)

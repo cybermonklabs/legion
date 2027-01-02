@@ -149,8 +149,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return architecture.ScanSource(tx.QueryRow(r.Context(), `
 			insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
 				read_owed_at, read_marks, read_retry_at)
-			values ($1, $2, $3, true, $4, $5, now(), 1,
-				date_bin('5 minutes', now(), timestamptz '2000-01-01 00:00:00+00') + interval '5 minutes')
+			values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
 			on conflict (project_key, repo) do update set
 				branch = excluded.branch,
 				enabled = true,
