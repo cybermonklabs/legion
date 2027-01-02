@@ -26,7 +26,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -5372,10 +5372,6 @@ test("with no pin, Pinned reads None and sends no request", async () => {
       pinReads.comments,
       "Pinned read the issue's comments with no pin"
     ).not.toHaveBeenCalled();
-    expect(
-      pinReads.messages,
-      "Pinned read the issue's messages with no pin"
-    ).not.toHaveBeenCalled();
   } finally {
     unmount();
     restore();
@@ -5409,7 +5405,7 @@ test("Pinned says no None until the reader's state has answered, and None once i
   }
 });
 
-test("with a pin, a window focus past 30 s reads none of Pinned's questions, comments and messages again", async () => {
+test("with a pin, a window focus past 30 s reads none of Pinned's questions and comments again", async () => {
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
     pinnedState(conversationItemId("comment", "4a7c2e19-8b3d-4f60-a1e5-6c9d0b2f3e47"))
@@ -5422,16 +5418,12 @@ test("with a pin, a window focus past 30 s reads none of Pinned's questions, com
     await waitFor(() => {
       expect(pinnedAsks()).toHaveLength(1);
       expect(pinReads.comments).toHaveBeenCalledTimes(1);
-      expect(pinReads.messages).toHaveBeenCalledTimes(1);
       expect(client.isFetching()).toBe(0);
     });
     await focusPastStaleness(client);
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));
     expect(pinnedAsks(), "a window focus read Pinned's questions again").toHaveLength(1);
     expect(pinReads.comments, "a window focus read Pinned's comments again").toHaveBeenCalledTimes(
-      1
-    );
-    expect(pinReads.messages, "a window focus read Pinned's messages again").toHaveBeenCalledTimes(
       1
     );
   } finally {
@@ -5623,19 +5615,16 @@ test("a pinned comment and a pinned message their authors edited say edited afte
   const message = "7b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
-    pinnedState(conversationItemId("comment", comment), conversationItemId("message", message))
+    pinnedState(conversationItemId("comment", comment), `message:${message}`)
   );
   pinReads.comments.mockResolvedValue([
     {
       ...commentOf(comment, "Ship the fix tonight. Then watch the board."),
       edited_at: PIN_EDITED_AT,
     },
-  ]);
-  pinReads.messages.mockResolvedValue([
-    {
-      message: messageOf(message, "Hold the deploy. Until Friday.", { edited_at: PIN_EDITED_AT }),
-      replies: [],
-    },
+    movedMessage(
+      messageOf(message, "Hold the deploy. Until Friday.", { edited_at: PIN_EDITED_AT })
+    ),
   ]);
   const { unmount } = renderDetails();
 
@@ -5646,7 +5635,7 @@ test("a pinned comment and a pinned message their authors edited say edited afte
       ["comment", comment, "Ship the fix tonight."],
       ["message", message, "Hold the deploy."],
     ] as const) {
-      const pin = conversationItemId(kind, id);
+      const pin = conversationItemId("comment", id);
       await waitFor(() =>
         expect(
           pinLink(pin).textContent,
@@ -5670,13 +5659,11 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
   const deletion = { deleted_at: PIN_DELETED_AT, deleted_by: UNNAMED_SESSION };
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
-    pinnedState(conversationItemId("comment", comment), conversationItemId("message", message))
+    pinnedState(conversationItemId("comment", comment), `message:${message}`)
   );
   pinReads.comments.mockResolvedValue([
     { ...commentOf(comment, "Ship the fix tonight."), ...deletion },
-  ]);
-  pinReads.messages.mockResolvedValue([
-    { message: messageOf(message, "Hold the deploy.", deletion), replies: [] },
+    movedMessage(messageOf(message, "Hold the deploy.", deletion)),
   ]);
   const { unmount } = renderDetails();
 
@@ -5687,7 +5674,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
       ["comment", comment, "Ship the fix tonight."],
       ["message", message, "Hold the deploy."],
     ] as const) {
-      const pin = conversationItemId(kind, id);
+      const pin = conversationItemId("comment", id);
       await waitFor(() =>
         expect(
           pinLink(pin).querySelector("[data-post-deleted]")?.textContent?.slice(0, opening.length),
@@ -5705,7 +5692,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
       ).not.toContain(UNNAMED_SESSION.id.slice(0, 8));
       expect(link, `the pinned ${kind} its author deleted is no link to it`).toHaveAttribute(
         "href",
-        buildIssuePath({ id, key: "CORE-1", kind })
+        buildIssuePath({ id, key: "CORE-1", kind: "comment" })
       );
     }
   } finally {

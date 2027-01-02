@@ -5,6 +5,7 @@ package sight_test
 var sightWriteReasons = map[string]string{
 	"POST /api/v1/agents/{session_id}/artifacts":                             "the file that the call uploaded",
 	"POST /api/v2/agents/{session_id}/artifacts":                             "the file that the call uploaded",
+	"POST /api/v2/agents/{session_id}/comments":                              "the message that the call wrote and the deliveries to the sessions that the call names",
 	"POST /api/v1/agents/{session_id}/interrupts":                            "every caller is refused here: no agent answers in this test",
 	"POST /api/v2/agents/{session_id}/interrupts":                            "every caller is refused here: no agent answers in this test",
 	"POST /api/v1/agents/{session_id}/messages":                              "the message that the call wrote and the deliveries to the sessions that the call names",
@@ -174,6 +175,7 @@ var sightRefusedSteps = map[string]string{
 var sightWriteParts = map[string]int{
 	"POST /api/v1/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/artifacts":                             2,
+	"POST /api/v2/agents/{session_id}/comments":                              2,
 	"POST /api/v1/agents/{session_id}/interrupts":                            2,
 	"POST /api/v2/agents/{session_id}/interrupts":                            2,
 	"POST /api/v1/agents/{session_id}/messages":                              2,
@@ -228,6 +230,9 @@ var sightWriteParts = map[string]int{
 	"PUT /api/v2/comments/{id}/body":                                         2,
 	"POST /api/v1/comments/{id}/deliveries":                                  2,
 	"POST /api/v2/comments/{id}/deliveries":                                  2,
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state":                   2,
+	"POST /api/v1/comments/{id}/direct-replies":                              2,
+	"POST /api/v2/comments/{id}/direct-replies":                              2,
 	"DELETE /api/v1/comments/{id}/followers/{session_id}":                    2,
 	"DELETE /api/v2/comments/{id}/followers/{session_id}":                    2,
 	"PUT /api/v1/comments/{id}/followers/{session_id}":                       2,

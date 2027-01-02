@@ -357,6 +357,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
       "send-to-agent": ["--session", "--session-file"],
+      comment: ["--session", "--session-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
@@ -814,6 +815,17 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
             writeInit,
           )
         }
+        if (request.method === "POST" && /^\/api\/v2\/agents\/[^/]+\/comments$/.test(pathname)) {
+          return Response.json(
+            {
+              body: "note",
+              created_at: "2026-10-01T00:00:00Z",
+              deliveries: [{ delivery: "aside", state: "delivered" }],
+              id: "agent-cmt-1",
+            },
+            writeInit,
+          )
+        }
         return Response.json(
           { code: "STAND_IN_REFUSED", error: `unexpected ${request.method} ${pathname}` },
           { status: 400 },
@@ -1264,6 +1276,23 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     ])
     expect(sentToOther.isError).toBe(false)
     expect(sentToOther.text).toContain("[exit 0]")
+
+    const postedToOther = await dispatchAnswer(server?.client, [
+      "comment",
+      "--session",
+      OTHER_THREAD,
+      "--delivery",
+      "aside",
+      "--body",
+      "hello",
+    ])
+    expect(postedToOther.isError).toBe(false)
+    expect(postedToOther.text).toContain("[exit 0]")
+    expect(
+      dispatchRequests.filter(
+        (req) => req.method === "POST" && req.path === `/api/v2/agents/${OTHER_THREAD}/comments`,
+      ),
+    ).toMatchObject([{ sessionFromToken: CALLING_THREAD }])
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     expect([...new Set(dispatchRequests.map((req) => req.sessionFromToken))]).toEqual([
