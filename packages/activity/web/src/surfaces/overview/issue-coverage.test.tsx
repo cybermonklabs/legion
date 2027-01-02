@@ -42,10 +42,12 @@ async function read(f: OverviewFixture, root: string): Promise<Page> {
 }
 
 const pages = await (async () => {
-  const base = await overviewFixture(":memory:", { urgent: ["DEMO-6"] });
+  // The issue-snapshot receipt alone proves the tree when the refresh reads no authorized tree.
+  const base = await overviewFixture(":memory:", { urgent: ["DEMO-6"], authorizedTree: false });
   const missing = await overviewFixture(":memory:", {
     urgent: ["DEMO-6"],
     unlinked: ["DEMO-2", "DEMO-3", "DEMO-6"],
+    authorizedTree: false,
   });
   // DEMO-2 (blocked) and DEMO-3 (done) name each other as parent; DEMO-6 (should move) names itself.
   const cycle = await overviewFixture(":memory:", {

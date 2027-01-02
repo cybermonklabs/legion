@@ -1,4 +1,5 @@
 import type { ExperimentMembership } from "./experiments";
+import type { IssueTreeSource } from "./issue-tree";
 
 export interface ReadCut {
   from: number;
@@ -327,6 +328,7 @@ export interface Sources {
    */
   visibleProjects?(kept: readonly VisibleProject[], signal: AbortSignal): Promise<VisibleProject[]>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
+  issueTree?: IssueTreeSource;
   /**
    * For each issue that a snapshot names, the newest such snapshot and the issue's parent by it:
    * from every snapshot, or after a previous refresh (`previous` and `previousTo` set) from the

@@ -9,6 +9,7 @@ import type { Scope, Selection } from "../../../../shared/contract";
 import { unverifiedIssueSnapshotsReason } from "../../../../shared/issue-coverage";
 import {
   rolesSchema,
+  sessionMembershipProofSource,
   type Timeline,
   type TimelinePage,
   timelineSchema,
@@ -421,7 +422,8 @@ test.each([
   const result = await scopePage(query, { missingParent, linksComplete, membershipsComplete });
   expect(result.receipt.scope).toEqual(scope);
   expect(result.issues.rows).toEqual([]);
-  expect(result.totals).toMatchObject({ issues: 0, sessions: 0 });
+  // The server holds the session count (null) until the memberships are proved.
+  expect(result.totals).toMatchObject({ issues: 0, sessions: membershipsComplete ? 0 : null });
   const coverage = (source: string) =>
     result.receipt.coverage.find((item) => item.source === source);
   expect(coverage("issue links")?.state).toBe(linksComplete ? "complete" : "unknown");
@@ -649,7 +651,7 @@ test("Timeline explains an empty experiment when its membership cannot establish
   );
   expect(result.receipt.scope).toEqual(scope);
   expect(result.experiments?.rows).toEqual([]);
-  expect(result.totals).toMatchObject({ experiments: 0, sessions: 0 });
+  expect(result.totals).toMatchObject({ experiments: 0, sessions: null });
   expect(membership?.state).toBe("unknown");
   expect(result.receipt.coverage.some(({ source }) => source === "issue links")).toBe(false);
   const fetchMock = mockTimelineFetch({ [query.toString()]: () => Response.json(result) });
@@ -789,13 +791,24 @@ test.each([
     ? timelineQuery(recordedIssue, { to: issueHoursEnd })
     : timelineQuery(recordedIssue);
   const result = await scopePage(query, fixture);
-  expect(result.issues.rows.find(({ key }) => key === issue)?.sessions).toBe(0);
-  if (mixed) expect(result.issues.rows.find(({ key }) => key === recordedIssue)?.sessions).toBe(1);
+  // The server holds each row's session count (null) until the memberships are proved.
+  const held = "membershipsPartial" in fixture;
+  expect(result.issues.rows.find(({ key }) => key === issue)?.sessions).toBe(held ? null : 0);
+  if (mixed)
+    expect(result.issues.rows.find(({ key }) => key === recordedIssue)?.sessions).toBe(null);
   const gap = result.receipt.coverage.find(({ source }) => source === fixture.source);
   if (fixture.source) {
     expect(gap?.state).toBe(fixture.membershipsPartial ? "partial" : "unknown");
     expect(gap?.detail).toBeTruthy();
   }
+  const heldReason = result.receipt.coverage.find(
+    ({ source }) => source === sessionMembershipProofSource
+  )?.detail;
+  expect(heldReason).toBe(
+    held
+      ? "The store cannot verify that every session was linked to its issue through the selected time."
+      : undefined
+  );
   const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const chart = spyOn(minimapChunk, "load").mockRejectedValue(
@@ -810,13 +823,14 @@ test.each([
     if (mixed) {
       const populated = screen.getByRole("button", { name: `Inspect ${recordedIssue}` });
       const populatedEffort = populated.closest(".activity-lane")?.querySelector(".row-effort");
-      expect(populatedEffort?.lastElementChild?.textContent).toMatch(/^1 session$/i);
+      expect(populatedEffort?.lastElementChild?.textContent).toMatch(/^sessions unknown$/i);
     }
     if (gap) {
       const marker = within(effort).getByRole("button", { name: /\bunknown\b/i });
       expect(marker.textContent).toMatch(/\bsessions?\b/i);
       expect(marker.textContent).toMatch(/\bunknown\b/i);
       expect(effort.textContent).not.toMatch(/\b0 sessions\b/i);
+      if (heldReason) expect(marker.getAttribute("aria-description")).toBe(heldReason);
       fireEvent.click(marker);
     } else {
       expect(effort.lastElementChild?.textContent).toMatch(/^0 sessions$/i);
@@ -831,6 +845,7 @@ test.each([
       expect(reason?.trim()).toBeTruthy();
       const detail = gap.detail ?? expect.unreachable();
       expect(reason).not.toContain(detail);
+      if (heldReason) expect(within(inspector as HTMLElement).getByText(heldReason)).toBeTruthy();
       expect(container.querySelector("#timeline-coverage")?.textContent).toContain(detail);
     } else {
       expect(count).toMatch(/\b0 sessions\b/i);

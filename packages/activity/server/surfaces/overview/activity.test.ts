@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import { withSelection } from "../../selection";
 import { readActivitySummary, selectionMembers } from "./activity";
@@ -11,6 +12,8 @@ const to = Date.parse(window.to);
 function sampleModel() {
   const model = openModel(":memory:");
   const sample = from + 1;
+  // The following route comparisons use a proved issue and experiment membership cohort.
+  proveMembership(model, to);
   model.db.exec(`
     UPDATE generation SET id = 'sample', start_at = ${from}, end_at = ${to},
       observed_at = ${to}, published_at = ${to}, session_spans_generation_id = 'sample';
@@ -75,6 +78,8 @@ test("Overview counts each linked session once, only while it belongs to the sco
         ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
       [to]
     );
+    // This generation has no tree read, so the complete issue-snapshot receipt alone proves the
+    // empty root (#16998's rule); the census case is the next test.
     expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
       summary: { issues: 0, linkedSessions: 0 },
       hosts: [],
@@ -88,6 +93,41 @@ test("Overview counts each linked session once, only while it belongs to the sco
       summary: { issues: 2, linkedSessions: null },
       hosts: null,
     });
+  } finally {
+    model.close();
+  }
+});
+
+test("with a tree read staged, a root the access check did not verify keeps its Overview counts unknown", () => {
+  const model = sampleModel();
+  try {
+    // Every issue-snapshot and membership receipt is complete, so only the tree read can hold a
+    // count back. The access check verified TEST-1 and its child, not TEST-999.
+    model.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through) VALUES
+        ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
+    );
+    model.db.run("INSERT INTO issue_tree_read VALUES (NULL, 'complete', NULL, ?1, ?1, 'sample')", [
+      to,
+    ]);
+    model.db.run(`INSERT INTO issue_tree_nodes VALUES
+      ('TEST-1', 'TEST', 'Root', 'todo', NULL, 1), ('TEST-2', 'TEST', 'Child', 'todo', 'TEST-1', 1)`);
+    const summary = (roots: string[]) =>
+      withSelection(model, { scope: { kind: "roots", roots }, window }, (read) => {
+        const sources = readOverviewSources(model.db, read, {
+          observedAt: read.observedAt,
+          members: () => selectionMembers(model.db, read),
+        });
+        const claims = claimsFor(sources, claimContext(read));
+        return readActivitySummary(model.db, read, {
+          sources,
+          claims,
+          observedAt: read.observedAt,
+        }).activity;
+      });
+    expect(summary(["TEST-1"])).toEqual({ issues: 2, linkedSessions: 2 });
+    expect(summary(["TEST-999"])).toEqual({ issues: null, linkedSessions: null });
   } finally {
     model.close();
   }

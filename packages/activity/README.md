@@ -39,14 +39,25 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_PORT`: loopback port. The default is 8788. Set it to 0 to use a port the operating system selects.
 - `ACTIVITY_REVISION`: revision of the deployed artifact. The preview route reports `unversioned` if no revision is set.
 - `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`. Change effect also uses it to recognize a Dispatch link to a change's record.
+- `ACTIVITY_DISPATCH_TOKEN_FILE` and `ACTIVITY_DISPATCH_DPOP_KEY_FILE` hold a broker-issued Dispatch read token and its matching PKCS#8 PEM proof key.
+  Set them with `ACTIVITY_DISPATCH_URL` for authorized historical issue reads, which list each public project's issues at the cut from Dispatch's `GET /api/v2/issues`.
+  Activity reads the token before each request, so a token file that a timer replaces is read as it stands, and reads the key on each refresh.
+  The proof binds the method, the address without its query, and the token.
 - `ACTIVITY_CHANGE_EFFECT_REPOSITORIES`: comma-separated `owner/name` repositories that Change effect mirrors, beside the repositories of its configured cases. Each refresh fetches a treeless mirror of each one into `change-effect-mirrors/` next to `ACTIVITY_DB_PATH`.
 - `ACTIVITY_GIT_TOKEN_FILE`: file that holds a GitHub token that can read those repositories' contents. The refresh reads it at each git call and passes it to git over HTTPS. Without it, git uses the host's own credentials.
+  Activity also uses this token to read commit messages and exact reviews for pull requests in its public data.
+  Give the token read access to the required repositories and their pull requests.
+  Without it, Activity reports that GitHub evidence is unavailable.
 - `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
 - `ACTIVITY_REFRESH_SECONDS`: delay between refreshes, in whole seconds. The default is 300. The most is 2147483 (about 24.8 days), the longest delay a timer holds; the service does not start with a larger value.
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
 - `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
 - `ACTIVITY_EXPERIMENT_PROJECT`: the Dispatch project key that the Experiment page's scoped merge facts read is asked for. Without it the merge facts are not read, and the page's merges read unknown.
+- `ACTIVITY_TRANSCRIPT_HOLDS` records data-preservation holds on transcript imports.
+  Set it to a JSON array of objects with `host`, `since` in UTC, and `reason`.
+  Timeline reports the hold start as `since` and the last load committed before its cutoff as `through`.
+  An optional `enforcedAt` UTC timestamp appears in the affected host's coverage detail.
 
 Ask needs a model for questions that no server-owned read answers and for exploratory SQL.
 Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODEL` to an available model.

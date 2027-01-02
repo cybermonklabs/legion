@@ -111,15 +111,25 @@ export function fixtureSources(from: number, to: number): Sources {
     },
     async *markers() {},
     async coverage() {
-      return hosts.flatMap((host) =>
-        ["transcripts", "intervals"].map((source) => ({
-          source,
-          host,
+      return [
+        {
+          source: "memberships",
+          host: null,
           through: to,
-          state: "complete" as const,
+          completeThrough: to,
+          state: "complete",
           detail: null,
-        }))
-      );
+        },
+        ...hosts.flatMap((host) =>
+          ["transcripts", "intervals"].map((source) => ({
+            source,
+            host,
+            through: to,
+            state: "complete" as const,
+            detail: null,
+          }))
+        ),
+      ];
     },
     async transcript() {
       throw new Error("A Timeline summary must not fetch live transcripts");

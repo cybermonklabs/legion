@@ -26,11 +26,13 @@ import { issueCoverageGap, issueSnapshotsSource } from "../../../../shared/issue
 import {
   sessionMembershipGapReason,
   sessionMembershipGaps,
+  unverifiedSessionMembershipReason,
 } from "../../../../shared/session-membership";
 import {
   activityResolutionMs,
   type IssueHours,
   rolesSchema,
+  sessionMembershipProofSource,
   sessionsSchema,
   type Timeline,
   timelineCompactionsParam,
@@ -141,7 +143,11 @@ const TargetLane = memo(function TargetLane({
   const from = Date.parse(activityFrom);
   return (
     <Lane
-      buckets={duration >= activityResolutionMs ? data.buckets : null}
+      buckets={
+        duration >= activityResolutionMs && (!("sessions" in data) || data.sessions !== null)
+          ? data.buckets
+          : null
+      }
       ceiling={ceiling}
       marks={target.kind === "group" && group.kind === "issue" ? group.row.marks : undefined}
       inspect={(button, range) =>
@@ -167,12 +173,14 @@ const TargetLane = memo(function TargetLane({
 function TimelineRows({
   first,
   groups,
+  membershipReason,
   selection,
   reload,
   ask,
 }: {
   first: Timeline;
   groups: Group[];
+  membershipReason: string | null | undefined;
   selection: Selection;
   reload: () => void;
   ask: SurfaceProps["ask"];
@@ -198,7 +206,10 @@ function TimelineRows({
     return () => query.removeEventListener("change", update);
   }, []);
   const generation = first.receipt.generation;
-  const membershipReason = sessionMembershipGapReason(first.receipt);
+  const membershipGap = sessionMembershipGapReason(first.receipt);
+  // A count the server holds (null) is unknown for the server's reason, which it gives only when it
+  // holds the counts; an unproved 0 is unknown for the receipt's gap.
+  const heldSessionsReason = membershipReason ?? membershipGap ?? unverifiedSessionMembershipReason;
   const groupKind = groups[0]?.kind;
   const roles = useActivityPages(
     `${timelinePath}/roles`,
@@ -425,17 +436,17 @@ function TimelineRows({
                   </span>
                 </small>
               )}
-              {sessions === 0 && membershipReason ? (
+              {sessions === null || (sessions === 0 && membershipGap) ? (
                 <button
                   type="button"
                   className="text-link row-session-coverage"
                   aria-label={`Sessions unknown for ${targetLabel(target)}`}
-                  aria-description={membershipReason}
+                  aria-description={heldSessionsReason}
                   onClick={(event) => open(target, "summary", event.currentTarget)}
                 >
                   Sessions unknown
                 </button>
-              ) : incomplete ? (
+              ) : incomplete && partial !== null ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
                   <span aria-hidden="true">
@@ -461,7 +472,8 @@ function TimelineRows({
       to,
       duration,
       open,
-      membershipReason,
+      membershipGap,
+      heldSessionsReason,
     ]
   );
   const table = useReactTable({
@@ -482,7 +494,7 @@ function TimelineRows({
   const lanes = useMemo(() => {
     const result: (
       | { id: string; row: (typeof visible)[number] }
-      | { id: string; moreRoles: { shown: number; total: number } }
+      | { id: string; moreRoles: { shown: number; total: number | null } }
       | { id: string; issueHours: IssueHours }
     )[] = visible.map((row) => ({ id: row.id, row }));
     if (!expandedGroup) return result;
@@ -502,7 +514,7 @@ function TimelineRows({
               moreRoles: { shown: shownRoles, total: roleTotal },
             },
           ]),
-      ...(kind === "issue" && issueHours
+      ...(kind === "issue" && issueHours !== undefined
         ? [{ id: JSON.stringify(["issue-hours", key]), issueHours }]
         : [])
     );
@@ -600,8 +612,7 @@ function TimelineRows({
             const lane = lanes[item.index];
             if (!lane) return null;
             if ("issueHours" in lane) {
-              const { own, subagents, ownReason, subagentsReason, sharedSessionMs } =
-                lane.issueHours;
+              const hours = lane.issueHours;
               return (
                 <div
                   key={lane.id}
@@ -613,34 +624,34 @@ function TimelineRows({
                   <section aria-label="Issue hours" className="grid gap-1 px-3 py-2 text-sm">
                     <p>
                       The issue's own agents:{" "}
-                      {own === null
+                      {hours.own === null
                         ? "unknown"
-                        : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
+                        : `${cellHours(hours.own.activeMs)} in ${countLabel(hours.own.sessions, "session")}`}
                       .
-                      {own === null && (
+                      {hours.own === null && (
                         <span className="work-coverage-note">
                           {" "}
-                          {ownReason ?? unverifiedIssueHoursReason}
+                          {hours.ownReason ?? unverifiedIssueHoursReason}
                         </span>
                       )}
                     </p>
                     <p>
                       Their subagents:{" "}
-                      {subagents === null
+                      {hours.subagents === null
                         ? "unknown"
-                        : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
+                        : `${cellHours(hours.subagents.activeMs)} in ${countLabel(hours.subagents.sessions, "session")}`}
                       .
-                      {subagents === null && (
+                      {hours.subagents === null && (
                         <span className="work-coverage-note">
                           {" "}
-                          {subagentsReason ?? unverifiedIssueHoursReason}
+                          {hours.subagentsReason ?? unverifiedIssueHoursReason}
                         </span>
                       )}
                     </p>
-                    {sharedSessionMs > 0 && (
+                    {hours.sharedSessionMs > 0 && (
                       <p>
-                        {cellHours(sharedSessionMs)} are in sessions that also belong to another
-                        issue.
+                        {cellHours(hours.sharedSessionMs)} are in sessions that also belong to
+                        another issue.
                       </p>
                     )}
                   </section>
@@ -658,7 +669,11 @@ function TimelineRows({
                   style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
                 >
                   <div className="lane-message flex flex-wrap items-center gap-3">
-                    <p>{`Showing ${shown.toLocaleString()} of ${countLabel(total, "role")}`}</p>
+                    <p>
+                      {total === null
+                        ? `Showing ${countLabel(shown, "recorded role")}`
+                        : `Showing ${shown.toLocaleString()} of ${countLabel(total, "role")}`}
+                    </p>
                     <Button
                       pending={roles.isFetchingNextPage}
                       onClick={() => void roles.fetchNextPage()}
@@ -806,6 +821,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const stale = isStaleGeneration(query.error);
   const densityAvailable =
     first !== undefined &&
+    first.totals.sessions !== null &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
   const readScope = first?.receipt.scope.kind;
@@ -850,11 +866,16 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       : undefined;
   const sessionCountIncomplete = Boolean(groupGap || pendingMembers || unprovedSnapshots);
   const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
-  const membershipReason =
-    first?.totals.sessions === 0 ? sessionMembershipGapReason(first.receipt) : undefined;
+  // A count the server holds (null) is unknown, as an unproved 0 is, and gives the same reasons.
+  const sessionsHeld = first?.totals.sessions === null;
+  const membershipGap =
+    first && (first.totals.sessions === 0 || first.totals.sessions === null)
+      ? sessionMembershipGapReason(first.receipt)
+      : undefined;
   const sessionCountUnknown =
-    first?.totals.sessions === 0 &&
-    (sessionCountIncomplete || sessionReadGap !== undefined || membershipReason !== undefined);
+    sessionsHeld ||
+    (first?.totals.sessions === 0 &&
+      (sessionCountIncomplete || sessionReadGap !== undefined || membershipGap !== undefined));
   const additionalSessionGap =
     pendingMembers ??
     (membershipGaps.length === 0
@@ -888,10 +909,25 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     incompleteSources.some(
       ({ source }) => source === "transcripts" || source === "issue snapshots"
     );
+  // The server's reason when it withholds the session counts because the memberships are not
+  // proved; the counts are null then, and this reason stands first beside the count.
+  const membershipReason = first?.receipt.coverage.find(
+    ({ source }) => source === sessionMembershipProofSource
+  )?.detail;
+  const heldReason = sessionsHeld ? membershipReason : undefined;
+  const issueTreeGap = first?.receipt.coverage.find(
+    ({ source, state }) => source === "issue tree" && state !== "complete"
+  );
+  const verifiedIssueSubset =
+    issueTreeGap?.state === "partial" &&
+    (first?.receipt.scope.kind === "project" || first?.receipt.scope.kind === "all");
+  // A 0 the issue tree read does not prove is not a 0.
+  const treeCountUnknown = Boolean(issueTreeGap) && first?.totals.issues === 0;
   const selectionIncomplete =
     first &&
-    (sessionCoverage.length > 0 ||
-      first.totals.partialWorkSessions > 0 ||
+    (Boolean(issueTreeGap) ||
+      sessionCoverage.length > 0 ||
+      (first.totals.partialWorkSessions ?? 0) > 0 ||
       first.totals.activityThrough === null ||
       Date.parse(first.totals.activityThrough) < Date.parse(first.receipt.window.to) ||
       incompleteSources.some(
@@ -943,10 +979,16 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
         <>
           <div className="scope-summary">
             <span>
-              {groupCountUnknown
+              {groupCountUnknown || treeCountUnknown
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
-              {!groupCountUnknown && (groupGap || issueGap) && " recorded"}
+              {!groupCountUnknown &&
+                !treeCountUnknown &&
+                (verifiedIssueSubset
+                  ? " in the verified subset"
+                  : issueTreeGap
+                    ? " shown"
+                    : (groupGap || issueGap) && " recorded")}
               {issueNoteAt === "issue" && (
                 <small className="work-coverage-note" id={issueNoteId}>
                   {" · "}
@@ -987,10 +1029,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
             </span>
             <span aria-describedby={sessionCountUnknown ? issueNote : undefined}>
-              {sessionCountUnknown
+              {first.totals.sessions === null || sessionCountUnknown
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
-              {!sessionCountUnknown && sessionCountIncomplete && " recorded"}
+              {first.totals.sessions !== null &&
+                !sessionCountUnknown &&
+                sessionCountIncomplete &&
+                " recorded"}
+              {heldReason && <small className="work-coverage-note"> · {heldReason}</small>}
               {sessionCountUnknown &&
                 sessionNotes.map(({ source, detail }) => (
                   <small className="work-coverage-note" key={source}>
@@ -998,8 +1044,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     {words(source)}. {detail ?? "Coverage is incomplete."}
                   </small>
                 ))}
-              {sessionCountUnknown && sessionGaps.length === 0 && membershipReason && (
-                <small className="work-coverage-note"> · {membershipReason}</small>
+              {sessionCountUnknown && sessionGaps.length === 0 && !heldReason && membershipGap && (
+                <small className="work-coverage-note"> · {membershipGap}</small>
               )}
             </span>
             {/* The compactions are those of the selection's sessions, so a 0 beside an unknown
@@ -1060,6 +1106,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
             </span>
           </div>
+          {issueTreeGap?.detail && <p className="timeline-work-warning">{issueTreeGap.detail}</p>}
           {coverage?.alarm && (
             <p className="timeline-work-warning" role="alert">
               {coverage.alarm}
@@ -1091,9 +1138,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     <div>
                       <h2>Activity density</h2>
                       <p>
-                        {densityAvailable
-                          ? "Drag across the chart to zoom. The window above can also be set directly."
-                          : "Choose a window of at least one minute to see activity density."}
+                        {first.totals.sessions === null
+                          ? "Activity density is not ready."
+                          : densityAvailable
+                            ? "Drag across the chart to zoom. The window above can also be set directly."
+                            : "Choose a window of at least one minute to see activity density."}
                       </p>
                     </div>
                     {fitted && (
@@ -1128,6 +1177,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   key={JSON.stringify([first.receipt.generation, selection])}
                   first={first}
                   groups={groups}
+                  membershipReason={membershipReason}
                   selection={selection}
                   reload={reload}
                   ask={ask}

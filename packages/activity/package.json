@@ -11,6 +11,7 @@
     "typecheck": "bun x --no-install tsgo --noEmit"
   },
   "dependencies": {
+    "@legion/cipher-client": "workspace:*",
     "@legion/design": "workspace:*",
     "@tanstack/react-query": "^5",
     "@tanstack/react-table": "^8",

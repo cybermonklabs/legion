@@ -135,6 +135,7 @@ function sources(): Sources {
     async *markers() {},
     async coverage() {
       return [
+        { source: "memberships", host: null, through: cut.to, state: "complete", detail: null },
         {
           source: "transcripts",
           host: "box",
@@ -337,6 +338,7 @@ test("a page whose window starts before the fill says so and counts from the cor
     const handle = createHandler(routes({ model, sources: sources() }));
     const complete = await timeline(handle, window);
     expect(complete.receipt.surfaceData).toBeUndefined();
+    expect(complete.totals.sessions).toBe(links.length);
     expect(preparedTargets(model.db, first.id, cut.from)).toBe(true);
 
     storeCost(model.db, 1_000);

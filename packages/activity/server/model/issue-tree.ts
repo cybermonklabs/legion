@@ -1,4 +1,10 @@
 import type { Database } from "bun:sqlite";
+import type {
+  IssueTreeCheckpoint,
+  IssueTreeCut,
+  IssueTreeIssue,
+  IssueTreeRead,
+} from "../sources/issue-tree";
 
 /**
  * Each issue's parent for the walk, from `issue_parents` and `issue_tree_nodes` (or their staged
@@ -9,8 +15,16 @@ import type { Database } from "bun:sqlite";
  * whose own snapshot the read model holds and that has no row in `issue_parents` takes the parent
  * that snapshot names. With `unknownOnly`, it gives only the rows that can have an unknown parent,
  * which the partial index `issue_parents_unknown` holds, so a read need not scan every issue.
+ * With `census`, a generation that holds an authorized tree read, each issue's parent is the one
+ * that the fresh access check gives in `issue_tree_nodes`, and no snapshot takes part.
  */
-const parentsOf = (prefix: "" | "stage_", unknownOnly = false) => `
+const parentsOf = (prefix: "" | "stage_", unknownOnly = false, census = false) =>
+  census
+    ? `
+  SELECT issue_key, parent, parent_known = 1 AS known FROM ${prefix}issue_tree_nodes${
+    unknownOnly ? " WHERE parent_known = 0" : ""
+  }`
+    : `
   SELECT p.issue_key, CASE WHEN n.issue_key IS NULL THEN p.parent ELSE p.known_parent END AS parent,
     CASE WHEN n.issue_key IS NULL THEN p.parent_known = 1 ELSE p.known_owner IS NOT NULL END AS known
   FROM ${prefix}issue_parents p
@@ -49,15 +63,17 @@ const parentsOf = (prefix: "" | "stage_", unknownOnly = false) => `
  * issue, so the count is of those issues that the read model holds a snapshot of. Going round a
  * loop names ancestors that an issue may no longer have, so those issues keep no ancestor links: a
  * tree that holds one of them counts only what it surely holds. The snapshots stay, so each refresh
- * finds the loop again until a newer snapshot reads differently.
+ * finds the loop again until a newer snapshot reads differently. With `census`, the walk is over
+ * the parents that the authorized tree read checked (`stageAuthorizedIssueTree`).
  */
-export function stageIssueTree(db: Database): number {
+export function stageIssueTree(db: Database, census = false): number {
   const held = "SELECT issue_key FROM stage_issue_tree_nodes WHERE parent_known = 1";
   // The walk of every issue that a snapshot names, so that a loop of issues that the read model
   // holds no snapshot of is found too; only the issues it holds a snapshot of keep their links.
   db.run(`WITH RECURSIVE
     edge(issue_key, parent) AS (
-      SELECT issue_key, parent FROM (${parentsOf("stage_")}) WHERE known AND parent IS NOT NULL
+      SELECT issue_key, parent FROM (${parentsOf("stage_", false, census)})
+      WHERE known AND parent IS NOT NULL
     ),
     lineage(ancestor, issue_key) AS (
       SELECT parent, issue_key FROM edge
@@ -147,14 +163,20 @@ export const noWalkDetail =
  * must be in it. Every issue placed under a root must have a snapshot and a parent, and that
  * parent must be in the selection unless the read model holds no snapshot of it: such a parent
  * has its own parent in `issue_parents` too, which this check does not follow. The issues below
- * an issue with an unknown parent may belong to the selection (`unknownPlaces`).
+ * an issue with an unknown parent may belong to the selection (`unknownPlaces`). With `census`, the
+ * parents are the authorized tree read's alone, and that read's own receipt names the parents it
+ * could not confirm.
  */
-export function issueTreeGap(db: Database, roots: readonly string[]): string | undefined {
+export function issueTreeGap(
+  db: Database,
+  roots: readonly string[],
+  census = false
+): string | undefined {
   const unproved = "Activity cannot verify which issues belong to this selection.";
   const tree = db.query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_tree_nodes'").get();
   if (tree === null) return `The read model has no issue tree. ${unproved}`;
   const found = db
-    .query<{ unplaced: number; misplaced: number }, { roots: string }>(`WITH
+    .query<{ unplaced: number; misplaced: number }, { roots: string; census: number }>(`WITH
       roots(key) AS (SELECT value FROM json_each($roots)),
       selected(key) AS (
         SELECT key FROM roots
@@ -165,11 +187,13 @@ export function issueTreeGap(db: Database, roots: readonly string[]): string | u
       node(key, parent, known) AS (
         SELECT n.issue_key, CASE WHEN p.issue_key IS NULL THEN n.parent ELSE p.known_parent END,
           n.parent_known = 1 AND (p.issue_key IS NULL OR p.known_owner IS NOT NULL)
-        FROM issue_tree_nodes n LEFT JOIN issue_parents p ON p.issue_key = n.issue_key
+        FROM issue_tree_nodes n
+        LEFT JOIN (SELECT * FROM issue_parents WHERE NOT $census) p ON p.issue_key = n.issue_key
         WHERE n.issue_key IN (SELECT key FROM selected)
           OR n.parent IN (SELECT key FROM selected)
           OR n.issue_key IN (
-            SELECT issue_key FROM issue_parents WHERE known_parent IN (SELECT key FROM selected)
+            SELECT issue_key FROM issue_parents
+            WHERE NOT $census AND known_parent IN (SELECT key FROM selected)
           )
       )
       SELECT
@@ -184,10 +208,10 @@ export function issueTreeGap(db: Database, roots: readonly string[]): string | u
               )
             )
           )) AS misplaced`)
-    .get({ roots: JSON.stringify(roots) });
+    .get({ roots: JSON.stringify(roots), census: Number(census) });
   const unplaced = found?.unplaced ?? 0;
   const misplaced = found?.misplaced ?? 0;
-  const unknown = unknownPlaces(db, roots);
+  const unknown = census ? 0 : unknownPlaces(db, roots);
   if (unplaced === 0 && misplaced === 0 && unknown === 0) return undefined;
   return [
     unplaced > 0 &&
@@ -199,4 +223,149 @@ export function issueTreeGap(db: Database, roots: readonly string[]): string | u
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The last authorized source checkpoint still associated with the published generation. */
+export function savedIssueTreeCheckpoint(db: Database): IssueTreeCheckpoint | null {
+  const row = db
+    .query<{ checkpoint: string | null }, []>(`SELECT t.checkpoint FROM issue_tree_read t
+      JOIN generation g ON t.generation_id = g.id AND t.to_at = g.end_at
+        AND t.observed_at = g.observed_at
+      WHERE t.state = 'complete'`)
+    .get();
+  return row?.checkpoint == null ? null : (JSON.parse(row.checkpoint) as IssueTreeCheckpoint);
+}
+
+export function savedIssueTreeIssues(db: Database): IssueTreeIssue[] {
+  return db
+    .query<IssueTreeIssue, []>(`SELECT issue_key AS key, project, title, status, parent
+      FROM issue_tree_nodes WHERE parent_known = 1`)
+    .all();
+}
+
+/**
+ * Stages the fresh access check's issue tree for this generation. While a tree read is staged,
+ * the access check is the only writer of `stage_issue_tree_nodes`: the nodes the snapshots staged
+ * are dropped first, and `issue_ancestors` is the walk over the checked parents alone
+ * (`stageIssueTree` with `census`). So an issue the check excludes or does not hold places no issue
+ * under it, and no child is filed under a parent that only its own snapshot names. Returns how
+ * many issues that walk finds on or below a loop.
+ */
+export function stageAuthorizedIssueTree(
+  db: Database,
+  cut: IssueTreeCut,
+  read: IssueTreeRead,
+  previous: IssueTreeCheckpoint | null
+): number {
+  const sameBase = previous !== null && read.base !== null && read.base === previous.cursor;
+  const freshKeys =
+    read.freshAuthorizedKeys === undefined ? null : new Set(read.freshAuthorizedKeys);
+  const fresh =
+    sameBase &&
+    freshKeys !== null &&
+    freshKeys.size > 0 &&
+    read.state === "complete" &&
+    previous.visibilityEpoch === null &&
+    read.checkpoint?.visibilityEpoch === null &&
+    previous.to < cut.to &&
+    previous.observedAt <= cut.observedAt;
+  const kept =
+    fresh ||
+    (sameBase &&
+      freshKeys === null &&
+      previous.visibilityEpoch !== null &&
+      read.checkpoint?.visibilityEpoch === previous.visibilityEpoch);
+  const visible = cut.visibleProjects === undefined ? null : new Set(cut.visibleProjects);
+  const validCut =
+    read.checkpoint === null ||
+    (read.checkpoint.to === cut.to && read.checkpoint.observedAt === cut.observedAt);
+  const authorized = read.state !== "unknown" && validCut && (freshKeys === null || fresh);
+  const mask = (fields: readonly string[] | undefined, field: string) =>
+    fields?.includes(`payload.${field}`) === true;
+
+  let unplaced = 0;
+  db.transaction(() => {
+    db.run("DELETE FROM stage_issue_tree_nodes");
+    db.run("INSERT INTO stage_issue_tree_exclusions SELECT * FROM issue_tree_exclusions");
+    const exclude = db.query("INSERT OR IGNORE INTO stage_issue_tree_exclusions VALUES (?)");
+    const remove = db.query("DELETE FROM stage_issue_tree_nodes WHERE issue_key = ?");
+    const denied = new Set(validCut ? read.removed : []);
+    if (authorized) {
+      if (kept) {
+        db.query(`INSERT INTO stage_issue_tree_nodes SELECT * FROM issue_tree_nodes
+          WHERE (?1 IS NULL OR project IN (SELECT value FROM json_each(?1)))
+            AND (?2 IS NULL OR issue_key IN (SELECT value FROM json_each(?2)))`).run(
+          visible === null ? null : JSON.stringify([...visible]),
+          freshKeys === null ? null : JSON.stringify([...freshKeys])
+        );
+      }
+      const node = db.query(`INSERT OR REPLACE INTO stage_issue_tree_nodes
+        (issue_key, project, title, status, parent, parent_known) VALUES (?, ?, ?, ?, ?, ?)`);
+      for (const issue of read.issues) {
+        if (mask(issue.withheld, "issue") || mask(issue.withheld, "key")) denied.add(issue.key);
+      }
+      const present = db.query("DELETE FROM stage_issue_tree_exclusions WHERE issue_key = ?");
+      for (const { key, project, title, status, parent, withheld } of read.issues) {
+        if (visible !== null && !visible.has(project)) continue;
+        if (freshKeys !== null && !freshKeys.has(key)) continue;
+        if (denied.has(key)) continue;
+        present.run(key);
+        const parentKnown = !mask(withheld, "parent");
+        node.run(
+          key,
+          project,
+          mask(withheld, "title") ? null : title,
+          mask(withheld, "status") ? null : status,
+          parentKnown ? parent : null,
+          Number(parentKnown)
+        );
+      }
+    }
+    for (const key of denied) {
+      remove.run(key);
+      exclude.run(key);
+    }
+    db.run(`INSERT OR IGNORE INTO stage_issue_tree_exclusions
+      SELECT old.issue_key FROM issue_tree_nodes old
+      WHERE NOT EXISTS (SELECT 1 FROM stage_issue_tree_nodes n WHERE n.issue_key = old.issue_key)`);
+    if (authorized) {
+      db.run(`UPDATE stage_issue_tree_nodes AS child SET parent = NULL, parent_known = 0
+        WHERE child.parent IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM stage_issue_tree_nodes p WHERE p.issue_key = child.parent
+        )`);
+      unplaced = stageIssueTree(db, true);
+      db.run(`INSERT INTO stage_issues (issue_key, project, title, status)
+        SELECT issue_key, project, title, status FROM stage_issue_tree_nodes WHERE 1
+        ON CONFLICT(issue_key) DO UPDATE SET project = excluded.project,
+          title = excluded.title, status = excluded.status`);
+    }
+    // A parent the check withholds, or one it does not hold, is unresolved. A loop of checked
+    // parents is not: the check confirmed each of those parents, and the walk's own receipt states
+    // the loop with its count, as it does for a generation without a tree read.
+    const unresolved = db
+      .query<{ missing: number }, []>(`SELECT EXISTS (
+      SELECT 1 FROM stage_issue_tree_nodes WHERE parent_known = 0
+    ) AS missing`)
+      .get()?.missing;
+    const missingAuthorizedKeys =
+      fresh &&
+      db.query<{ n: number }, []>("SELECT count(*) AS n FROM stage_issue_tree_nodes").get()?.n !==
+        freshKeys?.size;
+    const partial = unresolved || missingAuthorizedKeys || (read.base !== null && !kept);
+    const state = !authorized ? "unknown" : partial ? "partial" : read.state;
+    // The source's own reason comes first, as the source itself ranks it ahead of an unresolved
+    // parent: a read cut at its limit is still cut at its limit when a parent it left out is
+    // missing.
+    const reason = !authorized
+      ? (read.reason ?? "unavailable")
+      : (read.reason ?? (unresolved ? "references" : partial ? "changes" : null));
+    db.run("INSERT INTO stage_issue_tree_read VALUES (?, ?, ?, ?, ?, NULL)", [
+      JSON.stringify(state === "complete" ? read.checkpoint : null),
+      state,
+      reason,
+      cut.observedAt,
+      cut.to,
+    ]);
+  })();
+  return unplaced;
 }

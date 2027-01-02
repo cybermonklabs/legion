@@ -5,10 +5,10 @@ import {
   type Selection,
   sessionsBeingAddedSource,
 } from "../../../../shared/contract";
-import type { Timeline } from "../../../../shared/timeline";
+import { sessionMembershipProofSource, type Timeline } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
-const { render, waitFor } = await registerDom(
+const { render, waitFor, within } = await registerDom(
   "http://activity.test/timeline?project=TEST&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z"
 );
 // React DOM and the page must load after the DOM registration.
@@ -49,7 +49,23 @@ const unknown: Receipt["coverage"][number] = {
   detail: "On fixture-host, the span at the cut is unknown for 1 session: fixture-session.",
 };
 
+const unprovedMembership = {
+  source: sessionMembershipProofSource,
+  host: null,
+  through: null,
+  state: "unknown",
+  detail: "The source could not confirm all session links for this window.",
+} satisfies Receipt["coverage"][number];
+
+// A refresh that proves which issues and sessions belong to the selection writes these receipts
+// complete. Without them the page cannot tell a recorded 0 sessions from an unverified one
+// (`issueCoverageGap`, `sessionMembershipGapReason`).
+const selectionProved = ["issue snapshots", "issue links", "memberships"].map(
+  (source): Receipt["coverage"][number] => ({ ...complete, source })
+);
+
 function page(coverage: readonly Receipt["coverage"][number][]): Timeline {
+  const membershipReady = !coverage.includes(unprovedMembership);
   return {
     receipt: {
       scope: selection.scope,
@@ -62,19 +78,21 @@ function page(coverage: readonly Receipt["coverage"][number][]): Timeline {
     },
     totals: {
       issues: 0,
-      sessions: 0,
-      timeByState: {},
-      timeByPart: {
-        work: 0,
-        waiting: 0,
-        stalled: 0,
-        interrupted: 0,
-        outsideClassifier: 0,
-        residualGap: 0,
-        unknown: 0,
-      },
-      partialWorkSessions: 0,
-      activityThrough: window.to,
+      sessions: membershipReady ? 0 : null,
+      timeByState: membershipReady ? {} : null,
+      timeByPart: membershipReady
+        ? {
+            work: 0,
+            waiting: 0,
+            stalled: 0,
+            interrupted: 0,
+            outsideClassifier: 0,
+            residualGap: 0,
+            unknown: 0,
+          }
+        : null,
+      partialWorkSessions: membershipReady ? 0 : null,
+      activityThrough: membershipReady ? window.to : null,
     },
     bucketMs: 3_600_000,
     density: [],
@@ -104,8 +122,14 @@ test.each([
     sessionCoverage: true,
   },
   {
+    name: "with unproved membership",
+    coverage: [complete, unprovedMembership],
+    marker: true,
+    sessionCoverage: false,
+  },
+  {
     name: "with every source complete",
-    coverage: [complete],
+    coverage: [complete, ...selectionProved],
     marker: false,
     sessionCoverage: false,
   },
@@ -142,6 +166,23 @@ test.each([
       expect(getByText("Session count unknown")).toBeDefined();
       expect(getByText("Active effort: Unknown")).toBeDefined();
       expect(getByText("Classified waiting: Unknown")).toBeDefined();
+    }
+    if (coverage.includes(unprovedMembership) || !marker) {
+      const summary =
+        container.querySelector<HTMLElement>(".scope-summary") ?? expect.unreachable();
+      const count = within(summary);
+      const zeroSessions = /^0\s+.*\bsessions?\b/i;
+      if (coverage.includes(unprovedMembership)) {
+        // The held count reads as unknown, and the server's reason follows it after " · ".
+        const reason = count.getByText(unprovedMembership.detail, { exact: false });
+        expect<HTMLElement | null>(count.getByText(/^session count unknown$/i)).toBe(
+          reason.parentElement
+        );
+        expect(count.queryByText(zeroSessions)).toBeNull();
+      } else {
+        expect(count.queryByText(zeroSessions)).not.toBeNull();
+        expect(count.queryByText(unprovedMembership.detail)).toBeNull();
+      }
     }
     expect(container.querySelector(".coverage-detail")?.textContent).toContain(
       coverage.at(-1)?.detail ?? "read model"

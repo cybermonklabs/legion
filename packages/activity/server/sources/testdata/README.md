@@ -5,6 +5,14 @@ The test replays the newline-delimited JSON responses in `recorded-sql.json` thr
 The recording covers modern-only and configured experiment membership queries and the interval revision query with explicit host/session pairs.
 Each key is the SHA-256 fingerprint of the emitted SQL and the sorted list of bound parameter names and values, including unused parameters sent by the reader.
 Only the multipart transport's CRLF line endings are decoded back to LF; there is no SQL or parameter fallback.
+Timeline's named-session refresh records its Dispatch author-mask probe, event reads, and merge receipt reads against the same inline rows.
+The diagnostic comment on each named-session statement stays in its replay key.
+An isolated read finds the repository of a closed delivery and excludes an opened delivery.
+The title fixture records normalized, deduplicated issue keys, including a lowercase key with an internal hyphen.
+The authorization read keeps visible title mentions, and the receipt reports Dispatch credit separately.
+Another read sees only the invalidation before the observation and sees the exact-cut and later invalidations once the observation advances.
+The issue-tree key and project-witness reads both exclude issues filed exactly at the cut.
+One millisecond later, both new keys enter the results, and the lower key replaces the earlier witness in its project.
 
 Run `ACTIVITY_CLICKHOUSE_LOCAL=<path of a clickhouse binary> bun server/sources/sql-controls.ts` to execute the same workload on `clickhouse local`, with no store.
 Set `ACTIVITY_RECORD_SYNTHETIC_SQL=1` on that command to replace the recordings after all assertions pass.
@@ -20,7 +28,8 @@ One session has an older committed batch and a newer batch that the latest class
 The emitted certification query rejects that result one millisecond before the new commit and exactly at it, then accepts it one millisecond after it.
 Before the commit, Timeline reports unknown work for that session. Afterward, even while its host is pending, Timeline counts 892 ms of stalled time and 92 ms outside the classifier.
 A window past the same host's import cutoff keeps that subtotal and reports partial coverage. A second session whose classifier result does not cover the newly visible batch still contributes no state time.
-The Timeline summary reports one session with an observed span under `DEMO-2`, one under `DEMO-6`, two for project `DEMO`, and two across all projects.
+With unproved membership, Timeline keeps the scoped rows and reports null for the session totals and role counts.
+After adding a membership proof to that fixture generation, the summary reports one session under `DEMO-2`, one under `DEMO-6`, two for project `DEMO`, and two across all projects.
 `DEMO-6`'s link has a stored end before the window, and its session's transcript overlaps the window, so the session counts.
 A second `DEMO-6` link, `late-batch`, has the same stored span, but its transcript is in a batch loaded after every observation of the workload, so the source does not read it.
 The inline `system.columns` has no `claim_periods`, as the store does not yet, so the workload reads memberships without claim periods.

@@ -83,10 +83,10 @@ for (const kind of ["selection", "page"]) {
       };
       function readIssues({ scoped, bindings }: SelectionRead) {
         return reader.db
-          .query<{ issue_key: string; title: string }, [Record<string, string>]>(
+          .query<{ issue_key: string; title: string }, [SelectionRead["bindings"]]>(
             `WITH ${scoped} SELECT issue_key, title FROM scoped ORDER BY issue_key`
           )
-          .all({ roots: String(bindings.roots) });
+          .all(bindings);
       }
       function response(read: SelectionRead) {
         return { receipt: new TimelineRead(reader, read).coverage(), issues: readIssues(read) };
@@ -376,9 +376,10 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
       ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
       ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
-    const coverage = ({ receipt }: SelectionRead) =>
-      receipt.coverage.map(({ source, host }) => [source, host]);
-    expect(withSelection(reader, selection, coverage)).toEqual([
+    const coverage = ({ receipt }: SelectionRead) => receipt.coverage;
+    const sources = (rows: ReturnType<typeof coverage>) =>
+      rows.map(({ source, host }) => [source, host]);
+    const issueSources = [
       ["dispatch", null],
       ["issue links", null],
       ["issue snapshots", null],
@@ -387,13 +388,31 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ["shared source", null],
       ["stage_visits", null],
       ["read model", null],
-    ]);
-    expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
+    ];
+    const experimentSources = [
       ["experiment membership", "modern"],
       ["legacy trial membership", null],
       ["shared source", null],
       ["read model", null],
-    ]);
+    ];
+    // A generation without a tree read lists no tree row: its issue snapshots prove the tree.
+    expect(sources(withSelection(reader, selection, coverage))).toEqual(issueSources);
+    expect(
+      sources(withSelection(reader, { ...selection, scope: experimentScope }, coverage))
+    ).toEqual(experimentSources);
+    // A partial tree read of the generation that verified the root lists its row for an issue
+    // scope alone.
+    writer.db.run(`INSERT INTO issue_tree_read (state, reason, observed_at, to_at, generation_id)
+      SELECT 'partial', 'references', observed_at, end_at, id FROM generation`);
+    writer.db.run(`INSERT OR IGNORE INTO issue_tree_nodes
+      (issue_key, project, title, status, parent, parent_known) VALUES ('DEMO-1', 'DEMO', NULL, NULL, NULL, 1)`);
+    const issue = withSelection(reader, selection, coverage);
+    const tree = issue.find(({ source }) => source === "issue tree");
+    expect(tree?.state).toBe("partial");
+    expect(sources(issue.filter((row) => row !== tree))).toEqual(issueSources);
+    expect(
+      sources(withSelection(reader, { ...selection, scope: experimentScope }, coverage))
+    ).toEqual(experimentSources);
   } finally {
     close();
   }

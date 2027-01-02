@@ -44,7 +44,12 @@ function history(): StoreRows {
         started: at(40 + number),
       })
     );
-    rows.jobs.push(jobRow(`${7000 + number}`, run, at(43 + number), { started: at(42 + number) }));
+    rows.jobs.push(
+      jobRow(`${7000 + number}`, run, at(43 + number), {
+        started: at(42 + number),
+        completed: at(42 + number),
+      })
+    );
   }
   rows.deliveries.push(
     pullDelivery(12, at(-120), {}, { updated: at(-121) }),
@@ -77,8 +82,8 @@ function history(): StoreRows {
     runRow("133", at(101), { rank: 2, status: "in_progress", pulls: [19], created: at(99) })
   );
   rows.jobs.push(
-    jobRow("7025", "125", at(33), { created: at(30) }),
-    jobRow("7112", "112", at(56), { conclusion: "failure", created: at(52) })
+    jobRow("7025", "125", at(33), { created: at(30), completed: at(30) }),
+    jobRow("7112", "112", at(56), { conclusion: "failure", created: at(52), completed: at(52) })
   );
   return rows;
 }
@@ -115,7 +120,11 @@ function secondRepository(): StoreRows {
       })
     );
     rows.jobs.push(
-      jobRow(`${8000 + number}`, run, at(number + 7), { repo: gadgets, started: at(number + 4) })
+      jobRow(`${8000 + number}`, run, at(number + 7), {
+        repo: gadgets,
+        started: at(number + 4),
+        completed: at(number + 4),
+      })
     );
   }
   return rows;
@@ -136,7 +145,7 @@ function headHistory(): StoreRows {
       started: at(-49),
     })
   );
-  rows.jobs.push(jobRow("7140", "140", at(-47), { created: at(-49) }));
+  rows.jobs.push(jobRow("7140", "140", at(-47), { created: at(-49), completed: at(-49) }));
   return rows;
 }
 
@@ -190,11 +199,11 @@ function headRuns(): StoreRows {
       completed("904", "h64", at(10)),
     ],
     jobs: [
-      jobRow("9900", "900", at(13), { created: at(11) }),
-      jobRow("9901", "901", at(13), { created: at(11) }),
-      jobRow("9902", "902", at(13), { created: at(11) }),
-      jobRow("9903", "903", at(23), { created: at(21) }),
-      jobRow("9904", "904", at(13), { created: at(11) }),
+      jobRow("9900", "900", at(13), { created: at(11), completed: at(11) }),
+      jobRow("9901", "901", at(13), { created: at(11), completed: at(11) }),
+      jobRow("9902", "902", at(13), { created: at(11), completed: at(11) }),
+      jobRow("9903", "903", at(23), { created: at(21), completed: at(21) }),
+      jobRow("9904", "904", at(13), { created: at(11), completed: at(11) }),
     ],
   };
 }
@@ -273,6 +282,7 @@ function eightReceiptRows(): StoreRows {
         conclusion: "failure",
         created: receiptAt(created),
         started: receiptAt(created + 1),
+        completed: receiptAt(created + 1),
         label: `only-check-${number}`,
       })
     ),
@@ -374,8 +384,8 @@ export const storageStates: Record<string, () => StoreRows> = {
       }),
     ],
     jobs: [
-      jobRow("9959", "959", at(31), { created: at(22), started: at(23) }),
-      jobRow("9960", "960", at(71), { created: at(12), started: at(13) }),
+      jobRow("9959", "959", at(31), { created: at(22), started: at(23), completed: at(24) }),
+      jobRow("9960", "960", at(71), { created: at(12), started: at(13), completed: at(14) }),
     ],
   }),
   workflow: () => ({
@@ -419,7 +429,7 @@ export const storageStates: Record<string, () => StoreRows> = {
       runRow("704", at(45), { rank: 1, status: "requested", pulls: [8], created: at(38) }),
     ],
     jobs: [
-      jobRow("9101", "700", at(13), { created: at(10), started: at(11) }),
+      jobRow("9101", "700", at(13), { created: at(10), started: at(11), completed: at(12) }),
       jobRow("9102", "701", at(21), {
         rank: 1,
         status: "queued",
@@ -442,8 +452,8 @@ export const storageStates: Record<string, () => StoreRows> = {
       runRow("802", at(10), { rank: 2, status: "in_progress", pulls: [] }),
     ],
     jobs: [
-      jobRow("9001", "800", at(11), { started: at(10) }),
-      jobRow("9002", "801", at(15), { conclusion: "failure", created: at(11) }),
+      jobRow("9001", "800", at(11), { started: at(10), completed: at(10) }),
+      jobRow("9002", "801", at(15), { conclusion: "failure", created: at(11), completed: at(11) }),
       jobRow("9003", "802", at(16), { completed: at(15) }),
       jobRow("9004", "802", at(17), { completed: at(16) }),
       jobRow("9003", "802", at(61), { rank: 1, status: "queued", conclusion: "" }),
@@ -462,8 +472,16 @@ export const storageStates: Record<string, () => StoreRows> = {
       runRow("8123", at(5), { rank: 3, status: "completed", event: "merge_group", pulls: [] }),
     ],
     jobs: [
-      jobRow("90173", "8123", at(119), { created: at(100), conclusion: "failure" }),
-      jobRow("90178", "8123", at(110), { created: at(95), conclusion: "failure" }),
+      jobRow("90173", "8123", at(119), {
+        created: at(100),
+        completed: at(105),
+        conclusion: "failure",
+      }),
+      jobRow("90178", "8123", at(110), {
+        created: at(95),
+        completed: at(100),
+        conclusion: "failure",
+      }),
     ],
   }),
   queue: () => ({
@@ -485,7 +503,13 @@ export const storageStates: Record<string, () => StoreRows> = {
   history,
   "new receipt": () =>
     changed((rows) => {
-      rows.jobs.push(jobRow("7099", "113", at(122), { conclusion: "failure", created: at(121) }));
+      rows.jobs.push(
+        jobRow("7099", "113", at(122), {
+          conclusion: "failure",
+          created: at(121),
+          completed: at(121),
+        })
+      );
       rows.deliveries.push(pullDelivery(14, at(123), { state: "closed" }));
     }),
   "fifteen new credits": () =>
@@ -513,7 +537,7 @@ export const storageStates: Record<string, () => StoreRows> = {
     }),
   "late job of a listed check": () =>
     changed((rows) => {
-      rows.jobs.push(jobRow("7215", "215", at(122), { created: at(30) }));
+      rows.jobs.push(jobRow("7215", "215", at(122), { created: at(30), completed: at(31) }));
     }),
   "new checks delivery": () =>
     changed((rows) => {

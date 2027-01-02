@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import {
   rolesSchema,
   sessionsSchema,
+  summarySchema,
   timelineSchema,
   workTimeClassification,
 } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { type Model, migrate, openModel } from "../../model";
 import { createSources } from "../../sources";
 import { queries } from "../../sources/queries";
@@ -13,6 +15,7 @@ import { storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, ReadCut, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
 import { timelineBucketMs } from "./prepared-density";
+import { preparedTargets } from "./target-work";
 
 const H = 3_600_000;
 const M = 60_000;
@@ -454,13 +457,19 @@ type Measures = {
   timeByState: Record<string, number> | null;
   buckets: number[];
 };
-const measured = ({ sessions, partialWorkSessions, timeByState, buckets }: Measures) => ({
-  sessions,
-  partialWorkSessions,
+type WireMeasures = Omit<Measures, "sessions" | "partialWorkSessions"> & {
+  sessions: number | null;
+  partialWorkSessions: number | null;
+};
+const measured = ({ sessions, partialWorkSessions, timeByState, buckets }: WireMeasures) => ({
+  sessions: sessions ?? expect.unreachable("The fixture must prove its membership count."),
+  partialWorkSessions:
+    partialWorkSessions ?? expect.unreachable("The fixture must prove its work cohort."),
   timeByState: timeByState === null ? null : Object.fromEntries(Object.entries(timeByState).sort()),
   buckets,
 });
-function sum(rows: Measures[]): Measures {
+function sum(reported: WireMeasures[]): Measures {
+  const rows = reported.map(measured);
   const time = new Map<string, number>();
   for (const { timeByState } of rows)
     for (const [state, ms] of Object.entries(timeByState ?? {}))
@@ -482,15 +491,17 @@ const shifted = {
   window: { from: W + 37 * M + 13_000, to: W + 23 * H + 5 * M },
 };
 
-async function published() {
+async function published(sources = fixture()) {
   const model = openModel(":memory:", migrations);
-  const generation = await model.refresh(fixture(), cut, new AbortController().signal, refresh());
-  const handle = createHandler(routes({ model, sources: fixture() }));
-  const get = async (path: string, query: string) => {
+  const generation = await model.refresh(sources, cut, new AbortController().signal, refresh());
+  // These arithmetic comparisons use a proved issue and experiment cohort.
+  proveMembership(model, cut.to);
+  const handle = createHandler(routes({ model, sources }));
+  const get = async (path: string, query: string, status = 200) => {
     const response = await handle(
       new Request(`http://localhost/api/${path}?${query}`, { headers: header })
     );
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(status);
     return response.json();
   };
   // Each row of the Timeline with its roles, and each role with its sessions.
@@ -705,6 +716,7 @@ test("after an older writer's generation, the next publish prepares the numbers 
       "UPDATE generation SET id = 'older', work_sums_generation_id = 'older', session_spans_generation_id = 'older'"
     );
     await model.refresh(fixture(), cut, new AbortController().signal, refresh());
+    proveMembership(model, cut.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources: fixture() }));
     const timeline = async (scope: string) => {
       const response = await handle(
@@ -866,8 +878,8 @@ function workSource(sessions: WorkSession[], through: number, incremental = true
         if (s.span && selected(cut, s) && s.span[1] > cut.from && s.span[0] < cut.to)
           yield { host: s.host ?? host, sessionId: s.id, from: s.span[0], to: s.span[1] };
     },
-    async coverage() {
-      return [...new Set(sessions.map((s) => s.host ?? host))].flatMap((host) =>
+    async coverage({ to }) {
+      const hostCoverage = [...new Set(sessions.map((s) => s.host ?? host))].flatMap((host) =>
         ["transcripts", "intervals"].map((source) => ({
           source,
           host,
@@ -876,9 +888,406 @@ function workSource(sessions: WorkSession[], through: number, incremental = true
           detail: null,
         }))
       );
+      return [
+        { source: "memberships", host: null, through: to, state: "complete", detail: null },
+        ...hostCoverage,
+      ];
     },
   };
 }
+
+test.each([
+  { scope: "project=DEMO", keys: ["DEMO-1", "DEMO-2"], count: 1, hours: 1, olderWriter: false },
+  {
+    scope: "scope=all",
+    keys: ["DEMO-1", "DEMO-2", "OTHER-1"],
+    count: 2,
+    hours: 3,
+    olderWriter: false,
+  },
+  { scope: "root=DEMO-1", keys: ["DEMO-1", "DEMO-2"], count: 1, hours: 1, olderWriter: false },
+  {
+    scope: "scope=all",
+    keys: ["DEMO-1", "DEMO-2", "OTHER-1"],
+    count: 2,
+    hours: 3,
+    olderWriter: true,
+  },
+  {
+    scope: "scope=all",
+    keys: ["DEMO-1", "DEMO-2", "OTHER-1"],
+    count: 2,
+    hours: 3,
+    olderWriter: "capped",
+  },
+  { scope: "project=DEMO", keys: ["DEMO-1", "DEMO-2"], count: 1, hours: 1, olderWriter: "capped" },
+])(
+  "Timeline excludes a retained denied membership in $scope (older writer: $olderWriter)",
+  async ({ scope, keys, count, hours, olderWriter }) => {
+    const sources = workSource(
+      [
+        {
+          id: "allowed",
+          links: ["DEMO-2", "DEMO-3"],
+          work: [[W + H, W + 2 * H, "model"]],
+          certified: true,
+          revision: "1",
+        },
+        {
+          id: "denied",
+          links: ["DEMO-3"],
+          work: [[W + 3 * H, W + 7 * H, "model"]],
+          certified: true,
+          revision: "1",
+        },
+        {
+          id: "other-project",
+          links: ["OTHER-1"],
+          work: [[W + 8 * H, W + 10 * H, "model"]],
+          certified: true,
+          revision: "1",
+        },
+      ],
+      cut.to
+    );
+    sources.issueTree = async ({ to, observedAt }) => ({
+      state: "complete",
+      checkpoint: { to, observedAt, cursor: to, visibilityEpoch: "example" },
+      base: null,
+      issues: [
+        { key: "DEMO-1", project: "DEMO", parent: null, title: null, status: null },
+        { key: "DEMO-2", project: "DEMO", parent: "DEMO-1", title: null, status: null },
+        { key: "OTHER-1", project: "OTHER", parent: null, title: null, status: null },
+      ],
+      removed: olderWriter ? [] : ["DEMO-3"],
+    });
+    const { model, get, read } = await published(sources);
+    try {
+      if (olderWriter === "capped")
+        model.db.run("UPDATE issue_tree_read SET state = 'partial', reason = 'limit'");
+      else if (olderWriter) model.db.run("INSERT INTO issue_tree_exclusions VALUES ('DEMO-3')");
+      const generation = model.current()?.id ?? "";
+      expect(preparedTargets(model.db, generation, W)).toBe(true);
+      expect(
+        model.db
+          .query(`SELECT 1 FROM memberships JOIN issues USING (issue_key)
+          WHERE issue_key = 'DEMO-3' AND session_id = 'denied'`)
+          .get()
+      ).not.toBeNull();
+      const query = `${scope}&${day.query}`;
+      for (const prepared of [true, false]) {
+        if (!prepared) model.db.run("DELETE FROM timeline_work_generation");
+        const summary = summarySchema.parse(await get("timeline/summary", query));
+        const { timeline, rows } = await read(scope, day.query);
+        for (const totals of [summary.totals, timeline.totals])
+          expect(totals).toMatchObject({
+            issues: keys.length,
+            sessions: count,
+            timeByState: { model: hours * H },
+          });
+        expect<readonly string[]>(timeline.issues.rows.map(({ key }) => key).sort()).toEqual(keys);
+        for (const { coverage } of [summary.receipt, timeline.receipt]) {
+          const tree = coverage.find(({ source }) => source === "issue tree");
+          if (olderWriter === "capped")
+            expect(tree).toMatchObject({ state: "partial", detail: expect.any(String) });
+          else if (!scope.startsWith("root=")) expect(tree).toBeUndefined();
+        }
+        const detail = `${query}&generation=${generation}&issue=DEMO-2`;
+        const { issueHours } = rolesSchema.parse(await get("timeline/roles", detail));
+        expect(issueHours).toEqual({
+          own: { activeMs: H, sessions: 1 },
+          subagents: { activeMs: 0, sessions: 0 },
+          sharedSessionMs: 0,
+        });
+        const allowed = rows.find(({ key }) => key === "DEMO-2");
+        expect(allowed?.roles).toMatchObject([
+          {
+            role: { role: "worker", sessions: 1, timeByState: { model: H } },
+            sessions: [{ sessionId: "allowed", timeByState: { model: H } }],
+          },
+        ]);
+        const denied = `${query}&generation=${generation}&issue=DEMO-3`;
+        for (const [path, request] of [
+          ["timeline/roles", denied],
+          ["timeline/sessions", `${denied}&role=worker`],
+        ] as const)
+          expect(await get(path, request, 404)).toMatchObject({
+            error: { code: "issue_not_in_scope" },
+          });
+      }
+      expect(
+        model.db
+          .query("SELECT 1 FROM timeline_ties WHERE kind = 'issue' AND target = 'DEMO-3' LIMIT 1")
+          .get() !== null
+      ).toBe(Boolean(olderWriter));
+    } finally {
+      model.close();
+    }
+  }
+);
+
+// The guards that keep the Timeline on the fresh census when the snapshots disagree with it: the
+// census-parent closure, a node table that holds only the census, and a tree read that is never
+// read as an older file. In each case the snapshots name an ancestry the census does not hold: the
+// same records without the census place it in `issue_ancestors`, and with the census they do not.
+type CensusNode = { key: string; project: string; parent: string | null };
+
+/**
+ * A published Timeline whose current tree read holds `census` and excludes `removed`, while the
+ * Dispatch snapshots give each of `snapshots` its own ancestor chain (null: no snapshot chain).
+ * Each `work` session gives its one issue that many hours of model time.
+ */
+async function publishedCensus({
+  census,
+  removed = [],
+  state = "complete",
+  snapshots,
+  work,
+}: {
+  census: CensusNode[];
+  removed?: string[];
+  state?: "complete" | "partial";
+  snapshots: [key: string, project: string, ancestors: string[] | null][];
+  work: [id: string, issue: string, hours: number][];
+}) {
+  let at = W;
+  const sessions = work.map(([id, issue, hours]): WorkSession => {
+    const start = at;
+    at += hours * H;
+    return { id, links: [issue], work: [[start, at, "model"]], certified: true, revision: "1" };
+  });
+  const snapshotSources = () => {
+    const sources = workSource(sessions, cut.to);
+    sources.issues = async function* () {
+      for (const [key, project, ancestors] of snapshots)
+        yield { key, project, title: null, status: null, ancestors };
+    };
+    return sources;
+  };
+  const sources = snapshotSources();
+  sources.issueTree = async ({ to, observedAt }) => ({
+    state,
+    ...(state === "partial" ? { reason: "limit" as const } : {}),
+    checkpoint: { to, observedAt, cursor: to, visibilityEpoch: "example" },
+    base: null,
+    issues: census.map((node) => ({ ...node, title: null, status: null })),
+    removed,
+  });
+  const { model, get } = await published(sources);
+  // The issue keys, totals and issue tree coverage of one scope over the rolling day.
+  const scope = async (query: string) => {
+    const timeline = timelineSchema.parse(await get("timeline", `${query}&${day.query}`));
+    const { issues, sessions, timeByState } = timeline.totals;
+    return {
+      keys: timeline.issues.rows.map(({ key }) => key).sort(),
+      totals: { issues, sessions, model: timeByState?.model ?? null },
+      tree: timeline.receipt.coverage.find(({ source }) => source === "issue tree") ?? null,
+    };
+  };
+  // The links of a read model's one issue tree, as `ancestor>issue`.
+  const links = (db: typeof model.db) =>
+    db
+      .query<{ link: string }, []>(
+        "SELECT ancestor || '>' || issue_key AS link FROM issue_ancestors ORDER BY 1"
+      )
+      .all()
+      .map(({ link }) => link);
+  const chains = () => links(model.db);
+  // The control: the same records without the census, where the snapshots alone place issues.
+  const snapshotChains = async () => {
+    const control = await published(snapshotSources());
+    try {
+      return links(control.model.db);
+    } finally {
+      control.model.close();
+    }
+  };
+  return { model, scope, chains, snapshotChains };
+}
+
+// DEMO-3 is excluded, and DEMO-5's own snapshot chain still runs through it.
+const excludedAncestor = {
+  census: [
+    { key: "DEMO-1", project: "DEMO", parent: null },
+    { key: "DEMO-2", project: "DEMO", parent: "DEMO-1" },
+    { key: "DEMO-4", project: "DEMO", parent: "DEMO-3" },
+    { key: "DEMO-5", project: "DEMO", parent: "DEMO-4" },
+    { key: "OTHER-1", project: "OTHER", parent: null },
+  ],
+  removed: ["DEMO-3"],
+  snapshots: [
+    ["DEMO-1", "DEMO", []],
+    ["DEMO-2", "DEMO", ["DEMO-1"]],
+    ["DEMO-3", "DEMO", []],
+    ["DEMO-4", "DEMO", ["DEMO-3"]],
+    ["DEMO-5", "DEMO", ["DEMO-4", "DEMO-3"]],
+    ["OTHER-1", "OTHER", []],
+  ],
+  work: [
+    ["w2", "DEMO-2", 1],
+    ["w3", "DEMO-3", 2],
+    ["w5", "DEMO-5", 4],
+  ],
+} satisfies Parameters<typeof publishedCensus>[0];
+
+test("an excluded root has an empty tree and no hours, though a snapshot chain runs through it", async () => {
+  const { model, scope, chains, snapshotChains } = await publishedCensus(excludedAncestor);
+  try {
+    expect(await snapshotChains()).toContain("DEMO-3>DEMO-5");
+    expect(chains()).not.toContain("DEMO-3>DEMO-5");
+    expect(await scope("root=DEMO-3")).toMatchObject({
+      keys: [],
+      totals: { issues: 0, sessions: 0, model: null },
+    });
+    expect(await scope("root=DEMO-4")).toMatchObject({
+      keys: ["DEMO-4", "DEMO-5"],
+      totals: { issues: 2, sessions: 1, model: 4 * H },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test.each([
+  { name: "is missing", chain: null },
+  { name: "names another root", chain: ["DEMO-6"] },
+])("the census parent places a child whose own snapshot chain $name", async ({ chain }) => {
+  const { model, scope, chains, snapshotChains } = await publishedCensus({
+    census: [
+      { key: "DEMO-1", project: "DEMO", parent: null },
+      { key: "DEMO-4", project: "DEMO", parent: "DEMO-3" },
+      { key: "DEMO-5", project: "DEMO", parent: "DEMO-4" },
+      { key: "DEMO-6", project: "DEMO", parent: null },
+    ],
+    removed: ["DEMO-3"],
+    snapshots: [
+      ["DEMO-1", "DEMO", []],
+      ["DEMO-3", "DEMO", []],
+      ["DEMO-4", "DEMO", ["DEMO-3"]],
+      ["DEMO-5", "DEMO", chain && [...chain]],
+      ["DEMO-6", "DEMO", []],
+    ],
+    work: [["w5", "DEMO-5", 4]],
+  });
+  try {
+    expect(await snapshotChains()).not.toContain("DEMO-4>DEMO-5");
+    expect(chains()).toContain("DEMO-4>DEMO-5");
+    expect(await scope("root=DEMO-4")).toMatchObject({
+      keys: ["DEMO-4", "DEMO-5"],
+      totals: { issues: 2, sessions: 1, model: 4 * H },
+    });
+    expect(await scope("root=DEMO-6")).toMatchObject({
+      keys: ["DEMO-6"],
+      totals: { issues: 1, sessions: 0, model: null },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("a key only in a snapshot is in no scope while the census is partial", async () => {
+  const { model, scope, chains, snapshotChains } = await publishedCensus({
+    census: [
+      { key: "DEMO-1", project: "DEMO", parent: null },
+      { key: "DEMO-2", project: "DEMO", parent: "DEMO-1" },
+    ],
+    state: "partial",
+    snapshots: [
+      ["DEMO-1", "DEMO", []],
+      ["DEMO-2", "DEMO", ["DEMO-1"]],
+      ["DEMO-7", "DEMO", ["DEMO-1"]],
+    ],
+    work: [
+      ["w2", "DEMO-2", 1],
+      ["w7", "DEMO-7", 2],
+    ],
+  });
+  try {
+    expect(await snapshotChains()).toContain("DEMO-1>DEMO-7");
+    expect(chains()).not.toContain("DEMO-1>DEMO-7");
+    for (const query of ["project=DEMO", "scope=all", "root=DEMO-1"])
+      expect(await scope(query)).toMatchObject({
+        keys: ["DEMO-1", "DEMO-2"],
+        totals: { issues: 2, sessions: 1, model: H },
+      });
+  } finally {
+    model.close();
+  }
+});
+
+// A key that only a session link names has no snapshot and no census node. Under a census only the
+// census places keys, so such a key stays out of every scope, and no selection takes it as a root.
+test("a key that only a session link names is in no project or all-projects scope while the census is partial", async () => {
+  const { model, scope } = await publishedCensus({
+    census: [
+      { key: "DEMO-1", project: "DEMO", parent: null },
+      { key: "DEMO-2", project: "DEMO", parent: "DEMO-1" },
+    ],
+    state: "partial",
+    snapshots: [
+      ["DEMO-1", "DEMO", []],
+      ["DEMO-2", "DEMO", ["DEMO-1"]],
+    ],
+    work: [
+      ["w2", "DEMO-2", 1],
+      ["w8", "DEMO-8", 2],
+    ],
+  });
+  try {
+    expect(
+      model.db.query("SELECT 1 FROM memberships WHERE issue_key = 'DEMO-8'").get()
+    ).not.toBeNull();
+    for (const query of ["project=DEMO", "scope=all"])
+      expect(await scope(query)).toMatchObject({
+        keys: ["DEMO-1", "DEMO-2"],
+        totals: { issues: 2, sessions: 1, model: H },
+      });
+  } finally {
+    model.close();
+  }
+});
+
+test("a key that only a session link names is no root of its own selection under a complete census", async () => {
+  const { model, scope } = await publishedCensus({
+    census: [{ key: "DEMO-1", project: "DEMO", parent: null }],
+    snapshots: [["DEMO-1", "DEMO", []]],
+    work: [["w8", "DEMO-8", 2]],
+  });
+  try {
+    expect(
+      model.db.query("SELECT 1 FROM memberships WHERE issue_key = 'DEMO-8'").get()
+    ).not.toBeNull();
+    expect(await scope("root=DEMO-8")).toMatchObject({
+      keys: [],
+      totals: { issues: 0, sessions: 0, model: null },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("a read model with a tree read never reads as an older file without one", async () => {
+  const { model, scope } = await publishedCensus(excludedAncestor);
+  try {
+    expect(await scope("project=DEMO")).toMatchObject({
+      keys: ["DEMO-1", "DEMO-2", "DEMO-4", "DEMO-5"],
+      totals: { issues: 4, sessions: 2, model: 5 * H },
+    });
+    expect((await scope("scope=all")).keys).toEqual([
+      "DEMO-1",
+      "DEMO-2",
+      "DEMO-4",
+      "DEMO-5",
+      "OTHER-1",
+    ]);
+    // A requested root that the census excludes is not a row of its own selection.
+    expect((await scope("root=DEMO-3")).keys).not.toContain("DEMO-3");
+    // The root's coverage comes from the tree read, which has a time; retained snapshots have none.
+    expect((await scope("root=DEMO-4")).tree).toMatchObject({ through: expect.any(String) });
+  } finally {
+    model.close();
+  }
+});
 
 const firstWorkCut = { from: W, to: cut.to, observedAt: cut.to };
 const nextWorkCut = { from: W, to: cut.to + 2 * H, observedAt: cut.to + 2 * H };

@@ -53,6 +53,21 @@ const sources: Sources = {
         ancestors: key === "DEMO-1" ? [] : ["DEMO-1"],
       };
   },
+  async issueTree(cut) {
+    return {
+      state: "complete",
+      checkpoint: { ...cut, cursor: cut.to, visibilityEpoch: "fixture-public-project" },
+      base: null,
+      issues: issueKeys.map((key) => ({
+        key,
+        project: "DEMO",
+        title: `Example ${key}`,
+        status: key === "DEMO-3" ? "done" : "todo",
+        parent: key === "DEMO-1" ? null : "DEMO-1",
+      })),
+      removed: [],
+    };
+  },
   async *memberships() {
     for (const [host, sessionId, issueKey] of [
       ["alpha", "session-one", "DEMO-2"],
@@ -81,11 +96,13 @@ const sources: Sources = {
   async *intervals() {},
   async *markers() {},
   async coverage() {
+    // The fixture supplies a proved cohort and the transcript frontier of each host.
     return [
       ...["issue links", "memberships", "experiment membership"].map((source) => ({
         source,
         host: null,
         through: to,
+        completeThrough: to,
         state: "complete" as const,
         detail: null,
       })),
@@ -182,7 +199,10 @@ const records = [
   ...["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-6"].map((key, i) =>
     record(i + 1, "issue.created", key, created, { state: "todo" })
   ),
-  record(5, "issue.updated", "DEMO-3", to - 2 * hour, { state: "done" }),
+  {
+    ...record(5, "issue.updated", "DEMO-3", to - 2 * hour, { state: "done" }),
+    changed: '["status"]',
+  },
   record(6, "issue.created", "DEMO-5", to + minute, { state: "todo" }, to + 2 * minute),
   record(7, "issue.pull_request_attribution_changed", "DEMO-3", to - 3 * hour, {
     repo,
@@ -348,7 +368,9 @@ function changing(
  * DEMO-1, are unknown, while their own records stay. `urgent` issues carry critical priority, so
  * an unclaimed one that waits on nothing is on the should-move card. `parents` replaces the
  * ancestor chain, nearest first, that the snapshot of each issue it names gives. `late` issues
- * are created 6 hours before the cut, so the completion series has points before them.
+ * are created 6 hours before the cut, so the completion series has points before them. Without
+ * `authorizedTree`, the refresh reads no authorized issue tree, so only the issue snapshots place
+ * the issues.
  */
 export async function overviewFixture(
   path = ":memory:",
@@ -356,12 +378,14 @@ export async function overviewFixture(
     experimentSource = false,
     unlinked = [],
     urgent = [],
+    authorizedTree = true,
     parents = {},
     late = [],
   }: {
     experimentSource?: boolean;
     unlinked?: readonly string[];
     urgent?: readonly string[];
+    authorizedTree?: boolean;
     parents?: Readonly<Partial<Record<string, readonly string[]>>>;
     late?: readonly string[];
   } = {}
@@ -377,8 +401,23 @@ export async function overviewFixture(
     })
   );
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
+  const { issueTree, ...snapshotSources } = sources;
+  // The fixture's Dispatch states each issue's parent once: the access check gives the same
+  // parent, the nearest ancestor, as the snapshot whose chain `parents` replaces.
+  const checkedTree: NonNullable<Sources["issueTree"]> = async (...args) => {
+    if (issueTree === undefined) throw new Error("The fixture has no access check.");
+    const read = await issueTree(...args);
+    return {
+      ...read,
+      issues: read.issues.map((issue) => {
+        const chain = parents[issue.key];
+        return chain ? { ...issue, parent: chain[0] ?? null } : issue;
+      }),
+    };
+  };
   const issueSources: Sources = {
-    ...sources,
+    ...snapshotSources,
+    ...(authorizedTree && { issueTree: checkedTree }),
     async *issues(cut, signal) {
       for await (const row of sources.issues(cut, signal)) {
         const chain = parents[row.key];

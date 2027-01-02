@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 export const projectKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/);
-export const issueKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9]\d*$/);
+export const issueKeyPattern = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$/;
+export const issueKeyTokenSeparator = /[^A-Za-z0-9_-]+/;
+export const issueKeySchema = z.string().regex(issueKeyPattern);
 export const experimentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 export const timestampSchema = z.iso.datetime();
 export const scopeSchema = z.discriminatedUnion("kind", [

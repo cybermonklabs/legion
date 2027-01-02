@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { readWork } from "../../../model/work-sums";
-import type { Bindings, SelectionRead } from "../../../selection";
+import { type Bindings, issueAncestorSql, type SelectionRead } from "../../../selection";
 import { effortByKey, preparedTargets } from "../../timeline/target-work";
 
 /** The Timeline's reader of the agent time each issue tree holds in one window. */
@@ -39,10 +39,10 @@ export function readIssueHours(
   const pairs: [root: string, key: string][] = keys.map((key) => [key, key]);
   for (const { root, issue } of db
     .query<{ root: string; issue: string }, Bindings>(
-      `SELECT ancestor AS root, issue_key AS issue FROM issue_ancestors
+      `SELECT ancestor AS root, issue_key AS issue FROM ${read.issueAncestors ?? issueAncestorSql(db)}
         WHERE ancestor IN (SELECT value FROM json_each($roots))`
     )
-    .all({ roots: JSON.stringify(keys) }))
+    .all({ roots: JSON.stringify(keys), to }))
     pairs.push([root, issue]);
   const population = `WITH RECURSIVE tree(root, target) AS (
       SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($tree)

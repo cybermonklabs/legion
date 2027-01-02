@@ -13,7 +13,10 @@ import {
   type Selection,
   type Window,
 } from "../../../../shared/contract";
-import { sessionMembershipGapReason } from "../../../../shared/session-membership";
+import {
+  sessionMembershipGapReason,
+  unverifiedSessionMembershipReason,
+} from "../../../../shared/session-membership";
 import {
   type ExperimentRow,
   type IssueRow,
@@ -21,6 +24,7 @@ import {
   markersSchema,
   type RoleRow,
   type SessionRow,
+  sessionMembershipProofSource,
   type Transcript,
   transcriptSchema,
 } from "../../../../shared/timeline";
@@ -382,7 +386,16 @@ export function Inspector({
   const data = targetData(target);
   const transcript = useInfiniteQuery(transcriptPages(target, selection, receipt));
   const sessions = "sessions" in data ? data.sessions : undefined;
-  const membershipReason = sessions === 0 ? sessionMembershipGapReason(receipt) : undefined;
+  // A count the server holds (null) is unknown for the server's reason, as an unproved 0 is for the
+  // receipt's gap.
+  const membershipReason =
+    sessions === 0
+      ? sessionMembershipGapReason(receipt)
+      : sessions === null
+        ? (receipt.coverage.find(({ source }) => source === sessionMembershipProofSource)?.detail ??
+          sessionMembershipGapReason(receipt) ??
+          unverifiedSessionMembershipReason)
+        : undefined;
   const coverage =
     target.kind === "session" ? null : workCoverageLabel(data.partialWorkSessions, sessions);
   const unknown = unknownTimeLabel(data.timeByPart);
@@ -451,7 +464,11 @@ export function Inspector({
             {sessions !== undefined && (
               <div>
                 <dt>Linked sessions</dt>
-                <dd>{membershipReason ? "Unknown" : countLabel(sessions, "session")}</dd>
+                <dd>
+                  {sessions === null || membershipReason
+                    ? "Unknown"
+                    : countLabel(sessions, "session")}
+                </dd>
                 {membershipReason && <dd className="work-coverage-note">{membershipReason}</dd>}
               </div>
             )}

@@ -13,6 +13,7 @@ def activity_preview_targets():
         "package.json",
         "tsconfig.json",
         "vite.config.ts",
+        "//packages/cipher-client:srcs",
         "//packages/design:srcs",
         "//packages/dispatch:web_look",
     ]

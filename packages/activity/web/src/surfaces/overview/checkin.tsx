@@ -30,6 +30,7 @@ import { PagedRows, readOverviewPage } from "./pages";
 import {
   changeLabel,
   changeLink,
+  formatUtc,
   type HostRead,
   holdView,
   laggingHosts,
@@ -44,21 +45,40 @@ const previewLength = 320;
 
 function ChangeRow({ change, selection }: { change: CheckinChange; selection: Selection }) {
   const [expanded, setExpanded] = useState(false);
+  const { fieldCounts, issueCount } = change;
   const marker = changeLink(change);
   const long = change.text.length > previewLength || change.text.split("\n").length > 4;
   const statusChanged = change.status !== null && change.previousStatus !== change.status;
   return (
     <li className="overview-item" data-event-id={change.commentId ?? change.id}>
       <p className="overview-item-title">
-        {change.issueKey} · {changeLabel(change.kind)}
+        {issueCount === undefined
+          ? `${change.issueKey} · ${changeLabel(change.kind)}`
+          : `${formatCount(issueCount)} issues changed`}
       </p>
       <p className="overview-meta">
         <a className="text-link" href={change.href} data-source-link>
-          <Timestamp at={change.at} />
+          {issueCount === undefined ? (
+            <Timestamp at={change.at} />
+          ) : (
+            <time dateTime={change.at} title={change.at}>
+              {formatUtc(change.at)}
+            </time>
+          )}
         </a>
         {change.actor &&
           ` · ${sessionId.test(change.actor) ? `session …${change.actor.slice(-6)}` : change.actor}`}
       </p>
+      {fieldCounts && fieldCounts.length > 0 && (
+        <p className="overview-muted">
+          {fieldCounts
+            .map(({ field, issueCount: count }) => {
+              const label = field.replaceAll("_", " ");
+              return `${label.charAt(0).toUpperCase()}${label.slice(1)} ${formatCount(count)}`;
+            })
+            .join(" · ")}
+        </p>
+      )}
       {statusChanged && (
         <p className="overview-muted">
           Status: {change.previousStatus && `${change.previousStatus.replaceAll("_", " ")} → `}

@@ -247,8 +247,8 @@ function HowWeCount() {
           {orList(unstartedStatuses)}.
         </p>
         <p>
-          The list leaves out checks with no job link and records with no event time. The detail of
-          a pull request names them.
+          Pull request detail shows checks without a job link and records without an event time. A
+          terminal job without a verified completion appears at its receipt time in detail.
         </p>
         <p>
           Zero means that the pull request has records from the source of that count, but none of
@@ -315,6 +315,9 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
   }, [availableWindow, onWindowRead, selection]);
   const receipt = first?.receipt;
+  const treeGap = receipt?.coverage.find(
+    ({ source, state }) => source === "issue tree" && state !== "complete"
+  )?.detail;
   const absent = useMemo(() => absentSources(receipt), [receipt]);
   const absence = absentSentence(absent);
   const rows = useMemo(
@@ -456,6 +459,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               <HowWeCount />
             </div>
           </div>
+          {treeGap && <p className="mt-1 text-xs text-text-muted">{treeGap}</p>}
           <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
             <div className="hidden has-[[data-panel-open]]:basis-full max-[40rem]:block">

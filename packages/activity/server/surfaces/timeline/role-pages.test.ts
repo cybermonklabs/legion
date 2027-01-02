@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Selection } from "../../../shared/contract";
 import { type RoleRow, rolesSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import { withSelection } from "../../selection";
 import type { Sources } from "../../sources/types";
@@ -113,6 +114,7 @@ async function withRoles(
       new AbortController().signal,
       refresh()
     );
+    proveMembership(model, to);
     const handle = createHandler(routes({ model, sources }));
     const get = (params: Record<string, string>) => {
       const url = new URL("http://activity.test/api/timeline/roles");

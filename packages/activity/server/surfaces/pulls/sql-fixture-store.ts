@@ -17,6 +17,7 @@ import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import type { SurfaceModule } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
+import { githubReviewReader } from "./review-provenance";
 import { migrations } from "./schema";
 import { queries } from "./source";
 import { pullsStep } from "./storage";
@@ -241,6 +242,27 @@ function relation(columns: string, rows: string[], empty: string) {
   return `values('${columns}',\n    ${rows.join(",\n    ")})`;
 }
 
+const jobColumns = `repository String, job_id UInt64, run_id UInt64, run_attempt UInt32, name String, head_sha String, conclusion String, status String, started_at Nullable(${utc}), completed_at Nullable(${utc}), created_at Nullable(${utc}), received_at ${utc}, written_at ${utc}, action_rank UInt8, delivery_id String`;
+const jobValues = (row: JobRow) =>
+  `(${quote(row.repo)}, ${row.job}, ${row.run}, ${row.attempt}, ${quote(row.label)}, 'a1b2c3', '${row.conclusion}', '${row.status}', ${stamp(row.started)}, ${stamp(row.completed)}, ${stamp(row.created)}, ${stamp(row.received)}, ${stamp(row.written)}, ${row.rank}, 'job-${row.job}-${row.rank}-${row.received}')`;
+
+/**
+ * Statements that create the local MergeTree table `name` with the store's `events.ci_jobs`
+ * primary key and per-part minimum and maximum statistics, and insert each of `parts` as one
+ * part. Two-row granules span several runs, as the store's do.
+ */
+export function storeJobsTable(name: string, parts: JobRow[][]) {
+  return [
+    `CREATE TABLE ${name} (${jobColumns.replaceAll("\\'", "'")}) ENGINE = MergeTree
+      ORDER BY (repository, run_id, run_attempt, job_id) SETTINGS index_granularity = 2`,
+    `ALTER TABLE ${name} ADD STATISTICS job_id, run_id, run_attempt, received_at, written_at TYPE minmax`,
+    ...parts.map(
+      (rows) =>
+        `INSERT INTO ${name} SELECT * FROM values('${jobColumns}', ${rows.map(jobValues).join(", ")})`
+    ),
+  ].join(";\n");
+}
+
 function relations(rows: StoreRows): Record<string, string> {
   return {
     "events.issue_pull_requests_public": relation(
@@ -268,11 +290,8 @@ function relations(rows: StoreRows): Record<string, string> {
       "('', 0, 0, 0, '', '', '', '', '', '', NULL, NULL, 0, 0, [])"
     ),
     "events.ci_jobs_public": relation(
-      `repository String, job_id UInt64, run_id UInt64, run_attempt UInt32, name String, head_sha String, conclusion String, status String, started_at Nullable(${utc}), completed_at Nullable(${utc}), created_at Nullable(${utc}), received_at ${utc}, written_at ${utc}, action_rank UInt8, delivery_id String`,
-      rows.jobs.map(
-        (row) =>
-          `(${quote(row.repo)}, ${row.job}, ${row.run}, ${row.attempt}, ${quote(row.label)}, 'a1b2c3', '${row.conclusion}', '${row.status}', ${stamp(row.started)}, ${stamp(row.completed)}, ${stamp(row.created)}, ${stamp(row.received)}, ${stamp(row.written)}, ${row.rank}, 'job-${row.job}-${row.rank}-${row.received}')`
-      ),
+      jobColumns,
+      rows.jobs.map(jobValues),
       "('', 0, 0, 0, '', '', '', '', NULL, NULL, NULL, 0, 0, 0, '')"
     ),
   };
@@ -295,14 +314,20 @@ const parameterShapes: Record<string, RegExp> = {
 };
 
 /**
- * The emitted SQL with each store relation replaced by the inline rows of `rows` and each
- * parameter bound inline, refusing SQL that could read any other relation.
+ * The emitted SQL with each store relation replaced by the inline rows of `rows`, or by the
+ * local table that `tables` names for it, and each parameter bound inline, refusing SQL that
+ * could read any other relation.
  */
-export function syntheticQuery(sql: string, params: BoundParameters, rows: StoreRows) {
+export function syntheticQuery(
+  sql: string,
+  params: BoundParameters,
+  rows: StoreRows,
+  tables: Readonly<Record<string, string>> = {}
+) {
   assert(emitted.has(sql), "The Pulls recorder accepts only emitted Pulls source SQL.");
   const inlineRows = relations(rows);
   const inline = sql.replace(/\bevents\.\w+/g, (name) => {
-    const values = inlineRows[name];
+    const values = tables[name] ?? inlineRows[name];
     assert(values, `No synthetic relation for ${name}`);
     return `(SELECT * FROM ${values})`;
   });
@@ -448,15 +473,20 @@ export interface PullsWriter {
   close(): Promise<void>;
 }
 
-/** The batch sizes of the Pulls step under test. */
-export type StepSizes = { pullsPerRead?: number; historyPulls?: number; historyUnits?: number };
+type FixtureOptions = {
+  pullsPerRead?: number;
+  historyPulls?: number;
+  historyUnits?: number;
+  githubReview?: (url: string, options: RequestInit) => Promise<Response>;
+  reviewObservedAt?: () => number;
+};
 
 const historyWaitMs = 120_000;
 
 export function pullsWriter(
   states: States,
   routes: SurfaceModule["routes"] = () => [],
-  { pullsPerRead, historyPulls, historyUnits }: StepSizes = {}
+  { pullsPerRead, historyPulls, historyUnits, githubReview, reviewObservedAt }: FixtureOptions = {}
 ): PullsWriter {
   let read: ReadSql | undefined;
   let current: Step | undefined;
@@ -478,6 +508,9 @@ export function pullsWriter(
     historyPulls,
     historyUnits,
     now: () => Date.now() + advance,
+    readReview: githubReview
+      ? githubReviewReader(async () => "fixture-token", githubReview, reviewObservedAt)
+      : undefined,
   });
   const pulls: RefreshStep = {
     surface: step.surface,
@@ -582,7 +615,7 @@ export async function publishSteps<T>(
   states: States,
   steps: readonly Step[],
   use: (writer: PullsWriter, kept: (SurfacePreparation | null)[]) => T | Promise<T>,
-  options: StepSizes = {}
+  options: FixtureOptions = {}
 ) {
   const writer = pullsWriter(states, undefined, options);
   try {

@@ -5,10 +5,11 @@ import {
   type Receipt,
 } from "../../../shared/contract";
 import { sessionMembershipGapReason } from "../../../shared/session-membership";
-import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
+import type { IssueHours, RoleRow, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
   markerLabelCharacters,
+  sessionMembershipProofSource,
   workTimeParts,
 } from "../../../shared/timeline";
 import { HttpError } from "../../http";
@@ -40,11 +41,14 @@ import {
   readHostCoverage,
   readProjectWorkFall,
   type SelectionRead,
+  scopeFilter,
 } from "../../selection";
+import { readNamedSessions } from "./named-sessions";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
 import { timelineSurface } from "./storage";
 import {
   effortByKey,
+  preparedScopeTargetsVisible,
   preparedTargets,
   storedEffort,
   storedRoleEffort,
@@ -117,7 +121,22 @@ export type Mark = {
   href: string | null;
   truncated?: true;
 };
-type Measures = Omit<Summary["totals"], "issues" | "experiments"> & { buckets: number[] };
+type Measures = Omit<
+  Summary["totals"],
+  "issues" | "experiments" | "sessions" | "partialWorkSessions"
+> & {
+  sessions: number;
+  partialWorkSessions: number;
+  buckets: number[];
+};
+const heldMeasures = {
+  sessions: null,
+  partialWorkSessions: null,
+  timeByState: null,
+  timeByPart: null,
+  activityThrough: null,
+  buckets: [] as number[],
+};
 type CoverageCounts = {
   rowKey: string;
   sessions: number;
@@ -155,6 +174,7 @@ export class TimelineRead {
   readonly receipt: Receipt;
   readonly bucketMs: number;
   readonly visibilityRevision: string;
+  readonly membershipReason: string | null;
   private readonly bucketCount: number;
   private readonly scoped: string;
   private readonly bindings: Bindings;
@@ -163,6 +183,7 @@ export class TimelineRead {
   private readonly spans: string;
   private readonly indexesReady: boolean;
   private preparedRows?: boolean;
+  private preparedScopeVisible?: boolean;
   private readonly points?: ActivityPointCache;
   private readonly memberTable: "memberships" | "experiment_memberships";
   private readonly memberKey: "issue_key" | "experiment_id";
@@ -177,6 +198,7 @@ export class TimelineRead {
   ) {
     const { from, to } = selection;
     this.selection = selection;
+    this.membershipReason = selection.membershipReason ?? null;
     this.receipt = {
       ...selection.receipt,
       coverage: selection.receipt.coverage.filter(
@@ -185,6 +207,14 @@ export class TimelineRead {
       ),
       workRule,
     };
+    if (this.membershipReason !== null)
+      this.receipt.coverage.push({
+        source: sessionMembershipProofSource,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: this.membershipReason,
+      });
     // Says on every Timeline page when its own rows are older than the generation, or when a
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
@@ -298,9 +328,13 @@ export class TimelineRead {
 
   private scopePopulation(): Population {
     const scope = this.receipt.scope;
-    if (scope.kind === "all" && this.prepared) return this.targets("all", [""]);
-    if (scope.kind === "project" && this.prepared)
-      return this.targets("project", [scope.project], "");
+    if ((scope.kind === "all" || scope.kind === "project") && this.prepared) {
+      this.preparedScopeVisible ??= preparedScopeTargetsVisible(this.db);
+      if (this.preparedScopeVisible)
+        return scope.kind === "all"
+          ? this.targets("all", [""])
+          : this.targets("project", [scope.project], "");
+    }
     if (scope.kind === "roots" && this.prepared) {
       return {
         sql: `SELECT '' AS rowKey, t.host, t.session_id, t.from_at, t.to_at
@@ -571,13 +605,16 @@ export class TimelineRead {
   }
 
   totals(density: boolean): { totals: Summary["totals"]; buckets: number[] } {
-    const root = this.preparedRootWork();
+    const held = this.membershipReason !== null;
+    const root = held ? undefined : this.preparedRootWork();
     const count =
       root?.count ??
       this.all<{ count: number }>(`WITH ${this.scoped} SELECT count(*) AS count FROM scoped`)[0]
         ?.count ??
       0;
-    const measures = this.metrics(this.scopePopulation(), density, root?.work).get("");
+    const measures = held
+      ? heldMeasures
+      : this.metrics(this.scopePopulation(), density, root?.work).get("");
     const { buckets, ...totals } = measures ?? this.emptyMeasures(density);
     return {
       totals:
@@ -586,6 +623,30 @@ export class TimelineRead {
           : { issues: count, ...totals },
       buckets,
     };
+  }
+
+  namedSessions() {
+    const population = this.scopePopulation();
+    return readNamedSessions(
+      this.db,
+      this.selection,
+      { sql: population.sql, bindings: { ...this.bindings, ...population.values } },
+      (periods) =>
+        periods.length === 0
+          ? new Map()
+          : this.metrics(
+              {
+                sql: `SELECT json_array(value ->> '$.host', value ->> '$.sessionId') AS rowKey,
+                value ->> '$.host' AS host, value ->> '$.sessionId' AS session_id,
+                value ->> '$.from' AS from_at, value ->> '$.to' AS to_at
+                FROM json_each($namedPeriods)`,
+                values: { namedPeriods: JSON.stringify(periods) },
+              },
+              false
+            ),
+      this.membershipReason,
+      this.readIssueVisibility().held
+    );
   }
 
   /**
@@ -625,7 +686,10 @@ export class TimelineRead {
 
   /** Rows ordered by active effort in the window, highest first, then by key. */
   private byEffort<T extends { key: string }>(rows: readonly T[]): (T & { effort: number })[] {
-    const effort = this.effortByRow(rows.map(({ key }) => key));
+    const effort =
+      this.membershipReason === null
+        ? this.effortByRow(rows.map(({ key }) => key))
+        : new Map<string, number>();
     return rows
       .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
       .sort(highestEffortFirst);
@@ -655,6 +719,7 @@ export class TimelineRead {
   }
 
   issueMeasures(keys: string[]): Map<string, Measures> {
+    if (this.membershipReason !== null) return new Map();
     return this.metrics(this.rowPopulation(keys), true);
   }
 
@@ -688,7 +753,8 @@ export class TimelineRead {
     );
   }
 
-  emptyMeasures(density = true): Measures {
+  emptyMeasures(density = true): Measures | typeof heldMeasures {
+    if (this.membershipReason !== null) return heldMeasures;
     const experimentFrontier =
       this.memberKey === "experiment_id"
         ? this.all<{ frontier: number | null }>(`
@@ -733,15 +799,23 @@ export class TimelineRead {
 
   private issueRoleWork(issue: string) {
     const periods = this.rowPopulation([issue]);
+    const { sql: visible, bindings: visibilityBindings } = scopeFilter(
+      { kind: "all" },
+      { issue: "i.issue_key" },
+      this.db
+    );
+    const visibleIssues = `SELECT 1 FROM issues i WHERE ${visible}`;
     const shared = this.prepared
       ? `EXISTS (
-          SELECT 1 FROM timeline_ties INDEXED BY timeline_ties_session
-          WHERE kind = 'issue' AND host = p.host AND session_id = p.session_id
-            AND target <> $issue AND ${inWindow}
+          SELECT 1 FROM timeline_ties t INDEXED BY timeline_ties_session
+          WHERE t.kind = 'issue' AND t.host = p.host AND t.session_id = p.session_id
+            AND t.target <> $issue AND ${inWindow}
+            AND EXISTS (${visibleIssues} AND i.issue_key = t.target)
         )`
       : `(p.host, p.session_id) IN (
           SELECT host, session_id FROM (${this.members(
-            "issue_key <> $issue AND (host, session_id) IN (SELECT host, session_id FROM issue_periods)"
+            `issue_key <> $issue AND (host, session_id) IN (SELECT host, session_id FROM issue_periods)
+              AND EXISTS (${visibleIssues} AND i.issue_key = memberships.issue_key)`
           )}) WHERE ${inWindow}
         )`;
     const inherited = `EXISTS (SELECT 1 FROM json_each(m.evidence) WHERE value = 'parent')
@@ -750,7 +824,13 @@ export class TimelineRead {
       ON m.issue_key = $issue AND m.host = p.host AND m.session_id = p.session_id`;
     const inIssueWindow = "p.from_at < $to AND p.to_at > $from";
     const issuePeriods = `WITH issue_periods AS MATERIALIZED (${periods.sql})`;
-    const bindings = { ...this.bindings, ...periods.values, issue, unknown: unrecordedRole };
+    const bindings = {
+      ...this.bindings,
+      ...periods.values,
+      ...visibilityBindings,
+      issue,
+      unknown: unrecordedRole,
+    };
     const rows = readWork(
       this.db,
       `${issuePeriods}, population AS MATERIALIZED (
@@ -837,9 +917,45 @@ export class TimelineRead {
    * let the reader measure work only for the listed roles. Otherwise the rank uses every
    * role's work. Each experiment member belongs for its session's whole span.
    */
-  roles(issue: string, after: readonly [number, string] | null, limit: number) {
-    const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
+  roles(
+    issue: string,
+    after: readonly [number, string] | null,
+    limit: number
+  ): {
+    roles: (RoleRow & { effort: number })[];
+    total: number | null;
+    issueHours?: IssueHours;
+  } {
     const population = this.rolePopulation(issue);
+    const labels = this.all<{ key: string }>(
+      `WITH ${this.scoped}, population AS (${population.sql})
+      SELECT DISTINCT rowKey AS key FROM population WHERE ${inWindow}`,
+      population.values
+    );
+    const held = this.membershipReason;
+    if (held !== null) {
+      const ordered = labels.map(({ key }) => ({ key, effort: 0 })).sort(highestEffortFirst);
+      return {
+        roles: afterPosition(ordered, after, limit).map(({ key, effort }) => ({
+          role: key,
+          effort,
+          ...heldMeasures,
+        })),
+        total: null,
+        // Each group's hours stay unknown until the memberships are proved, and each carries the
+        // reason, so the expanded hours view states it beside the group.
+        ...(this.memberKey === "issue_key" && {
+          issueHours: {
+            own: null,
+            ownReason: held,
+            subagents: null,
+            subagentsReason: held,
+            sharedSessionMs: 0,
+          },
+        }),
+      };
+    }
+    const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
     const oneSpan = this.memberKey === "experiment_id";
     const roleWork = (roles?: readonly string[]) => {
       const rows = roles === undefined ? population : this.rolePopulation(issue, roles);
@@ -862,11 +978,7 @@ export class TimelineRead {
         : undefined;
     const work = stored ? undefined : (issueWork?.work ?? roleWork());
     const effort = stored ?? effortByKey(work ?? []);
-    const all = this.all<{ key: string }>(
-      `WITH ${this.scoped}, population AS (${population.sql})
-      SELECT DISTINCT rowKey AS key FROM population WHERE ${inWindow}`,
-      population.values
-    )
+    const all = labels
       .map(({ key }) => ({ key, effort: effort.get(key) ?? 0 }))
       .sort(highestEffortFirst);
     const listed = afterPosition(all, after, limit);

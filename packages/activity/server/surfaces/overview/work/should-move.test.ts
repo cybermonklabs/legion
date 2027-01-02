@@ -137,6 +137,9 @@ async function overview(snapshots: Snapshot[]) {
       VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
     [to]
   );
+  // A complete tree read of this generation, whose nodes are the ones above.
+  model.db.run(`INSERT INTO issue_tree_read
+    SELECT NULL, 'complete', NULL, observed_at, end_at, id FROM generation`);
   model.db.run(
     "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",
     [observedAt]
@@ -388,15 +391,35 @@ test("a later should-move page carries the first page's claim, not a bare one", 
   for (let n = 0; n < pageSize; n++)
     many.push(snapshot(`TEST-${100 + n}`, at("17:00") + n, { priority: 1, resolvedPriority: 1 }));
   using model = await overview(many);
+  // The tree withholds the status of TEST-2, critical and unclaimed.
+  model.db.run("UPDATE issue_tree_nodes SET status = NULL WHERE issue_key = 'TEST-2'");
   const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
-  // The fixture's TEST-13 has a record but no priority, so the first page's claim is partial and
-  // names it; a later page must carry that same claim, not a bare complete one.
+  // The fixture's TEST-13 has a record but no priority, and TEST-2's status is withheld, so the
+  // first page's claim is partial and names both; a later page must carry that same claim, not a
+  // bare complete one.
   expect(work.claims.shouldMove.state).toBe("partial");
+  expect(work.shouldMove).toMatchObject({ priorityUnknown: 1, statusWithheld: 1 });
   const cursor = work.shouldMove.next ?? expect.unreachable();
   const next = shouldMovePageSchema.parse(
     await model.get("/api/overview/work/should-move/page", { since: iso(checkpoint), cursor })
   );
   expect(next.claims.shouldMove).toEqual(work.claims.shouldMove);
+});
+
+test("the withheld-status count holds only critical or high issues that nobody claims", async () => {
+  const statusWithheld = async (keys: string[]) => {
+    using model = await overview(fixture());
+    for (const key of keys)
+      model.db.run("UPDATE issue_tree_nodes SET status = NULL WHERE issue_key = ?", [key]);
+    const work = workSchema.parse(
+      await model.get("/api/overview/work", { since: iso(checkpoint) })
+    );
+    return work.shouldMove.statusWithheld;
+  };
+  // TEST-6 is critical but claimed, and TEST-8 is medium: the card can miss neither.
+  expect(await statusWithheld(["TEST-6", "TEST-8"])).toBe(0);
+  // TEST-2 is critical and nobody claims it.
+  expect(await statusWithheld(["TEST-6", "TEST-8", "TEST-2"])).toBe(1);
 });
 
 test("the card shows no number while the work data is missing", async () => {

@@ -557,6 +557,7 @@ export function createQuery({
       built,
     }: { read: SelectionRead; result: ReadResult; built: ReadRequest["statements"] }
   ) {
+    if (read.membershipReason) throw linksUnknown(read.membershipReason);
     const count = result.results.count;
     const statement = built[0];
     if (!count || !statement) throw new Error("The experiment count returned no result.");
@@ -746,6 +747,7 @@ export function createQuery({
               ? "Ask could not read measured time for this question. Ask again, or ask when the sessions were active."
               : "Ask could not read the elapsed time for this question. Ask again, or ask when the sessions were active."
           );
+        if (built.length && read.membershipReason) throw linksUnknown(read.membershipReason);
         admitted = plan.sql;
         readsPulls = plan.tables.includes(pullTableName);
         let sessionsPlan: ReturnType<typeof admitSessions> | undefined;

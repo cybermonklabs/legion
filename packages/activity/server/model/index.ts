@@ -62,7 +62,14 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
-import { issueTreeSource, stageIssueTree, unplacedIssuesDetail } from "./issue-tree";
+import {
+  issueTreeSource,
+  savedIssueTreeCheckpoint,
+  savedIssueTreeIssues,
+  stageAuthorizedIssueTree,
+  stageIssueTree,
+  unplacedIssuesDetail,
+} from "./issue-tree";
 import {
   adoptLegacyReplicaRecovery,
   coreReplicaRead,
@@ -759,6 +766,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         SELECT 1 FROM issue_parents
         WHERE (parent_known = 0 OR known_owner IS NULL) AND parent_known = 1
       ) AS ready FROM generation`
+  );
+  // Whether the committed generation staged the access check's tree read, so that its tree rows
+  // hold the parents the check gave.
+  const treeReadKept = db.query<{ kept: number }, []>(
+    "SELECT EXISTS (SELECT 1 FROM issue_tree_read t JOIN generation g ON t.generation_id = g.id) AS kept"
   );
   const revisionAnswersReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND revision_answers_generation_id = id AS ready FROM generation"
@@ -1772,18 +1784,26 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           issueTimelineVisibility(db, provedProjects).held;
         const dispatchDelta = sameProjectsVisible && !recoveringLegacy ? delta : null;
         operation = stage("reading issues");
+        // A refresh without the access check after one with it reads every issue again: the kept
+        // tree rows hold the parents the check gave, and now the snapshots alone place issues.
         const issueDelta =
           dispatchDelta !== null &&
           issueEventsReady.get()?.ready === 1 &&
-          issueTreeReady.get()?.ready === 1;
+          issueTreeReady.get()?.ready === 1 &&
+          (sources.issueTree !== undefined || treeReadKept.get()?.kept !== 1);
         let unknownSnapshots = 0;
         // A kept snapshot whose issue has no kept parent, which a writer that kept no tree leaves.
         let unknownParents = 0;
+        const treeChangedKeys: string[] = [];
+        // While the fresh access check's tree read is staged, it is the only writer of the tree.
+        let treeRead = false;
+        let treeUnplaced = 0;
         if (issueDelta) keepParents.run();
         for await (const row of staged.read(
           sources.issues(issueDelta ? dispatchDelta : { ...cut, previous: null }, signal)
         )) {
           signal.throwIfAborted();
+          if (sources.issueTree && issueDelta) treeChangedKeys.push(row.key);
           const kept = issueDelta && row.order ? keptIssue.get(row.key) : null;
           const order = row.order && {
             newest: kept && kept.newest > row.order.newest ? kept.newest : row.order.newest,
@@ -1846,6 +1866,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               )
             );
           }
+        }
+        if (sources.issueTree) {
+          operation = stage("reading the authorized issue tree");
+          const treeCut = {
+            to,
+            observedAt,
+            visibleProjects: provedProjects,
+            changedIssueKeys: treeChangedKeys,
+          };
+          const checkpoint = sameProjectsVisible ? savedIssueTreeCheckpoint(db) : null;
+          const priorIssues =
+            checkpoint?.visibilityEpoch === null ? savedIssueTreeIssues(db) : undefined;
+          const read = await sources.issueTree(treeCut, checkpoint, signal, priorIssues);
+          signal.throwIfAborted();
+          treeUnplaced = stageAuthorizedIssueTree(db, treeCut, read, checkpoint);
+          treeRead = true;
         }
         if (sources.claims) {
           const claimsDelta = dispatchDelta !== null && issueClaimsReady.get()?.ready === 1;
@@ -2621,12 +2657,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
           issue.run(key, key.slice(0, separator), null, null);
-          treeNode.run(key, key.slice(0, separator), null, null, null, 0);
+          if (!treeRead) treeNode.run(key, key.slice(0, separator), null, null, null, 0);
           unknownSnapshots++;
         });
         // Every staged write has run by now, so the count of kept snapshots without a parent is final.
-        unknownSnapshots += unknownParents;
-        const unplaced = stageIssueTree(db);
+        // A staged tree read takes no parent from a snapshot, and its own receipt names the parents
+        // it cannot confirm; it ran the walk over the parents it checked.
+        if (!treeRead) unknownSnapshots += unknownParents;
+        const unplaced = treeRead ? treeUnplaced : stageIssueTree(db);
         if (!readProofs) await readCoverage();
         // Only a receipt proves an issue count complete, so the read model says so when it holds
         // a snapshot, and with it the parent, of every issue it read. The walk's own receipt says
@@ -3041,6 +3079,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const apply: WriteGeneration[] = [];
+        if (sources.issueTree)
+          apply.push((written, id) => {
+            written.run("UPDATE issue_tree_read SET generation_id = ?", [id]);
+          });
         if (restoredProjects.length > 0)
           apply.push((written) => {
             restoreIssueTimelineVisibility(written, restoredProjects);

@@ -1,10 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { errorSchema, type Selection } from "../../../../shared/contract";
 import { createHandler } from "../../../http";
+import { membershipSources } from "../../../membership-coverage";
+import { proveMembership } from "../../../membership-coverage.fixture";
 import { openModel, type RefreshStep, type SurfacePreparation } from "../../../model";
 import { withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
+import { migrations as pullsMigrations } from "../../pulls/schema";
 import { migrations as timelineMigrations } from "../../timeline/storage";
 import { stampTargets } from "../../timeline/target-work";
 import { deploysMigrations } from "../deploys";
@@ -18,7 +21,7 @@ import {
   type PullHoldsReader,
   readCheckin,
 } from "./index";
-import { checkinHistorySql, checkinWindowSql, windowKinds } from "./storage";
+import { checkinHistorySql, checkinWindowSql, type DispatchReceipt, windowKinds } from "./storage";
 
 /** The check-in tests' shared fixture: a read model with check-in records, routes and readers. */
 
@@ -69,7 +72,7 @@ export const dispatch = (
   n: number,
   payload: Payload,
   options: { issueKey?: string; observed?: number; actor?: string; actorKind?: string } = {}
-) => ({
+): DispatchReceipt => ({
   id,
   kind: type,
   issueKey: options.issueKey ?? "MAPLE-3001",
@@ -89,7 +92,7 @@ export const dispatch = (
   askId: payload.askId ?? "",
 });
 
-export type SourceRow = ReturnType<typeof dispatch>;
+export type SourceRow = DispatchReceipt;
 
 export function sourceReader(dispatchRows: SourceRow[], reads: string[] = []) {
   const store: StoreReader = async function* (sql, params, decode) {
@@ -133,15 +136,25 @@ export async function fixture(
     ...workMigrations,
     ...timelineMigrations,
     ...deploysMigrations,
+    ...pullsMigrations,
   ]);
   const { db } = model;
   db.query(
     `UPDATE generation SET id = 'first', start_at = ?, end_at = ?, observed_at = ?, published_at = ?,
       session_spans_generation_id = 'first'`
   ).run(cut.from, cut.to, cut.observedAt, cut.observedAt);
+  // The check-in arithmetic fixtures use a proved cohort.
+  proveMembership(model, cut.to, membershipSources.issue);
   db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
     ('MAPLE-3001', 'MAPLE', 'Root A', 'todo'), ('MAPLE-3002', 'MAPLE', 'Root B', 'todo'),
     ('MAPLE-3013', 'MAPLE', 'Outside', 'todo')`);
+  db.run(
+    `INSERT INTO issue_tree_nodes SELECT issue_key, project, title, status, NULL, 1 FROM issues`
+  );
+  db.run("INSERT INTO issue_tree_read VALUES (NULL, 'complete', NULL, ?, ?, 'first')", [
+    cut.observedAt,
+    cut.to,
+  ]);
   // The refresh that wrote these issues read the snapshot of each, so its receipt proves them.
   db.run(
     `INSERT INTO coverage (source, host, through, state, detail, complete_through)

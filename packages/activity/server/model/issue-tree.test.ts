@@ -977,3 +977,73 @@ test("an issue whose parent outside the read model is placed in a loop of parent
     model.close();
   }
 });
+
+test("a delta refresh after a census keeps the issue-snapshot receipt complete for a re-read issue whose kept snapshot the census does not hold", async () => {
+  const model = openModel(":memory:");
+  let step = 0;
+  const input = sources(() =>
+    step === 0
+      ? [issue("TREE-1", [], 1), issue("TREE-2", ["TREE-1"], 2), issue("TREE-3", [], 3)]
+      : [touch("TREE-3", 110, 3)]
+  );
+  // The census holds TREE-1 and TREE-2, not TREE-3.
+  input.issueTree = async ({ to, observedAt }) => ({
+    state: "complete",
+    checkpoint: { to, observedAt, cursor: to, visibilityEpoch: "example" },
+    base: null,
+    issues: [
+      { key: "TREE-1", project: "TREE", title: null, status: null, parent: null },
+      { key: "TREE-2", project: "TREE", title: null, status: null, parent: "TREE-1" },
+    ],
+    removed: [],
+  });
+  try {
+    await model.refresh(input, first, signal());
+    step = 1;
+    await model.refresh(input, second, signal());
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, first.observedAt]);
+    expect(
+      model.db.query("SELECT 1 FROM issue_tree_nodes WHERE issue_key = 'TREE-3'").get()
+    ).toBeNull();
+    expect(model.db.query("SELECT 1 FROM issues WHERE issue_key = 'TREE-3'").get()).not.toBeNull();
+    expect(tree(model).receipt).toContainEqual(snapshotsComplete);
+  } finally {
+    model.close();
+  }
+});
+
+test("a refresh without the access check after one with it reads every issue again, so no parent the check gave stays", async () => {
+  const model = openModel(":memory:");
+  // TREE-5 has events but no snapshot: only the check says its parent.
+  const noSnapshot: IssueRecord = {
+    ...issue("TREE-5", [], 5),
+    ancestors: null,
+    order: { newest: at(5, 5), snapshot: null },
+  };
+  // A full read gives every issue; a delta read finds no new record.
+  const input = sources(({ previous }) =>
+    previous === null ? [issue("TREE-1", [], 1), noSnapshot] : []
+  );
+  const withCheck: Sources = {
+    ...input,
+    issueTree: async ({ to, observedAt }) => ({
+      state: "complete",
+      checkpoint: { to, observedAt, cursor: to, visibilityEpoch: "example" },
+      base: null,
+      issues: [
+        { key: "TREE-1", project: "TREE", title: null, status: null, parent: null },
+        { key: "TREE-5", project: "TREE", title: null, status: null, parent: "TREE-1" },
+      ],
+      removed: [],
+    }),
+  };
+  try {
+    await model.refresh(withCheck, first, signal());
+    expect(tree(model).ancestors).toEqual(["TREE-5 < TREE-1"]);
+    await model.refresh(input, second, signal());
+    expect(tree(model).ancestors).toEqual([]);
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
+  } finally {
+    model.close();
+  }
+});

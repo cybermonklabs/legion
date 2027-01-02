@@ -92,8 +92,17 @@ function sources(read: (cut: ReadCut) => IssueRecord[], links: M[] = memberships
     },
     async *markers() {},
     async *changedSessions() {},
-    async coverage() {
+    async coverage(cut) {
       return [
+        // The store proves which sessions belong to each issue through the cut, as the Timeline's
+        // session and time figures need (`membershipProved`).
+        {
+          source: "memberships",
+          host: null,
+          through: cut.to,
+          state: "complete" as const,
+          detail: null,
+        },
         {
           source: "intervals",
           host: "fixture-east",
@@ -228,6 +237,104 @@ test("a move read before the move of the issue it moves under counts each issue 
       expect([name, r["walkGap:project"], r["walkGap:all"], r["walkGap:experiments"]]).toEqual([
         name,
         null,
+        null,
+        null,
+      ]);
+    }
+  } finally {
+    model.close();
+  }
+});
+
+// The records of the test above, with Dispatch's access check (`issueTree`) read at the first two
+// cuts. SAMPLE-5's move under SAMPLE-6 is read, but its move back under SAMPLE-4 is not: the store
+// wrote that event late. While a refresh reads the check, the checked parents alone place each
+// issue, not the newest chain. A later refresh without the check reads every issue again, as the
+// store gives a full read, and the newest chain places each issue again.
+test("while a refresh reads the access check, its parents place each issue, not the newest chain, and a later refresh without it takes the newest chain again", async () => {
+  const model = openModel(":memory:", migrations);
+  let step = 0;
+  const snapshots = storeSources(
+    [
+      [
+        issue("SAMPLE-4", [], 1),
+        issue("SAMPLE-5", ["SAMPLE-4"], 2),
+        issue("SAMPLE-6", ["SAMPLE-5", "SAMPLE-4"], 3),
+      ],
+      [issue("SAMPLE-5", ["SAMPLE-6", "SAMPLE-4"], 110)],
+      [],
+    ],
+    () => step,
+    memberships
+  );
+  // Each issue's parent in Dispatch at the first and second cuts.
+  const checked: Record<string, string | null>[] = [
+    { "SAMPLE-4": null, "SAMPLE-5": "SAMPLE-4", "SAMPLE-6": "SAMPLE-5" },
+    { "SAMPLE-4": null, "SAMPLE-5": "SAMPLE-4", "SAMPLE-6": "SAMPLE-4" },
+  ];
+  const withCheck: Sources = {
+    ...snapshots,
+    issueTree: async ({ to, observedAt }) => ({
+      state: "complete",
+      checkpoint: { to, observedAt, cursor: to, visibilityEpoch: "fixture" },
+      base: null,
+      issues: Object.entries(checked[step] ?? {}).map(([key, parent]) => ({
+        key,
+        project: "SAMPLE",
+        title: key,
+        status: "done",
+        parent,
+      })),
+      removed: [],
+    }),
+  };
+  const tree = (issues: number, sessions: number, hours: number) => ({
+    totals: { issues, sessions, timeByState: { model: hours * hour } },
+    snapshots: { state: "complete", detail: null },
+  });
+  // After the second cut: the check puts SAMPLE-5 and SAMPLE-6 both under SAMPLE-4. After the
+  // third: the newest chain puts SAMPLE-5 under SAMPLE-6, as the test above reads the same records.
+  const expected = [
+    {
+      name: "checked parents",
+      ancestors: ["SAMPLE-5 < SAMPLE-4", "SAMPLE-6 < SAMPLE-4"],
+      trees: { "SAMPLE-4": tree(3, 2, 3), "SAMPLE-5": tree(1, 1, 2), "SAMPLE-6": tree(1, 1, 1) },
+    },
+    {
+      name: "newest chain",
+      ancestors: ["SAMPLE-5 < SAMPLE-4", "SAMPLE-5 < SAMPLE-6", "SAMPLE-6 < SAMPLE-4"],
+      trees: { "SAMPLE-4": tree(3, 2, 3), "SAMPLE-5": tree(1, 1, 2), "SAMPLE-6": tree(2, 2, 3) },
+    },
+  ];
+  try {
+    for (const [i, cut] of cuts.entries()) {
+      step = i;
+      await model.refresh(
+        i < 2 ? withCheck : snapshots,
+        cut,
+        new AbortController().signal,
+        refresh()
+      );
+      const want = expected[i - 1];
+      if (want === undefined) continue;
+      const { name, ancestors, trees } = want;
+      const read = await readAll(model, cut);
+      expect([name, read.ancestors]).toEqual([name, ancestors]);
+      expect([name, read["SAMPLE-4"], read["SAMPLE-5"], read["SAMPLE-6"]]).toEqual([
+        name,
+        trees["SAMPLE-4"],
+        trees["SAMPLE-5"],
+        trees["SAMPLE-6"],
+      ]);
+      expect([name, read.treeHours]).toEqual([
+        name,
+        Object.fromEntries(
+          Object.entries(trees).map(([root, { totals }]) => [root, totals.timeByState.model])
+        ),
+      ]);
+      expect([name, read.walk, read["walkGap:project"], read["walkGap:all"]]).toEqual([
+        name,
+        { state: "complete", detail: null },
         null,
         null,
       ]);

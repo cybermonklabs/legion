@@ -219,9 +219,11 @@ export function readWork(
     claims.shouldMove
   );
   // The card's own claim names what only its read can see: the issues whose priority is not
-  // known, and a checkpoint that reaches back before the oldest issue event these records hold.
+  // known, those it leaves out because their status is withheld, and a checkpoint that reaches
+  // back before the oldest issue event these records hold.
   const cardClaim = shouldMoveClaim(known, context, {
     priorityUnknown: card.priorityUnknown ?? 0,
+    statusWithheld: card.statusWithheld ?? 0,
     beforeFirstEvent,
   });
   const shouldMove = issueCountClaim(cardClaim, issueGap, card.count ?? 0);
@@ -257,7 +259,14 @@ export function readWork(
     shouldMove: {
       ...(cardKnown
         ? card
-        : { count: null, unclaimed: null, priorityUnknown: null, basis: null, note: null }),
+        : {
+            count: null,
+            unclaimed: null,
+            priorityUnknown: null,
+            statusWithheld: null,
+            basis: null,
+            note: null,
+          }),
       checkpoint: iso(checkpoint),
       rows: cardKnown ? rows : [],
       next: cardKnown ? encodeShouldMoveCursor(read, observedAt, checkpoint, last) : null,
@@ -432,6 +441,7 @@ export function workRoutes({
               claims: {
                 shouldMove: shouldMoveClaim(sources, claimContext(read), {
                   priorityUnknown: page.priorityUnknown,
+                  statusWithheld: page.statusWithheld,
                   beforeFirstEvent: page.beforeFirstEvent,
                 }),
               },

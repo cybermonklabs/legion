@@ -628,6 +628,7 @@ test("several holds show the one with the latest native time, or receipt time wh
       outcome: "failure",
       at: null,
       receivedAt: iso(at("13:00:00")),
+      timeReason: expect.stringMatching(/completion/i),
       url: jobUrl(311),
     });
     expect(holdOf(holds({ observedAt: at("11:45:00") }), 30)).toMatchObject({

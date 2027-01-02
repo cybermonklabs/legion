@@ -573,6 +573,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
       count: 0,
       unclaimed: 0,
       priorityUnknown: 0,
+      statusWithheld: 0,
       basis: "The count is of issues with no change since a checkpoint.",
       note: null,
       rows: [],
@@ -925,6 +926,11 @@ test("an issue whose state is not known at the cut has no range on any page", as
       labels: ["type:task"],
     }),
   ]);
+  model.db.exec(`INSERT INTO issue_tree_read
+    SELECT NULL, 'complete', NULL, observed_at, end_at, id FROM generation;
+    INSERT OR IGNORE INTO issue_tree_nodes SELECT issue_key, project, title, status,
+      (SELECT min(a.ancestor) FROM issue_ancestors a WHERE a.issue_key = issues.issue_key), 1
+    FROM issues`);
   const get = routes(model);
   const query = { ...select().window, root: "TEST-1" };
   const first = workSchema.parse(await (await get("/api/overview/work", query)).json());

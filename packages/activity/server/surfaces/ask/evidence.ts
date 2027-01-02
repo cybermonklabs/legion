@@ -46,12 +46,10 @@ export function linksInWindow(db: Database, generation: string, issues: string) 
 }
 
 /** Ask's answer when the generation's session spans are stale: its links are unknown, not none. */
-export function linksUnknown(): HttpError {
-  return new HttpError(
-    503,
-    "source_unavailable",
-    "Session links need the next refresh before Ask can read them. The result is unknown."
-  );
+export function linksUnknown(
+  reason = "Session links need the next refresh before Ask can read them."
+): HttpError {
+  return new HttpError(503, "source_unavailable", `${reason} The result is unknown.`);
 }
 
 /** Runs `read`, and answers stale session spans with `linksUnknown`. Without it, `withSelection`
@@ -169,7 +167,8 @@ export function selected(read: SelectionRead, focus: readonly string[]) {
     cte: `WITH ${read.scoped}, focus(issue_key) AS (SELECT value FROM json_each($focus)),
 selected AS (
   SELECT issue_key FROM scoped WHERE issue_key IN (SELECT issue_key FROM focus)
-    OR issue_key IN (SELECT a.issue_key FROM issue_ancestors a JOIN focus f ON a.ancestor = f.issue_key)
+    OR issue_key IN (SELECT a.issue_key FROM ${read.issueAncestors ?? "issue_ancestors"} a
+      JOIN focus f ON a.ancestor = f.issue_key)
 )`,
     params,
   };
@@ -767,7 +766,8 @@ WHERE a.at >= $from AND a.at < $to AND a.at >= m.from_at AND a.at < m.to_at`,
     },
     {
       name: "issue_parents",
-      sql: `${cte}\nSELECT a.ancestor, a.issue_key FROM issue_ancestors a JOIN selected s ON s.issue_key = a.issue_key
+      sql: `${cte}\nSELECT a.ancestor, a.issue_key FROM ${read.issueAncestors ?? "issue_ancestors"} a
+JOIN selected s ON s.issue_key = a.issue_key
 WHERE a.ancestor IN (SELECT issue_key FROM selected)`,
       params,
     },

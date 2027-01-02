@@ -4,12 +4,14 @@ import { errorSchema } from "../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
+  sessionMembershipProofSource,
   sessionsSchema,
   summarySchema,
   timelineSchema,
   transcriptSchema,
 } from "../../shared/timeline";
 import { createHandler } from "../http";
+import { proveMembership } from "../membership-coverage.fixture";
 import { registerSurfaces } from "../surface-registry";
 import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
@@ -317,7 +319,8 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     assert.equal(disabledLegacy.status, 200);
     const disabledTimeline = timelineSchema.parse(await disabledLegacy.json());
     assert.equal(disabledTimeline.receipt.generation, initial.id);
-    assert.equal(disabledTimeline.totals.sessions, 0);
+    assert.equal(disabledTimeline.totals.sessions, null);
+    assert.deepEqual(disabledTimeline.experiments?.rows, []);
     const membershipCoverage = (receipt: typeof disabledTimeline.receipt) =>
       receipt.coverage.filter(
         ({ source }) => source === "experiment membership" || source === "legacy trial membership"
@@ -424,17 +427,12 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       [["DEMO-1", "Child"]]
     );
     assert.equal(timeline.totals.issues, 1);
-    // Only the session with transcript rows visible at the observation has an observed span. The
-    // folder and parent members have none in this generation, so no window counts them.
-    assert.equal(timeline.totals.sessions, 1);
-    assert.equal(
-      timeline.density.reduce((sum, n) => sum + n, 0),
-      2
-    );
+    assert.equal(timeline.totals.sessions, null);
+    assert.deepEqual(timeline.density, []);
     assert.equal(timeline.totals.timeByState, null);
     assert.equal(timeline.totals.timeByPart, null);
-    assert.equal(timeline.totals.partialWorkSessions, 1);
-    assert.equal(timeline.totals.activityThrough, new Date(at + 125_000).toISOString());
+    assert.equal(timeline.totals.partialWorkSessions, null);
+    assert.equal(timeline.totals.activityThrough, null);
 
     const overview = await get("/api/timeline/summary", selection);
     assert.equal(overview.status, 200);
@@ -443,6 +441,29 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     details.set("issue", "DEMO-1");
     details.set("generation", generation.id);
     const roleDetails = new URLSearchParams(details);
+    const issueRolesResponse = await get("/api/timeline/roles", details);
+    assert.equal(issueRolesResponse.status, 200);
+    const issueRoles = rolesSchema.parse(await issueRolesResponse.json());
+    assert.equal(issueRoles.total, null);
+    const held = issueRoles.receipt.coverage.find(
+      ({ source }) => source === sessionMembershipProofSource
+    )?.detail;
+    // The production source publishes no membership cut, so the issue's hours stay unknown.
+    assert.equal(
+      held,
+      "The store cannot verify that every session was linked to its issue through the selected time."
+    );
+    assert.deepEqual(issueRoles.issueHours, {
+      own: null,
+      ownReason: held,
+      subagents: null,
+      subagentsReason: held,
+      sharedSessionMs: 0,
+    });
+    assert.deepEqual(
+      issueRoles.roles.rows.map(({ role, sessions }) => [role, sessions]),
+      [["worker", null]]
+    );
     roleDetails.set("role", "worker");
     const sessionResponse = await get("/api/timeline/sessions", roleDetails);
     assert.equal(sessionResponse.status, 200);
@@ -582,14 +603,11 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     assert.deepEqual(experimentTimeline.issues.rows, []);
     assert.equal(experimentTimeline.totals.issues, 0);
     assert.equal(experimentTimeline.totals.experiments, 1);
-    assert.equal(experimentTimeline.totals.sessions, 1);
-    assert.equal(experimentTimeline.totals.partialWorkSessions, 1);
+    assert.equal(experimentTimeline.totals.sessions, null);
+    assert.equal(experimentTimeline.totals.partialWorkSessions, null);
     assert.equal(experimentTimeline.totals.timeByState, null);
     assert.equal(experimentTimeline.totals.timeByPart, null);
-    assert.equal(
-      experimentTimeline.density.reduce((sum, n) => sum + n, 0),
-      2
-    );
+    assert.deepEqual(experimentTimeline.density, []);
     assert.deepEqual(
       experimentTimeline.experiments?.rows.map(({ id, sessions, marks, timeByState }) => [
         id,
@@ -597,7 +615,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         marks,
         timeByState,
       ]),
-      [[experimentId, 1, [], null]]
+      [[experimentId, null, [], null]]
     );
     const experimentOverview = await get("/api/timeline/summary", experiment);
     assert.equal(experimentOverview.status, 200);
@@ -614,7 +632,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       rolesSchema
         .parse(await experimentRoles.json())
         .roles.rows.map(({ role, sessions }) => [role, sessions]),
-      [[experimentRole, 1]]
+      [[experimentRole, null]]
     );
     const experimentRoleDetails = new URLSearchParams(experimentDetails);
     experimentRoleDetails.set("role", experimentRole);
@@ -626,27 +644,26 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         .sessions.rows.map((row) => [row.host, row.sessionId, row.evidence, row.timeByState]),
       [[experimentHost, experimentSession, ["experiment_path"], null]]
     );
-    experimentDetails.set("host", experimentHost);
-    experimentDetails.set("session", experimentSession);
 
     // The edge sessions' transcript spans end at the window start or have no end, and they have no
     // activity, so neither has an observed span in the window.
-    for (const [id, count] of [
+    const experimentScopes = [
       [legacyId, 1],
       ["fixture-edge", 0],
       ["fixture-late", 1],
       ["fixture-load-edge", 0],
-    ] as const) {
+      ["wrong-experiment", 0],
+    ] as const;
+    for (const [id, count] of experimentScopes) {
       const scope = experimentSelection(id);
       const page = await get("/api/timeline", scope);
       assert.equal(page.status, 200);
       const scoped = timelineSchema.parse(await page.json());
-      assert.equal(scoped.receipt.generation, generation.id);
       assert.deepEqual(
         scoped.experiments?.rows.map(({ id, sessions }) => [id, sessions]),
-        count ? [[id, count]] : []
+        count ? [[id, null]] : []
       );
-      assert.equal(scoped.totals.sessions, count);
+      assert.equal(scoped.totals.sessions, null);
       const overview = await get("/api/timeline/summary", scope);
       assert.equal(overview.status, 200);
       assert.deepEqual(summarySchema.parse(await overview.json()).totals, scoped.totals);
@@ -664,10 +681,13 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         .sessions.rows.map(({ host, sessionId, evidence }) => [host, sessionId, evidence]),
       [[legacyHost, legacySession, ["trial_folder"]]]
     );
+    const experimentTranscriptSelection = new URLSearchParams(experimentDetails);
+    experimentTranscriptSelection.set("host", experimentHost);
+    experimentTranscriptSelection.set("session", experimentSession);
     legacyDetails.set("host", legacyHost);
     legacyDetails.set("session", legacySession);
     const [experimentTranscript, legacyTranscript] = await Promise.all([
-      get("/api/timeline/transcript", experimentDetails),
+      get("/api/timeline/transcript", experimentTranscriptSelection),
       get("/api/timeline/transcript", legacyDetails),
     ]);
     assert.equal(experimentTranscript.status, 200);
@@ -684,8 +704,11 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     const requestsBeforeWrongCorpus = requests;
     legacyDetails.set("host", experimentHost);
     assert.equal((await get("/api/timeline/transcript", legacyDetails)).status, 404);
-    experimentDetails.set("host", legacyHost);
-    assert.equal((await get("/api/timeline/transcript", experimentDetails)).status, 404);
+    experimentTranscriptSelection.set("host", legacyHost);
+    assert.equal(
+      (await get("/api/timeline/transcript", experimentTranscriptSelection)).status,
+      404
+    );
     assert.equal(requests, requestsBeforeWrongCorpus, "Wrong-corpus transcript reached the store");
 
     const wrongExperiment = new URLSearchParams(experiment);
@@ -693,7 +716,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     const emptyExperiment = await get("/api/timeline", wrongExperiment);
     assert.equal(emptyExperiment.status, 200);
     const emptyExperimentTimeline = timelineSchema.parse(await emptyExperiment.json());
-    assert.equal(emptyExperimentTimeline.totals.sessions, 0);
+    assert.equal(emptyExperimentTimeline.totals.sessions, null);
     assert.deepEqual(emptyExperimentTimeline.experiments?.rows, []);
     wrongExperiment.set("experimentId", experimentId);
     wrongExperiment.set("generation", generation.id);
@@ -712,23 +735,20 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     );
 
     selection.delete("root");
-    // DEMO-2 holds one session with an observed span. DEMO-6's link has a stored end before the
-    // window, but its session's transcript overlaps the window, so it counts there and above.
-    for (const [parameter, value, count] of [
-      ["root", "DEMO-2", 1],
-      ["root", "DEMO-6", 1],
-      ["project", "DEMO", 2],
-      ["scope", "all", 2],
-    ] as const) {
-      selection.set(parameter, value);
-      const response = await get("/api/timeline/summary", selection);
-      assert.equal(response.status, 200);
-      assert.equal(summarySchema.parse(await response.json()).totals.sessions, count);
-      selection.delete(parameter);
-    }
     const all = await get("/api/timeline", selection);
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
+    assert(allTimeline.namedSessions);
+    const namedSources = allTimeline.namedSessions.sources;
+    assert.equal(namedSources.dispatchComments.readable, true);
+    assert(namedSources.dispatchComments.reason);
+    assert.equal(namedSources.mergedCommits.readable, false);
+    assert.equal(allTimeline.namedSessions.named, null);
+    assert(
+      allTimeline.namedSessions.rows.every(({ evidence }) =>
+        evidence.every(({ kind }) => kind !== "mergedCommit")
+      )
+    );
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
     assert(rankedIssues.includes("DEMO-1"));
     assert(rankedIssues.includes("DEMO-6"));
@@ -754,7 +774,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     const wrong = await get("/api/timeline", selection);
     assert.equal(wrong.status, 200);
     const wrongTimeline = timelineSchema.parse(await wrong.json());
-    assert.equal(wrongTimeline.totals.sessions, 0);
+    assert.equal(wrongTimeline.totals.sessions, null);
     assert.deepEqual(wrongTimeline.issues.rows, []);
     const requestsBeforeWrongScope = requests;
     details.set("root", "NOT-1");
@@ -907,6 +927,69 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       [linkOnly?.state, linkOnly?.detail],
       ["unknown", "No committed transcript load."]
     );
+
+    proveMembership(model, to);
+    const provedIssue = new URLSearchParams(selection);
+    provedIssue.set("root", "DEMO-1");
+    const provedIssueResponse = await get("/api/timeline", provedIssue);
+    assert.equal(provedIssueResponse.status, 200);
+    const provedIssueTimeline = timelineSchema.parse(await provedIssueResponse.json());
+    assert.equal(provedIssueTimeline.totals.sessions, 1);
+    assert.equal(
+      provedIssueTimeline.density.reduce((sum, n) => sum + n, 0),
+      2
+    );
+    assert.equal(provedIssueTimeline.totals.timeByState, null);
+    assert.equal(provedIssueTimeline.totals.timeByPart, null);
+    assert.equal(provedIssueTimeline.totals.partialWorkSessions, 1);
+    assert.equal(provedIssueTimeline.totals.activityThrough, new Date(at + 125_000).toISOString());
+
+    const provedExperimentResponse = await get("/api/timeline", experiment);
+    assert.equal(provedExperimentResponse.status, 200);
+    const provedExperiment = timelineSchema.parse(await provedExperimentResponse.json());
+    assert.equal(provedExperiment.totals.sessions, 1);
+    assert.equal(provedExperiment.totals.partialWorkSessions, 1);
+    assert.equal(
+      provedExperiment.density.reduce((sum, n) => sum + n, 0),
+      2
+    );
+    assert.deepEqual(
+      provedExperiment.experiments?.rows.map(({ id, sessions, marks, timeByState }) => [
+        id,
+        sessions,
+        marks,
+        timeByState,
+      ]),
+      [[experimentId, 1, [], null]]
+    );
+    const provedRoles = await get("/api/timeline/roles", experimentDetails);
+    assert.equal(provedRoles.status, 200);
+    assert.deepEqual(
+      rolesSchema
+        .parse(await provedRoles.json())
+        .roles.rows.map(({ role, sessions }) => [role, sessions]),
+      [[experimentRole, 1]]
+    );
+
+    for (const [id, count] of experimentScopes) {
+      const response = await get("/api/timeline/summary", experimentSelection(id));
+      assert.equal(response.status, 200);
+      assert.equal(summarySchema.parse(await response.json()).totals.sessions, count, id);
+    }
+    for (const [parameter, value, count] of [
+      ["root", "DEMO-2", 1],
+      ["root", "DEMO-6", 1],
+      ["root", "NOT-1", 0],
+      ["project", "DEMO", 2],
+      ["scope", "all", 2],
+    ] as const) {
+      const provedSelection = new URLSearchParams(selection);
+      provedSelection.delete("root");
+      provedSelection.set(parameter, value);
+      const response = await get("/api/timeline/summary", provedSelection);
+      assert.equal(response.status, 200);
+      assert.equal(summarySchema.parse(await response.json()).totals.sessions, count, value);
+    }
 
     const afterCommit = await model.refresh(
       sources,

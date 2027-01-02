@@ -1,7 +1,8 @@
-import { failedOutcomes } from "./contract";
+import { failedOutcomes, unfinishedJobStatuses } from "./contract";
 
 /** The SQL list of `failedOutcomes`. */
 export const failed = failedOutcomes.map((outcome) => `'${outcome}'`).join(", ");
+const unfinishedJobs = unfinishedJobStatuses.map((status) => `'${status}'`).join(", ");
 
 /**
  * One form of a row of `pulls_event`, as SQL over the row's alias: its event time `time`, the time
@@ -41,18 +42,18 @@ export const formsOf = (e: string): Record<"own" | "atStart" | "atNativeTime", F
     stop: `${e}.until`,
     receipt: `${e}.received`,
     outcome: `${e}.outcome`,
-    has: "1",
+    has: `(${e}.until IS NULL OR ${e}.visible < ${e}.until)`,
   },
   atStart: {
     known: 0,
     keyed: false,
-    undated: [0],
+    undated: [0, 1],
     time: `${e}.unknown_from`,
     start: `${e}.unknown_from`,
-    stop: `${e}.visible`,
+    stop: `coalesce(${e}.unknown_until, ${e}.visible)`,
     receipt: `${e}.unknown_from`,
     outcome: "NULL",
-    has: `${e}.unknown_from IS NOT NULL`,
+    has: `${e}.unknown_from < coalesce(${e}.unknown_until, ${e}.visible)`,
   },
   atNativeTime: {
     known: 0,
@@ -60,10 +61,12 @@ export const formsOf = (e: string): Record<"own" | "atStart" | "atNativeTime", F
     undated: [0],
     time: `${e}.timeline`,
     start: `max(${e}.unknown_from, ${e}.timeline)`,
-    stop: `${e}.visible`,
+    stop: `coalesce(${e}.unknown_until, ${e}.visible)`,
     receipt: "NULL",
     outcome: "NULL",
-    has: `${e}.timeline != ${e}.unknown_from AND max(${e}.unknown_from, ${e}.timeline) < ${e}.visible`,
+    has: `${e}.undated = 0 AND ${e}.timeline != ${e}.unknown_from
+      AND max(${e}.unknown_from, ${e}.timeline) < coalesce(${e}.unknown_until, ${e}.visible)
+      AND (${e}.kind != 'job' OR ${e}.available_at IS NULL OR ${e}.outcome IN (${unfinishedJobs}))`,
   },
 });
 
@@ -117,7 +120,7 @@ export const metrics = [
   ["attempts_unknown", "NOT f.known AND f.kind = 'attempt' AND f.undated = 0"],
   ["jobs", "f.known AND f.kind = 'job' AND f.undated = 0"],
   ["failed_jobs", `f.known AND f.kind = 'job' AND f.undated = 0 AND f.outcome IN (${failed})`],
-  ["jobs_unknown", "NOT f.known AND f.kind = 'job' AND f.undated = 0"],
+  ["jobs_unknown", "f.kind = 'job' AND (NOT f.known OR f.undated = 1)"],
   ["unresolved", "(f.known AND f.kind = 'unresolved') OR f.undated = 1"],
 ] as const;
 export type Metric = (typeof metrics)[number][0];
@@ -144,7 +147,7 @@ export const evidence = [
 export const receiptSources = [
   ["reviews_seen", "f.kind IN ('review', 'decision')"],
   ["attempts_seen", "f.kind IN ('attempt', 'request')"],
-  ["jobs_seen", "f.kind = 'job'"],
+  ["jobs_seen", "f.kind = 'job' AND f.id LIKE 'job:%'"],
   ["unresolved_seen", "(f.known AND f.kind = 'unresolved') OR f.undated = 1"],
 ] as const;
 export type ReceiptSource = (typeof receiptSources)[number][0];
@@ -158,9 +161,8 @@ export type Receipts = Record<ReceiptSource, number | null>;
 export const forms = (events = "pulls_event e") =>
   Object.values(formsOf("e"))
     .map(
-      (
-        f
-      ) => `SELECT e.repo, e.number, e.undated, ${f.time} AS timeline, e.kind, ${f.known} AS known,
+      (f) => `SELECT e.repo, e.number, e.id, ${f.keyed ? "e.undated" : "0"} AS undated,
+        ${f.time} AS timeline, e.kind, ${f.known} AS known,
         ${f.outcome} AS outcome, ${f.start} AS start, ${f.stop} AS stop, ${f.receipt} AS receipt
       FROM ${events} WHERE ${f.has}`
     )
@@ -387,8 +389,11 @@ function formsIn(where: (f: Form) => string) {
   return Object.values(formsOf("e"))
     .flatMap((f) =>
       f.undated.map(
-        (undated) => `SELECT r.value ->> 'repo' AS repo, r.value ->> 'number' AS number, e.kind,
-          ${f.known} AS known, e.undated, ${f.outcome} AS outcome, ${f.receipt} AS receipt
+        (
+          undated
+        ) => `SELECT r.value ->> 'repo' AS repo, r.value ->> 'number' AS number, e.kind, e.id,
+          ${f.known} AS known, ${f.keyed ? "e.undated" : "0"} AS undated,
+          ${f.outcome} AS outcome, ${f.receipt} AS receipt
         FROM ${inRanges(f.time, undated)}
         WHERE ${f.keyed ? "" : "r.value ->> 'moved' AND "}${where(f)}`
       )

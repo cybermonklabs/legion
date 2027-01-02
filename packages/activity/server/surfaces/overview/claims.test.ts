@@ -141,8 +141,14 @@ const allThrough = (at: string | null) => ({
   production: null,
 });
 
-async function withFixture(use: (f: Fixture) => Promise<void>) {
-  const f = await overviewFixture();
+// The issue-snapshot receipt alone proves the tree when the refresh reads no authorized tree.
+const snapshotOnly = { authorizedTree: false };
+
+async function withFixture(
+  use: (f: Fixture) => Promise<void>,
+  options: Parameters<typeof overviewFixture>[1] = {}
+) {
+  const f = await overviewFixture(":memory:", options);
   try {
     const ready = await read(f);
     expect(ready.states).toEqual(readyStates);
@@ -781,7 +787,7 @@ test("the Overview API refuses an empty issue count and open list when issue sna
     expect(empty.overview.work.claims.series).toMatchObject({ state: "unknown", detail: reason });
     expect(empty.overview.work.history).toBeNull();
     expect(empty.overview.work.forecast?.status).toBe("unavailable");
-  }));
+  }, snapshotOnly));
 
 test("the Overview API keeps recorded issues and open rows when issue snapshots are incomplete", () =>
   withFixture(async (f) => {
@@ -835,7 +841,7 @@ test("the Overview API keeps a proved zero and empty open list when issue snapsh
     expect(empty.overview.work.claims.counts.state).toBe("complete");
     expect(empty.overview.work.counts?.open).toBe(0);
     expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: 0 });
-  }));
+  }, snapshotOnly));
 
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
@@ -967,7 +973,7 @@ test("an experiment selection: every issue-record figure is unknown with one rea
     });
   }));
 
-test("a ready cohort with no sessions, pull requests or changes keeps the independently supported zeros", () =>
+test("a proved empty cohort reads zeros and an unverified root keeps its totals unknown", () =>
   withFixture(async (f) => {
     const empty = await read(f, { root: "DEMO-6" });
     const emptyStates: States = { ...readyStates, merged: "unknown", openPulls: "unknown" };
@@ -980,9 +986,12 @@ test("a ready cohort with no sessions, pull requests or changes keeps the indepe
       checkin: { changes: 0, finished: 0, decisions: 0, summaries: 0 },
     });
     const none = await read(f, { root: "DEMO-99" });
-    expect(none.states).toEqual(emptyStates);
-    expect(none.values).toMatchObject({ issues: 0, work: { total: 0 }, workRows: [] });
-    expect(none.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
+    expect(none.states.counts).toBe("unknown");
+    expect(none.values).toMatchObject({ issues: null, workRows: [] });
+    expect(none.overview.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue tree", state: "unknown" })
+    );
+    expect(none.overview.work.history).toBeNull();
   }));
 
 const reason = "its refresh failed: the read failed";

@@ -6,7 +6,9 @@ import {
   type Selection,
   timestampSchema,
 } from "../../../../shared/contract";
+import { headApprovalSchema, pullJobTimingFields } from "../../pulls/contract";
 import { claimsSchema } from "../figures";
+import { pullTitleMentionsSchema } from "./mentions-contract";
 
 export const checkinSections = [
   "doneByIssue",
@@ -80,6 +82,7 @@ export const pullHoldSchema = z.strictObject({
   outcome: z.string().min(1).nullable(),
   at: timestampSchema.nullable(),
   receivedAt: timestampSchema,
+  ...pullJobTimingFields,
   href: z.string().min(1),
 });
 const pullFields = {
@@ -94,6 +97,7 @@ export const checkinOpenPullSchema = z.strictObject({
   draft: z.boolean(),
   updatedAt: timestampSchema.nullable(),
   hold: pullHoldSchema.nullable(),
+  headApproval: headApprovalSchema.optional(),
 });
 const notMergedGroupSchema = z.strictObject({
   reason: notMergedReasonSchema,
@@ -164,6 +168,22 @@ export const doneByIssueSchema = z.strictObject({
   rows: z.array(doneIssueSchema).max(doneRows),
   next: z.string().min(1).nullable(),
 });
+const issueChangeSchema = z.strictObject({
+  id: z.string().min(1),
+  issueKey: issueKeySchema,
+  href: z.string().min(1),
+  at: timestampSchema,
+  actor: z.string().nullable(),
+  actorKind: z.string().nullable(),
+  changedFields: z.array(z.string().min(1)).nullable(),
+  previousStatus: z.string().nullable(),
+  status: z.string().nullable(),
+  statusChanged: z.boolean().nullable(),
+  alreadyDone: z.boolean().nullable(),
+  resolvedPriority: z
+    .strictObject({ from: z.int().nonnegative().nullable(), to: z.int().nonnegative().nullable() })
+    .nullable(),
+});
 export const checkinChangeSchema = z.strictObject({
   id: z.string().min(1),
   kind: z.string().min(1),
@@ -176,6 +196,12 @@ export const checkinChangeSchema = z.strictObject({
   commentId: z.string().nullable(),
   previousStatus: z.string().nullable(),
   status: z.string().nullable(),
+  issueChanges: z.array(issueChangeSchema).min(1).optional(),
+  grouping: z.enum(["native", "inferred"]).optional(),
+  issueCount: z.int().positive().optional(),
+  fieldCounts: z
+    .array(z.strictObject({ field: z.string().min(1), issueCount: z.int().positive() }))
+    .optional(),
   deployment: z
     .strictObject({
       repository: z.string().nullable(),
@@ -252,6 +278,8 @@ export const checkinSchema = z.strictObject({
       stateChanges: z.int().nonnegative().nullable(),
       /** Issues done since the checkpoint; null when no receipt proves a recorded 0. */
       finished: z.int().nonnegative().nullable(),
+      finishedUnverified: z.int().positive().optional(),
+      stateChangesUnverified: z.int().positive().optional(),
       deployed: z.int().nonnegative().nullable(),
       summaries: z.int().nonnegative().nullable(),
       decisions: z.int().nonnegative().nullable(),
@@ -265,6 +293,7 @@ export const checkinSchema = z.strictObject({
       unknown: z.int().nonnegative(),
     })
     .nullable(),
+  pullTitleMentions: pullTitleMentionsSchema.nullable().optional(),
   /** Null when the merges are unknown, or while no refresh has prepared the production tables. */
   production: productionSchema.nullable(),
   /** Null when both the merges and the issues done are unknown. */

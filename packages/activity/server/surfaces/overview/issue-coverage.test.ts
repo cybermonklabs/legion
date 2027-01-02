@@ -49,6 +49,10 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
       .filter(({ source }) => source === "issue snapshots")
       .map(({ state, detail }) => ({ state, detail })),
     sources: overview.receipt.coverage.map(({ source }) => source),
+    // The access check's tree read, which only a generation that staged one lists.
+    treeRead: overview.receipt.coverage
+      .filter(({ source }) => source === "issue tree")
+      .map(({ state, detail }) => ({ state, detail })),
     values: {
       issues: overview.activity.issues,
       open: work.counts?.open ?? null,
@@ -119,13 +123,17 @@ function expectNoBareZero(page: Figures, reason: string) {
   expect(page.agentHours).toMatchObject({ state: "partial", detail: reason });
 }
 
-/** Every figure is unknown with `reason`, and none of them is a 0. */
-function expectUnknown(page: Figures, reason: string) {
+/**
+ * Every figure is unknown with `reason`, and none of them is a 0. The rows' tree hours carry no
+ * count, so a gap leaves them partial, except a root that the tree read cannot verify, which has
+ * no rows whose hours could be recorded (`hours` "unknown").
+ */
+function expectUnknown(page: Figures, reason: string, hours: "partial" | "unknown" = "partial") {
   for (const [figure, value] of Object.entries(page.values))
     expect([figure, value]).toEqual([figure, null]);
   for (const claim of Object.values(page.claims))
     expect(claim).toMatchObject({ state: "unknown", through: null, detail: reason });
-  expect(page.agentHours).toMatchObject({ state: "partial", detail: reason });
+  expect(page.agentHours).toMatchObject({ state: hours, detail: reason });
   expect(page.history).toBeNull();
   expect(page.shouldMoveRows).toEqual([]);
   expect(page.changeRows).toBe(0);
@@ -134,9 +142,10 @@ function expectUnknown(page: Figures, reason: string) {
 let base: Fixture;
 let missingLinks: Fixture;
 
+// These read the issue-snapshot receipt alone, as a read model without an authorized tree read has.
 beforeAll(async () => {
-  base = await overviewFixture(":memory:", { urgent });
-  missingLinks = await overviewFixture(":memory:", { urgent, unlinked });
+  base = await overviewFixture(":memory:", { urgent, authorizedTree: false });
+  missingLinks = await overviewFixture(":memory:", { urgent, unlinked, authorizedTree: false });
 });
 
 afterAll(() => {
@@ -428,7 +437,9 @@ describe("Overview issue figures without the ancestor links their parents imply"
 
 // Every snapshot is read, but the parents loop, so the walk places those issues under no root.
 // Dispatch follows the parents of a loop around it, so a chain through a loop repeats its issues.
-describe.each([
+// Without a tree read the walk is over the snapshots' parents; with one it is over the parents
+// that the access check confirmed, which the fixture's Dispatch states as the snapshots do.
+const loops = [
   {
     loop: "a parent cycle",
     // DEMO-2 (blocked, with session-one) and DEMO-3 (done, with session-two) name each other.
@@ -453,72 +464,100 @@ describe.each([
     unknown: ["shouldMove", "unclaimed"],
     series: "lower bound",
   },
-] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown, series }) => {
-  let looped: Fixture;
-  let page: Figures;
+] as const;
+const treeReads = [
+  { read: "without a tree read", authorizedTree: false },
+  { read: "with the access check's tree read", authorizedTree: true },
+] as const;
 
-  beforeAll(async () => {
-    looped = await overviewFixture(":memory:", { urgent, parents });
-    page = await figures(looped, "DEMO-1");
-  });
+describe.each(loops.flatMap((loop) => treeReads.map((read) => ({ ...loop, ...read }))))(
+  "Overview issue figures with $loop, $read",
+  ({ parents, unplaced, unknown, series, authorizedTree }) => {
+    let looped: Fixture;
+    let page: Figures;
 
-  afterAll(() => looped.close());
+    beforeAll(async () => {
+      looped = await overviewFixture(":memory:", { urgent, parents, authorizedTree });
+      page = await figures(looped, "DEMO-1");
+    });
 
-  test("the refresh marks the issue-snapshot receipt partial with the reason", () => {
-    expect(page.receipt).toEqual([{ state: "partial", detail: loopReason(unplaced) }]);
-  });
+    test("the refresh marks the issue-snapshot receipt partial with the reason", () => {
+      expect(page.receipt).toEqual([{ state: "partial", detail: loopReason(unplaced) }]);
+    });
 
-  test("no receipt lists the walk's own issue tree row: a tree states it in its issue snapshots, a project or all projects in its hours", async () => {
-    for (const scope of ["DEMO-1", { project: "DEMO" }, { scope: "all" }] as const) {
-      const { sources } = await figures(looped, scope);
-      expect([scope, sources.includes("issue snapshots"), sources.includes("issue tree")]).toEqual([
-        scope,
-        true,
-        false,
-      ]);
-    }
-  });
+    test("no receipt lists the walk's own issue tree row: a tree states it in its issue snapshots, a project or all projects in its hours", async () => {
+      for (const scope of ["DEMO-1", { project: "DEMO" }, { scope: "all" }] as const) {
+        const { sources, treeRead } = await figures(looped, scope);
+        if (!authorizedTree)
+          expect([
+            scope,
+            sources.includes("issue snapshots"),
+            sources.includes("issue tree"),
+          ]).toEqual([scope, true, false]);
+        // The tree read lists its own row for a root, complete because the check confirmed each
+        // parent; the loop stays in the walk's row, which the issue snapshots state.
+        else
+          expect([scope, sources.includes("issue snapshots"), treeRead]).toEqual([
+            scope,
+            true,
+            typeof scope === "string" ? [{ state: "complete", detail: null }] : [],
+          ]);
+      }
+    });
 
-  test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
-    for (const figure of unknown) expect([figure, page.values[figure]]).toEqual([figure, null]);
-    expectNoBareZero(page, loopReason(unplaced));
-  });
+    test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
+      for (const figure of unknown) expect([figure, page.values[figure]]).toEqual([figure, null]);
+      expectNoBareZero(page, loopReason(unplaced));
+    });
 
-  test("each completion point is unknown or a lower bound, never 0", () => {
-    if (series === "unknown") expect(page.history).toBeNull();
-    else {
-      const points = page.history?.points ?? [];
-      expect(points.at(-1)?.done).toBe(1);
-      expect(points.filter(({ done, total }) => done === 0 || total === 0)).toEqual([]);
-      expect(points.some(({ done }) => done === null)).toBe(true);
-      expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(unplaced) });
-    }
-  });
+    test("each completion point is unknown or a lower bound, never 0", () => {
+      if (series === "unknown") expect(page.history).toBeNull();
+      else {
+        const points = page.history?.points ?? [];
+        expect(points.at(-1)?.done).toBe(1);
+        expect(points.filter(({ done, total }) => done === 0 || total === 0)).toEqual([]);
+        expect(points.some(({ done }) => done === null)).toBe(true);
+        expect(page.claims.series).toMatchObject({
+          state: "partial",
+          detail: loopReason(unplaced),
+        });
+      }
+    });
 
-  test("an empty root under the same receipt shows each figure as unknown", async () => {
-    expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
-  });
+    test("an empty root under the same receipt shows each figure as unknown", async () => {
+      const empty = await figures(looped, "DEMO-99");
+      // With a tree read, the root that the check does not hold gives the tree read's reason to
+      // every figure, its tree hours too.
+      if (authorizedTree)
+        expectUnknown(
+          empty,
+          "The full tree count is unknown. Activity could not verify every requested root in the historical issue list. Requested roots Activity cannot verify: DEMO-99.",
+          "unknown"
+        );
+      else expectUnknown(empty, loopReason(unplaced));
+    });
 
-  test("a project or all projects picks its issues by project, so the loop leaves its counts complete, but each row's tree hours read the walk and are partial", async () => {
-    for (const scope of [{ project: "DEMO" }, { scope: "all" }] as const) {
-      const scoped = await figures(looped, scope);
-      expect([scope, scoped.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
-      for (const [name, claim] of Object.entries(scoped.claims))
-        expect([scope, name, claim.state, claim.detail ?? ""]).toEqual([
+    test("a project or all projects picks its issues by project, so the loop leaves its counts complete, but each row's tree hours read the walk and are partial", async () => {
+      for (const scope of [{ project: "DEMO" }, { scope: "all" }] as const) {
+        const scoped = await figures(looped, scope);
+        expect([scope, scoped.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
+        for (const [name, claim] of Object.entries(scoped.claims))
+          expect([scope, name, claim.state, claim.detail ?? ""]).toEqual([
+            scope,
+            name,
+            "complete",
+            expect.not.stringContaining("never reach a top-level issue"),
+          ]);
+        // A row's tree is its issue and every issue the walk places below it, so the loop can
+        // leave issues out of it.
+        expect([scope, scoped.agentHours]).toEqual([
           scope,
-          name,
-          "complete",
-          expect.not.stringContaining("never reach a top-level issue"),
+          expect.objectContaining({ state: "partial", detail: loopReason(unplaced) }),
         ]);
-      // A row's tree is its issue and every issue the walk places below it, so the loop can
-      // leave issues out of it.
-      expect([scope, scoped.agentHours]).toEqual([
-        scope,
-        expect.objectContaining({ state: "partial", detail: loopReason(unplaced) }),
-      ]);
-    }
-  });
-});
+      }
+    });
+  }
+);
 
 test("a completion point before any issue of the selection is unknown under the gap, never 0 in scope", async () => {
   // DEMO-3 is created 6 hours before the cut, so the series has earlier points with nothing in

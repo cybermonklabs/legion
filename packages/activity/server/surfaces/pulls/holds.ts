@@ -3,8 +3,21 @@ import { z } from "zod";
 import { type Coverage, pageSize } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead, staleGeneration } from "../../selection";
-import { pullRepoSchema } from "./contract";
-import { behindIn, issuesOf, type PullAt, pulledCut, pullsAt, pullsCoverage } from "./read";
+import {
+  type HeadApproval,
+  headApproval,
+  pullRepoSchema,
+  unknownJobCompletionTime,
+} from "./contract";
+import {
+  behindIn,
+  issuesOf,
+  type PullAt,
+  pulledCut,
+  pullsAt,
+  pullsCoverage,
+  reviewWritesUnknownAt,
+} from "./read";
 import { holdsSql, type PreparedHold } from "./schema";
 import { unitUrl } from "./units";
 
@@ -18,6 +31,9 @@ export type PullHold = {
   at: string | null;
   /** The store's receipt time. */
   receivedAt: string;
+  startedAt?: string;
+  availableAt?: string;
+  timeReason?: string;
   url: string;
 };
 /** A pull request behind (`behind`) changed after its rows were prepared, and no refresh has read it again. */
@@ -34,6 +50,7 @@ export type OpenPull = {
   behind: boolean;
   /** The newest review decision on the pull request at the cutoff; null when none is recorded. */
   decision: PullAt["decision"];
+  headApproval?: HeadApproval;
 };
 export type MergedPull = {
   repo: string;
@@ -69,6 +86,7 @@ type Options = {
   openAfter?: string;
   mergedAfter?: string;
   limit?: number;
+  additionalMergedKeys?: readonly Pick<MergedPull, "repo" | "number">[];
 };
 
 type List = "open" | "merged";
@@ -81,6 +99,8 @@ type HoldRow = {
   outcome: string;
   at: number | null;
   received: number;
+  started: number | null;
+  available: number | null;
   eventKind: "decision" | "attempt" | "job" | null;
   eventId: string | null;
   runId: string | null;
@@ -114,6 +134,8 @@ function preparedHold({ repo, number, prepared }: PullAt): HoldRow | null {
     outcome: row.hold_outcome,
     at: row.hold_at,
     received: row.hold_received,
+    started: row.hold_started,
+    available: row.hold_available,
     eventKind: row.hold_event_kind,
     eventId: row.hold_event_id,
     runId: row.hold_run_id,
@@ -121,15 +143,20 @@ function preparedHold({ repo, number, prepared }: PullAt): HoldRow | null {
   };
 }
 
-function holdsAt(db: Database, open: readonly PullAt[], observed: number) {
+function holdsAt(
+  db: Database,
+  open: readonly PullAt[],
+  observed: number,
+  options: Parameters<typeof holdsSql>[1]
+) {
   if (open.length === 0) return new Map<string, HoldRow>();
   const rows = db
     .query<HoldRow, Bindings>(`WITH targets AS (
         SELECT value ->> 0 AS repo, value ->> 1 AS number, value ->> 2 AS head
         FROM json_each($targets)
-      ), ${holdsSql("targets")}
-      SELECT repo, number, kind, label, outcome, at, received, event_kind AS eventKind,
-        event_id AS eventId, run_id AS runId, attempt
+      ), ${holdsSql("targets", options)}
+      SELECT repo, number, kind, label, outcome, at, received, started, available,
+        event_kind AS eventKind, event_id AS eventId, run_id AS runId, attempt
       FROM holds`)
     .all({
       targets: JSON.stringify(open.map(({ repo, number, head }) => [repo, number, head])),
@@ -224,6 +251,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
   const size = limit;
   const cut = pulledCut(db);
   const observedAt = Math.min(requested, cut.observedAt);
+  const reviewWritesUnknown = reviewWritesUnknownAt(cut, observedAt);
   const preparedRead = { ...read, observedAt: cut.observedAt };
   const { generation, scope } = read.receipt;
   if (openAfter !== undefined && mergedAfter !== undefined)
@@ -241,18 +269,24 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       ? null
       : continuation(mergedAfter, mergedPosition, generation, selection("merged"));
   const behind = behindIn(db, read);
-  const atCutoff = pullsAt(db, preparedRead, observedAt, { merged: true });
-  const open = atCutoff.filter((pull) => pull.state === "open" || pull.state === "draft");
-  const moved = holdsAt(
+  const atCutoff = pullsAt(db, preparedRead, observedAt, { merged: true, reviewWritesUnknown });
+  const open = atCutoff
+    .filter((pull) => pull.state === "open" || pull.state === "draft")
+    .map((pull) => {
+      const saved = preparedHold(pull);
+      const restate =
+        pull.moved || !cut.jobCompletionKnown || (reviewWritesUnknown && saved?.kind === "review");
+      return { pull, saved, restate };
+    });
+  const restated = holdsAt(
     db,
-    open.filter((pull) => pull.moved),
-    observedAt
+    open.filter(({ restate }) => restate).map(({ pull }) => pull),
+    observedAt,
+    { reviewWritesUnknown, jobCompletionKnown: cut.jobCompletionKnown }
   );
   const openRows = open
-    .map((pull) => {
-      const hold = pull.moved
-        ? (moved.get(`${pull.repo}#${pull.number}`) ?? null)
-        : preparedHold(pull);
+    .map(({ pull, saved, restate }) => {
+      const hold = restate ? (restated.get(`${pull.repo}#${pull.number}`) ?? null) : saved;
       const position: OpenPosition = [
         hold === null ? 0 : 1,
         hold === null ? pull.updated : (hold.at ?? hold.received),
@@ -262,7 +296,24 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       return { pull, hold, position };
     })
     .sort((a, b) => compareOpen(a.position, b.position));
-  const mergedRows = atCutoff
+  let mergeCandidates = atCutoff;
+  if (options.additionalMergedKeys?.length) {
+    const scopeKeys = new Set(atCutoff.map(({ repo, number }) => `${repo}#${number}`));
+    const exactCensusKeys = options.additionalMergedKeys.filter(
+      ({ repo, number }) => !scopeKeys.has(`${repo}#${number}`)
+    );
+    if (exactCensusKeys.length > 0) {
+      mergeCandidates = [
+        ...atCutoff,
+        ...pullsAt(db, preparedRead, observedAt, {
+          exactCensusKeys,
+          merged: true,
+          decisions: false,
+        }),
+      ];
+    }
+  }
+  const mergedRows = mergeCandidates
     .flatMap((pull) =>
       pull.state === "merged" &&
       pull.mergedAt !== null &&
@@ -315,6 +366,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
           url: pullUrl(pull.repo, pull.number),
           behind: behind.keys.has(`${pull.repo}#${pull.number}`),
           decision: pull.decision,
+          ...headApproval(pull.decision),
           hold:
             hold === null
               ? null
@@ -324,6 +376,12 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
                   outcome: hold.outcome,
                   at: hold.at === null ? null : iso(hold.at),
                   receivedAt: iso(hold.received),
+                  ...(hold.started === null ? {} : { startedAt: iso(hold.started) }),
+                  ...(hold.available === null ? {} : { availableAt: iso(hold.available) }),
+                  ...(hold.eventKind === "job" &&
+                    hold.at === null && {
+                      timeReason: unknownJobCompletionTime,
+                    }),
                   url:
                     hold.eventKind === null || hold.eventId === null
                       ? pullUrl(pull.repo, pull.number)

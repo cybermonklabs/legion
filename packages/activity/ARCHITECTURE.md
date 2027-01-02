@@ -72,6 +72,8 @@ A certified publication that excludes a held project lets readers use the remain
 A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
 Each refresh checks the backing tables' replica status before and after reading source rows and requires the same backend for the checks and the data.
+During a refresh, Timeline reads commit messages from GitHub GraphQL for merged pull requests supported by the saved Store receipts.
+Timeline compares the distinct commit IDs with the connection total before publishing named-session totals.
 A lagging replica or a response from another backend leaves the saved data, its age and its read checkpoint in place.
 When status is hidden or ambiguous, a refresh can publish changes with an incomplete-results notice and without a verified replica stamp.
 When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.
@@ -208,6 +210,14 @@ An issue-tree selection depends on the walk for every figure, so it takes the `i
 A project or all projects picks its issues by project, so its receipt leaves the walk out;
 the agent hours of each issue's tree, and Ask's answer about a named issue and its descendants, still read the walk's ancestor links, so they take the walk's reason, or, when the read model holds no `issue tree` receipt yet, a reason that says so.
 A read of an issue tree marks that receipt partial with the reason when the ancestor links disagree with the parents: an issue whose parent is in the selection is missing from it, or an issue in it has a parent outside it.
+With `ACTIVITY_DISPATCH_URL` and a Dispatch read token, each refresh also reads the issue tree that the access check allows at the cut, and while that read is staged it alone writes the tree's parents (`issue_tree_nodes`, with its receipt in `issue_tree_read`).
+Each issue's parent is then the one the check gives, and no snapshot takes part, so an issue the check excludes or does not hold places no issue under it.
+The walk runs over those parents with the same loop rule, and the walk's receipt states a loop with its count as above.
+The writer still keeps the snapshots' parents in `issue_parents`.
+A refresh without a tree read after a generation with one reads every issue again, so no parent the check gave stays in the tree, and the snapshots alone place each issue.
+A selection of a generation with a tree read takes its gap from that read's own `issue tree` receipt, which the service lists apart from the walk's stored receipt of the same name: it names a parent the check withholds or does not hold, a read cut at a limit and a root the check cannot verify, and a loop of parents the check confirmed leaves it complete.
+The issues below an issue whose snapshot parent is unknown do not make that selection partial.
+Activity reads no event that the store has not written yet, so an event written late changes a figure only on a later refresh, also a figure marked complete.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
 The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
 Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.

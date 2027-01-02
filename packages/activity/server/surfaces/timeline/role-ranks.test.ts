@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { rolesSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import type { Sources } from "../../sources/types";
 import { migrations, refresh, routes } from ".";
@@ -103,6 +104,7 @@ test.each(windows)(
         new AbortController().signal,
         refresh()
       );
+      proveMembership(model, to);
       const handle = createHandler(routes({ model, sources }));
       const query = new URLSearchParams({
         experiment,

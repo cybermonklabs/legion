@@ -94,12 +94,23 @@ function sources(
       yield* markers;
     },
     async coverage() {
-      const state = measured ? "complete" : "partial";
+      const state = measured ? ("complete" as const) : ("partial" as const);
       const through = measured ? end : start + hour;
-      return [...new Set(sessions.map(({ host }) => host))].flatMap((host) => [
-        { source: "intervals", host, through: end, state: "complete" as const, detail: null },
-        { source: "transcripts", host, through, state, detail: null },
-      ]);
+      return [
+        // The store proves which sessions belong to each issue through the cut.
+        ...["issue links", "memberships"].map((source) => ({
+          source,
+          host: null,
+          through: end,
+          completeThrough: end,
+          state: "complete" as const,
+          detail: null,
+        })),
+        ...[...new Set(sessions.map(({ host }) => host))].flatMap((host) => [
+          { source: "intervals", host, through: end, state: "complete" as const, detail: null },
+          { source: "transcripts", host, through, state, detail: null },
+        ]),
+      ];
     },
     async transcript() {
       throw new Error("A scoped Timeline read must not query the live transcript");

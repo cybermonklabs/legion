@@ -1868,7 +1868,10 @@ test("a selected experiment ID containing a date can be named in the question", 
   const { handle, model } = await service(runQuery);
   try {
     model.db.run(
-      "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
+      `INSERT INTO coverage VALUES
+        ('memberships', NULL, ?1, 'complete', NULL, ?1),
+        ('experiment membership', NULL, ?1, 'complete', NULL, ?1)`,
+      [time]
     );
     const response = await handle(
       request(`?experiment=exp-2025-01-01&from=${window.from}&to=${window.to}`, alice, {
@@ -1895,7 +1898,10 @@ test("a follow-up accepts the same experiment set in another order", async () =>
   const { handle, model } = await service(runQuery);
   try {
     model.db.run(
-      "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
+      `INSERT INTO coverage VALUES
+        ('memberships', NULL, ?1, 'complete', NULL, ?1),
+        ('experiment membership', NULL, ?1, 'complete', NULL, ?1)`,
+      [time]
     );
     const period = `from=${window.from}&to=${window.to}`;
     const first = await handle(

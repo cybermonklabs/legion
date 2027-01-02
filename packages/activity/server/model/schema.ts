@@ -84,7 +84,10 @@ export const tables = {
    * Each issue in the read model with the parent its own newest snapshot names. `parent` is null
    * for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so its parent
    * is unknown. The walk that writes `issue_ancestors` takes each issue's parent from
-   * `issue_parents`, where a newer snapshot of an issue below it can name another.
+   * `issue_parents`, where a newer snapshot of an issue below it can name another. While an
+   * authorized tree read is staged, the fresh access check is the only writer of this table,
+   * `parent_known` is 0 when that check withholds the parent or does not hold it, and the walk
+   * takes each issue's parent from this table alone.
    */
   issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
     parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
@@ -103,6 +106,9 @@ export const tables = {
     parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL,
     known_parent TEXT, known_event TEXT, known_owner TEXT,
     CHECK (known_owner IS NOT NULL OR (known_parent IS NULL AND known_event IS NULL))`,
+  issue_tree_exclusions: "issue_key TEXT PRIMARY KEY",
+  issue_tree_read: `checkpoint TEXT, state TEXT NOT NULL, reason TEXT, observed_at INTEGER NOT NULL,
+    to_at INTEGER NOT NULL, generation_id TEXT`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -128,6 +134,8 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
   issue_parents:
     "issue_key, parent, parent_known, event, owner, known_parent, known_event, known_owner",
+  issue_tree_exclusions: "issue_key",
+  issue_tree_read: "checkpoint, state, reason, observed_at, to_at, generation_id",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -628,6 +636,15 @@ const issueKnownParents: Migration = {
   UPDATE generation SET issue_parents_generation_id = NULL;`,
 };
 
+// The authorized tree read: the issues the fresh access check excludes, and the read's own
+// state, reason and cut. A generation whose writer did not read the tree leaves the read's
+// generation behind, so no later read keeps its nodes.
+const issueTreeRead: Migration = {
+  id: "core.issue-tree.002",
+  sql: `CREATE TABLE issue_tree_exclusions (${tables.issue_tree_exclusions}) WITHOUT ROWID, STRICT;
+  CREATE TABLE issue_tree_read (${tables.issue_tree_read}) STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -675,6 +692,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueTree,
     issueParents,
     issueKnownParents,
+    issueTreeRead,
     ...migrations,
   ];
   const ids = new Set<string>();

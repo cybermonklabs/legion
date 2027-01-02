@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { workTimeClassification } from "../../../shared/timeline";
+import { sessionMembershipProofSource, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import type { Sources } from "../../sources/types";
 import { migrations, refresh, routes } from ".";
@@ -136,9 +137,57 @@ test("isolates experiment rows, expands their roles and checks session membershi
       new AbortController().signal,
       refresh()
     );
+    proveMembership(model, to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, params: string) =>
       handle(new Request(`http://activity.test/api/${path}?${window}&${params}`, { headers }));
+    const unproved = { sessions: null, timeByState: null, timeByPart: null };
+    const expectUnprovedExperiments = async () => {
+      const issue = await get("timeline", "root=DEMO-1");
+      expect(issue.status).toBe(200);
+      expect(await issue.json()).toMatchObject({
+        receipt: { scope: { kind: "roots", roots: ["DEMO-1"] } },
+        totals: { sessions: 1 },
+      });
+
+      const populated = await get("timeline", "experiment=case-one");
+      expect(populated.status).toBe(200);
+      expect(await populated.json()).toMatchObject({
+        receipt: {
+          scope: { kind: "experiments", ids: ["case-one"] },
+          coverage: expect.arrayContaining([
+            expect.objectContaining({
+              source: sessionMembershipProofSource,
+              state: "unknown",
+              detail:
+                "The store cannot verify that every session of the experiment was recorded through the selected time: neither its transcripts nor its span view say through when they are complete.",
+            }),
+          ]),
+        },
+        totals: unproved,
+        experiments: { rows: [{ id: "case-one", ...unproved }] },
+      });
+
+      const empty = await get("timeline", "experiment=no-match");
+      expect(empty.status).toBe(200);
+      expect(await empty.json()).toMatchObject({
+        receipt: { scope: { kind: "experiments", ids: ["no-match"] } },
+        totals: unproved,
+        experiments: { rows: [] },
+      });
+    };
+    const experimentCoverage = model.db.query(
+      "UPDATE coverage SET through = ?1, complete_through = ?2 WHERE source = 'experiment membership'"
+    );
+    expect(experimentCoverage.run(to, null).changes).toBe(1);
+    await expectUnprovedExperiments();
+    expect(experimentCoverage.run(to, to - 1).changes).toBe(1);
+    await expectUnprovedExperiments();
+    proveMembership(model, to, ["experiment membership"]);
+    const issueTies = model.db.query(
+      "UPDATE coverage SET complete_through = NULL WHERE source = 'memberships'"
+    );
+    expect(issueTies.run().changes).toBe(1);
     const work = {
       timeByState: { model: 2_000 },
       timeByPart: {
@@ -223,6 +272,10 @@ test("isolates experiment rows, expands their roles and checks session membershi
         ({ sessionId }: { sessionId: string }) => sessionId
       )
     ).toEqual(["old-without-end", "starts-at-start", "stale-end"]);
+    expect(await (await get("timeline", "scope=all")).json()).toMatchObject({
+      totals: { issues: 1, sessions: null },
+    });
+    proveMembership(model, to, ["memberships"]);
     expect(await (await get("timeline", "scope=all")).json()).toMatchObject({
       totals: { issues: 1, sessions: 1 },
     });

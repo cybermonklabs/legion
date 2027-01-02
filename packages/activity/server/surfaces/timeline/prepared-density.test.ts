@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { selectionFrom, selectionParams } from "../../../shared/contract";
 import { rolesSchema, timelineSchema } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import { iso, withSelection } from "../../selection";
 import type { Sources } from "../../sources/types";
@@ -122,6 +123,7 @@ test("ordinary Timeline URLs use prepared density at the published cut", async (
   const now = spyOn(Date, "now").mockReturnValue(to + 1_000);
   try {
     const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    proveMembership(model, to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, params: URLSearchParams) =>
       handle(
@@ -177,6 +179,7 @@ test("shifted and clipped windows use exact reads when no prepared window matche
   const model = openModel(":memory:", migrations);
   try {
     const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    proveMembership(model, to, ["memberships"]);
     const shifted = { from: day - 1, to: to - 1 };
     expect(
       preparedIssueDensity(model.db, generation.id, shifted.from, shifted.to, 9 * minute, keys)

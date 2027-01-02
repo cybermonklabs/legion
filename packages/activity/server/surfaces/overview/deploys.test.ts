@@ -451,6 +451,7 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
               at: openedAt,
               mergedAt: null,
               receivedAt: openedAt,
+              availableAt: openedAt,
             },
           ];
         } else if (sql === currentDeploysSql) {

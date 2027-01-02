@@ -18,13 +18,19 @@ const unreadableSnapshots = "Issue snapshots could not be read from the store.";
 
 const pages = await (async () => {
   const f = await overviewFixture(":memory:", { experimentSource: true });
+  // The issue-snapshot receipt alone proves the tree when the refresh reads no authorized tree.
+  const snapshotOnly = await overviewFixture(":memory:", {
+    experimentSource: true,
+    authorizedTree: false,
+  });
   const experiment = { root: null, experiment: "case-one" };
   const read = async (
     query: Record<string, string | null> = {},
-    since: string | null = fixtureSince
+    since: string | null = fixtureSince,
+    from = f
   ): Promise<Page> => {
-    const overview = overviewSchema.parse((await f.get("/api/overview", query)).body);
-    const response = await f.get(
+    const overview = overviewSchema.parse((await from.get("/api/overview", query)).body);
+    const response = await from.get(
       "/api/overview/checkin",
       { ...query, since },
       { "Activity-Build-Observation": "1" }
@@ -40,29 +46,30 @@ const pages = await (async () => {
   const flipped = async (
     flip: () => () => void,
     query: Record<string, string | null> = {},
-    since: string | null = fixtureSince
+    since: string | null = fixtureSince,
+    from = f
   ) => {
     const restore = flip();
     try {
-      return await read(query, since);
+      return await read(query, since, from);
     } finally {
       restore();
     }
   };
-  const issueSnapshotCoverage = (state: "complete" | "partial") => {
+  const issueSnapshotCoverage = (state: "complete" | "partial", from = f) => {
     const through = state === "complete" ? fixtureCut.to : null;
-    const { lastInsertRowid } = f.db.run(
+    const { lastInsertRowid } = from.db.run(
       `INSERT INTO coverage (source, host, through, state, detail, complete_through)
       VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
       [through, state, state === "partial" ? unreadableSnapshots : null]
     );
     // Only the added receipt goes: the refresh's own receipt stays for later pages.
     return () => {
-      f.db.run("DELETE FROM coverage WHERE rowid = ?", [lastInsertRowid]);
+      from.db.run("DELETE FROM coverage WHERE rowid = ?", [lastInsertRowid]);
     };
   };
   const issueCountPage = (state: "complete" | "partial", root: string) =>
-    flipped(() => issueSnapshotCoverage(state), { root });
+    flipped(() => issueSnapshotCoverage(state, snapshotOnly), { root }, fixtureSince, snapshotOnly);
   try {
     return {
       ready: await read(),
@@ -118,6 +125,7 @@ const pages = await (async () => {
     };
   } finally {
     f.close();
+    snapshotOnly.close();
   }
 })();
 

@@ -697,6 +697,10 @@ test("a question that names a session reads that session's transcript", async ()
     yield decode({ id: "entry-1", kind: "assistant", at: from + 1, text: "Named session entry." });
   };
   const { model, deps } = fixture(store);
+  model.db.run("INSERT INTO coverage VALUES ('memberships', NULL, ?, 'partial', NULL, ?)", [
+    to - 1,
+    to - 1,
+  ]);
   for (const [session, host, started] of [
     [first, "host-a", from + 3],
     [named, "host-b", from + 2],
@@ -708,6 +712,10 @@ test("a question that names a session reads that session's transcript", async ()
   const result = await ask(deps, `What did session ${named} on host-b do?`);
   expect(read).toEqual([named]);
   expect(result.kind).toBe("verified");
+  expect(result.queries.map(({ rows }) => rows)).toMatchObject([
+    [{ issueKey: "DEMO-16", host: "host-b", sessionId: named }],
+    [{ id: "entry-1", text: "Named session entry." }],
+  ]);
   const link = result.links.find(({ kind }) => kind === "transcript")?.href ?? "";
   expect(new URL(link, "http://localhost").searchParams.get("session")).toBe(named);
 });

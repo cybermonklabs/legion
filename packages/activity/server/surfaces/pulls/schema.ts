@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Migration } from "../../model";
 import type { Bindings } from "../../selection";
+import { unfinishedJobStatuses } from "./contract";
 import {
   aggregates,
   cellRowsSql,
@@ -16,8 +17,11 @@ import {
 /** The name the core keeps the Pulls surface's preparation under. */
 export const pullsSurface = "pulls";
 
+export const pullsJobCompletionVersion = 2;
+export const pullsReviewWriteVersion = 3;
+
 /** Eligibility rules used to prepare both the newest receipt map and loaded units. */
-export const pullsEligibilityVersion = 1;
+export const pullsEligibilityVersion = pullsReviewWriteVersion;
 
 /**
  * Whether queue action `q` holds a pull request: a dequeue for a merge conflict, a CI failure or
@@ -141,6 +145,30 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE pulls_newest_cut ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: "pulls.006",
+    sql: `
+      ALTER TABLE pulls_event ADD COLUMN started_at INTEGER;
+      ALTER TABLE pulls_event ADD COLUMN available_at INTEGER;
+      ALTER TABLE pulls_event ADD COLUMN unknown_until INTEGER;
+      ALTER TABLE pulls_pull ADD COLUMN hold_started INTEGER;
+      ALTER TABLE pulls_pull ADD COLUMN hold_available INTEGER;
+    `,
+  },
+  {
+    id: "pulls.007",
+    sql: `
+      CREATE TABLE pulls_review_rest (
+        repo TEXT NOT NULL, number INTEGER NOT NULL, review_id TEXT NOT NULL,
+        reviewed_commit TEXT NOT NULL, submitted_at TEXT NOT NULL, observed_at INTEGER NOT NULL,
+        PRIMARY KEY (repo, number, review_id)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    id: "pulls.008",
+    sql: "ALTER TABLE pulls_pull ADD COLUMN decided_through INTEGER;",
+  },
 ];
 
 /** The number of history parts committed against the saved Pulls scope. */
@@ -229,6 +257,10 @@ export const statusSeenAtSql = `WITH ${pullsIn("found", "pulls")}
 export const decisionsAtSql = `WITH ${pullsIn("found", "pulls")}, ${decisionsAt("found", "decisions")}
   SELECT * FROM decisions`;
 
+const unfinishedJobs = ["", ...unfinishedJobStatuses].map((status) => `'${status}'`).join(", ");
+export const legacyTerminalJob = (e: string) =>
+  `(${e}.undated = 0 AND ${e}.kind = 'job' AND ${e}.outcome NOT IN (${unfinishedJobs}))`;
+
 /**
  * CTE `holds(repo, number, kind, label, outcome, at, received, event_kind, event_id, run_id,
  * attempt)`: for each pull request in CTE `<targets>(repo, number, head)`, the record visible at
@@ -241,32 +273,45 @@ export const decisionsAtSql = `WITH ${pullsIn("found", "pulls")}, ${decisionsAt(
  *   no native time: a delivery's `updated_at` is the pull request's last update, not the time of
  *   the action.
  */
-export function holdsSql(targets: string) {
+export function holdsSql(
+  targets: string,
+  { reviewWritesUnknown = false, jobCompletionKnown = true } = {}
+) {
   const at = (alias: string) => `CASE WHEN ${alias}.undated = 0 THEN ${alias}.timeline END`;
+  const checkAt = jobCompletionKnown
+    ? at("e")
+    : `CASE WHEN ${legacyTerminalJob("e")} THEN NULL ELSE ${at("e")} END`;
   const laterApproval = (d: string) => `EXISTS (SELECT 1 FROM pulls_event x
     INDEXED BY pulls_event_decision
     WHERE x.repo = ${d}.repo AND x.number = ${d}.number AND x.kind = 'decision'
       AND x.outcome = 'approved' AND x.label = ${d}.label AND x.timeline > ${d}.timeline
       AND ${knownAt("x")})`;
   return `hold_candidates AS (
-    SELECT t.repo, t.number, 'check' AS kind, e.label, e.outcome, ${at("e")} AS at, e.received,
-      e.kind AS event_kind, e.id AS event_id, e.run_id, e.attempt
+    SELECT t.repo, t.number, 'check' AS kind, e.label, e.outcome, ${checkAt} AS at, e.received,
+      e.kind AS event_kind, e.id AS event_id, e.run_id, e.attempt,
+      e.started_at AS started, e.available_at AS available
     FROM ${targets} t CROSS JOIN pulls_event e INDEXED BY pulls_event_failure
       ON e.repo = t.repo AND e.number = t.number AND e.revision = t.head
     WHERE e.kind IN ('attempt', 'job') AND e.outcome IN (${failed}) AND ${knownAt("e")}
+      AND (e.id NOT GLOB 'check:*' OR e.run_id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM pulls_event n INDEXED BY pulls_event_attempt
         WHERE n.repo = e.repo AND n.number = e.number AND n.run_id = e.run_id
           AND n.attempt > e.attempt AND n.kind IN ('attempt', 'request')
           AND (${knownAt("n")} OR ${unknownAt("n")}))
-    UNION ALL
+    ${
+      reviewWritesUnknown
+        ? ""
+        : `UNION ALL
     SELECT t.repo, t.number, 'review', d.label, d.outcome, ${at("d")}, d.received, d.kind, d.id,
-      NULL, NULL
+      NULL, NULL, NULL, NULL
     FROM ${targets} t CROSS JOIN pulls_event d INDEXED BY pulls_event_decision
       ON d.repo = t.repo AND d.number = t.number
     WHERE d.kind = 'decision' AND d.outcome = 'changes_requested' AND ${knownAt("d")}
-      AND NOT ${dismissedAt("d")} AND NOT ${laterApproval("d")}
+      AND NOT ${dismissedAt("d")} AND NOT ${laterApproval("d")}`
+    }
     UNION ALL
-    SELECT t.repo, t.number, 'queue', q.reason, q.action, NULL, q.received, NULL, NULL, NULL, NULL
+    SELECT t.repo, t.number, 'queue', q.reason, q.action, NULL, q.received,
+      NULL, NULL, NULL, NULL, NULL, NULL
     FROM ${targets} t JOIN pulls_queue q ON q.repo = t.repo AND q.number = t.number
       AND (q.received, q.id) = (SELECT l.received, l.id FROM pulls_queue l
         WHERE l.repo = t.repo AND l.number = t.number AND l.received <= $observed
@@ -297,6 +342,8 @@ export type PreparedHold =
       hold_event_id: string | null;
       hold_run_id: string | null;
       hold_attempt: number | null;
+      hold_started: number | null;
+      hold_available: number | null;
     };
 
 export type PreparedCut = { generation: string; captured: number; observedAt: number };
@@ -327,7 +374,7 @@ export function preparePulls(
   const state = `CASE WHEN ${census} THEN c.terminal ELSE h.state END`;
   const pullSql = `INSERT INTO pulls_pull (repo, number, title, search, state, updated, merged_at,
       decision, github_state, github_updated, github_head, github_merged_at, changed_at,
-      status_from, status_seen, decided_from, ${receiptSourceNames.join(", ")},
+      status_from, status_seen, decided_from, decided_through, ${receiptSourceNames.join(", ")},
       ${evidenceNames.join(", ")}, loaded)
     WITH ${all ? "" : `${targets}, `}credited AS MATERIALIZED (
       SELECT c.repo, c.number,
@@ -346,7 +393,8 @@ export function preparePulls(
     ), records AS (
       SELECT f.repo, f.number, ${aggregates(evidence, "min(f.start)")},
         ${aggregates(receiptSources, "max(f.receipt)")}, max(max(f.start, coalesce(f.stop, 0))) AS changed,
-        min(f.start) FILTER (WHERE f.kind = 'decision') AS decided
+        min(f.start) FILTER (WHERE f.kind = 'decision') AS decided,
+        max(f.start) FILTER (WHERE f.kind = 'decision') AS last_decision
       FROM (${forms(events)}) f GROUP BY f.repo, f.number
     )
     SELECT c.repo, c.number, h.title, h.search, ${state},
@@ -355,7 +403,7 @@ export function preparePulls(
         THEN c.terminal_at ELSE ${firstMerged("c")} END END,
       d.decision, h.state, h.updated, h.head, ${firstMerged("c")},
       max(coalesce(r.changed, 0), coalesce(s.seen, 0), coalesce(q.seen, 0)), s.first, s.seen,
-      r.decided, ${[...receiptSourceNames, ...evidenceNames].map((name) => `r.${name}`).join(", ")},
+      r.decided, r.last_decision, ${[...receiptSourceNames, ...evidenceNames].map((name) => `r.${name}`).join(", ")},
       EXISTS (SELECT 1 FROM pulls_load l WHERE l.repo = c.repo AND l.number = c.number)
     FROM credited c JOIN states h ON h.repo = c.repo AND h.number = c.number
     LEFT JOIN decisions d ON d.repo = c.repo AND d.number = c.number
@@ -367,7 +415,8 @@ export function preparePulls(
       FROM ${all ? "pulls_pull p" : "targets t JOIN pulls_pull p ON p.repo = t.repo AND p.number = t.number"}
       WHERE p.github_state IN ('open', 'draft')
     ), ${holdsSql("open_pulls")}
-    UPDATE pulls_pull SET (${holdColumns}) = (${holdFields.map(([name]) => `h.${name}`).join(", ")})
+    UPDATE pulls_pull SET (${holdColumns}, hold_started, hold_available) =
+      (${holdFields.map(([name]) => `h.${name}`).join(", ")}, h.started, h.available)
     FROM holds h WHERE pulls_pull.repo = h.repo AND pulls_pull.number = h.number`;
   db.run("DELETE FROM pulls_cut");
   db.query("INSERT INTO pulls_cut (generation, captured) VALUES (?, ?)").run(

@@ -47,7 +47,7 @@ const day = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-23T21:03:51.187Z" }
 const control = { from: "2026-12-23T16:10:34.000Z", to: "2026-12-23T16:10:37.000Z" };
 const window = (bounds: { from: string; to: string }) => `from=${bounds.from}&to=${bounds.to}`;
 const beforeReview = "2026-12-23T16:10:39.826Z";
-const atReview = "2026-12-23T16:10:39.827Z";
+const atReview = "2026-12-23T16:10:40.327Z";
 const table = 'table[aria-label="Pull requests"]';
 const inspector = "#pulls-inspector";
 const address = (name: string) => evaluate(`new URLSearchParams(location.search).get("${name}")`);
@@ -361,7 +361,8 @@ async function laptop(api: PullsServer) {
 
   const deep = `root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${atReview}&state=draft&sort=checks&order=asc&q=example`;
   await browser("open", `${origin()}/pulls?${deep}`);
-  await find(`${inspector} [data-empty="findings"]`);
+  await find(`${inspector} li[data-kind="attempt"]`);
+  assert.deepEqual(await eventKinds(), ["attempt"]);
   assert.deepEqual(
     await evaluate(`({
       focus: document.activeElement.tagName,
