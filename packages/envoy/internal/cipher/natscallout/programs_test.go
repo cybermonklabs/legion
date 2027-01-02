@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -121,6 +122,9 @@ func labelsOf(pod string) int {
 func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 	t.Parallel()
 	inGoogle := func(address string) identity.Account { return identity.Account{Kind: google.Kind, Address: address} }
+	inAWS := func(role string) identity.Account {
+		return identity.Account{Kind: aws.Kind, Address: "arn:aws:iam::111122223333:role/" + role}
+	}
 	none := func(*Deps, *Request) {}
 	for _, row := range []struct {
 		name    string
@@ -135,6 +139,8 @@ func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 		{"a project whose name ends as ours does", inGoogle("billing-watch@not-example-project.iam.gserviceaccount.com"), none, "program_not_admitted"},
 		{"the default account of a project", inGoogle("123456789012-compute@developer.gserviceaccount.com"), none, "program_not_admitted"},
 		{"the address of a person", inGoogle("ada@example.com"), none, "program_not_admitted"},
+		{"a role of AWS", inAWS("example-fanout"), none, "program_not_admitted"},
+		{"a role of AWS with the name of a program of ours", inAWS(googleProgram), none, "program_not_admitted"},
 		{"an account of Google where no project is named", inGoogle(googleProgram), func(deps *Deps, _ *Request) { deps.programs.GoogleProjects = nil }, "program_not_admitted"},
 		{"a deployment that lets no program in", inCluster(programAccount), func(deps *Deps, _ *Request) { deps.programs = nil }, "no_credential"},
 		{"no token", inCluster(programAccount), func(_ *Deps, req *Request) { req.Password = "" }, "no_credential"},
