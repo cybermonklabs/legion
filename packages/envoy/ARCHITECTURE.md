@@ -4260,6 +4260,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
   Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
   A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
+  What the events name is still cut to what that reader sees when they go out, because an access change can come before its notice.
+  So the view reads whether a project is private and who is a limited member (`access.ReadRestrictions`), and reads its reader again only where one of the two can hide a row from them.
+  All views of a process share that read (`core.LaterRead`): a view that asks while it runs waits for the next one, so no answer is older than its question, and at most one runs and one more waits, however many pages are open.
+  For every reader, the events that wait for a view go out as one page, which takes these reads once.
   On the system pool an event without an answer ends the view.
   The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
   The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
