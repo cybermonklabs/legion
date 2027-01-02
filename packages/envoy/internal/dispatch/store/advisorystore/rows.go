@@ -33,10 +33,9 @@ const (
 // KeyPart is one component of a PostgreSQL advisory key. A pair of int4s and a bigint
 // occupy different key spaces, even where their bits are equal.
 type KeyPart struct {
-	Form      KeyForm
-	Number    int64
-	Text      string
-	Transform InputTransform
+	Form   KeyForm
+	Number int64
+	Text   string
 }
 
 type KeyForm uint8
@@ -57,10 +56,6 @@ const (
 	// the hashtext of an input: one of 1024 keys for each table.
 	HashNamedInputSlot
 )
-
-type InputTransform uint8
-
-const LowerBTrim InputTransform = 1
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
 type Key struct {
@@ -146,7 +141,7 @@ type Row struct {
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,

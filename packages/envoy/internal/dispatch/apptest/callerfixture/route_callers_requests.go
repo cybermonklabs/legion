@@ -190,13 +190,6 @@ func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {
 	}
 }
 
-func (w *CallerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
-	t.Helper()
-	if _, err := w.Database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
-		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
-	}
-}
-
 func (w *CallerWorld) ReadsBuild(mount CallerMount, make func(t *testing.T) CallerSend) func(t *testing.T) CallerBuilt {
 	projects, person := []string(nil), mount.needsPerson()
 	return func(t *testing.T) CallerBuilt {

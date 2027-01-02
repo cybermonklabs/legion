@@ -514,6 +514,8 @@ const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it rep
 const INCLUDE_PARENT_RETIRED =
   "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
+const SPEC_CHECK_READS_RETIRED = `is no flag of dispatch results any more: the list of Dispatch's own reads of CI has no new entries. dispatch ${commandName("dispatch_results")} --project KEY --commit SHA lists the results`;
+
 const RETIRED_FLAGS: readonly {
   readonly tool: string;
   readonly flag: string;
@@ -543,6 +545,18 @@ const RETIRED_FLAGS: readonly {
     flag: "--no-include-parent",
     takesValue: false,
     why: INCLUDE_PARENT_RETIRED,
+  },
+  {
+    tool: "dispatch_results",
+    flag: "--reads",
+    takesValue: false,
+    why: SPEC_CHECK_READS_RETIRED,
+  },
+  {
+    tool: "dispatch_results",
+    flag: "--no-reads",
+    takesValue: false,
+    why: SPEC_CHECK_READS_RETIRED,
   },
 ];
 

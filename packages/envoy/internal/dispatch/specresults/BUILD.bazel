@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "specresults",
-    srcs = [
-        "reads.go",
-        "specresults.go",
-    ],
+    srcs = ["specresults.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
     visibility = [
         "//dispatch:__subpackages__",
@@ -21,7 +18,6 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/store",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

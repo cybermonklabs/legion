@@ -3,7 +3,7 @@ package advisorystore
 // Order is the published lock order, every row of the registry once each: a transaction takes a
 // row only after each row it holds that comes before it here. The recorded edges decide where a row
 // that they name stands; a row that no recorded edge names stands where the code of its writers takes
-// it: an access write takes the approval lock of the person it removes, a group's name and then that group's owner
+// it: an access write takes a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
@@ -128,7 +128,6 @@ var Order = []string{
 	DeploymentIssueDependencies.Name,
 	DependencyTree.Name,
 	PersonMarks.Name,
-	MachineLoginApprovals.Name,
 	AccessGroupName.Name,
 	GroupOwner.Name,
 	ProjectArtifacts.Name,

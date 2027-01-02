@@ -133,7 +133,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/projects/{key}/near-copy-checks",
 	"/api/v2/projects/{key}/plans",
 	"/api/v2/projects/{key}/spec-check-results",
-	"/api/v2/projects/{key}/spec-check-run-reads",
 	"/api/v2/projects/{key}/spec-sources",
 	"/api/v2/reference-reads",
 	"/api/v2/reference-rows",
