@@ -35,6 +35,10 @@ const FIELDS = {
   generation: (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v),
   bucket: (v) => typeof v === "string" && /^[a-z0-9][a-z0-9._-]{1,221}$/.test(v),
   listed: (v) => v === false, // a build taken back at a start whose Job list failed
+  // An error's cause, from errorFields: its class's name, an HTTP status, a system or undici error code.
+  errorClass: (v) => typeof v === "string" && /^[A-Z][A-Za-z0-9]{0,39}$/.test(v),
+  httpStatus: (v) => Number.isSafeInteger(v) && v >= 100 && v <= 599,
+  errno: (v) => typeof v === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(v),
 };
 
 export function createLogger(write = (line) => process.stdout.write(line)) {
@@ -42,5 +46,18 @@ export function createLogger(write = (line) => process.stdout.write(line)) {
     const row = { t: new Date().toISOString() };
     for (const [key, value] of Object.entries(fields)) if (FIELDS[key]?.(value)) row[key] = value;
     write(`${JSON.stringify(row)}\n`);
+  };
+}
+
+// The log fields of an error: its class (Error, TypeError, ...), the HTTP status of the reply it reports (a Kubernetes
+// API error of kube.mjs carries one), and its code: a Node.js system error's (ECONNREFUSED, ETIMEDOUT, ENOTFOUND, ...)
+// or, for fetch's TypeError, undici's on its cause (ECONNREFUSED, UND_ERR_*); a number (a DOMException's code) is no
+// code. Never its message, which can name a URL, a path or a repository. The logger drops each field that is missing
+// or not of its shape.
+export function errorFields(error) {
+  return {
+    errorClass: error?.constructor?.name,
+    httpStatus: error?.status,
+    errno: [error?.code, error?.cause?.code].find((code) => typeof code === "string"),
   };
 }

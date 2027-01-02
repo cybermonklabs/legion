@@ -247,7 +247,9 @@ export function createKube({
   }
 
   const jobs = `/apis/batch/v1/namespaces/${namespace}/jobs`;
-  const fail = (what, res) => new Error(`Kubernetes ${what}: HTTP ${res.status}`);
+  // An API reply of another status: the error carries the status (the build's failed row logs it, errorFields).
+  const fail = (what, res) =>
+    Object.assign(new Error(`Kubernetes ${what}: HTTP ${res.status}`), { status: res.status });
 
   return {
     // { state: "created", uid } with the new Job's UID, or { state: "exists" } when a Job of that name is there.

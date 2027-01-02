@@ -11,6 +11,9 @@ import { basicHeader } from "./git.mjs";
 
 const SHA = /^[0-9a-fA-F]{40}$/;
 
+// The reply's reason when GitHub did not answer the access check (502), for /v1/query and /v1/status alike.
+export const ACCESS_UNCHECKED = "GitHub did not answer the access check";
+
 function validBranch(name) {
   if (typeof name !== "string" || name.length === 0 || Buffer.byteLength(name) > 255) return false;
   // A ref name holds no control character, space or DEL, and none of ~ ^ : ? * [ \.
@@ -164,8 +167,7 @@ export function createAccess({
       token,
       parsed.kind === "branch" || parsed.kind === "pr" ? ["HEAD", parsed.refName] : ["HEAD"]
     );
-    if (result.status === "failed")
-      return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
+    if (result.status === "failed") return { ok: false, status: 502, reason: ACCESS_UNCHECKED };
     if (result.status === "refused") {
       sweep(decisions);
       decisions.set(decisionKey, { allowed: false, until: now() + accessTtlMs });
@@ -200,16 +202,17 @@ export function createAccess({
     };
   }
 
-  // Whether token may clone repo (/v1/status): the decision held for this token and repository, else the default ref's
-  // check, which records one. A check GitHub did not answer allows nothing.
+  // Whether token may clone repo (/v1/status): "allowed" or "refused" by the decision held for this token and
+  // repository, else by the default ref's check, which records one; "unchecked" when GitHub did not answer that check
+  // (the check's 502: a timeout, a network error, a status other than 200, 401, 403 or 404), which decides nothing.
   async function canClone({ repo, token }) {
-    const key = `${tokenHash(token)}\n${repo}`;
-    const held = () => {
-      const decision = decisions.get(key);
-      return decision && decision.until > now() ? decision : null;
-    };
-    if (!held()) await check({ repo, token, ref: "" });
-    return held()?.allowed === true;
+    const decision = decisions.get(`${tokenHash(token)}\n${repo}`);
+    if (decision && decision.until > now()) return decision.allowed ? "allowed" : "refused";
+    const checked = await check({ repo, token, ref: "" });
+    if (checked.ok) return "allowed";
+    if (checked.status === 403) return "refused";
+    // 404: GitHub listed the refs for this token, with no HEAD (an empty repository), so the token may clone it.
+    return checked.status === 404 ? "allowed" : "unchecked";
   }
 
   // The default ref's head as anyone may read it (a public repository, D7): the same ls-refs request with no credential.

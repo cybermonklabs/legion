@@ -250,6 +250,58 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+// A proxy in front of target (a fake GitHub's base) that answers as GitHub does when it does not answer a request.
+// setFail(fn): fn(path) gives each request's answer: "pass" (the target's own), an HTTP status with no body, "close"
+// (the connection closes with no reply) or "hang" (no reply until the proxy closes).
+export async function flakyProxy(target) {
+  let fail = () => "pass";
+  const to = new URL(target);
+  const server = http.createServer((req, res) => {
+    const how = fail(new URL(req.url, "http://x").pathname);
+    if (how === "close") return req.socket.destroy();
+    if (how === "hang") return req.resume();
+    if (typeof how === "number") {
+      req.resume();
+      res.writeHead(how);
+      return res.end();
+    }
+    const forward = http.request(
+      {
+        hostname: to.hostname,
+        port: to.port,
+        path: req.url,
+        method: req.method,
+        headers: req.headers,
+      },
+      (reply) => {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      }
+    );
+    forward.on("error", () => res.destroy());
+    req.pipe(forward);
+  });
+  const base = await listen(server);
+  return {
+    base,
+    setFail: (fn) => {
+      fail = fn;
+    },
+    close: () => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+// The base URL of a local port that nothing listens on (a connection to it is refused).
+export async function closedBase() {
+  const server = http.createServer();
+  const base = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return base;
+}
+
 // The Kubernetes API's Job, Secret and pod endpoints for one namespace. Only a Bearer token in tokens is accepted (403
 // otherwise). Each created Job gets one pod with IP podIP, with the labels and controlling owner reference the Job
 // controller sets; like the kubelet, it starts (phase Running) only once every Secret its env names exists, and then
@@ -257,7 +309,8 @@ async function listen(server) {
 // (secretKeyRef values read from the Secret). setPodIP(name, ip) and setPodPhase(name, phase) change that pod, and
 // addPod(pod) adds any other pod to the list. setStatus(name, status) changes what GET of the Job returns. Deleting a
 // Job deletes its pod and the Secrets it owns. refuseSecrets(status) answers each later Secret create with that HTTP
-// status. holdCreates() holds each Job create request, before the Job exists, until the function it returns is called.
+// status, and refuseCreates(status) each later Job create (0: neither is refused). holdCreates() holds each Job create
+// request, before the Job exists, until the function it returns is called.
 export async function fakeKube({
   namespace = "engineering",
   tokens = ["kube-token"],
@@ -277,6 +330,7 @@ export async function fakeKube({
   let held = null; // while a test holds creation: the promise each Job create waits for
   const releases = [];
   let secretRefusal = 0; // an HTTP status for each Secret create, or 0
+  let createRefusal = 0; // an HTTP status for each Job create, or 0
   const startOf = (name) => {
     if (!started.has(name)) {
       let resolve;
@@ -327,6 +381,7 @@ export async function fakeKube({
     if (req.method === "POST" && url.pathname === prefix) {
       if (held) await held;
       const job = JSON.parse(body.toString("utf8"));
+      if (createRefusal) return send(createRefusal, { kind: "Status", code: createRefusal });
       if (jobs.has(job.metadata.name))
         return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
       job.metadata.uid = `uid-${++uid}`;
@@ -405,6 +460,9 @@ export async function fakeKube({
     addPod: (pod) => extraPods.push(pod),
     refuseSecrets: (status) => {
       secretRefusal = status;
+    },
+    refuseCreates: (status) => {
+      createRefusal = status;
     },
     setStatus: (name, status) => {
       const job = jobs.get(name);

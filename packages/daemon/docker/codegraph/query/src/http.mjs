@@ -30,7 +30,10 @@ export function request(
       );
     });
     req.on("error", reject);
-    req.setTimeout(timeoutMs, () => req.destroy(new Error(`${method} ${u.host} timed out`)));
+    // The code of a socket timeout, so a log row can say what happened without the message (errorFields).
+    req.setTimeout(timeoutMs, () =>
+      req.destroy(Object.assign(new Error(`${method} ${u.host} timed out`), { code: "ETIMEDOUT" }))
+    );
     if (body && typeof body.pipe === "function") {
       body.on("error", (error) => req.destroy(error));
       body.pipe(req);

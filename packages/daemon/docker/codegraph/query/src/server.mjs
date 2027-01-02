@@ -10,7 +10,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
-import { createAccess, tokenHash } from "./access.mjs";
+import { ACCESS_UNCHECKED, createAccess, tokenHash } from "./access.mjs";
 import { validateArgv } from "./argv.mjs";
 import { BaseRefused, chainKey, createBucketReader, readEngine } from "./buckets.mjs";
 import { metadataTokenSource } from "./http.mjs";
@@ -22,7 +22,7 @@ import {
   jobState,
   secretManifest,
 } from "./kube.mjs";
-import { createLogger } from "./log.mjs";
+import { createLogger, errorFields } from "./log.mjs";
 import { createMarks } from "./marks.mjs";
 import { runCodegraph } from "./run.mjs";
 import { createStore, sha256File } from "./store.mjs";
@@ -497,7 +497,7 @@ export function createService(settings, deps = {}) {
       if (!next) return;
       queue.splice(queue.indexOf(next.prep), 1);
       startBuild(next.prep, next.asDefault).catch((error) =>
-        fail(next.prep, error?.reason ?? "job-create-failed")
+        fail(next.prep, error?.reason ?? "job-create-failed", error)
       );
     }
   }
@@ -606,7 +606,8 @@ export function createService(settings, deps = {}) {
     }
   }
 
-  function fail(prep, reason) {
+  // error: what a build start threw, whose class and HTTP status or error code the row carries (errorFields).
+  function fail(prep, reason, error) {
     if (prep.state === "failed" || prep.state === "ready") return;
     prep.state = "failed";
     prep.failures += 1;
@@ -622,6 +623,7 @@ export function createService(settings, deps = {}) {
       state: "failed",
       reason,
       count: prep.failures,
+      ...errorFields(error),
     });
     pump();
   }
@@ -1488,15 +1490,25 @@ export function createService(settings, deps = {}) {
 
   // GET /v1/status (R18): with no Bearer token, publicStatus alone. With one, also each listed repository that token may
   // clone, decided by the access check's ls-refs and its per-token decisions (300 s), and only those repositories'
-  // preparations and queued builds; a token that may clone none of them gets an empty repository list.
+  // preparations and queued builds; a token that may clone none of them gets an empty repository list. When GitHub did
+  // not answer the check of a repository that the token holds no decision for, the reply is /v1/query's for that case
+  // (502, reason word access-unchecked), with one log row: an empty or shorter list would say the token may not clone
+  // it, and a row that names the repository would name it to a token that may not.
   async function handleStatus(req, res) {
+    const started = now();
     const token = bearer(req);
     if (!token) return send(res, 200, publicStatus());
     const infos = [...repos.values()];
-    const allowed = await Promise.all(
+    const decided = await Promise.all(
       infos.map((info) => access.canClone({ repo: info.repo, token }))
     );
-    const ids = new Set(infos.filter((_, i) => allowed[i]).map((info) => info.repositoryId));
+    if (decided.includes("unchecked")) {
+      log({ event: "status", status: 502, reason: ACCESS_REFUSALS[502], ms: now() - started });
+      return send(res, 502, { state: "error", reason: ACCESS_UNCHECKED });
+    }
+    const ids = new Set(
+      infos.filter((_, i) => decided[i] === "allowed").map((info) => info.repositoryId)
+    );
     if (!ids.size) return send(res, 200, { ...publicStatus(), repositories: [] });
     return send(res, 200, { ...publicStatus(), ...repositoriesStatus(ids) });
   }

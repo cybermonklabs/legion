@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { createAccess, parseRef, repoUrl } from "../src/access.mjs";
 import { runGit } from "../src/git.mjs";
-import { fakeGitHub, git, tmpdir, upstream } from "./helpers.mjs";
+import { closedBase, fakeGitHub, flakyProxy, git, tmpdir, upstream } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";
 let root;
@@ -178,6 +178,60 @@ test("caches the decision for 300 s per token and repository, and reads a branch
   clock += 301_000;
   await a.check({ repo: REPO, token: "ghs_reader", ref: commit });
   assert.ok(count() > n, "the decision is taken again after 300 s");
+});
+
+// /v1/status lists a repository by canClone: a check that GitHub did not answer (lsRefs "failed": a status other than
+// 200, 401, 403 or 404, a closed connection, no reply within the timeout, no server) must not read as a refusal, and
+// decides nothing for later calls (HostedLead's F12b).
+test("canClone says allowed, refused or unchecked, and a check GitHub did not answer decides nothing", async () => {
+  const proxy = await flakyProxy(gh.base);
+  try {
+    // The default timeout (30 s): a loaded pod can take seconds for an answered check. Only "hang" uses a short one.
+    const a = access({ gitBase: proxy.base });
+    for (const [how, label] of [
+      [503, "a 503"],
+      [500, "a 500"],
+      ["close", "a connection closed with no reply"],
+    ]) {
+      proxy.setFail(() => how);
+      assert.equal(await a.canClone({ repo: REPO, token: "ghs_reader" }), "unchecked", label);
+    }
+    proxy.setFail(() => "hang");
+    assert.equal(
+      await access({ gitBase: proxy.base, timeoutMs: 300 }).canClone({
+        repo: REPO,
+        token: "ghs_reader",
+      }),
+      "unchecked",
+      "no reply within the timeout"
+    );
+    const nobody = access({ gitBase: await closedBase() });
+    assert.equal(
+      await nobody.canClone({ repo: REPO, token: "ghs_reader" }),
+      "unchecked",
+      "a refused connection"
+    );
+    proxy.setFail(() => "pass");
+    assert.equal(await a.canClone({ repo: REPO, token: "ghs_reader" }), "allowed");
+    assert.equal(await a.canClone({ repo: REPO, token: "ghs_unknown" }), "refused");
+    assert.equal(
+      await a.canClone({ repo: "github.com/theorem-labs/agent-infra", token: "ghs_legion_only" }),
+      "refused"
+    );
+    // An empty repository: GitHub lists its refs for the token, with no HEAD.
+    git(root, "init", "--quiet", "--bare", "cybermonklabs/empty.git");
+    assert.equal(
+      await a.canClone({ repo: "github.com/cybermonklabs/empty", token: "ghs_reader" }),
+      "allowed",
+      "an empty repository the token may clone"
+    );
+    // GitHub stops answering: each held decision still answers.
+    proxy.setFail(() => 503);
+    assert.equal(await a.canClone({ repo: REPO, token: "ghs_reader" }), "allowed", "held allow");
+    assert.equal(await a.canClone({ repo: REPO, token: "ghs_unknown" }), "refused", "held refusal");
+  } finally {
+    await proxy.close();
+  }
 });
 
 // The mirror fetches (trees.mjs) run git with the caller's token through runGit.
