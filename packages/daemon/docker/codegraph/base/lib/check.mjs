@@ -96,20 +96,23 @@ export function alignStats({ db, root, differences: d, hidden = hiddenChanges(ro
   }
 }
 
-// The content check's counts, and the set of paths it names (a hash mismatch, a missing row, an extra row), which no
-// caller prints.
+// The content check's counts, and the set of paths it names (a hash mismatch, a missing row, an extra row, a duplicate
+// row), which no caller prints. It reads the table itself (NOT INDEXED), not the path index: stock sync re-indexes a
+// file by deleting its row and inserting a new one, so a lost write to the old row's page leaves that row in the table
+// beside the new one, where a lookup by path never reaches it.
 function contentFindings({ db, root, engine }) {
   const scanned = engine.scanDirectory(root);
   const scannedSet = new Set(scanned);
   const handle = new DatabaseSync(db, { readOnly: true });
-  let rows;
+  const rows = new Map();
+  let total = 0;
   try {
-    rows = new Map(
-      handle
-        .prepare("SELECT path, content_hash FROM files")
-        .all()
-        .map((r) => [r.path, r.content_hash])
-    );
+    for (const r of handle.prepare("SELECT path, content_hash FROM files NOT INDEXED").all()) {
+      total++;
+      const hashes = rows.get(r.path);
+      if (hashes) hashes.push(r.content_hash);
+      else rows.set(r.path, [r.content_hash]);
+    }
   } finally {
     handle.close();
   }
@@ -117,20 +120,26 @@ function contentFindings({ db, root, engine }) {
   let hashMismatches = 0;
   let missingRows = 0;
   let extraRows = 0;
+  let duplicateRows = 0;
   let unreadable = 0;
+  for (const [file, hashes] of rows)
+    if (hashes.length > 1) {
+      duplicateRows += hashes.length - 1;
+      named.add(file);
+    }
   for (const file of scanned) {
     const hash = fileHash(engine, root, file);
-    const row = rows.get(file);
+    const hashes = rows.get(file);
     if (hash === undefined) unreadable++;
     else if (hash === null) {
-      if (row !== undefined) {
+      if (hashes !== undefined) {
         extraRows++;
         named.add(file);
       }
-    } else if (row === undefined) {
+    } else if (hashes === undefined) {
       missingRows++;
       named.add(file);
-    } else if (row !== hash) {
+    } else if (hashes.some((h) => h !== hash)) {
       hashMismatches++;
       named.add(file);
     }
@@ -140,16 +149,17 @@ function contentFindings({ db, root, engine }) {
       extraRows++;
       named.add(file);
     }
-  const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && unreadable === 0;
+  const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && duplicateRows === 0 && unreadable === 0;
   return {
     named,
     result: {
       ok,
       scanned: scanned.length,
-      rows: rows.size,
+      rows: total,
       hashMismatches,
       missingRows,
       extraRows,
+      duplicateRows,
       unreadable,
     },
   };
