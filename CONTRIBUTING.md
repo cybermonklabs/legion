@@ -181,7 +181,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   To compare a change that repairs unloadable packages, the selection of `ci`, `Main cache` and the merge bot reads the base with those packages empty.
   It selects their tests and every test that depends on them, also one that `RELATED_TESTS` or a type-check list names.
-  The selection of `ci` reads only the rules of this repository, so it cannot see whether a target of another repository depends on them: it also selects each test that holds such a target, directly or through other targets, which is nearly every test.
+  The selection of `ci` reads only the rules of this repository, so it cannot see whether a target of another repository depends on them: it also selects each test that holds such a target, directly or through other targets.
+  Each test rule holds such a target, so this selection of `ci` takes every small, non-manual test.
   Where those packages keep Bazel from reading the base's graph of the tests of `packages/dispatch`, it also selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
   A warning says that the base has such packages, and the log names them.
   The check of demoted and removed tests cannot see the base's tests in those packages, so it does not refuse a change that also removes one of them, tags it manual or makes it larger: the warning of `ci` asks the reviewer to read the test rules of those packages.
