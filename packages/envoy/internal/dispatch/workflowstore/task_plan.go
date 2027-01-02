@@ -603,10 +603,6 @@ func (w *TaskWorkflow) mergesOnItsOwn(task PlanTask) bool {
 	switch {
 	case !w.givesResult(a):
 		return w.plannedSeparatelyMerges(task)
-	case a.Report == nil && len(task.Attests) != 0:
-		definition := w.TaskForAttempt(a)
-		definition.Merges = task.Merges
-		return w.SeparatelyMerges(definition)
 	}
 	return w.EffectiveSeparatelyMerges(task)
 }
