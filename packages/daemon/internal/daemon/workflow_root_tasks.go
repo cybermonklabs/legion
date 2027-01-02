@@ -29,6 +29,9 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		return task, d.Kept, news, nil
 	}
 	if len(d.Kept) == 0 {
+		if d.Entry > 0 {
+			return w.refreshHeldRootStart(ctx, c, d)
+		}
 		return d.Task, d.Kept, d.News, nil
 	}
 	var named record.KeptDecisions
@@ -38,7 +41,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var stays record.KeptDecisions
 	var decided string
 	var narrowed bool
-	var root *record.Issue
 	var start workflow.ArchitectStart
 	var left []record.DecisionMark
 	if err := store.TransactKept(ctx, w.pool, "narrow a root", func(ctx context.Context, tx pgx.Tx) error {
@@ -60,6 +62,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				stays.KeptApproval = record.KeptApproval{}
 			}
 		}
+		var takenBack record.KeptDecisions
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue
@@ -72,7 +75,20 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				left = append(left, mark)
 				continue
 			}
+			withdrawn, err := record.KeptDecisionTakenBack(ctx, tx, w.records, mark)
+			if err != nil {
+				return err
+			}
+			if withdrawn {
+				takenBack.Decisions = append(takenBack.Decisions, mark)
+				continue
+			}
 			stays.Decisions = append(stays.Decisions, mark)
+		}
+		if len(takenBack.Decisions) > 0 {
+			if _, err := w.records.ForgetKeptDecisions(ctx, tx, c.Tree, takenBack, 0); err != nil {
+				return err
+			}
 		}
 		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
 		if err != nil {
@@ -86,15 +102,11 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		}
 		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
 			!strings.Contains(d.Task, decided)
-		if narrowed {
-			if root, err = w.records.Issue(ctx, tx, c.Tree); err != nil {
+		if narrowed || d.Entry > 0 {
+			if start, err = w.readRootStart(ctx, tx, c.Tree); err != nil {
 				return err
 			}
-			if root != nil {
-				if start, err = workflow.ArchitectStartOf(ctx, tx, w.records, w.renames(), w.gatedSteps, *root); err != nil {
-					return err
-				}
-			}
+			narrowed = narrowed || len(start.WithdrawnApprovals) > 0
 		}
 		if len(left) == 0 {
 			return nil
@@ -111,7 +123,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		return d.Task, d.Kept, d.News, nil
 	}
 	task := decided
-	if root != nil {
+	if start.Root.Key != "" {
 		task = workflow.NarrowRootTask(start, d.Entry, decided)
 	}
 	if task == "" {
@@ -129,6 +141,32 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		return "", nil, nil, err
 	}
 	return task, kept, news, nil
+}
+
+func (w *workflowRuntime) refreshHeldRootStart(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
+	start, err := store.ReadOnly(ctx, w.pool, "read the gate named by the held architect start", func(ctx context.Context, tx pgx.Tx) (workflow.ArchitectStart, error) {
+		return w.readRootStart(ctx, tx, c.Tree)
+	})
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if len(start.WithdrawnApprovals) == 0 {
+		return d.Task, d.Kept, d.News, nil
+	}
+	task := workflow.NarrowRootTask(start, d.Entry, "")
+	if task == "" {
+		return "", nil, nil, nil
+	}
+	task, news, err := w.narrowedNews(ctx, c, d, task)
+	return task, d.Kept, news, err
+}
+
+func (w *workflowRuntime) readRootStart(ctx context.Context, tx pgx.Tx, tree string) (workflow.ArchitectStart, error) {
+	root, err := w.records.Issue(ctx, tx, tree)
+	if err != nil || root == nil {
+		return workflow.ArchitectStart{}, err
+	}
+	return workflow.ArchitectStartOf(ctx, tx, w.records, w.renames(), w.gatedSteps, *root)
 }
 
 func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d supervise.Delivery, task string) (string, []byte, error) {

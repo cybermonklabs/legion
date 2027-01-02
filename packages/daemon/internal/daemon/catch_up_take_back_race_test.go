@@ -466,7 +466,7 @@ func keptMarkOf(t *testing.T, notice record.Notice, ref string) record.DecisionM
 
 // withoutAnswer answers approval without the answer that gave it, for a check of its version pair alone.
 func withoutAnswer(approval record.KeptApproval) record.KeptApproval {
-	approval.AnswerAt, approval.Ask = time.Time{}, ""
+	approval.AnswerAt, approval.Ask, approval.ReviewIssue, approval.Reviewer = time.Time{}, "", "", ""
 	return approval
 }
 

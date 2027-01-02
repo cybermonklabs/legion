@@ -394,6 +394,7 @@ type DispatchArtifact struct {
 	StatusChangedSeq int64
 
 	DigestOwed     *bool
+	WithoutReview  bool
 	Verdict        *bool
 	VerdictMark    record.EventMark
 	Latest         int
@@ -610,9 +611,24 @@ type DispatchAskOpened struct {
 	// WithdrawnDocuments names each document an approval request names, whose reviews the withdrawn
 	// answer wrote: the request's document list, or its one document where the payload has no list.
 	WithdrawnDocuments []string
+	WithdrawnCarries   []record.CarriedApprovalReview
 }
 
 func (f DispatchAskOpened) namedIssue() (string, bool) { return f.Key, true }
+
+// ApprovalWithdrawalDocuments returns the documents reviewed by the answer this event took back.
+func (f DispatchAskOpened) ApprovalWithdrawalDocuments() []string {
+	switch {
+	case f.Kind != record.AskApproval || f.WithdrawnAnswerAt == nil:
+		return nil
+	case len(f.WithdrawnDocuments) > 0:
+		return f.WithdrawnDocuments
+	case f.Artifact != "":
+		return []string{f.Artifact}
+	default:
+		return nil
+	}
+}
 
 type DispatchAskRestored struct {
 	Key      string

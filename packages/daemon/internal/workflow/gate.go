@@ -541,7 +541,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		return intake.Result{}, nil
 	}
 	if fact.Kind == intake.DispatchArtifactApproved {
-		if err := record.RecordApprovalAnswer(ctx, tx, fact.Key, fact.ArtifactID, fact.Version, fact.Mark, fact.Ask); err != nil {
+		if err := record.RecordApprovalAnswer(ctx, tx, fact.Key, fact.ArtifactID, fact.Version, fact.Mark, fact.Ask, fact.Actor.Name()); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -762,7 +762,7 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		}
 		return e.tellChangesOnce(ctx, tx, gate.Step, fact, false)
 	}
-	if fact.Kind == intake.DispatchArtifactVersion && readsVerdict(fact) && fact.Ask != "" &&
+	if fact.Kind == intake.DispatchArtifactVersion && readsVerdict(fact) && fact.WithoutReview &&
 		fact.Latest == gate.LatestVersion && record.GateOpen(gate) {
 		return nil
 	}

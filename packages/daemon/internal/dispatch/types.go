@@ -458,6 +458,7 @@ type Review struct {
 	State          string
 	Actor          Actor
 	At             time.Time
+	WithdrawnAt    time.Time
 	Reason         string
 	Kind           *string
 	CarriesVersion *int

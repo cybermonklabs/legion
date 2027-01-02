@@ -23,18 +23,19 @@ const (
 )
 
 type ArchitectStart struct {
-	Root            record.Issue
-	Carried         bool
-	GateCarried     bool
-	PhaseFinished   bool
-	Runs            []record.Run
-	Gate            record.TreeGate
-	Served          uint64
-	ServedEntry     int64
-	MembersRun      bool
-	Decided         string
-	CarriedRequests []record.Defect
-	RetainedChecks  []record.Defect
+	Root               record.Issue
+	Carried            bool
+	GateCarried        bool
+	PhaseFinished      bool
+	Runs               []record.Run
+	Gate               record.TreeGate
+	WithdrawnApprovals map[record.DesignStep]bool
+	Served             uint64
+	ServedEntry        int64
+	MembersRun         bool
+	Decided            string
+	CarriedRequests    []record.Defect
+	RetainedChecks     []record.Defect
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -44,6 +45,18 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	var err error
 	if start.Gate.Rows, err = store.GatesOf(ctx, tx, root.Key); err != nil {
 		return ArchitectStart{}, err
+	}
+	for _, step := range start.Gate.Required() {
+		withdrawn, err := record.GateApprovalWithdrawn(ctx, tx, store, start.Gate.Rows[step])
+		if err != nil {
+			return ArchitectStart{}, err
+		}
+		if withdrawn {
+			if start.WithdrawnApprovals == nil {
+				start.WithdrawnApprovals = map[record.DesignStep]bool{}
+			}
+			start.WithdrawnApprovals[step] = true
+		}
 	}
 	project, err := claim.ProjectToken(claim.ProjectOfKey(root.Key))
 	if err != nil {
@@ -173,7 +186,7 @@ func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands "+
 		"and take the tree up from there. Its own first phase starts only once its design gate opens.",
-		start.Root.Key, ArchitectGateRowsLabel, gateStanding(start.Gate))
+		start.Root.Key, ArchitectGateRowsLabel, gateStanding(start.Gate, start.WithdrawnApprovals))
 }
 
 func writeGateOpen(task *strings.Builder, start ArchitectStart) {
@@ -183,7 +196,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
 		"Each open child under it that is not released yet waits for its plan and its release, which you give once its work is ready, "+
 		"as your role says, so do not wait for that phase.",
-		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
+		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate, start.WithdrawnApprovals))
 }
 
 func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
@@ -207,7 +220,7 @@ func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string
 	}
 }
 
-func gateStanding(gate record.TreeGate) string {
+func gateStanding(gate record.TreeGate, withdrawn map[record.DesignStep]bool) string {
 	steps := gate.Required()
 	said := make([]string, 0, len(steps))
 	for _, step := range steps {
@@ -221,6 +234,9 @@ func gateStanding(gate record.TreeGate) string {
 		case row.OnBasis():
 			said = append(said, fmt.Sprintf("its %s is registered at version %d, which no person has approved, and its %s step stands open "+
 				"on an ancestor's approval, since %s", step.Document(), row.LatestVersion, step, basisApproval(row)))
+		case withdrawn[step]:
+			said = append(said, fmt.Sprintf("its %s is registered at version %d and a person took back the approval",
+				step.Document(), row.LatestVersion))
 		case record.ToldStanding(row) && approvedNamed(row, row.LatestVersion) < row.LatestVersion:
 			said = append(said, fmt.Sprintf("its %s is registered at version %d and a person has approved it %s",
 				step.Document(), row.LatestVersion, strings.TrimSuffix(approvedAtWords(row), ",")))

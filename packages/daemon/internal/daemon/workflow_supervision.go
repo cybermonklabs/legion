@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -157,7 +158,8 @@ func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
 }
 
 func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
+	keptStart := d.KeptReadBy != "" && len(d.Kept) > 0
+	if !keptStart && (d.OwnerStep == nil || d.ConfirmedAt.IsZero()) {
 		return s.Store.PutClaimAndDelivery(ctx, c, d)
 	}
 	var over bool
@@ -166,12 +168,31 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 		if over, delivered, err = s.st.PutClaimAndDeliveryResultTx(ctx, tx, c, d); err != nil || !delivered {
 			return err
 		}
-		return markOwnerToldTx(ctx, tx, s.records, c, d)
+		if err := markOwnerToldTx(ctx, tx, s.records, c, d); err != nil || !keptStart {
+			return err
+		}
+		return s.recordKeptStart(ctx, tx, c, d)
 	})
 	if err != nil {
 		return false, err
 	}
 	return over, nil
+}
+
+func (s ownerToldStore) recordKeptStart(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) error {
+	key := fmt.Sprintf("kept-start:%s:%s:%s", c.Token, d.ID, d.KeptReadBy)
+	if session, err := record.KeptToldSession(ctx, tx, key); err != nil || session != "" {
+		return err
+	}
+	var kept record.KeptDecisions
+	if err := json.Unmarshal(d.Kept, &kept); err != nil {
+		return fmt.Errorf("decode what the start %s told %s: %w", d.ID, d.KeptReadBy, err)
+	}
+	_, err := record.TellTakenBackOfCatchUp(ctx, tx, s.records, c.Tree, key, string(c.Token), d.KeptReadBy, kept, d.KeptReadAt)
+	if err != nil {
+		return err
+	}
+	return record.MarkKeptToldTo(ctx, tx, s.records, key, d.KeptReadBy)
 }
 
 func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {

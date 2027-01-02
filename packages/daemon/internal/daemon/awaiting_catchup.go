@@ -346,13 +346,22 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		apply := ctx
-		if !preparedLive(fact) {
-			apply = intake.WithDispatchMark(ctx, event.dispatchID)
+		if opened, ok := fact.(intake.DispatchAskOpened); ok {
+			fact, err = w.prepareApprovalWithdrawal(ctx, opened)
 		}
-		if err := w.applyCatchUp(apply, event.id, fact); err != nil {
+		if err == nil {
+			apply := ctx
+			if !preparedLive(fact) {
+				apply = intake.WithDispatchMark(ctx, event.dispatchID)
+			}
+			err = w.applyCatchUp(apply, event.id, fact)
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return 0, 0, err
+			}
+			if opened, ok := fact.(intake.DispatchAskOpened); ok && len(opened.ApprovalWithdrawalDocuments()) > 0 {
+				return read, event.seq, &dispatch.TransientError{Err: fmt.Errorf("apply the approval withdrawal on %s at sequence %d: %w", root.issue.Key, event.seq, err)}
 			}
 			w.log.Error("boot catch-up failed to apply an event, and reads it again at the next boot", "issue", root.issue.Key, "seq", event.seq, "type", event.kind, "error", err)
 			if failed == 0 || event.seq < failed {

@@ -119,6 +119,8 @@ type Delivery struct {
 	AnsweredTold            bool
 	IssuedSends             []IssuedSend
 	Kept                    []byte
+	KeptReadBy              string    `json:"-"`
+	KeptReadAt              time.Time `json:"-"`
 	Resume                  []byte
 	News                    []byte
 	Carried                 []byte
@@ -1642,6 +1644,15 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	return !held && err == nil, err
 }
 
+func (m *Machine) markKeptRead(p *Delivery) bool {
+	session := m.claim.Session
+	if !m.claim.treeRoot() || len(p.Kept) == 0 || session == "" || p.KeptReadBy == session {
+		return false
+	}
+	p.KeptReadBy, p.KeptReadAt = session, m.deps.Clock.Now()
+	return true
+}
+
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
@@ -2198,7 +2209,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	untold := m.untellBy(p.ID)
 	method := "PutDelivery"
 	var err error
-	if untold || handshakeMoved {
+	if untold || handshakeMoved || p.KeptReadBy != "" {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, m.stored(), *p)
 		m.recorded(ctx, err)

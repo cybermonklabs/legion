@@ -326,7 +326,13 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			if recorded, ok := gates[step]; ok {
 				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, record.ToldStanding(recorded)
 				if recorded.ApprovedVersion != nil && !recorded.OnBasis() {
-					stated.Approved = *recorded.ApprovedVersion
+					withdrawn, err := record.GateApprovalWithdrawn(ctx, tx, store, recorded)
+					if err != nil {
+						return record.CatchUpTree{}, "", err
+					}
+					if !withdrawn {
+						stated.Approved = *recorded.ApprovedVersion
+					}
 				}
 				if recorded.Basis != nil {
 					stated.Pending, stated.Basis = recorded.PendingOnBasis(), record.CatchUpBasisOf(*recorded.Basis)

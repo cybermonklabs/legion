@@ -303,7 +303,7 @@ type Store interface {
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
-	ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue, ask string, documents []string, answerAt time.Time) (ApprovalWithdrawal, error)
+	ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue, ask string, documents []string, answerAt time.Time, carries []CarriedApprovalReview) (ApprovalWithdrawal, error)
 
 	KeptApprovalWithdrawn(ctx context.Context, tx pgx.Tx, approval KeptApproval) (bool, error)
 

@@ -90,7 +90,8 @@ type ConsumerSpec struct {
 
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
 
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	PrepareArtifact           func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	PrepareApprovalWithdrawal func(ctx context.Context, opened DispatchAskOpened) (DispatchAskOpened, error)
 
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 
@@ -1410,9 +1411,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
+	prepared, err = prepareReview(work, spec, decoded.Fact)
 	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
+		return nakOutcome("prepare the review", "nak the review preparation", err)
 	}
 	decoded.Fact = prepared
 
@@ -1560,14 +1561,22 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	return spec.PrepareRepository(read, issue)
 }
 
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
+func prepareReview(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
+	switch review := fact.(type) {
+	case DispatchArtifact:
+		if spec.PrepareArtifact != nil {
+			read, cancel := context.WithTimeout(ctx, spec.AckWait)
+			defer cancel()
+			return spec.PrepareArtifact(read, review)
+		}
+	case DispatchAskOpened:
+		if spec.PrepareApprovalWithdrawal != nil && len(review.ApprovalWithdrawalDocuments()) != 0 {
+			read, cancel := context.WithTimeout(ctx, spec.AckWait)
+			defer cancel()
+			return spec.PrepareApprovalWithdrawal(read, review)
+		}
 	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
+	return fact, nil
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {

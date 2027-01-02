@@ -39,7 +39,7 @@ func (r withdrawnRig) approve(version int, seq int64, at time.Time, ask string) 
 	r.t.Helper()
 	must(r.t, r.records.PutGate(r.t.Context(), r.tx, DesignGate{Issue: withdrawnRoot, Step: DesignStepSpec, ArtifactID: withdrawnDocument,
 		LatestVersion: version + 1, ApprovedVersion: new(version), ApprovedMark: EventMark{Seq: seq, At: at}}))
-	must(r.t, RecordApprovalAnswer(r.t.Context(), r.tx, withdrawnRoot, withdrawnDocument, version, EventMark{Seq: seq, At: at}, ask))
+	must(r.t, RecordApprovalAnswer(r.t.Context(), r.tx, withdrawnRoot, withdrawnDocument, version, EventMark{Seq: seq, At: at}, ask, ""))
 }
 
 func (r withdrawnRig) keep(version int) KeptApproval {
@@ -78,7 +78,7 @@ func (r withdrawnRig) tell(key, session string, approval KeptApproval) {
 
 func (r withdrawnRig) takeBack(issue, ask string, documents []string, at time.Time) ApprovalWithdrawal {
 	r.t.Helper()
-	withdrawal, err := r.records.ForgetWithdrawnApproval(r.t.Context(), r.tx, issue, ask, documents, at)
+	withdrawal, err := r.records.ForgetWithdrawnApproval(r.t.Context(), r.tx, issue, ask, documents, at, nil)
 	must(r.t, err)
 	for _, document := range documents {
 		must(r.t, TellTakenBack(r.t.Context(), r.tx, r.records, ApprovalTakeBackSubject(document), withdrawnNow))
@@ -220,7 +220,7 @@ func TestATakeBackMatchesAnApprovalKeptWithoutItsAnswerOnlyWhereNoOtherAnswerCou
 		{name: "one of two answers that approved the version", at: given,
 			before: func(r withdrawnRig) {
 				r.gate(3, given)
-				must(r.t, RecordApprovalAnswer(r.t.Context(), r.tx, withdrawnRoot, withdrawnDocument, 3, EventMark{Seq: 5, At: given.Add(-time.Hour)}, "ask-earlier"))
+				must(r.t, RecordApprovalAnswer(r.t.Context(), r.tx, withdrawnRoot, withdrawnDocument, 3, EventMark{Seq: 5, At: given.Add(-time.Hour)}, "ask-earlier", ""))
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
