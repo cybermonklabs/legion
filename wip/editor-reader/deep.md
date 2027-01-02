@@ -1,0 +1,1 @@
+The shrunk texts follow.

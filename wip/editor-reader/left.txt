@@ -1,0 +1,120 @@
+changed:item-callout-holding-two-paragraphs-after-an-empty-item#3007162 "[a]: /u\n-\n\n-  a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  one\n\n  two\n  :::\n"
+   at /doc1
+   Go     {"type": "bullet_list", "attrs": {"spread": true}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+changed:task-after-empty-words#3009004 "- [x] task\n-\n    [x] words\n"
+   at /doc0/bullet_list1
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+changed:task-after-empty-browser-code#3011529 "*\n\t[x]   ```\ncode CHARLIE\n  ```\n\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  ``` code CHARLIE"}]}, {"type": "code_block"}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x]   ``` code CHARLIE"}]}, {"type": "code_block"}]}
+changed:witness-L-plain-table-siblings#3012352 "Intro\n\n- SIBBEFORE\n\n- ALPHA\n\n  BRAVO\n\n  | CHARLIE |\nIntro\n  | --- |\n  | **DELTA** |\n\n- SIBAFTER\n"
+   at /doc1
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "SIBBEFORE"}]}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": tru
+   editor {"type": "bullet_list", "attrs": {"spread": true}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "SIBBEFORE"}]}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": true
+changed:task-after-empty-escaped#3012837 "-\n[b]: /v \"t\"\n-\n\\[x] words\n"
+   at /doc2
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "- [x] words"}]}
+changed:task-emptied-browser#3013261 "*\n\t[x]   # Heading CHARL!IE\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  # Heading CHARL!IE"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x]   # Heading CHARL!IE"}]}]}
+changed:task-after-empty-ordered#3019167 "1.\n    [x] words\n"
+   at /doc0/ordered_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+changed:task-after-empty-words#3019270 "-\n    [x] words\n*"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+changed:task-form-blank-empty-first-item-unchecked#3020130 "- [ ] <!-- -->\n\n[a]: /u\n  -\n"
+   at /doc2
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+changed:task-after-empty-unchecked#3021129 "-\n\t[ ] words\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": false, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[ ] words"}]}]}
+changed:fenced-code-whitespace-lines-short-of-the-fence-indent#3021868 "Fenced code whose opening fence stands past its container's content drops a whitespace-only line holding fewer columns than that past what its contai
+   at /doc16
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}, {"type": "code_block"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "p
+   editor {"type": "bullet_list", "attrs": {"spread": true}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}, {"type": "code_block"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "pa
+changed:task-after-empty-browser-heading#3023214 "\n*\n    [x]   # Heading CHARLIE\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  # Heading CHARLIE"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x]   # Heading CHARLIE"}]}]}
+changed:frontmatter-empty#3026335 "---\n\n---!\n\nBody.*\n-|\n  =\n\nNext.\n\n[^s1]:\\\n-|\n\t=\n\nNext.\n\n[^s2]:r\n-|\n    =\n\nNext.\n\nText[^s3].\n\n[^s3]: other\n|-|-|\n    ===\n"
+   at /doc4
+   Go     {"type": "paragraph", "content": [{"type": "text", "text": "[^s1]:\\"}]}
+   editor {"type": "table", "content": [{"type": "table_header_row", "content": [{"type": "table_header", "attrs": {"colspan": 1, "rowspan": 1}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[^s1]:\\"}]}]}]}, {"type": "table_row", "content": []}]}
+changed:task-heading-box-setext#3026840 "- [x] words\n\n[b]: /v \"t\"\n  -\n"
+   at /doc2
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+changed:task-emptied-browser#3027241 "*\n\t[x]   # Heading CHARLIE\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  # Heading CHARLIE"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x]   # Heading CHARLIE"}]}]}
+changed:task-form-blank-empty-first-item-unchecked#3028430 "- [ ] <!-- -->\n\n[a]: /u\n  -\n1. \n- [x] <!-- c -->\n  # Heading CHARLIE\n"
+   at /doc2
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "- 1."}]}
+changed:task-after-empty-browser-table#3029001 "*\n    [ ]   | a       | b |\n  | ------- | - |\nEnd.\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": false, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  | a       | b | | ------- | - | End."}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[ ]   | a       | b | | ------- | - | End."}]}]}
+changed:task-after-empty-unchecked#3029429 "-\n\t[ ] words\n:"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": false, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words :"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[ ] words :"}]}]}
+changed:task-after-empty-words#3030519 "-\n    [x] words\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+changed:task-after-empty-words#3032703 "-\n\t[x] words\n\n- [X] \t\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+changed:task-after-empty-browser-table#3033151 "*\n    [ ]   | a       | b |\n](\n  | ------- | - |\n  | CHARLIE | d |\n[b]: /v \"t\"\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": false, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  | a       | b | ]( | ------- | - | | CHARLIE | d | [b]: /v \"t\""}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[ ]   | a       | b | ]( | ------- | - | | CHARLIE | d | [b]: /v \"t\""}]}]}
+changed:task-after-empty-words#3034887 "-\n    [x] words\n"
+   at /doc0/bullet_list0
+   Go     {"type": "list_item", "attrs": {"checked": true, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "words"}]}]}
+   editor {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[x] words"}]}]}
+lazy:2092 "- - item\n- open\n> q\n-\n- ```\n- c\n- ```\n-\n- open\n[e]: /v\n```\n```\n[e]: /v\n-\n- a\n-\n- open\n    code\n===\n==="
+   at /doc4
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+lazy:2238 "- > inner\n-\n- open\n```\nmore lazy\n- [d]: /u\n-\n- open\n```\n[e]: /v\n[e]: /v\n-\n- # h\n- open\nlazy\n```\n---\n<!-- c\n- x\n- ---\n-\n- open\n[
+   at /doc4
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}, {"type": "he
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+lazy:4774 "- ```\n- c\n- ```\n-\n- open\n]\n---\n[e]: /v\n-\n- - item\n-\n- open\n# h\nmore lazy\n-\n- # h\n-\n- open\n===\n> q\n~~~\n-\n- ---\n-\n- open\n# h\n
+   at /doc3
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}, {"type": "bu
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+lazy:7286 "- # h\n-\n- open\n---\n[\n# h\n[e]: /v\n-\n- | a |\n- | - |\n-\n- open\nmore lazy\n[\n]\n-\n- x\n- ===\n-\n- open\n~~~\n"
+   at /doc5
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+lazy:7457 "- [d]: /u\n-\n- open\nlazy\n# h\n[e]: /v\n-"
+   at /doc3
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+mixed:35286 "> > ```js\nx\n> > \n> - + item\n> - >\n[a]: /u\n  - \n  - | a | b |\n  - ]\n  - [[[]]]"
+   at /doc4
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}, {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
+mixed:39917 "> - lazy text\n> - [a](\n>see [b][a] and ![a]\nlazy text\n  - [\n]\n| - | - |\n[[[]]]\n"
+   at /doc1/bullet_list0
+   Go     {"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "[ ] | - | - | [[[]]]"}]}]}
+   editor {"type": "list_item", "attrs": {"checked": false, "label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "| - | - | [[[]]]"}]}]}
+mixed:49092 "- two words\n- ~~~\n[b]: /v \"t\"\n- \n> -->\n> | - | - |\n> \tx\n]{#a}\n- [x] task\n> # heading\n- [b]: /v \"t\"\n[[[]]]\n- ```\n- item\n>[a](\n  - 
+   at /doc2
+   Go     {"type": "bullet_list", "attrs": {"spread": false}, "content": [{"type": "list_item", "attrs": {"label": "\u2022", "listType": "bullet", "spread": false}, "content": [{"type": "paragraph"}]}]}
+   editor {"type": "paragraph", "content": [{"type": "text", "text": "-"}]}
