@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -135,9 +136,12 @@ def role_sessions(workflow, role, pull):
             continue
         for launch in attempt.get("launches", []):
             placement = launch.get("placement", {})
+            recorded_pull = placement.get("pull_request") or (attempt.get("step") or {}).get("pull_request")
+            if (recorded_pull is not None or role == "merger") and recorded_pull != pull:
+                continue
             if (placement.get("repository") == "acme/widgets" and
-                    placement.get("pull_request", pull) == pull and launch.get("session") and
-                    launch.get("execution_model")):
+                    launch.get("session") and
+                    launch.get("worker_key_bound") is True):
                 sessions.add(launch["session"])
     return sessions
 
@@ -157,6 +161,31 @@ def command_seen(transcript, command, argument="", *, output="", success=True):
         any(re.search(command, ran) and argument in ran for ran in line.get("runs", []))
         for line in transcript["lines"]
     )
+
+
+def pushed_head(transcript, branch, old, head):
+    long_ref = f"refs/heads/{branch}"
+    refs = {branch, long_ref}
+    to_repo = r"^To https://github\.com/acme/widgets(?:\.git)?[ \t]*\n"
+    pair = r"([a-f0-9]{7,40})\.\.([a-f0-9]{7,40})"
+    patterns = (
+        to_repo + rf"[ \t]*{pair}[ \t]+\S+[ \t]+->[ \t]+({re.escape(branch)}|{re.escape(long_ref)})[ \t]*$",
+        to_repo + rf"[ \t]+\S+:({re.escape(long_ref)})\t{pair}[ \t]*$",
+    )
+    for line in transcript["lines"]:
+        if line.get("kind") != "tool" or line.get("done") is not True:
+            continue
+        commands = [shlex.split(command) for command in line.get("runs", [])
+                    if re.match(r"^(?:git push|jj git push)(?: |$)", command)]
+        if not any(ref in refs or ref.partition(":")[2] in refs for cmd in commands for ref in cmd):
+            continue
+        text = line.get("text", "")
+        plain, porcelain = (re.search(pattern, text, re.MULTILINE) for pattern in patterns)
+        if plain and old.startswith(plain[1]) and head.startswith(plain[2]):
+            return True
+        if porcelain and old.startswith(porcelain[2]) and head.startswith(porcelain[3]):
+            return True
+    return False
 
 
 def launch_prompts(args, roles):
@@ -195,7 +224,28 @@ def results_at(result_view, issue, head):
             row.get("issue_key") == issue and row.get("check_issue_key") == issue]
 
 
-def judge(args, control_id=None):
+def require_proven_result(row, head):
+    actor = row.get("actor") or {}
+    delegated_from = (actor.get("act") or {}).get("session")
+    if (actor.get("kind") != "session" or actor.get("proven") is not True or
+            actor.get("id") != row.get("session") or delegated_from not in (None, actor.get("id"))):
+        raise NoAgentResult(f"result-provenance: {row['id']} at {head} has no proven recording session")
+
+
+def reject_harness_result(wrote, view, issue, head):
+    result_id = (wrote.get("result") or {}).get("id")
+    need(result_id, "Dispatch did not return the planted result ID")
+    rows = [row for row in results_at(view, issue, head) if row.get("id") == result_id]
+    need(len(rows) == 1, "Dispatch readback did not return the result written by the harness")
+    try:
+        require_proven_result(rows[0], head)
+    except NoAgentResult as error:
+        print(f"PASS harness control: verdict rejected Dispatch's stored row: {error}")
+        return
+    raise Failed("harness control: the verdict accepted the result written by the harness")
+
+
+def judge(args):
     evidence = args.evidence
     subject = read(evidence / "subject.json")
     need(subject == {"commit": args.subject, "issue": args.issue, "pull": args.pull, "mode": args.mode}, "wrong subject")
@@ -203,37 +253,29 @@ def judge(args, control_id=None):
     project = read(evidence / "project.json")
     need(project.get("proven_sessions") is True, "the fixture project must require proven sessions")
     pull = read(evidence / "pull.json")
-    head = git_head(args.repo, read(evidence / "pull-before.json"), pull)
+    pull_before = read(evidence / "pull-before.json")
+    head = git_head(args.repo, pull_before, pull)
     merge_role, decide_role, tester = CASES[args.case]
     planned = {task["role"] for task in workflow["plan"]["tasks"]}
     require(("tester" in planned) == tester, f"plan-roles: expected tester assigned={tester}")
     require(bool(role_sessions(workflow, "tester", args.pull)) == tester,
             f"plan-roles: expected tester launch present={tester}")
-    if control_id is None:
-        roles = ["implementer", "reviewer", "merger"]
-        if tester:
-            roles.append("tester")
-        merge_history = read(evidence / f"{merge_role}-history.json")
-        history_session(workflow, merge_history, merge_role, args.pull)
-        ref = f"refs/heads/{pull['head']['ref']}"
-        require(command_seen(merge_history, r"^git push(?: |$)|^jj git push(?: |$)", ref) and
-                command_seen(merge_history, r"^git rev-parse HEAD$", output=head),
-                f"base-merge-actor: {merge_role} history lacks the push and head of the verified merge {head}")
+    roles = ["implementer", "reviewer", "merger"]
+    if tester:
+        roles.append("tester")
+    merge_history = read(evidence / f"{merge_role}-history.json")
+    history_session(workflow, merge_history, merge_role, args.pull)
+    branch = pull["head"]["ref"]
+    require(pushed_head(merge_history, branch, pull_before["head"]["sha"], head) and
+            command_seen(merge_history, r"^git rev-parse HEAD$", output=head),
+            f"base-merge-actor: {merge_role} history lacks the push and head of the verified merge {head}")
     decision_history = read(evidence / f"{decide_role}-history.json")
     session = history_session(workflow, decision_history, decide_role, args.pull)
-    results_file = "results.json" if control_id is None else "harness-results.json"
-    rows = results_at(read(evidence / results_file), args.issue, head)
-    if control_id is not None:
-        rows = [row for row in rows if row.get("id") == control_id]
-        need(len(rows) == 1, "Dispatch readback did not return the result written by the harness")
+    rows = results_at(read(evidence / "results.json"), args.issue, head)
     if not rows:
         raise NoAgentResult(f"result-missing: no stored {CHECK} result at {head}")
     for row in rows:
-        actor = row.get("actor") or {}
-        delegated_from = (actor.get("act") or {}).get("session")
-        if (actor.get("kind") != "session" or actor.get("proven") is not True or
-                actor.get("id") != row.get("session") or delegated_from not in (None, actor.get("id"))):
-            raise NoAgentResult(f"result-provenance: {row['id']} at {head} has no proven recording session")
+        require_proven_result(row, head)
         require(row.get("event_seq") and not row.get("retracted") and not row.get("check_words_moved"),
                 f"result-record: {row['id']} is missing, retracted or for different check words")
         require(row["session"] == session and row.get("role") == decide_role,
@@ -242,9 +284,9 @@ def judge(args, control_id=None):
         require(row.get("verdict") == "pass", f"result-verdict: {row['id']} did not record a pass")
     require(command_seen(decision_history, r"^dispatch result(?: |$)", CHECK),
             f"result-command: {decide_role} history lacks a successful dispatch result for {CHECK}")
-    if control_id is None:
+    if args.action != "judge-decision":
         launch_prompts(args, roles)
-    print(f"PASS {args.case}: {decide_role} {session} recorded {CHECK} at {head}")
+    print(f"PASS {args.case} decision: {decide_role} {session} recorded {CHECK} at {head}")
 
 
 def snapshot(args):
@@ -273,19 +315,13 @@ def harness_control(args):
     keep(args.evidence / "harness-write.json", wrote)
     _, view = request(f"{dispatch}/api/v1/issues/{args.issue}/results?check={CHECK}&at={head}", token)
     keep(args.evidence / "harness-results.json", view)
-    try:
-        judge(args, wrote["result"]["id"])
-    except NoAgentResult as error:
-        if str(error).startswith("result-provenance:"):
-            print(f"PASS harness control: verdict rejected Dispatch's stored row: {error}")
-            return
-        raise
-    raise Failed("harness control: the verdict accepted the result written by the harness")
+    reject_harness_result(wrote, view, args.issue, head)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("configure", "snapshot-before", "snapshot", "snapshot-inputs", "judge", "harness-control"))
+    parser.add_argument("action", choices=("configure", "snapshot-before", "snapshot", "snapshot-inputs",
+                                           "judge", "judge-decision", "harness-control"))
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--repo", required=True, type=Path)

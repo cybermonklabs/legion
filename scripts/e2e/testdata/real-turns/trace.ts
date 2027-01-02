@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { gunzipSync } from 'node:zlib';
 
 const output = process.env.REAL_TURN_TRACE_OUTPUT ?? '/work/out/case';
 const pin = 'd7d2e97f787bf3c8d3c3c126726a505ffcf18b11';
@@ -101,7 +102,16 @@ function requests(door: string, upstream: URL) {
         answer.on('data', (part: Buffer) => { returned.push(part); });
         answer.on('end', () => {
           const sent = object(body);
-          const got = object(Buffer.concat(returned).toString('utf8'));
+          const bytes = Buffer.concat(returned);
+          const encoding = answer.headers['content-encoding'] ?? 'identity';
+          let got;
+          try {
+            if (encoding !== 'identity' && encoding !== 'gzip') throw new Error(`unsupported content encoding ${encoding}`);
+            got = JSON.parse((encoding === 'gzip' ? gunzipSync(bytes) : bytes).toString('utf8')) ?? {};
+          } catch (error) {
+            record('http-trace-decode-error', { asked, path, encoding, bytes: bytes.length, error: String(error) });
+            got = {};
+          }
           const status = answer.statusCode;
           if (claim) {
             record('claim-http', { asked, path, status, claim: sent.claimToken,
@@ -115,9 +125,10 @@ function requests(door: string, upstream: URL) {
               record('relay-plugin-recovered', { asked, session: sent.sessionId, claim: sent.claimToken, delivery: got.deliveryId });
             }
           } else if (start) {
-            record('dispatch-task-read', { asked, status, session: decodeURIComponent(path.split('/')[4]),
+            record('dispatch-task-read', { asked, path, status, encoding, bytes: bytes.length,
+              session: decodeURIComponent(path.split('/')[4].split('?')[0]),
               issue: got.issue, key: got.task_key, attempt: got.attempt, launch: got.launch,
-              binding: got.binding_id, text: got.text, readAt: got.read_at });
+              binding: got.binding_id, text: got.text, readAt: got.read_at, code: got.code, reason: got.detail ?? got.error });
           } else if (binding) {
             record('dispatch-binding', { asked, status, issue: binding[1], attempt: binding[2],
               launch: Number(binding[3]), session: sent.session, binding: sent.binding_id,

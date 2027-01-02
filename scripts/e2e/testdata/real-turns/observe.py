@@ -273,6 +273,13 @@ def stable(before, after, what):
          f'{what} changed the claim, session, generation or pod')
 
 
+def worker_pids(claim, agents):
+    matches = [row for row in agents if claim['token'].endswith('-' + row['agent']) and
+               row['role'] == claim['role'] and row['generation'] == claim['generation']]
+    need(len(matches) == 1 and matches[0]['pids'], 'no unique worker process for the recorded claim')
+    return sorted(matches[0]['pids'])
+
+
 def pending_idle(case, prompt, launch):
     claim = case.claim(launch['session'])
     pending = (claim or {}).get('pending') or {}
@@ -377,10 +384,8 @@ def legacy():
             stable(before, after, 'plugin recovery')
             process_after = keep(case.dir / 'cedar-agents-after.json', case.get('agents'))
 
-            def pids(rows):
-                return next((row['pids'] for row in rows if row['agent'] == 'cedar'), [])
-
-            need(pids(process_before) and pids(process_before) == pids(process_after), 'Cedar’s process restarted')
+            need(worker_pids(before, process_before) == worker_pids(after, process_after),
+                 'Cedar’s process restarted')
             need(case.get('daemon')['start'] == boot['start'], 'plugin recovery used a different daemon process')
             case.snapshot('plugin-recovery', 'cedar')
             say('Cedar recovered the dropped assignment on its original session; Willow waits for its deadline')
@@ -636,11 +641,10 @@ def converted_wake():
                                           lambda: case.reported('native-next'), failure=AssertionError)
         need(next_launch['session'] == session, 'release changed the worker session')
         keep(case.dir / 'next-delivery.json', wake_delivery(case, 'native-next', next_attempt, next_launch))
-        stable(before, need(case.claim(session), 'release lost the worker claim'), 'converted release and next assignment')
+        after = keep(case.dir / 'claim-after.json', need(case.claim(session), 'release lost the worker claim'))
+        stable(before, after, 'converted release and next assignment')
         agents_after = keep(case.dir / 'agents-after.json', case.get('agents'))
-        before_pids = next((row['pids'] for row in agents_before if row['agent'] == 'cedar'), [])
-        after_pids = next((row['pids'] for row in agents_after if row['agent'] == 'cedar'), [])
-        need(before_pids and sorted(before_pids) == sorted(after_pids), 'release replaced a worker process')
+        need(worker_pids(before, agents_before) == worker_pids(after, agents_after), 'release replaced a worker process')
         case.snapshot('after-next', 'cedar')
         say('PASS converted first and repeated reads with the daemon stopped and next delivery on the original process')
     finally:

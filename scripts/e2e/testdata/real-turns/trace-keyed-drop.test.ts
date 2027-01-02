@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { traceDoors } from './trace';
 
 async function endpoint(server: net.Server) {
@@ -81,6 +82,33 @@ test('every matching retry is dropped until the bound plugin reads the task', as
     upstream?.destroy();
     stream.close();
     daemon.close();
+    dispatch.close();
+  }
+});
+
+test('records an authorized gzip task answer without changing the response to the worker', async () => {
+  const root = process.env.REAL_TURN_TRACE_OUTPUT;
+  if (!root) throw new Error('set REAL_TURN_TRACE_OUTPUT to a fresh test directory');
+  const task = {
+    issue: 'ACME-1', task_key: 'native-first', attempt: 'attempt', launch: 1,
+    binding_id: 'binding', text: 'Stored assignment. '.repeat(80), read_at: '2027-01-01T00:00:00Z',
+  };
+  const dispatch = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+    res.end(gzipSync(JSON.stringify(task)));
+  });
+  try {
+    const [door] = await traceDoors([{ ...await endpoint(dispatch), name: 'dispatch' }]);
+    const path = '/api/internal/agents/compressed-worker/task';
+    const response = await fetch(door.url + path, { headers: { 'accept-encoding': 'gzip' } });
+    expect(response.headers.get('content-encoding')).toBe('gzip');
+    expect(await response.json()).toEqual(task);
+    const wire = (await readFile(join(root, 'wire.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(wire.find(row => row.kind === 'dispatch-task-read' && row.session === 'compressed-worker')).toMatchObject({
+      path, status: 200, issue: task.issue, key: task.task_key, attempt: task.attempt,
+      launch: task.launch, binding: task.binding_id, text: task.text, readAt: task.read_at,
+    });
+  } finally {
     dispatch.close();
   }
 });
