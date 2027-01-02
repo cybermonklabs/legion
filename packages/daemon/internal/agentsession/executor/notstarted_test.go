@@ -285,7 +285,7 @@ func TestAFollowerEndsARecordedNotStartedThroughTheFencedDoor(t *testing.T) {
 
 	const consumed = "consumed"
 	stdin, _ := r.held(consumed, heldTouch, "", nil)
-	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, consumed, r.generation())
+	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, consumed, r.work, r.generation())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -137,7 +137,7 @@ func TestNoRoleForgesAClosureOrACutoff(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{"reserve", `select public.agentsession_reserve_tool_attempt($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),'reaper',null,1,0,gen_random_uuid())`, []any{sid}},
+		{"reserve", `select public.agentsession_reserve_tool_attempt($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),'reaper',null,1,0,gen_random_uuid(),'')`, []any{sid}},
 		{"consume", `select public.agentsession_consume_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),0,0,'',0,0)`, []any{sid}},
 		{"close", `select public.agentsession_close_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),'abort','',0,0,'',0,0)`, []any{sid}},
 		{"drain", `select * from public.agentsession_confirm_drained($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),1,0)`, []any{sid}},

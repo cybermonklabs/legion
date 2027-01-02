@@ -909,7 +909,15 @@ func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	dir, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer",
+		Workspace: &event.WorkspaceRef{ExecutorID: "cancel-reservation", Dir: dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	epoch := acquire(t, l, sid, "driver")
 	for turn, call := range map[int]string{1: "c1", 2: "c2"} {
 		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
@@ -923,7 +931,7 @@ func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	}
 	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
 	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
-	req := LaunchRequest{AttemptID: uuid.New(), LauncherID: uuid.New(), LaunchKind: "call", CallID: "c1", Generation: 1, CgroupID: 77}
+	req := LaunchRequest{AttemptID: uuid.New(), LauncherID: uuid.New(), LaunchKind: "call", CallID: "c1", Generation: 1, CgroupID: 77, WorkspaceDir: dir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); !errors.Is(err, ErrCancelled) {
 		t.Fatalf("reservation after cancellation: %v", err)
 	}
@@ -1150,15 +1158,16 @@ func TestChunksRequireAPlanInTheirSession(t *testing.T) {
 
 // The executor reports a call that never ran as not_started, and that is the call's one result: it
 // reads back as not_started, closes the call, answers a later result as a dup and refuses a later
-// start. The driver cannot write it.
+// start. Only the fenced door writes it: the driver's lease door and the executor's unfenced door
+// refuse it and write nothing, so a test that kept the old unfenced write would fail here.
 func TestNotStartedIsTheCallsOneResult(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, start := registeredToolWorkspace(t, l, "not-started-one-result")
+	reporter := reporterOf(t, start)
 	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
-		event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
+	planCall(t, l, sid, epoch, 1, "c1")
 	notStarted := func(author event.Author) event.Event {
 		return mustEvent(t, event.KindToolResult, author, event.ToolResult{
 			CallID: "c1", Status: event.StatusNotStarted, Result: event.TextResult("the executor ended before the tool ran", true),
@@ -1167,11 +1176,17 @@ func TestNotStartedIsTheCallsOneResult(t *testing.T) {
 	if _, err := l.Write(ctx, sid, epoch, notStarted(event.AuthorDriver)); !errors.Is(err, ErrWriter) {
 		t.Fatalf("a driver's not_started: %v, want ErrWriter", err)
 	}
-	seqs, err := l.AppendResult(ctx, sid, notStarted(event.AuthorExecutor))
-	if err != nil || len(seqs) != 1 {
-		t.Fatalf("the executor's not_started: %v, %v", seqs, err)
+	if _, err := l.AppendResult(ctx, sid, notStarted(event.AuthorExecutor)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("the executor's not_started through the unfenced door: %v, want ErrWriter", err)
 	}
-	evs, err := l.Range(ctx, sid, seqs[0], seqs[0])
+	if n := callResults(t, l, sid, "c1"); n != 0 {
+		t.Fatalf("the refused writes left %d results", n)
+	}
+	seq, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, nil, notStarted(event.AuthorExecutor))
+	if err != nil || !inserted || seq <= 0 {
+		t.Fatalf("the executor's not_started through its door: %d, %v, %v", seq, inserted, err)
+	}
+	evs, err := l.Range(ctx, sid, seq, seq)
 	if err != nil || len(evs) != 1 {
 		t.Fatalf("range the result: %v, %v", evs, err)
 	}
@@ -1179,16 +1194,20 @@ func TestNotStartedIsTheCallsOneResult(t *testing.T) {
 		t.Fatalf("the result read back %+v, %v; want status not_started", back, err)
 	}
 	ok := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK})
-	if again, err := l.AppendResult(ctx, sid, ok); err != nil || !slices.Equal(again, seqs) {
-		t.Fatalf("a later result: %v, %v; want the not_started seq %v", again, err, seqs)
+	if again, err := l.AppendResult(ctx, sid, ok); err != nil || !slices.Equal(again, []int64{seq}) {
+		t.Fatalf("a later result: %v, %v; want the not_started seq %d", again, err, seq)
 	}
-	start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1"})
-	if _, err := l.Write(ctx, sid, epoch, start); !errors.Is(err, ErrResultExists) {
+	started := start
+	started.CallID = "c1"
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, started)); !errors.Is(err, ErrResultExists) {
 		t.Fatalf("a start after not_started: %v, want ErrResultExists", err)
 	}
 	snap, err := l.Load(ctx, sid)
 	if err != nil || len(snap.Head.OpenCalls) != 0 {
 		t.Fatalf("open calls after not_started: %v, %v; want none", snap.Head.OpenCalls, err)
+	}
+	if n := callResults(t, l, sid, "c1"); n != 1 {
+		t.Fatalf("the call has %d results, want 1", n)
 	}
 }
 

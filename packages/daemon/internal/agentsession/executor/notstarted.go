@@ -137,6 +137,222 @@ func (e *Executor) dropAttempt(session uuid.UUID, call string) {
 	}
 }
 
+// dropAttemptIf forgets the call's kept attempt only while it is still the one given, so a settle
+// never drops an attempt that a later Run kept in its place.
+func (e *Executor) dropAttemptIf(session uuid.UUID, call string, want callAttempt) {
+	if now, ok := e.keptAttempt(session, call); ok && now.Attempt == want.Attempt && now.Launcher == want.Launcher {
+		e.dropAttempt(session, call)
+	}
+}
+
+// forgetUnproven drops the call's kept attempt when it carries no proof. It is for a Run that ends
+// with nothing forked and its record removed: no proof can ever be read for such an attempt, and a
+// kept directory alone settles nothing. A kept proof, an earlier Run's, stays until the call's
+// result is durable.
+func (e *Executor) forgetUnproven(session uuid.UUID, call string) {
+	if kept, ok := e.keptAttempt(session, call); ok && kept.proven() == nil {
+		e.dropAttempt(session, call)
+	}
+}
+
+// keepUnrecorded keeps the proof of a definitive refusal whose not_started could not be written,
+// so reconciliation, the stop path or a restart can still end the call with it and close the
+// attempt's right. With no attempt there is no right to close, and nothing new is kept.
+func (e *Executor) keepUnrecorded(r command.Run, attempt *sessionlog.NotStartedAttempt) {
+	if attempt == nil || attempt.AttemptID == uuid.Nil || attempt.Proof == "" {
+		e.forgetUnproven(r.Session, r.Call)
+		return
+	}
+	if err := e.keepAttempt(r.Session, r.Call, callAttempt{Dir: r.Dir, Attempt: attempt.AttemptID,
+		Launcher: attempt.LauncherID, Proof: attempt.Proof}); err != nil {
+		e.cfg.Logf("executor: %v", err)
+	}
+}
+
+// keepGateProof keeps the proof that the call's kept attempt never opened its gate, read from the
+// call's record once its toolwrap has ended, before that record is removed. It answers the kept
+// attempt with its proof, or nil when no attempt is kept or no proof can be read.
+//
+// The record proves something about the kept attempt only once toolwrap has taken it over, which
+// sets its Supervisor. Toolwrap starts only after Run kept the attempt it was admitted under, while
+// the record Run writes first may belong to a newer Run whose attempt was never kept: reading that
+// record as the kept attempt's proof would invent evidence for an attempt that may have run.
+func (e *Executor) keepGateProof(session uuid.UUID, call string) (*sessionlog.NotStartedAttempt, error) {
+	kept, ok := e.keptAttempt(session, call)
+	if !ok || kept.Attempt == uuid.Nil {
+		return nil, nil
+	}
+	if proven := kept.proven(); proven != nil {
+		return proven, nil
+	}
+	path := recordPath(e.cfg.Dir, session, call)
+	if rec, err := toolwrap.ReadRecord(path); err != nil || rec == nil || rec.Supervisor <= 0 {
+		return nil, nil
+	}
+	proof, shut := gateShut(path)
+	if !shut {
+		return nil, nil
+	}
+	kept.Proof = proof
+	if err := e.keepAttempt(session, call, kept); err != nil {
+		return nil, err
+	}
+	return kept.proven(), nil
+}
+
+// settleKept ends a call whose record is gone and whose kept attempt carries the proof that its
+// gate stayed shut, through the fenced door. The door writes the call's not_started and closes the
+// attempt's right, no_fork for a right never taken and abort for a consumed one. A call that
+// already has a result, a driver's may_have_run for one, gets no second result, and the door still
+// closes the right, which a pending stop waits for. For a started call the door takes only the
+// attempt its tool_started names.
+//
+// It answers true once the call has its result and the attempt's right is closed, and false, with
+// nothing written, when no proven attempt is kept. A refusal no retry can change answers
+// errLeftForDriver, and the kept attempt stays. Any other error may pass on a retry.
+func (e *Executor) settleKept(ctx context.Context, session uuid.UUID, call string, epoch int64) (bool, error) {
+	kept, ok := e.keptAttempt(session, call)
+	proven := kept.proven()
+	if !ok || proven == nil || kept.Dir == "" {
+		return false, nil
+	}
+	reporter, err := e.credential()
+	if err != nil {
+		return false, err
+	}
+	result, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: call,
+		Status: event.StatusNotStarted,
+		Result: event.TextResult("the tool did not run: "+kept.Proof, true),
+	})
+	if err != nil {
+		return false, fmt.Errorf("executor: %w", err)
+	}
+	if _, _, err := e.cfg.Log.EndNotStarted(ctx, session, reporter, epoch, kept.Dir, proven, result); err != nil {
+		if errors.Is(err, sessionlog.ErrAttemptOpen) || errors.Is(err, sessionlog.ErrStarted) ||
+			errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) ||
+			errors.Is(err, sessionlog.ErrNoSession) {
+			return false, fmt.Errorf("%w: %w", errLeftForDriver, err)
+		}
+		return false, fmt.Errorf("executor: end %s with its kept proof: %w", call, err)
+	}
+	e.dropAttemptIf(session, call, kept)
+	return true, nil
+}
+
+// unrecordedProof says whether call's kept attempt carries a gate proof while its record is gone:
+// a call that only the kept proof can still end.
+func (e *Executor) unrecordedProof(session uuid.UUID, call string) bool {
+	if validCall(call) != nil {
+		return false
+	}
+	if _, err := os.Stat(recordPath(e.cfg.Dir, session, call)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	kept, ok := e.keptAttempt(session, call)
+	return ok && kept.proven() != nil && kept.Dir != ""
+}
+
+// unrecordedProofs lists the session's calls for which unrecordedProof holds.
+func (e *Executor) unrecordedProofs(session uuid.UUID) []string {
+	files, err := os.ReadDir(sessionDir(e.cfg.Dir, session))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			e.cfg.Logf("executor: find the kept attempts of %s: %v", session, err)
+		}
+		return nil
+	}
+	var calls []string
+	for _, file := range files {
+		if call, ok := strings.CutSuffix(file.Name(), ".attempt"); ok && !file.IsDir() && e.unrecordedProof(session, call) {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
+
+// settleKeptLater runs settleKept in the background for a call found when this executor started.
+// Startup comes before this executor has a registration to present, so a missing credential is
+// retried until it is bound. A lease or credential the log keeps refusing gives up after
+// FollowGiveUp, as a follower does; the kept attempt then stays for the driver's reconciliation or
+// the stop path.
+func (e *Executor) settleKeptLater(session uuid.UUID, call string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return
+	}
+	e.wg.Add(1)
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+	}
+	go func() {
+		defer e.wg.Done()
+		if e.cfg.Activity != nil {
+			defer e.cfg.Activity(-1)
+		}
+		var fenced time.Time
+		err := e.retryAppend(session, 1, func() error {
+			_, err := e.settleKept(e.ctx, session, call, e.newestEpoch(session, 0))
+			switch {
+			case errors.Is(err, sessionlog.ErrFenced):
+				if fenced.IsZero() {
+					fenced = time.Now()
+				}
+				if time.Since(fenced) >= e.cfg.FollowGiveUp {
+					return fmt.Errorf("%w: no live lease or current credential for %s within %s: %w", errLeftForDriver, call, e.cfg.FollowGiveUp, err)
+				}
+			default:
+				fenced = time.Time{}
+			}
+			return err
+		})
+		if err != nil && e.ctx.Err() == nil {
+			e.cfg.Logf("executor: the kept proof of %s/%s is not settled: %v", session, call, err)
+		}
+	}()
+}
+
+// accountUnrecorded answers a call Reconcile found with no record: exited once its kept gate proof
+// has ended it through the fenced door, so the driver writes no may_have_run for a call that never
+// ran and the call's right is closed, and missing otherwise. A settle that failed for a reason a
+// retry may change is returned, so the driver asks again rather than recording that the tool may
+// have run while the proof that it did not is still here.
+func (e *Executor) accountUnrecorded(ctx context.Context, r command.Reconcile, call string, out *command.Reconciliation) error {
+	settled, err := e.settleKept(ctx, r.Session, call, r.Epoch)
+	switch {
+	case err != nil && !errors.Is(err, errLeftForDriver):
+		return err
+	case err != nil:
+		e.cfg.Logf("executor: reconcile %s/%s: %v", r.Session, call, err)
+		out.Missing = append(out.Missing, call)
+	case settled:
+		out.Exited = append(out.Exited, call)
+	default:
+		out.Missing = append(out.Missing, call)
+	}
+	return nil
+}
+
+// endUnreleased ends a started call whose toolwrap ended before it released the tool, with the
+// proof read from toolwrap's own record that the gate stayed shut. The proof is kept before the
+// record it was read from is removed, so a failed write, a retry or a restart still has it; if it
+// cannot be kept, the record stays for the driver's reconciliation to read again. The call's
+// tool_started names this attempt, which is the only one the door's started-call branch takes.
+func (e *Executor) endUnreleased(ctx context.Context, r command.Run, output string, kept callAttempt, proof string, cause error) error {
+	kept.Proof = proof
+	if err := e.keepAttempt(r.Session, r.Call, kept); err != nil {
+		return fmt.Errorf("executor: toolwrap ended before it released %s, and the proof that its gate stayed shut could not be kept: %w", r.Call, errors.Join(cause, err))
+	}
+	e.removeCall(r.Session, r.Call, output)
+	settled, err := e.settleKept(ctx, r.Session, r.Call, r.Epoch)
+	if err != nil || !settled {
+		e.cfg.Logf("executor: record that %s did not start: %v", r.Call, err)
+		return fmt.Errorf("executor: toolwrap ended before it released %s, so the tool did not run, but its not_started could not be recorded: %w", r.Call, errors.Join(cause, err))
+	}
+	return fmt.Errorf("%w: toolwrap ended before it released %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, cause)
+}
+
 // proven is the kept attempt with its gate proof, for the fenced door, or nil without one.
 func (a callAttempt) proven() *sessionlog.NotStartedAttempt {
 	if a.Attempt == uuid.Nil || a.Proof == "" {
@@ -274,18 +490,42 @@ func missingWorkspace(dir string) error {
 //
 // An ambiguous outcome returns the cause unwrapped by ErrNotStarted, so a driver reconciles
 // rather than settling.
+//
+// Nothing forked in this Run, and its record is removed here, so a kept attempt with no proof
+// could never be settled and is forgotten. A definitive refusal whose not_started could not be
+// written keeps its proof instead, for reconciliation, the stop path or a restart to end the
+// call with.
 func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string, attempt *sessionlog.NotStartedAttempt, cause error) error {
+	if closed := e.closed(); closed != nil {
+		// The executor closed while the Run was admitted. Nothing forked, and the Run leaves its
+		// record and kept attempt as a process that stopped here would: the next executor drops
+		// the starting record it finds with no toolwrap.
+		return fmt.Errorf("%w: %s: %w", closed, r.Call, cause)
+	}
 	e.removeCall(r.Session, r.Call, output)
 	if !definitiveRefusal(cause) {
+		e.forgetUnproven(r.Session, r.Call)
 		return fmt.Errorf("executor: %s could not be admitted, and whether anything forked is unknown: %w", r.Call, cause)
 	}
 	if errors.Is(cause, sessionlog.ErrFenced) {
 		// The Run's epoch is not the session's live lease, so the call is not this Run's to end.
 		// Nothing forked, but the holder of the live lease may still run the call, and a result
 		// written here would close it under that holder. A lease refusal writes nothing.
+		e.forgetUnproven(r.Session, r.Call)
 		return fmt.Errorf("%w: %s was refused under a lease that is not live, before anything forked: %w", command.ErrNotStarted, r.Call, cause)
 	}
+	if errors.Is(cause, sessionlog.ErrWorkspaceChanged) {
+		// The Run names a directory that is not the session's workspace, so the log reserved
+		// nothing and nothing forked. The fenced door takes a not_started only for the session's
+		// workspace, so this Run writes none: the driver records the refusal as the call's end.
+		e.forgetUnproven(r.Session, r.Call)
+		return fmt.Errorf("%w: %s was refused before anything was reserved: %w", command.ErrNotStarted, r.Call, cause)
+	}
 	if err := e.writeNotStarted(ctx, r, attempt, cause); err != nil {
+		if closed := e.closed(); closed != nil {
+			return fmt.Errorf("%w: record that %s did not start: %w", closed, r.Call, errors.Join(cause, err))
+		}
+		e.keepUnrecorded(r, attempt)
 		if errors.Is(err, sessionlog.ErrFenced) {
 			// The lease moved before the result could be written, and the log refused it under
 			// the same lock the move took. The call is the live holder's, and nothing of it ran.
@@ -323,7 +563,7 @@ func definitiveRefusal(err error) bool {
 		errors.Is(err, sessionlog.ErrFenced), errors.Is(err, sessionlog.ErrHeld),
 		errors.Is(err, sessionlog.ErrNotPlanned), errors.Is(err, sessionlog.ErrResultExists),
 		errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrForbidden),
-		errors.Is(err, sessionlog.ErrCgroupRetired):
+		errors.Is(err, sessionlog.ErrCgroupRetired), errors.Is(err, sessionlog.ErrWorkspaceChanged):
 		return true
 	}
 	return false

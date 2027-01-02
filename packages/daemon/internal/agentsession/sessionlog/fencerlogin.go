@@ -62,3 +62,32 @@ func OpenLoginForTest(tb TestingTB, ctx context.Context, admin *PG, dsn, role st
 	tb.Cleanup(login.Close)
 	return login
 }
+
+// LaunchTicketsForTest answers each launch ticket of a call, in reservation order, as its state,
+// followed by "/" and the reason for a closed one, so a test outside this package can check which
+// of the call's rights stay open.
+func (l *PG) LaunchTicketsForTest(tb TestingTB, ctx context.Context, sid uuid.UUID, call string) []string {
+	tb.Helper()
+	var tickets []string
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		tickets = nil
+		rows, err := tx.Query(ctx, pg.Read(`select state || coalesce('/' || closed_reason, '')
+			from public.launch_tickets where session_id = $1 and launch_kind = 'call' and call_id = $2
+			order by seq, attempt_id`, sid, call))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ticket string
+			if err := rows.Scan(&ticket); err != nil {
+				return err
+			}
+			tickets = append(tickets, ticket)
+		}
+		return rows.Err()
+	}); err != nil {
+		tb.Fatalf("read the launch tickets of call %s: %v", call, err)
+	}
+	return tickets
+}

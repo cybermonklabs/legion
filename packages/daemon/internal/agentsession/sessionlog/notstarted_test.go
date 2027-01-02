@@ -3,13 +3,16 @@ package sessionlog
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -129,7 +132,7 @@ func TestAnOpenAttemptBlocksOtherAttemptsAndUnprovenResults(t *testing.T) {
 	planCall(t, l, sid, epoch, 2, "call-2")
 	reserve := func(call string) LaunchRequest {
 		req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: call,
-			Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 		if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
 			t.Fatalf("reserve %s: %v", call, err)
 		}
@@ -141,7 +144,7 @@ func TestAnOpenAttemptBlocksOtherAttemptsAndUnprovenResults(t *testing.T) {
 		t.Fatalf("a not_started with no attempt while one is reserved: %v, want ErrAttemptOpen", err)
 	}
 	second := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, second); !errors.Is(err, ErrAttemptOpen) {
 		t.Fatalf("a second attempt while the first is open: %v, want ErrAttemptOpen", err)
 	}
@@ -180,12 +183,19 @@ func TestAnOpenAttemptBlocksOtherAttemptsAndUnprovenResults(t *testing.T) {
 	}
 }
 
-// reserveAndConsume takes one call attempt's right as the fixture's reaper would.
+// reserveAndConsume takes one call attempt's right as the fixture's reaper would, in the
+// session's workspace directory.
 func reserveAndConsume(t *testing.T, l *PG, sid uuid.UUID, reporter ExecutorCredential, epoch int64, call string) LaunchRequest {
 	t.Helper()
 	ctx := testwait.Context(t)
+	var dir string
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select coalesce(workspace ->> 'dir', '') from public.sessions where id = $1`, sid)).Scan(&dir)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: call,
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: dir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
 		t.Fatalf("reserve %s: %v", call, err)
 	}
@@ -372,7 +382,7 @@ func TestAReservedAttemptEndsNotStartedOnlyUnderTheLiveLease(t *testing.T) {
 	reporter := reporterOf(t, start)
 	reserve := func(epoch int64, call string) LaunchRequest {
 		req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: call,
-			Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 		if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
 			t.Fatalf("reserve %s: %v", call, err)
 		}
@@ -415,4 +425,102 @@ func TestAReservedAttemptEndsNotStartedOnlyUnderTheLiveLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused(successor, unexpiring, "a lease with no expiry")
+}
+
+// No door but agentsession_end_not_started writes a not_started, whoever it names as its author.
+// The Go doors refuse one before the round trip. The database refuses it too, as the authority:
+// at the generic append a driver or executor login may call, and at a plain insert by each role
+// that may insert events. The append is asked again after the result exists, where it would
+// otherwise answer the stored result as a repeat. Control: the executor login's fenced door
+// writes the one result in the same test, so a log that refused every not_started fails here;
+// a door that let one through fails on its refusal or on the count of results.
+func TestOnlyTheFencedDoorWritesANotStarted(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "not-started-doors")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	planCall(t, l, sid, epoch, 1, "c1")
+	login := map[string]*PG{}
+	for _, role := range []string{"agentsession_executor", "agentsession_driver", "agentsession_gateway"} {
+		login[role] = OpenLoginForTest(t, ctx, l, dsn, role)
+	}
+	result := func(author event.Author) event.Event {
+		return mustEvent(t, event.KindToolResult, author, event.ToolResult{CallID: "c1", Status: event.StatusNotStarted})
+	}
+	authors := []event.Author{event.AuthorExecutor, event.AuthorDriver}
+	head := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select head_seq from public.sessions where id = $1`, sid)).Scan(&seq)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	refusedByTheDatabase := func(door string, err error) {
+		t.Helper()
+		var db *pgconn.PgError
+		if !errors.As(err, &db) || db.Code != "P1001" || !strings.Contains(db.Message, "agentsession_end_not_started") {
+			t.Errorf("%s: %v; want P1001 naming agentsession_end_not_started", door, err)
+		}
+	}
+	sqlDoors := func(when string) {
+		t.Helper()
+		for _, role := range []string{"agentsession_executor", "agentsession_driver"} {
+			for _, author := range authors {
+				body, next := string(result(author).Body), head()+1
+				err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+					var seq int64
+					return tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event_v2($1, $2, 'tool_result', $3, $4, $5::jsonb, null, 'c1', 'agentsession')`,
+						sid, next, string(author), epoch, body)).Scan(&seq)
+				})
+				refusedByTheDatabase(when+": "+role+" appends the "+string(author)+"'s not_started", err)
+			}
+		}
+		for _, role := range []string{"agentsession_executor", "agentsession_driver", "agentsession_gateway"} {
+			for _, author := range authors {
+				body, next := string(result(author).Body), head()+1
+				err := login[role].pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+					_, err := tx.Exec(ctx, pg.Write(`insert into public.events (session_id, seq, kind, author, epoch, body)
+						values ($1, $2, 'tool_result', $3, $4, $5::jsonb)`, sid, next, string(author), epoch, body))
+					return err
+				})
+				refusedByTheDatabase(when+": "+role+" inserts the "+string(author)+"'s not_started", err)
+			}
+		}
+	}
+
+	executor, driver := login["agentsession_executor"], login["agentsession_driver"]
+	for _, author := range authors {
+		ev := result(author)
+		for _, door := range []struct {
+			name  string
+			write func() error
+		}{
+			{"AppendResult", func() error { _, err := executor.AppendResult(ctx, sid, ev); return err }},
+			{"AppendFileResult", func() error { _, err := executor.AppendFileResult(ctx, sid, ev); return err }},
+			{"Write", func() error { _, err := driver.Write(ctx, sid, epoch, ev); return err }},
+		} {
+			if err := door.write(); !errors.Is(err, ErrWriter) {
+				t.Errorf("%s of the %s's not_started: %v, want ErrWriter", door.name, author, err)
+			}
+		}
+	}
+	sqlDoors("before the result")
+	if n := callResults(t, l, sid, "c1"); n != 0 {
+		t.Fatalf("the refused doors left %d results", n)
+	}
+
+	seq, inserted, err := executor.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, nil, result(event.AuthorExecutor))
+	if err != nil || !inserted || seq <= 0 {
+		t.Fatalf("the executor login's fenced door: %d, %v, %v; want the call's one result", seq, inserted, err)
+	}
+	sqlDoors("after the result")
+	if n := callResults(t, l, sid, "c1"); n != 1 {
+		t.Fatalf("the call has %d results, want the fenced door's one", n)
+	}
 }

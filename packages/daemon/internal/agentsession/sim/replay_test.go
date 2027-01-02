@@ -559,6 +559,13 @@ func (r *replayRun) restartDropping(st modelreplay.State) error {
 			}
 			if err := within(r.ctx, "the toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
 				fail = err
+				continue
+			}
+			// The model's drop loses the call's record with its toolwrap, so the restarted
+			// executor holds no proof that the gate stayed shut, and the call's end is the
+			// driver's to reconcile. The kept attempt stays: it names the attempt, not its end.
+			if err := os.Remove(filepath.Join(r.m.dir, r.sid.String(), c+".json")); err != nil {
+				fail = fmt.Errorf("drop the record of %s: %w", c, err)
 			}
 		}
 	})

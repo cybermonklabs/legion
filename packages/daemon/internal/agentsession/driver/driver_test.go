@@ -1622,18 +1622,26 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 	}
 }
 
-type notStarting struct{ log *sessionlog.PG }
+// notStarting writes a not_started the way the executor does: through the fenced door, as the
+// rig's registered executor, under the Run's lease. The log refuses one at every other door.
+type notStarting struct{ rig *rig }
 
 const notStartedNote = "the tool did not run: its executor ended before it released the tool"
 
-func (n notStarting) Run(ctx context.Context, run command.Run) error {
+// endNotStarted writes the executor's not_started result for a call that never started.
+func (r *rig) endNotStarted(ctx context.Context, run command.Run, note string) error {
 	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
-		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(notStartedNote, true)})
+		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(note, true)})
 	if err != nil {
 		return err
 	}
-	_, err = n.log.AppendResult(ctx, run.Session, ev)
+	reporter := sessionlog.ExecutorCredential{ExecutorID: r.ws.ExecutorID, Incarnation: r.incarnation, Token: execToken}
+	_, _, err = r.log.EndNotStarted(ctx, run.Session, reporter, run.Epoch, run.Dir, nil, ev)
 	return err
+}
+
+func (n notStarting) Run(ctx context.Context, run command.Run) error {
+	return n.rig.endNotStarted(ctx, run, notStartedNote)
 }
 
 func (notStarting) Kill(context.Context, command.Kill) error { return nil }
@@ -1660,7 +1668,7 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
 	}
 	r.start("driver", func(c *Config) {
-		c.Executor = func(context.Context, string) (command.Commander, error) { return notStarting{r.log}, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return notStarting{r}, nil }
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
@@ -1692,18 +1700,13 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 // refusal to the driver.
 type refusingToStart struct {
 	command.Commander
-	log   *sessionlog.PG
+	rig   *rig
 	mu    sync.Mutex
 	asked []string
 }
 
 func (r *refusingToStart) Run(ctx context.Context, run command.Run) error {
-	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
-		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(refusedStartNote, true)})
-	if err != nil {
-		return err
-	}
-	if _, err := r.log.AppendResult(ctx, run.Session, ev); err != nil {
+	if err := r.rig.endNotStarted(ctx, run, refusedStartNote); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: the log refused this generation", command.ErrNotStarted)
@@ -1740,7 +1743,7 @@ func TestADefinitiveRefusalDoesNotClaimTheToolMayHaveRun(t *testing.T) {
 		}
 		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
 	}
-	refusing := &refusingToStart{Commander: rig.exec, log: rig.log}
+	refusing := &refusingToStart{Commander: rig.exec, rig: rig}
 	rig.start("driver", func(c *Config) {
 		c.Executor = func(context.Context, string) (command.Commander, error) { return refusing, nil }
 		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return refusing, nil }

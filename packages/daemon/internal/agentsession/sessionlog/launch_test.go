@@ -92,7 +92,7 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
 
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	ticket, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
 	if err != nil || ticket.AttemptID != req.AttemptID || ticket.Seq <= 0 {
 		t.Fatalf("reserve: %+v, %v", ticket, err)
@@ -151,7 +151,7 @@ func TestStopRevokesAnUnconsumedTicket(t *testing.T) {
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestStopRevokesAnUnconsumedTicket(t *testing.T) {
 		t.Fatalf("a revoked right was granted: %v, %v", granted, err)
 	}
 	later := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, later); !errors.Is(err, ErrStopping) {
 		t.Fatalf("a reservation during a stop: %v, want ErrStopping", err)
 	}
@@ -182,7 +182,7 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 		event.ToolPlanned{Turn: 1, CallID: "call-out", Name: "bash", Placement: event.PlacementDriver}))
 	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-out",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestAnUnchallengedReportIsRefusedAndSettlementIsTheAggregate(t *testing.T) 
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	ticket, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
 	if err != nil {
 		t.Fatal(err)

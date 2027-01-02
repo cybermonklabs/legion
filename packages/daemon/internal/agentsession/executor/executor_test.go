@@ -1566,7 +1566,11 @@ func TestRunOverHTTPRefusesCallsWithResults(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.log.AppendResult(ctx, r.sid, ev); err != nil {
+				reporter, err := r.e.credential()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := r.log.EndNotStarted(ctx, r.sid, reporter, r.epoch, run.Dir, nil, ev); err != nil {
 					t.Fatal(err)
 				}
 			}
