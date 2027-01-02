@@ -153,7 +153,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		return mergebot.IssueResults{}, err
 	}
 	manualResults := g.S.Deps.ForwardMergeManualResults
-	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {
 			return mergebot.IssueResults{}, err
 		}
