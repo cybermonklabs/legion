@@ -17,6 +17,7 @@ type (
 )
 
 const (
+	CheckResultsReadBound  = issuekit.CheckResultsReadBound
 	DependencyConflictText = issuekit.DependencyConflictText
 	assigneeQuery          = issuekit.AssigneeQuery
 	goingWriteLegionRecord = issuekit.GoingWriteLegionRecord

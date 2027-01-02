@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -66,24 +65,6 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }
-
-// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
-func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(core.DocumentRefusals([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.GitHubReadFailedRefusal, resultInputInvalidRefusal,
-		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
-		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
-		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
-		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
-		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
-		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
-	}...), more...)
-}
-
-var (
-	resultInputInvalidRefusal = apicode.Refusal{Condition: apicode.ResultInputInvalid, Code: apicode.ResultInput}
-)
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
@@ -419,10 +400,16 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if part, _, ok := issuePartOf(r); ok {
 			return s.keyedIssuePart(part), true
 		}
-		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
-			return core.KeyedRoute{}, false
+		body := core.V2Body[PatchIssueV2Input](r)
+		recovers, gates := body.IsStatusChange() || body.CheckAdmission, body.DesignGates != nil
+		var keyed core.KeyedRoute
+		if recovers {
+			keyed = pick(r).Keyed
 		}
-		return pick(r).Keyed, true
+		if gates {
+			keyed.ReadsRow = s.repeatsDesignGates
+		}
+		return keyed, recovers || gates
 	}
 	return write, keyedFor
 }
@@ -549,20 +536,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	stands := func(kept *model.DecisionKeep) bool {
-		if kept == nil {
-			return false
-		}
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
-	}
-	if stands(decision.Kept) {
-		routing.WriteJSON(w, http.StatusOK, *decision.Kept)
-		return
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, stands)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -676,28 +650,6 @@ func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2
 		listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
 	}
 	return listed
-}
-
-func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
-}
-
-func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
