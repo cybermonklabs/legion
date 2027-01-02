@@ -3,6 +3,7 @@ package testpg
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 
@@ -32,7 +33,7 @@ func PreparedName(t testing.TB) string {
 	return shared.PreparedName(t)
 }
 
-// ClonePrepared clones a prepared daemon database; the first clone loads this process's SQL checks.
+// ClonePrepared clones a prepared daemon database.
 func ClonePrepared(t testing.TB, prefix, name string) string {
 	t.Helper()
 	return shared.ClonePrepared(t, prefix, name)
@@ -115,14 +116,34 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 	return ctx
 }
 
-// Main runs run with the daemon's template: a Bazel snapshot's where the test's server holds one
-// (daemontemplate.SnapshotName), or else one the process makes with daemontemplate.Migrate.
+// Main runs run with the daemon's template: where testdb.BazelTemplateEnv is 1, the template of the
+// Bazel snapshot that the test's server came from (daemontemplate.SnapshotName); else one that the
+// process makes with daemontemplate.Migrate.
 func Main(prefix string, run func() int) int {
-	return shared.MainWith(prefix, testdb.Steps{
-		Migrate:  daemontemplate.Migrate,
-		Load:     loadChecks,
-		Snapshot: daemontemplate.SnapshotName,
-	}, func() int { return sqlcheck.Check(run) })
+	steps := testdb.Steps{Migrate: daemontemplate.Migrate, Load: loadChecks}
+	if os.Getenv(testdb.BazelTemplateEnv) == "1" {
+		name, err := daemontemplate.SnapshotName()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "testpg: name the template of the Bazel snapshot: %v\n", err)
+			return 1
+		}
+		steps.Snapshot, snapshot = name, name
+	}
+	return shared.MainWith(prefix, steps, func() int { return sqlcheck.Check(run) })
+}
+
+// snapshot is the template of the Bazel snapshot that Main's process clones, or empty.
+var snapshot string
+
+// RequireBazelSnapshot fails t unless this process clones the template of the Bazel snapshot that
+// its server came from, so a test that needs the time the snapshot saves cannot quietly go back to
+// making a template of its own.
+func RequireBazelSnapshot(t testing.TB) {
+	t.Helper()
+	if name := PreparedName(t); snapshot == "" || name != snapshot {
+		t.Fatalf("testpg: this process clones %s, not the template of a Bazel snapshot: run it on the postgres_dispatch_daemon service (bazel/go/services.bzl), which sets %s=1",
+			name, testdb.BazelTemplateEnv)
+	}
 }
 
 func loadChecks(ctx context.Context, dsn string) error {

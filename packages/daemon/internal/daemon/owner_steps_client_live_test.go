@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -133,6 +134,11 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	if isDeclared && !slices.Equal(strings.Fields(declared), ownerStepsClientParts) {
 		t.Fatalf("the parts %q that Bazel declares (%s, from OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl) are not this test's parts %v: make the two lists the same",
 			declared, ownerStepsClientDeclaredEnv, ownerStepsClientParts)
+	}
+	if isDeclared {
+		// Under Bazel each part clones the daemon's template from its server's snapshot and migrates
+		// none: it needs that time on a loaded machine.
+		testpg.RequireBazelSnapshot(t)
 	}
 	part := os.Getenv(ownerStepsClientPartEnv)
 	if part != "" && !slices.Contains(ownerStepsClientParts, part) {

@@ -6,6 +6,8 @@ package daemontemplate
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -16,8 +18,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// SnapshotName is the name of the template in the Bazel snapshot (testdb.Steps.Snapshot).
-const SnapshotName = "legion_daemon_snapshot"
+// snapshotPrefix begins the name of the template in the Bazel snapshot (SnapshotName).
+const snapshotPrefix = "legion_daemon_snapshot_"
+
+// SnapshotName is the name of the template in the Bazel snapshot (testdb.Steps.Snapshot):
+// snapshotPrefix and the start of a digest of the name and the text of each of the daemon's
+// migrations. So a test binary finds no template that other migrations made.
+func SnapshotName() (string, error) {
+	all, err := store.Migrations()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, migration := range all {
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", migration.Name, len(migration.SQL))
+		h.Write([]byte(migration.SQL))
+	}
+	return snapshotPrefix + hex.EncodeToString(h.Sum(nil))[:16], nil
+}
 
 // Migrate applies every migration of the daemon to the empty database at dsn and builds the claim
 // indexes that the daemon builds after them.
@@ -33,10 +51,14 @@ func Migrate(ctx context.Context, dsn string) error {
 	return st.BuildClaimIndexes(ctx)
 }
 
-// BuildSnapshot makes SnapshotName on the Bazel snapshot action's server, which listens in
-// socketDir.
-func BuildSnapshot(socketDir string) error {
-	return testdb.BuildSnapshot(socketDir, SnapshotName, Migrate)
+// BuildSnapshot makes the template SnapshotName on the Bazel snapshot action's server, which
+// listens in socketDir, and returns its name.
+func BuildSnapshot(socketDir string) (string, error) {
+	name, err := SnapshotName()
+	if err != nil {
+		return "", err
+	}
+	return name, testdb.BuildSnapshot(socketDir, name, Migrate)
 }
 
 // SnapshotTime is the time of the newest migration, in its name. The snapshot action's server

@@ -48,10 +48,11 @@ func run(argument string, builders []string) error {
 			return fmt.Errorf("%s %s: %w", builder, argument, err)
 		}
 	}
-	if err := daemontemplate.BuildSnapshot(argument); err != nil {
+	name, err := daemontemplate.BuildSnapshot(argument)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("buildtemplate: built %s for the Bazel snapshot\n", daemontemplate.SnapshotName)
+	fmt.Printf("buildtemplate: built %s for the Bazel snapshot\n", name)
 	return nil
 }
 

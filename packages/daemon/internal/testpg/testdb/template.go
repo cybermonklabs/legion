@@ -33,9 +33,6 @@ type Template struct {
 	template string
 	borrowed string
 
-	loadOnce sync.Once
-	loadErr  error
-
 	spare       chan spareClone
 	startSpares sync.Once
 	stopSpares  chan struct{}
@@ -50,9 +47,10 @@ type Template struct {
 type Steps struct {
 	// Migrate makes the template's form in the empty database at the URL it is given.
 	Migrate func(context.Context, string) error
-	// Load reads what this process needs from a database of the template's form. It runs on the
-	// template after Migrate or, where the process borrows a template it did not make, on its first
-	// clone. Nil for none.
+	// Load reads what this process needs from a database of the template's form. Main's process
+	// runs it once, before its first clone: on the template after Migrate or, where it borrows a
+	// template it did not make, which refuses connections, on a clone of it that it then drops. Nil
+	// for none.
 	Load func(context.Context, string) error
 	// Snapshot is the name of the template that a Bazel snapshot of the test's server holds
 	// (BuildSnapshot), which the process borrows in place of making one where BazelTemplateEnv is 1.
@@ -149,12 +147,6 @@ func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 	}
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
-	}
-	if s.borrowed != "" && s.steps.Load != nil {
-		s.loadOnce.Do(func() { s.loadErr = s.steps.Load(context.Background(), clone) })
-		if s.loadErr != nil {
-			t.Fatalf("testdb: load from %s, a clone of the borrowed template %s: %v", made.name, s.borrowed, s.loadErr)
-		}
 	}
 	return clone
 }
@@ -297,6 +289,11 @@ func (s *Template) prepare(dsn string) error {
 		if !immutable {
 			return fmt.Errorf("prepared template %s still allows connections", s.borrowed)
 		}
+		if s.steps.Load != nil {
+			if err := s.loadFromClone(ctx); err != nil {
+				return err
+			}
+		}
 		if s.borrowed == s.steps.Snapshot {
 			fmt.Fprintf(os.Stderr, "testdb: %s clones %s, the template of the server's Bazel snapshot, and migrates none\n", s.prefix, s.borrowed)
 		}
@@ -325,6 +322,26 @@ func (s *Template) prepare(dsn string) error {
 	return migrateTemplate(ctx, admin, s.prefix, name, templateURL, server, s.steps, started)
 }
 
+// loadFromClone runs Steps.Load on a clone of the borrowed template, and drops the clone.
+func (s *Template) loadFromClone(ctx context.Context) error {
+	name, err := s.newClone(s.prefix + "_load")
+	if err != nil {
+		return err
+	}
+	defer s.dropInBackground(name)
+	clone, err := DatabaseURL(s.server, name)
+	if err != nil {
+		return err
+	}
+	if clone, err = PoolBounded(s.server, clone); err != nil {
+		return err
+	}
+	if err := s.steps.Load(ctx, clone); err != nil {
+		return fmt.Errorf("load from %s, a clone of the borrowed template %s: %w", name, s.borrowed, err)
+	}
+	return nil
+}
+
 // migrateTemplate turns JIT off on name, a new database at templateURL, gives it the form of steps,
 // and closes it to connections.
 func migrateTemplate(ctx context.Context, admin Execer, prefix, name, templateURL, server string, steps Steps, started time.Time) error {
@@ -344,7 +361,7 @@ func migrateTemplate(ctx context.Context, admin Execer, prefix, name, templateUR
 	if err := testservicetiming.Template(took, server); err != nil {
 		return err
 	}
-	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
+	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
 	}
 	return nil
@@ -352,7 +369,8 @@ func migrateTemplate(ctx context.Context, admin Execer, prefix, name, templateUR
 
 // BuildSnapshot makes the template name with migrate on the PostgreSQL server that listens in
 // socketDir: the server of a Bazel snapshot action (bazel/postgres/pg_snapshot.sh). A test process
-// on a server restored from the snapshot borrows it where its Steps.Snapshot is name.
+// on a server restored from the snapshot borrows it where its Steps.Snapshot is name. Like the
+// package's other database names, name goes into SQL as it is, so it is lower case.
 func BuildSnapshot(socketDir, name string, migrate func(context.Context, string) error) error {
 	at := func(database string) string {
 		return (&url.URL{Scheme: "postgres", User: url.User("postgres"), Path: "/" + database,
@@ -365,7 +383,7 @@ func BuildSnapshot(socketDir, name string, migrate func(context.Context, string)
 		return fmt.Errorf("connect to the snapshot server: %w", err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
-	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		return fmt.Errorf("create the template database %s: %w", name, err)
 	}
 	return migrateTemplate(ctx, admin, name, name, at(name), "", Steps{Migrate: migrate}, started)
