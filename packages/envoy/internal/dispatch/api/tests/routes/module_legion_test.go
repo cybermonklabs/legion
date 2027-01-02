@@ -107,6 +107,7 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+	"POST /api/internal/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
 })
 
