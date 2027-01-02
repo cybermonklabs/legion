@@ -128,6 +128,10 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 		}, StartStep{Do: RestartProcess}},
+		{"a live session starts again only after the update of its pod", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
+			f.Worker.InPodRound = true
+		}, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a refused launch is settled", func(f *StartFacts) { f.Failure = FailureRefused }, StartStep{Do: RefuseLaunch}},
 		{"a failure that nothing explains is given back", func(f *StartFacts) { f.Failure = FailureOther }, StartStep{Do: ReturnFailure}},
 		{"a start behind a pod round waits for it", func(f *StartFacts) { f.Failure = FailurePodRound }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
