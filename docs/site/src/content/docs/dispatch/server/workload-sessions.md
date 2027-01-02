@@ -117,10 +117,15 @@ A workload session presents its token for that service's audience and names its 
 
 Each service verifies the token against its own issuers (signature by the issuer's published keys, `iss`, its own audience, `exp` and `nbf`), reads the account from the account claim and the workload from the instance claim, and reads the account's entry and the session's assignment.
 The proof must be signed by the key whose thumbprint the assignment names: Envoy checks it as `decideSession` checks a broker token's connection proof (`VerifyConnectionProof`), and the listener and Dispatch as `VerifyHeld` checks a broker token's DPoP proof.
-A person's account gives the session of that person, as a pod's session of that person is given, with no approval right.
-A project's account gives a session held to that one project, with no person and no service.
-At Envoy the session's authority, from which its context id, its role sends and its rights on the native path follow, is for a person's account the one a person's pod's token states with no projects: scope `person`, owner `theorem-session`, `on_behalf_of` `person:<login>`.
+A person's account gives the session of that person, as a pod's session of that person is given, with no approval right: each service marks it as a person's pod, so Dispatch refuses it the person's own decisions (`403 PERSON_POD_TOKEN`) as it refuses a pod.
+A project's account gives a session held to that one project, with no person and no service; where a caller is named by its person or its service (Idempotency-Keys, the listener's relay sockets, the access log), such a session is named by its principal, `project:<KEY>`, which every session of the project shares.
+At Envoy the session's authority, from which its context id and its role sends follow, is for a person's account the one a person's pod's token states with no projects: scope `person`, owner `theorem-session`, `on_behalf_of` `person:<login>`.
 For a project's account it is scope `named` with the one project, owner `legion-<project token>` as for a session of that project's Legion daemon, and `on_behalf_of` the account's principal, `project:<KEY>`.
+
+An actor's session runs on the `legacy` mail path alone.
+Its answer names no path and no program, so Envoy's NATS auth service reads it as a program that knows `legacy` only.
+A session whose stored path is `native` would sign in with two subscribes and no publish, and servers that let in `native` alone would refuse it.
+So do not move a session on `native` to an actor yet.
 
 | Refusal | Dispatch | Envoy's listener (log reason) | Envoy's NATS refusal label |
 | --- | --- | --- | --- |
@@ -155,5 +160,7 @@ Each service fences on its own record; the owner registers the move at each serv
 
 3. Until a service records the move, its row names the old assignment: it admits the old session and refuses the new one `ASSIGNMENT_MISMATCH`.
 
-So no service admits both sessions at one time.
+So no service admits both sessions at one time, once every replica runs with the settings.
+While the settings roll out, a connection that a replica admitted before it had them carries no label of an assignment, so no cut ends it, and a replica without them admits the old session after a move.
+So register no session until ten minutes after the last replica of each of the three services (Envoy's listener, Envoy's NATS auth service and Dispatch) runs with the settings: ten minutes is the longest a NATS login lasts.
 A move back is the same rule in the other direction.
