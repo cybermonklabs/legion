@@ -315,24 +315,24 @@ test("the indicator counts the writes out, names a late one, and clears when it 
 test.each([
   {
     answer: "a 404 that Dispatch marks as a replay",
-    line: /^Not confirmed: CORE-1 set to done — it may have been saved\. Dispatch's last answer: "refused"\./u,
+    line: /^Not confirmed: Answer to “Ship it\?” — it may have been saved\. Dispatch's last answer: "refused"\./u,
     replayed: true,
     status: 404,
   },
   {
     answer: "a 404 of its handler",
-    line: /^Not saved: CORE-1 set to done — refused$/u,
+    line: /^Not saved: Answer to “Ship it\?” — refused$/u,
     replayed: false,
     status: 404,
   },
   {
     answer: "the kept 422 of its first try",
-    line: /^Not saved: CORE-1 set to done — refused$/u,
+    line: /^Not saved: Answer to “Ship it\?” — refused$/u,
     replayed: true,
     status: 422,
   },
 ])(
-  "Pending changes says what became of a change whose answer was lost and whose repeat got $answer",
+  "Pending changes says what became of an answer to a question whose first try was lost and whose repeat got $answer",
   async ({ line, replayed, status }) => {
     jest.useFakeTimers();
     let sends = 0;
@@ -353,8 +353,8 @@ test.each([
     const { client, unmount } = mountIndicator();
     const writes = writesOf(client);
     try {
-      indicatorWrite(writes, "CORE-1 set to done", "PATCH", (bounds) =>
-        api.patchIssue("CORE-1", { status: "done" }, bounds)
+      indicatorWrite(writes, "Answer to “Ship it?”", "POST", (bounds) =>
+        api.answerAsk("ask-1", { expected_edited_at: null, selected: ["Ship"] }, bounds)
       );
       await tick(5_000);
       expect(sends).toBe(2);
