@@ -115,6 +115,7 @@ module protocol_executor {
       if (writes) advanceLogStart(2, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance })
       else keepSeq,
       dupLaunch' = if (writes and not(reserves)) dupLaunch.union(Set(tkt)) else dupLaunch,
+      keptProofs' = if (writes) keptProofs.filter(p => p.call != c) else keptProofs,
     },
     unfenced' = unfenced,
     keepInputs, keepTurns, keepPlans, keepResults, keepCheckpoint,
@@ -152,6 +153,7 @@ module protocol_executor {
       closedLaunch' = closedLaunch.union(Set(rt)),
     },
     busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    keptProofs' = keptProofs,
     lastStart' = lastStart, callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
     badLaunch' = badLaunch, badRetiredStart' = badRetiredStart,
     keepInputs, keepTurns, keepPlans, keepStarted, keepResults, keepWriter, keepCheckpoint,
@@ -179,11 +181,13 @@ module protocol_executor {
     inbox' = inbox, newest' = newest,
     reconciledAt' = reconciledAt, dupSeen' = dupSeen,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepStop, keepReaper, keepSeq,
+    keptProofs' = keptProofs,
   }
 
   action toolwrapGateClosed(c: str): bool = all {
     records.get(c) == "starting",
     busyCall != c,
+    keptProofs' = keptProofs,
     records' = records.set(c, "not_started"),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
@@ -196,6 +200,7 @@ module protocol_executor {
   action toolwrapDie(c: str): bool = all {
     records.get(c) == "starting",
     busyCall != c,
+    keptProofs' = keptProofs,
     records' = records.set(c, "not_started"),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
@@ -219,14 +224,79 @@ module protocol_executor {
       drvPhase' = if (mine) drvPhase.set(d, if (refused) "idle" else "reconciled") else drvPhase,
       drvSent' = if (refused and mine) drvSent.set(d, Set()) else drvSent,
       drvKilled' = if (refused and mine) drvKilled.set(d, Set()) else drvKilled,
-      drvMissing' = if (mine) drvMissing.set(d, if (refused) Set() else missing) else drvMissing,
+      drvMissing' = if (mine) drvMissing.set(d,
+        if (refused) Set() else missing.exclude(reconcileProofs(cmd).map(t => t.call))) else drvMissing,
       reconciledAt' = if (refused) reconciledAt else CALLS.mapBy(c =>
         if (cmd.calls.contains(c) and cmd.epoch > reconciledAt.get(c)) cmd.epoch else reconciledAt.get(c)),
     },
     busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
     dupSeen' = dupSeen, keepStarts,
-    keepGw, keepLease, keepLog, keepCrashes, keepStop, keepReaper, keepSeq,
+    settleProofs(reconcileProofs(cmd), pendingDeath),
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepCrashes, keepStop,
   }
+
+  action keepGateProof(c: str): bool = all {
+    records.get(c) == "starting", busyCall != c,
+    val t = trackedAttempt(c)
+    all {
+      claimedLaunch.contains(t),
+      keptProofs' = keptProofs.filter(p => p.call != c).union(Set(t)),
+      records' = records.set(c, "none"),
+    },
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    setPhysicalDying(withoutTracked(Set(c)), gateDeaths(c)),
+  }
+
+  action keepNoForkProof(t: Process): bool = all {
+    t.call != "", t.inc == currentInc, busyCall == "", records.get(t.call) == "none",
+    reservedLaunch.contains(t), not(closedLaunch.contains(t)),
+    not(callChildTracked(t)), not(physicalLive.contains(t)),
+    val runs = inbox.filter(cmd => cmd.kind == "run" and cmd.call == t.call and not(stale(cmd)))
+    all {
+      runs != Set(),
+      nondet cmd = runs.oneOf()
+      all {
+        inbox' = inbox.exclude(Set(cmd)),
+        newest' = newestWith(cmd),
+      },
+    },
+    keptProofs' = keptProofs.filter(p => p.call != t.call).union(Set(t)),
+    busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
+  }
+
+  action exResumeProof(c: str): bool = all {
+    busyCall == "",
+    val proofs = proofSettlements(Set(c), newest)
+    all {
+      proofs != Set(),
+      settleProofs(proofs, pendingDeath),
+    },
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepDrivers, keepExCore, keepCrashes, keepGhostOnly, keepStop,
+  }
+
+  action exReleaseFails: bool = all {
+    busyCall != "",
+    val t = trackedAttempt(busyCall)
+    all {
+      proofAllowed(t, busyEpoch),
+      settleProofs(Set(t), pendingDeath.union(gateDeaths(busyCall))),
+      records' = records.set(busyCall, "none"),
+      physicalLive' = withoutTracked(Set(busyCall)),
+    },
+    inbox' = inbox, newest' = newest, busyCall' = "", busyEpoch' = 0,
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepDrivers, keepCrashes, keepGhostOnly, keepStop,
+  }
+
+  def reconcileProofs(cmd: Cmd): Set[Process] =
+    if (stale(cmd)) Set() else proofSettlements(cmd.calls, cmd.epoch)
 
   action exKill(cmd: Cmd): bool = all {
     cmd.kind == "kill",
@@ -243,6 +313,7 @@ module protocol_executor {
         else records,
     },
     busyCall' = busyCall, busyEpoch' = busyEpoch,
+    keptProofs' = keptProofs,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
     setPhysicalDying(
       if (not(stale(cmd)) and (records.get(cmd.call) == "running" or records.get(cmd.call) == "starting"))
@@ -255,6 +326,7 @@ module protocol_executor {
   action procExit(c: str): bool = all {
     records.get(c) == "running",
     records' = records.set(c, "ok"),
+    keptProofs' = keptProofs,
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
   }
@@ -288,6 +360,7 @@ module protocol_executor {
     exited(records.get(c)),
     finished(c),
     records' = records.set(c, "none"),
+    keptProofs' = keptProofs,
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
     keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
   }
@@ -324,6 +397,7 @@ module protocol_executor {
     instance' = instance, retired' = retired, retirements' = retirements,
     cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
     badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart, keepLaunch,
+    keptProofs' = keptProofs,
   }
 
   pure val RELEASED = Set(false, true)
@@ -381,6 +455,7 @@ module protocol_executor {
     dropped.subseteq(startingIn(runCrashRecords(cmd))),
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newestWith(cmd),
     records' = without(runCrashRecords(cmd), dropped),
+    keptProofs' = keptProofs.filter(p => p.call != cmd.call),
     crashes' = crashes + 1,
     keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop,
     advanceLog(if (runTicketUnreserved(cmd.call)) 1 else 0),
@@ -410,8 +485,9 @@ module protocol_executor {
   action machineLost: bool = all {
     crashes < MAX_CRASHES,
     currentInc < MAX_CRASHES + 1,
-    inbox != Set() or busyCall != "" or CALLS.exists(c => records.get(c) != "none"),
+    inbox != Set() or busyCall != "" or keptProofs != Set() or CALLS.exists(c => records.get(c) != "none"),
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = 0, records' = CALLS.mapBy(_ => "none"),
+    keptProofs' = Set(),
     crashes' = crashes + 1,
     keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop, keepSeq,
     currentInc' = currentInc + 1, reaperAlive' = reaperAlive.set(currentInc, false),
@@ -500,7 +576,8 @@ module protocol_executor {
     lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
     reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
     physicalLive' = physicalLive, keepReaperFixedNoLaunch,
-    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    keptProofs' = keptProofs.exclude(Set(t)),
+    keepGw, keepLease, keepDrivers, keepExCore, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
   }
 
   // A tracked handoff closes the right: the launcher proves the child exists and hands it over.
@@ -536,18 +613,18 @@ module protocol_executor {
     val cl = closedLaunch.union(Set(t))
     // An abort that closes the last open right is itself a final discharge, so it carries the
     // aggregate in the same transition.
-    val settles = dischargedAfter(t.inc, reportsDelivered, cgroupAccepted, cl, physicalLive, pendingDeath) and
-      settledThrough.get(t.inc) < watermarkOf(t.inc)
+    val settles = settlesOnClose(t.inc, Set(t))
     all {
       closedLaunch' = cl,
       settledThrough' = if (settles) settledThrough.set(t.inc, watermarkOf(t.inc)) else settledThrough,
       settledBasis' = if (settles) settledBasis.set(t.inc, basisWith(t.inc, cgroupAccepted)) else settledBasis,
+      advanceLog(if (settles) 1 else 0),
     },
     reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
     badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
     lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath,
     reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
     physicalLive' = physicalLive, keepReaperFixedNoLaunch,
-    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop,
   }
 }

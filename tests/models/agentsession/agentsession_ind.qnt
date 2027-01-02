@@ -137,6 +137,7 @@ module agentsessionInd {
     P::sentAttempts.in(P::MODEL_ATTEMPTS.powerset()), P::pendingAttempts.in(P::MODEL_ATTEMPTS.powerset()),
     P::modelCharges.in(MODEL_CHARGES.powerset()), P::badModelAfterStop.in(Bool),
     P::reservedLaunch.in(PROCESSES.powerset()), P::claimedLaunch.in(PROCESSES.powerset()),
+    P::keptProofs.in(PROCESSES.powerset()),
     P::closedLaunch.in(PROCESSES.powerset()), P::dupLaunch.in(PROCESSES.powerset()),
     P::badLaunch.in(Bool), P::badDrain.in(Bool), P::drainIssued.in(CGROUP_REPORTS.powerset()),
     P::lastReserve.in(INCS.setOfMaps(0.to(2))), P::drainCovers.in(INCS.setOfMaps(0.to(2))),

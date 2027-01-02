@@ -109,6 +109,7 @@ module protocol_state {
   var callGeneration: str -> int
   var callInstance: str -> int
   var physicalLive: Set[Process]
+  var keptProofs: Set[Process]
   var instance: int -> int
   var retired: Set[int]
   // One `cgroup_retired` row per Stop request that retired an instance: the incarnation, the
@@ -186,7 +187,8 @@ module protocol_state {
   action keepGw = all { pending' = pending, toAck' = toAck, acked' = acked, sends' = sends, cancelSent' = cancelSent }
   action keepLease = all { leaseEpoch' = leaseEpoch, leaseLive' = leaseLive }
   action keepDrivers = all { drvEpoch' = drvEpoch, drvPhase' = drvPhase, drvSent' = drvSent, drvKilled' = drvKilled, drvMissing' = drvMissing }
-  action keepEx = all { inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records }
+  action keepExCore = all { inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records }
+  action keepEx = all { keepExCore, keptProofs' = keptProofs }
   action keepStopCore = all { pendingStops' = pendingStops, stopCount' = stopCount, stopCut' = stopCut, childrenDone' = childrenDone, completing' = completing }
   action keepStopInputs = all { waitingInputs' = waitingInputs, stopInputs' = stopInputs, settlingInputs' = settlingInputs, settledInputs' = settledInputs, consumedInputs' = consumedInputs, retryNeeded' = retryNeeded }
   action keepModel = all { sentAttempts' = sentAttempts, pendingAttempts' = pendingAttempts, modelCharges' = modelCharges, badModelAfterStop' = badModelAfterStop }
@@ -345,6 +347,60 @@ module protocol_state {
     if (ca.exists(r => r.inc == i and lost.exists(g => g.inc == i and g.instance == r.instance)))
       "session_cgroup"
     else "generations"
+
+  def trackedAttempt(c: str): Process =
+    { call: c, inc: callInc.get(c), generation: callGeneration.get(c), instance: callInstance.get(c) }
+
+  def gateDeaths(c: str): Set[Death] =
+    if (physicalLive.contains(trackedAttempt(c))) Set({ inc: callInc.get(c), instance: callInstance.get(c) }) else Set()
+
+  def proofAllowed(t: Process, epoch: int): bool = {
+    val c = t.call
+    val authorized = planned(c) and reservedLaunch.contains(t) and
+      t.inc <= currentInc and not(fenced.contains(currentInc))
+    val mayWrite = if (finished(c)) true
+      else if (starts.get(c) != 0) false
+      else if (startedIn(c)) true
+      else (fenceOk(epoch) or (claimedLaunch.contains(t) and not(closedLaunch.contains(t)))) and
+        not(reservedLaunch.exists(other => other.call == c and other != t and not(closedLaunch.contains(other))))
+    // A restart on this host can speak for its predecessor's file. A committed start binds
+    // the call to the same attempt even when it already has a result.
+    authorized and (not(startedIn(c)) or trackedProcess(t, c)) and mayWrite
+  }
+
+  def proofSettlements(calls: Set[str], epoch: int): Set[Process] =
+    keptProofs.filter(t => calls.contains(t.call) and records.get(t.call) == "none" and proofAllowed(t, epoch))
+
+  def proofResults(ps: Set[Process]): Set[str] = ps.map(t => t.call).filter(c => not(finished(c)))
+
+  def settlesOnClose(i: int, closed: Set[Process]): bool =
+    closed.exists(t => t.inc == i and not(closedLaunch.contains(t))) and
+      settledThrough.get(i) < watermarkOf(i) and
+      dischargedAfter(i, reportsDelivered, cgroupAccepted, closedLaunch.union(closed), physicalLive, pendingDeath)
+
+  action settleProofs(ps: Set[Process], deaths: Set[Death]): bool =
+    if (ps == Set()) all {
+      keptProofs' = keptProofs, keepLog, keepLaunchCore, keepSeq,
+      settledThrough' = settledThrough, settledBasis' = settledBasis, pendingDeath' = deaths,
+    }
+    else {
+      val writes = proofResults(ps)
+      val settles = ps.map(t => t.inc).filter(i => settlesOnClose(i, ps))
+      all {
+        keptProofs' = keptProofs.exclude(ps),
+        results' = CALLS.mapBy(c => results.get(c) + (if (writes.contains(c)) 1 else 0)),
+        statuses' = CALLS.mapBy(c => if (writes.contains(c)) Set("not_started") else statuses.get(c)),
+        unreachableSettled' = unreachableSettled,
+        keepInputs, keepTurns, keepPlans, keepStarted, keepWriter, keepCheckpoint,
+        closedLaunch' = closedLaunch.union(ps),
+        settledThrough' = INCARNATIONS.mapBy(i => if (settles.contains(i)) watermarkOf(i) else settledThrough.get(i)),
+        settledBasis' = INCARNATIONS.mapBy(i => if (settles.contains(i)) basisWith(i, cgroupAccepted) else settledBasis.get(i)),
+        reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
+        badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+        lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = deaths,
+        advanceLog(writes.size() + settles.size()),
+      }
+    }
 
   def logEmpty: bool = rowSeq == 0
 

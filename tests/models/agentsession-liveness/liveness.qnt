@@ -65,7 +65,7 @@ module liveness {
   val vars = (
     P::pending, P::toAck, P::acked, P::sends, P::cancelSent, P::leaseEpoch, P::leaseLive,
     P::drvEpoch, P::drvPhase, P::drvSent, P::drvKilled, P::drvMissing,
-    P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records,
+    P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records, P::keptProofs,
     P::inputs, P::unseen, P::turns, P::turnOver, P::cancelAsked, P::cancelledTurns,
     P::planTurn, P::replyNo, P::plannedBefore, P::doneBefore, P::plans, P::startEpoch,
     P::startCancelled, P::results, P::statuses, P::unreachableSettled, P::maxEpoch,

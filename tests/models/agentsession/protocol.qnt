@@ -22,6 +22,7 @@ module protocol {
     drvEpoch' = DRIVERS.mapBy(_ => 0), drvPhase' = DRIVERS.mapBy(_ => "idle"),
     drvSent' = DRIVERS.mapBy(_ => Set()), drvKilled' = DRIVERS.mapBy(_ => Set()), drvMissing' = DRIVERS.mapBy(_ => Set()),
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = 0, records' = CALLS.mapBy(_ => "none"),
+    keptProofs' = Set(),
     inputs' = DELIVERIES.mapBy(_ => 0), unseen' = false,
     turns' = 0, turnOver' = false, cancelAsked' = false, cancelledTurns' = Set(),
     planTurn' = CALLS.mapBy(_ => 0), replyNo' = CALLS.mapBy(_ => 0),
@@ -85,6 +86,12 @@ module protocol {
       any { exRun(cmd), exRunOpensOnly(cmd), exReconcile(cmd), exKill(cmd) },
     },
     exStart,
+    exReleaseFails,
+    all {
+      reservedLaunch != Set(),
+      nondet t = reservedLaunch.oneOf()
+      keepNoForkProof(t),
+    },
     all {
       unfinishedStarted != Set(),
       nondet call = unfinishedStarted.oneOf()
@@ -93,7 +100,7 @@ module protocol {
       settleUnreachable(d, call, cause),
     },
     nondet c = CALLS.oneOf()
-    any { procExit(c), exCollect(c), exForget(c) },
+    any { procExit(c), exCollect(c), exForget(c), keepGateProof(c), exResumeProof(c) },
   }
 
   action stopDriverStep =
@@ -336,6 +343,9 @@ module protocol {
     closedLaunch.subseteq(reservedLaunch),
     dupLaunch.subseteq(reservedLaunch),
     physicalLive.subseteq(claimedLaunch),
+    keptProofs.subseteq(reservedLaunch),
+    keptProofs.forall(t => CALLS.contains(t.call)),
+    CALLS.forall(c => keptProofs.filter(t => t.call == c).size() <= 1),
     cgroupEmpty.subseteq(drainIssued),
     not(badLaunch), not(badDrain),
     reservedLaunch.forall(t => INCARNATIONS.contains(t.inc) and (t.call == "" or CALLS.contains(t.call))),

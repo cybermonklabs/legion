@@ -33,8 +33,11 @@ module protocol_reaper {
     // generation), so the reaper answers each under that request, all with the one cutoff.
     reportsSent' = reportsSent.union(pendingStops.map(k => { inc: i, generation: gen.get(i), request: k, cutoff: cutoffOf(i, gen.get(i)) })),
     reportsDelivered' = reportsDelivered, lost' = lost,
-    keepReaperFixed, keepStop,
-    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepSeq,
+    // The recovery pass writes before the reaper starts ending processes. In particular, the
+    // process removals of this step do not help the proof's own evidence transaction settle.
+    settleProofs(proofSettlements(CALLS, newest), pendingDeath),
+    keepReaperFixedNoLaunch, keepStop,
+    keepGw, keepLease, keepDrivers, keepExCore, keepCrashes, keepGhostOnly,
   }
 
   // A reaper report is accepted only for the incarnation's current generation, with exactly the
@@ -275,6 +278,7 @@ module protocol_reaper {
     },
     inbox' = inbox, newest' = newest,
     records' = CALLS.mapBy(c => if (callInc.get(c) == i) "none" else records.get(c)),
+    keptProofs' = keptProofs,
     fenced' = fenced.union(Set(i)), physicalLive' = physicalLive.filter(p => p.inc != i),
     currentInc' = if (i == currentInc and currentInc < MAX_CRASHES + 1) currentInc + 1 else currentInc,
     reaperAlive' = reaperAlive.set(i, false),

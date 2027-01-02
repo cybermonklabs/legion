@@ -173,6 +173,22 @@ module agentsession {
   def oCallEntries(calls: Set[str], e: Entry): List[Entry] =
     CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) => l.append({ ...e, call: c }))
 
+  def oEvidenceEntry(i: int): Entry =
+    { ...NO_ENTRY, kind: "evidence_settled", author: "executor",
+      inc: i, coveredThrough: P::watermarkOf(i), basis: P::basisIn(i) }
+
+  def oProofRows(proofs: Set[Process]): List[Entry] =
+    CALL_ORDER.foldl({ closed: Set(), rows: [] }, (acc, c) => {
+      val selected = proofs.filter(t => t.call == c)
+      val closed = acc.closed.union(selected)
+      val result = oCallEntries(P::proofResults(selected), { ...NO_ENTRY, kind: "tool_result",
+        author: "executor", status: "not_started" })
+      val evidence = selected.fold([], (rows, t) =>
+        if (P::settlesOnClose(t.inc, closed) and not(P::settlesOnClose(t.inc, acc.closed)))
+          rows.append(oEvidenceEntry(t.inc)) else rows)
+      { closed: closed, rows: acc.rows.concat(result).concat(evidence) }
+    }).rows
+
   // The durable reservation of one admission. A Run writes it in its own transaction under the
   // Run's epoch. A standalone reservation uses the current lease epoch.
   def oLaunchRow(c: str, inst: int, epoch: int): Entry =
@@ -488,7 +504,27 @@ module agentsession {
 
   action toolwrapDie(c: str): bool = all { P::toolwrapDie(c), keepHistory }
 
-  action exReconcile(cmd: Cmd): bool = all { P::exReconcile(cmd), keepHistory }
+  action keepGateProof(c: str): bool = all { P::keepGateProof(c), keepHistory }
+
+  action keepNoForkProof(t: Process): bool = all { P::keepNoForkProof(t), keepHistory }
+
+  action exResumeProof(c: str): bool = all {
+    P::exResumeProof(c),
+    log' = log.concat(oProofRows(P::proofSettlements(Set(c), P::newest))),
+    startList' = startList,
+  }
+
+  action exReleaseFails: bool = all {
+    P::exReleaseFails,
+    log' = log.concat(oProofRows(Set(P::trackedAttempt(P::busyCall)))),
+    startList' = startList,
+  }
+
+  action exReconcile(cmd: Cmd): bool = all {
+    P::exReconcile(cmd),
+    log' = if (P::keptProofs == Set()) log else log.concat(oProofRows(P::reconcileProofs(cmd))),
+    startList' = startList,
+  }
 
   action exKill(cmd: Cmd): bool = all { P::exKill(cmd), keepHistory }
 
@@ -584,7 +620,11 @@ module agentsession {
       inc: i, generation: P::gen.get(i), request: P::stopCount }),
     startList' = startList,
   }
-  action endProcesses(i: int): bool = all { P::endProcesses(i), keepHistory }
+  action endProcesses(i: int): bool = all {
+    P::endProcesses(i),
+    log' = log.concat(oProofRows(P::proofSettlements(CALLS, P::newest))),
+    startList' = startList,
+  }
   action deliverReport: bool = all {
     P::reportsSent != Set(),
     nondet r = P::reportsSent.oneOf()
@@ -627,8 +667,7 @@ module agentsession {
   // watermark is discharged. Only this row, or an authenticated fence, clears the core's wait.
   action settleEvidence(i: int): bool = all {
     P::settleEvidence(i),
-    log' = log.append({ ...NO_ENTRY, kind: "evidence_settled", author: "executor",
-      inc: i, coveredThrough: P::watermarkOf(i), basis: P::basisIn(i) }),
+    log' = log.append(oEvidenceEntry(i)),
     startList' = startList,
   }
   // Every accepted admission commits its reservation before anything forks. The ticket's later
@@ -641,7 +680,11 @@ module agentsession {
   action dupReserveLaunch(t: Process): bool = all { P::dupReserveLaunch(t), keepHistory }
   action claimLaunch(t: Process): bool = all { P::claimLaunch(t), keepHistory }
   action handoffLaunch(t: Process): bool = all { P::handoffLaunch(t), keepHistory }
-  action abortLaunch(t: Process): bool = all { P::abortLaunch(t), keepHistory }
+  action abortLaunch(t: Process): bool = all {
+    P::abortLaunch(t),
+    log' = if (P::settlesOnClose(t.inc, Set(t))) log.append(oEvidenceEntry(t.inc)) else log,
+    startList' = startList,
+  }
   action fenceExecutor(d: str, i: int): bool = all {
     P::fenceExecutor(d, i),
     val closed = CALLS.filter(c => P::callInc.get(c) == i and oPlanned(c) and not(oFinished(c)))
@@ -726,7 +769,17 @@ module agentsession {
     nondet metered = Bool.oneOf()
     nondet estimated = Bool.oneOf()
     any { sendModel(d, a), finishStoppedAttempt(d, a, usage, metered, estimated) }
-  action progress = any { gatewayStep, driverStep, executorStep, expireOrphan, stopStep, reaperStep, modelStep, launchStep }
+  action proofRecoveryStep = any {
+    exReleaseFails,
+    all {
+      P::reservedLaunch != Set(),
+      nondet t = P::reservedLaunch.oneOf()
+      keepNoForkProof(t),
+    },
+    nondet c = CALLS.oneOf()
+    any { keepGateProof(c), exResumeProof(c) },
+  }
+  action progress = any { gatewayStep, driverStep, executorStep, proofRecoveryStep, expireOrphan, stopStep, reaperStep, modelStep, launchStep }
 
   action fault = any {
     gwCrash,
@@ -2823,6 +2876,129 @@ module agentsession {
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
       .expect(P::currentInc == 2 and oStartedIn("c1") and P::physicalLive.contains({ call: "c1", inc: 2, generation: 1, instance: 1 }) and
         countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 2 and Agrees)
+
+  action runHeldBeforeRelease =
+    queuedRunBeforeReservation
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+
+  run keptProofOnResumeTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .expect(P::records.get("c1") == "none" and P::callAttemptOpen("c1") and not(P::leaseLive))
+      .then(exResumeProof("c1"))
+      .expect(oStatuses("c1") == Set("not_started") and not(P::callAttemptOpen("c1")) and
+        not(oStartedIn("c1")) and startList.length() == 0 and Agrees)
+
+  run keptProofOnReconcileTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(P::drvMissing.get("d2") == Set() and P::records.get("c1") == "none" and
+        oStatuses("c1") == Set("not_started") and log[log.length() - 1].epoch == 0 and Agrees)
+      .then(markMayHaveRun("d2"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("not_started"))
+
+  run keptProofOnEndProcessesTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(keepGateProof("c1"))
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .expect(oStatuses("c1") == Set("not_started") and not(P::callAttemptOpen("c1")) and
+        P::reportsSent != Set() and not(P::exitEvidence) and Agrees)
+
+  pure val callRight = { call: "c1", inc: 1, generation: 1, instance: 1 }
+
+  action reservedProofPrefix =
+    queuedRunBeforeReservation.then(reserveLaunch("c1"))
+
+  run keptReservedProofNeedsLiveLeaseTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight))
+      .then(pause("d1"))
+      .expect(P::callAttemptOpen("c1") and not(oFinished("c1")))
+      .then(exResumeProof("c1").fail())
+
+  run keptReservedProofNeedsCurrentEpochTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .expect(P::leaseLive and P::leaseEpoch == 2 and P::newest == 1)
+      .then(exResumeProof("c1").fail())
+
+  run keptReservedProofWithLiveLeaseTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight))
+      .then(exResumeProof("c1"))
+      .expect(not(oStartedIn("c1")) and P::closedLaunch.contains(callRight) and
+        oStatuses("c1") == Set("not_started") and Agrees)
+
+  action preForkStop =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(handoffLaunch({ ...callRight, call: "" }))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch(callRight))
+
+  action reaperReportBeforeForkProof =
+    stopRequest
+      .then(endProcesses(1))
+      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 0 }))
+      .expect(P::callAttemptOpen("c1") and P::settledThrough.get(1) == 0)
+
+  run keptProofClosesUnderExistingResultTest =
+    preForkStop
+      .then(settleLostRun("d1", "c1"))
+      .then(reaperReportBeforeForkProof)
+      .then(keepNoForkProof(callRight))
+      .then(pause("d1"))
+      .then(exResumeProof("c1"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("may_have_run") and
+        P::settledThrough.get(1) == 2 and P::closedLaunch.contains(callRight) and
+        log[log.length() - 1].kind == "evidence_settled" and Agrees)
+
+  run keptProofCommitsResultBeforeEvidenceTest =
+    preForkStop
+      .then(reaperReportBeforeForkProof)
+      .then(keepNoForkProof(callRight))
+      .then(exResumeProof("c1"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("not_started") and
+        P::settledThrough.get(1) == 2 and P::closedLaunch.contains(callRight) and
+        log[log.length() - 2].kind == "tool_result" and
+        log[log.length() - 1].kind == "evidence_settled" and Agrees)
+
+  run releaseFailsAfterToolStartedTest =
+    runHeldBeforeRelease
+      .then(exReleaseFails)
+      .expect(oStartedIn("c1") and oStatuses("c1") == Set("not_started") and
+        startList.length() == 0 and P::busyCall == "" and P::records.get("c1") == "none" and
+        not(P::callAttemptOpen("c1")) and P::pendingDeath == Set({ inc: 1, instance: 1 }) and Agrees)
+
+  run keptProofSurvivesAnotherRestartTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exCrashWith(false, Set()))
+      .expect(P::currentInc == 3 and P::records.get("c1") == "none")
+      .then(exResumeProof("c1"))
+      .expect(oStatuses("c1") == Set("not_started") and Agrees)
+
+  run keptProofLostWithDirectoryTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(machineLost)
+      .expect(P::keptProofs == Set() and not(oFinished("c1")))
+      .then(exResumeProof("c1").fail())
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
@@ -2921,7 +3097,7 @@ module agentsessionTlc {
   val View = (
     (P::pending, P::toAck, P::acked, P::sends, P::cancelSent, P::leaseEpoch, P::leaseLive),
     (P::drvEpoch, P::drvPhase, P::drvSent, P::drvKilled, P::drvMissing),
-    (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records),
+    (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records, P::keptProofs),
     (P::inputs, P::unseen, P::turns, P::turnOver, P::cancelAsked, P::cancelledTurns),
     (P::planTurn, P::replyNo, P::plannedBefore, P::doneBefore, P::plans),
     (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced, P::unreachableSettled),
@@ -2947,7 +3123,7 @@ module agentsessionTlc {
       P::drvKilled.keys().mapBy(d => P::drvKilled.get(swap(d))),
       P::drvMissing.keys().mapBy(d => P::drvMissing.get(swap(d))),
     ),
-    (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records),
+    (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records, P::keptProofs),
     View._4, View._5, View._6, View._7, View._8,
   )
 
