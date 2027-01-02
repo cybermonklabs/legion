@@ -65,6 +65,18 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- In a terminal session, a person's direct `!` line runs in the session's working directory.
+  Claude Code supplies the parent process environment.
+  Codex supplies the environment of the recorded app server, including when a standby handles the thread.
+  If that environment is unavailable, the plugin refuses the command.
+  A managed worker leaves execution to its launcher.
+  Older workers receive the line as text.
+  The person gets the result when the command ends.
+  Claude Code offers the report as status.
+  Codex keeps it for the next prompt or tool call in the original thread, even if the person leaves and returns.
+  A model turn can stop while the command continues.
+  A timeout or session shutdown stops the command and its children.
+
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 

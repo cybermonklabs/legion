@@ -40,6 +40,7 @@ type answerFilter struct {
 
 	wrote   bool
 	words   int
+	given   int
 	shown   []byte
 	named   map[string]bool
 	dropped int
@@ -53,7 +54,11 @@ type answerFilter struct {
 }
 
 func newAnswerFilter(citations map[string]Hit, emit func(Event) error) *answerFilter {
-	return &answerFilter{citations: citations, emit: emit, named: make(map[string]bool), opened: -1}
+	given := make(map[string]bool, len(citations))
+	for _, hit := range citations {
+		given[hit.Key()] = true
+	}
+	return &answerFilter{citations: citations, emit: emit, given: len(given), named: make(map[string]bool), opened: -1}
 }
 
 func (f *answerFilter) reset() {
@@ -81,7 +86,7 @@ func (f *answerFilter) Close() error {
 	if err := f.Settle(); err != nil {
 		return err
 	}
-	return f.emit(End(f.words, len(f.named)))
+	return f.emit(Event{Name: contracts.GoingEventEnd, Data: EndData{Words: f.words, Items: len(f.named), Given: f.given}})
 }
 
 func (f *answerFilter) Cite(hit Hit) error {

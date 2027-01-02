@@ -48,7 +48,7 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
 export interface MoreMenuItemProps
   extends Pick<
     MoreRowProps,
-    "checked" | "held" | "href" | "label" | "name" | "onPress" | "opens" | "refusal"
+    "checked" | "held" | "href" | "label" | "name" | "onPress" | "opens" | "pending" | "refusal"
   > {
   readonly children: ReactNode;
   readonly onLeave?: () => void;
@@ -58,16 +58,18 @@ export interface MoreMenuItemProps
 export function MoreMenuItem({
   checked,
   children,
-  held: out = false,
+  held: kept = false,
   href,
   label,
   name,
   onLeave,
   onPress,
   opens,
+  pending = false,
   refusal,
   title,
 }: MoreMenuItemProps): ReactNode {
+  const out = kept || pending;
   const held = out || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
     "aria-busy": out || undefined,
