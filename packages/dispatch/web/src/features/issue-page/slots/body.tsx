@@ -12,10 +12,10 @@ import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
+import { focusIsLoose } from "../../../lib/roving";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
-import { focusIsLoose } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,

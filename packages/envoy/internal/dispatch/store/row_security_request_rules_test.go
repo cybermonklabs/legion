@@ -71,6 +71,7 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20270102042500_merge_window_queues_closed.up.sql":   {"merge_window_queues"},
 		"migrations/20270101230000_request_keys_closed.up.sql":          {"request_keys"},
 		"migrations/20270101230001_request_key_steps_closed.up.sql":     {"request_key_steps"},
+		"migrations/20270102040756_search_write_tables_closed.up.sql":   {"search_term_queue", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
