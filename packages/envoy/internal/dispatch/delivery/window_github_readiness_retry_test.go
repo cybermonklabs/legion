@@ -435,15 +435,16 @@ func TestAHeadWriteThatOpensAPullRequestTheSweepLeftOwedWakesTheRepair(t *testin
 // TestAHeadWriteThatOpensAPullRequestWhoseFactsAreUnreadWakesTheRepair: the sweep reads #7 of
 // acme/widgets while Dispatch holds no open head of it, and the read owes nothing. Then an event
 // makes its facts unread, or a policy fence of acme/widgets is recorded after the read and more
-// than the settle margin ago. The repair owes #7 a read, but it reads only open pull requests, so it
-// reads nothing and asks for no later run. The head write that then records #7 as open wakes the
-// repair, which reads #7. Where the window has not yet stored the repository, as at a start, and
-// the head names the repository in another case than the facts, the head write still wakes the
-// repair, which then waits for the window's first read.
+// than the settle margin ago, or a staging that passed holds #7 as a member while the default
+// branch moves past the commit the read saw. The repair owes #7 a read, but it reads only open pull
+// requests, so it reads nothing and asks for no later run. The head write that then records #7 as
+// open wakes the repair, which reads #7. Where the window has not yet stored the repository, as at a
+// start, and the head names the repository in another case than the facts, the head write still
+// wakes the repair, which then waits for the window's first read.
 //
-// Fails where the head write wakes the repair only for a read that owes a retry, or only where the
-// window holds the repository: #7 stays unread until the repair runs for another reason or the next
-// sweep.
+// Fails where the head write wakes the repair only for a read that owes a retry, not for each read
+// that the repair owes, or only where the window holds the repository: #7 stays unread until the
+// repair runs for another reason or the next sweep.
 func TestAHeadWriteThatOpensAPullRequestWhoseFactsAreUnreadWakesTheRepair(t *testing.T) {
 	t.Parallel()
 	const event = `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
@@ -459,6 +460,10 @@ func TestAHeadWriteThatOpensAPullRequestWhoseFactsAreUnreadWakesTheRepair(t *tes
 			insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
 			select repo, 4242, clock_timestamp() - interval '30 seconds', '{}' from facts`, headRepo: "acme/widgets"},
 		{name: "an event before the window's first read", unread: event, headRepo: "Acme/Widgets", noRepository: true},
+		{name: "a landing behind the base", unread: `with moved as (update merge_window_repositories set base_sha = 'base-2'
+				where repo = 'acme/widgets' returning repo)
+			insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+			select repo, gen_random_uuid(), gen_random_uuid(), 'base-2', '[{"number":7,"head":"head-7"}]', '[]', 'passed' from moved`, headRepo: "acme/widgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
