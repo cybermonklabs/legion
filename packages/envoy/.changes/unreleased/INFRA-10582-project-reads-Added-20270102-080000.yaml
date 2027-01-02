@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Three reads under `/api/internal` for Legion's own programs, each of one project:
+  `GET /projects/{key}/work` answers the order in which the project's issues start, for the daemon and `legion rank-readers`.
+  Where a cycle leaves no order that Dispatch can read, it says why, and gives the rank of each issue that is not done.
+  `GET /projects/{key}/held-tasks` answers the tasks of other projects' issues that the project's teams hold, for the daemon.
+  `GET /projects/{key}/admission-block` answers the newest admission block of the project's daemon, for `legion rank-readers`,
+  and 404 `ADMISSION_BLOCK_NOT_FOUND` where Dispatch holds none.
+  The `/api/v2` routes with the same facts still answer.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-10582

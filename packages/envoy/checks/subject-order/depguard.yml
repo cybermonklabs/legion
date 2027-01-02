@@ -1647,6 +1647,7 @@ linters:
         legion:
           list-mode: lax
           files:
+            - "**/dispatchops/projectcalls/**"
             - "**/internal/dispatch/issuerecords/**_test.go"
             - "**/internal/dispatch/legion/**_test.go"
             - "**/internal/dispatch/podview/**"
@@ -2431,6 +2432,8 @@ linters:
         shared:
           list-mode: lax
           files:
+            - "**/dispatchops/**"
+            - "!**/dispatchops/projectcalls/**"
             - "**/internal/dispatch/**"
             - "!**/internal/dispatch/answerswindow/**_test.go"
             - "!**/internal/dispatch/asof/**_test.go"

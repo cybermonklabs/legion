@@ -5,6 +5,7 @@ package apitest
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -19,7 +20,11 @@ type RosterGrant struct {
 
 func RequireOutsideRosterGrant(t *testing.T, answer *httptest.ResponseRecorder, want RosterGrant) {
 	t.Helper()
-	got := DecodeBody[struct{ Grants []RosterGrant }](t, WantStatus(t, "read the executing project's outside grants", answer, http.StatusOK)).Grants
+	read := DecodeBody[struct {
+		Grants    []RosterGrant `json:"grants"`
+		HeldTasks []RosterGrant `json:"held_tasks"`
+	}](t, WantStatus(t, "read the executing project's outside grants", answer, http.StatusOK))
+	got := slices.Concat(read.Grants, read.HeldTasks)
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("executing project's roster = %+v, want the single grant %+v", got, want)
 	}
