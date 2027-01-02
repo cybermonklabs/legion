@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -168,17 +167,12 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 
 const meaningGraphFirstTryWait = time.Second
 
-func (s *Store) firstTryWait() time.Duration {
-	wait, _ := s.locking.Deadline.Within(clock.Real(), meaningGraphFirstTryWait)
-	return wait
-}
-
 var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
 	var opened bool
 	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: s.firstTryWait(),
+		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			opened = true
 			if project == "" {

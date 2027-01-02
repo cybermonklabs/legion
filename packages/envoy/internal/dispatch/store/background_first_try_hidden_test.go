@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -213,7 +212,6 @@ func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
 		}
 		defer held.Release()
 	}
-	p.db.locking.Deadline = clock.Deadline{}
 	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
 	if recorded || !errors.Is(err, errFirstTryNoConnection) {
 		t.Fatalf("the first try beside a full pool = %t, %v, want %v", recorded, err, errFirstTryNoConnection)
