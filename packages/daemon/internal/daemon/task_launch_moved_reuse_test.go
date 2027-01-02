@@ -59,6 +59,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		back       bool
 		endWithin  bool
 		byCommand  bool
+		unnamed    bool
 		late       bool
 		launch     uint64
 	}{
@@ -72,6 +73,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a kept worker that gets its task by command, the child moved during the confirmation", kept: true, moveAt: 1, byCommand: true, launch: 1},
 		{name: "a kept worker that gets its task by command, the child moved as the launch saves its text", kept: true, moveAt: 2, byCommand: true, launch: 2},
+		{name: "a kept worker that gets its task by command and has named no session, the child moved during the confirmation", kept: true, unnamed: true, moveAt: 1, byCommand: true, launch: 1},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 		{name: "a new worker, the child moved while the daemon saved its launch", atSave: true},
 	} {
@@ -115,11 +117,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
 					t.Fatal(err)
 				}
-				r.sayReady(worker, m)
-				if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
-					t.Fatal(err)
+				if !row.unnamed {
+					r.sayReady(worker, m)
+					if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
+						t.Fatal(err)
+					}
+					snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, m.Claim(), prior, &place))
 				}
-				snapshot.Attempts = append(snapshot.Attempts, recordReadyTaskLaunch(t, st, m.Claim(), prior, &place))
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 				values ($1, 'LEGION', $1, 'Root', 'implementing', 1, 'in_progress', 'AZ', 1)`, moved); err != nil {

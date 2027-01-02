@@ -312,6 +312,69 @@ func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T)
 	}
 }
 
+// newImportedStartKeeping gives the imported task to a worker that no process runs and that kept its session.
+func newImportedStartKeeping(t *testing.T, ranModel, taskModel string) *importedStart {
+	t.Helper()
+	task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Model: taskModel, Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+	return newImportedStartOn(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) },
+		supervise.Claim{State: supervise.StateQueued, Generation: 3, Session: "ses-kept", SessionFile: "/sessions/kept.jsonl",
+			SessionRun: supervise.SessionRun{WorkerModel: ranModel, Backend: runtime.BackendOmp, Role: claim.RoleImplementer}})
+}
+
+func TestAnImportedStartOfAWorkerWithAKeptSessionStartsOneProcess(t *testing.T) {
+	t.Parallel()
+	const own, other = "new-provider/new-model", "old-provider/old-model"
+	for _, tc := range []struct{ name, ranModel string }{
+		{"the kept session ran the task's model", own},
+		{"the kept session ran another model", other},
+		{"the kept session has no model recorded", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newImportedStartKeeping(t, tc.ranModel, own)
+			first := p.deliver()
+			p.machine().Wait()
+			spawned, resumed, launch := p.rt.CallsOf("Spawn"), p.rt.CallsOf("Resume"), p.launch()
+			if first != nil || len(spawned)+len(resumed) != 1 || launch.ProcessGeneration == 0 {
+				second := p.deliver()
+				t.Fatalf("the first pass answered %v with %d spawns and %d resumes, launch 1 names process %d, and the next pass answered %v; want one process of launch 1 on the first pass",
+					first, len(spawned), len(resumed), launch.ProcessGeneration, second)
+			}
+		})
+	}
+}
+
+func TestAnImportedStartOfAWorkerWithAKeptSessionOfAnotherModelIsToldOnceInANewSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		refusedFirst bool
+	}{
+		{"the first start goes through", false},
+		{"the first start is refused before its process", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newImportedStartKeeping(t, "old-provider/old-model", "new-provider/new-model")
+			if tc.refusedFirst {
+				p.refuseBeforeTheProcess(staleLaunch)
+			}
+			p.deliverSettled()
+			if tc.refusedFirst {
+				p.waiting(1, staleLaunch.Code)
+				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+				p.nextPacedRead(2)
+			}
+			worker := p.readyWorker()
+			if spec := p.rt.CallsOf("Spawn")[0].Spec; spec.ResumeSession != "" || spec.ResumeSessionID != "" || worker.Session == "ses-kept" {
+				t.Fatalf("the task's process resumes %q (%q) in session %q, want a new session", spec.ResumeSession, spec.ResumeSessionID, worker.Session)
+			}
+			p.deliverSettled()
+			p.told(worker)
+		})
+	}
+}
+
 func TestAnOutageAfterAFailedResumeReturnsItsEventAndTheNextOneStartsTheLaunch(t *testing.T) {
 	t.Parallel()
 	r := newResumedBuild(t)

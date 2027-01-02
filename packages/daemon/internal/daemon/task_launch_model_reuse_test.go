@@ -259,13 +259,13 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 	}
 }
 
-// TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept gives an agent's next task another model or role
-// after an end that kept the worker's session. The task starts in a fresh session. A launch that did not finish is
-// searched for its process first.
 type searchesThatProveAbsence struct{ *launchSearches }
 
 func (searchesThatProveAbsence) TaskProcessMissProvesAbsence() bool { return true }
 
+// TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept gives an agent's next task another model or role
+// after an end that kept the worker's session. The task starts in a fresh session. A launch that did not finish is
+// searched for its process first.
 func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testing.T) {
 	t.Parallel()
 	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
@@ -554,6 +554,81 @@ func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
 			Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: session, Agent: "same-worker", Placement: &g.place}},
 			Report: &report.Receipt{ID: "report-" + step.task.ID, Issue: custodyTestIssue, Run: step.attempt, Launch: launch.Launch,
 				Session: session, Status: report.Accepted}})
+	}
+}
+
+// TestATaskOfAnotherRoleWaitsForATurnWhoseStartIsStillInTheInbox posts the start of a turn to the ready implementer.
+// The launch of a review that reads the worker before its machine has decided that event must not stop it.
+func TestATaskOfAnotherRoleWaitsForATurnWhoseStartIsStillInTheInbox(t *testing.T) {
+	t.Parallel()
+	const attempt = "0e3b9a52-1f43-4c55-8a0e-7c2d9b6f1a03"
+	g := newRoleSessionRig(t, "same-worker", claim.RoleImplementer, roleSessionTask("previous", "implementer", "same-worker"))
+	review := roleSessionTask("check", "reviewer", "same-worker")
+	team := g.take(review.ID, attempt)
+	reached, letGo := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	g.r.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if _, starts := ev.(supervise.StreamTurnStart); starts && token == g.worker {
+			close(reached)
+			<-letGo
+		}
+	}
+	if !g.r.sup.post(g.worker, supervise.StreamTurnStart{Claim: g.worker}) {
+		t.Fatal("setup: the supervisor took no event for the worker")
+	}
+	testwait.Receive(t, "the start of the turn to reach the worker's machine", reached)
+	mark, stops := movedTaskMark(g.r.rt), len(g.r.rt.CallsOf("Stop"))
+	untouched := func(when string, want supervise.ClaimState) {
+		t.Helper()
+		g.pass(team, review.ID, attempt, review, nil, g.previous)
+		if starts, stopped := movedTaskStarts(g.r.rt, mark), len(g.r.rt.CallsOf("Stop"))-stops; len(starts) != 0 || stopped != 0 || g.m.Claim().State != want {
+			t.Fatalf("%s the launch of the review started %s, stopped the implementer %d times and left it %s; want no start, no stop and %s",
+				when, roleSessionStarts(starts), stopped, g.m.Claim().State, want)
+		}
+	}
+	untouched("while the start of the turn waits in the inbox,", supervise.StateReady)
+	release()
+	moveTurnDecided(t, g.r.sup, g.worker)
+	untouched("during the turn,", supervise.StateWorking)
+	if !g.r.sup.post(g.worker, supervise.StreamTurnEnd{Claim: g.worker}) {
+		t.Fatal("the supervisor took no end of the turn")
+	}
+	moveTurnDecided(t, g.r.sup, g.worker)
+	g.pass(team, review.ID, attempt, review, nil, g.previous)
+	if starts := movedTaskStarts(g.r.rt, mark); len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != claim.RoleReviewer {
+		t.Fatalf("after the turn the launch of the review started %s, want one fresh Spawn as role %s", roleSessionStarts(starts), claim.RoleReviewer)
+	}
+}
+
+func TestATaskOfAnotherRoleOnAWorkerWithNoSessionStartsInItsOwnRole(t *testing.T) {
+	t.Parallel()
+	const agent = "same-worker"
+	for _, held := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
+		t.Run("the worker's last task ran as "+string(held), func(t *testing.T) {
+			t.Parallel()
+			task := dispatch.WorkflowTask{ID: "build", Role: string(claim.RolePlanner), Agent: agent, Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+			p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+			worker := mustClaimToken(t, custodyTestIssue, claim.Role(agent))
+			stored := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue, Role: held,
+				State: supervise.StateQueued, Generation: 1}
+			if _, err := p.st.PutClaim(p.ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.sup.restore(p.ctx, []supervise.Claim{stored}); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.deliver(); err != nil {
+				t.Fatalf("the launch pass: %v", err)
+			}
+			spawns := p.rt.CallsOf("Spawn")
+			if len(spawns) != 1 || spawns[0].Spec.Claim != worker {
+				t.Fatalf("the pass spawned %d processes (%+v), want one of %s", len(spawns), spawns, worker)
+			}
+			if got := spawns[0].Spec.Role; got != claim.RolePlanner {
+				t.Fatalf("the task of role %s started as role %s, with that role's prompt and GitHub App; want %s", claim.RolePlanner, got, claim.RolePlanner)
+			}
+		})
 	}
 }
 

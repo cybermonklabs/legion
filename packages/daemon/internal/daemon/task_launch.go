@@ -935,15 +935,13 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 	if awaited == nil || m.AwaitsReports() {
 		return false
 	}
-	if pod := podOf(awaited); pod != "" && c.UpdateRound == supervise.PodRound(pod) {
-		return true
+	pod := podOf(awaited)
+	if pods, ok := rt.(runtime.IssuePodReader); ok {
+		if live, read := pods.IssuePod(c.Issue); read {
+			return live != "" && live == pod
+		}
 	}
-	pods, ok := rt.(runtime.IssuePodReader)
-	if !ok {
-		return false
-	}
-	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && live == podOf(awaited)
+	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
@@ -1221,14 +1219,14 @@ func resolvedTaskRole(ctx context.Context, builder supervise.Specs, worker super
 }
 
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
-	if ran := cmp.Or(worker.SessionRun.Role, worker.Role); ran != "" && ran != role {
-		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, ran), "", nil
-	}
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
 	resolved, ok, err := resolvedTaskRole(ctx, builder, worker, role, launch)
 	if err != nil {
 		return "", "", err
+	}
+	if worker.Role != role {
+		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
 	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
