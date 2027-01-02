@@ -134,14 +134,11 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	if stored.originalBody != "" {
 		indexedBody = stored.originalBody
 	}
-	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(indexedBody) {
-		return nil, false, nil
-	}
 	hashes := make([]string, len(stored.rows))
 	for index, row := range stored.rows {
 		hashes[index] = row.textSHA256
 	}
-	spans, ok := itemblocks.Place(indexedBody, hashes)
+	spans, ok := itemblocks.PlaceIndexed(indexedBody, stored.owed, stored.bodySHA256, hashes)
 	if !ok {
 		return nil, false, nil
 	}

@@ -58,6 +58,7 @@ go_library(
         "interaction_nodes.go",
         "issue_backlink_counts.go",
         "issues.go",
+        "item_block_list.go",
         "item_block_nodes.go",
         "item_blocks.go",
         "kept_counts.go",
