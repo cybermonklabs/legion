@@ -1284,6 +1284,7 @@ While an activation waits for that table, search upkeep is not active, so the st
 So the transaction that drops such a table also records its step in `key_fills` as started and ended, for this release and for the one before it after a rollback.
 It drops first and writes that row second, because a batch of the fill locks its table before it takes the row.
 A batch that waited for the table fails, reads the row on its next try and passes the step over.
+A restore can open both steps again, and `endStepsOfLeavingTables` then ends each one whose table is gone.
 
 **The columns.**
 `drop column` also drops every index that reads the column.

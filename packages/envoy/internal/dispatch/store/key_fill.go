@@ -442,11 +442,16 @@ func endKeyFillStep(step string) string {
 }
 
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now. issue_role_holders left the fill in the release that dropped it,
+// the table left the key fill, its name is a view now, or a server dropped it with the older search upkeep. Where a table
+// of that upkeep still stands, its step stays open. issue_role_holders left the fill in the release that dropped it,
 // so its row stays, since a server of the release before adds a missing one again. It also takes the rows of such a table
 // out of waits_for, because no batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	leaving := []string{"issue_role_holders"}
+	gone, err := retiredUpkeepTablesGone(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	leaving := append(keyFillStepsOver(gone), "issue_role_holders")
 	for name, table := range classes {
 		if table.Leaving != "" || table.View {
 			leaving = append(leaving, name)
