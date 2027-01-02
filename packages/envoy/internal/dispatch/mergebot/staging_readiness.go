@@ -93,7 +93,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 }
 
 func readAfterRunEnd(e mergewindow.Evaluation, push StagingPush) bool {
-	return !e.InputReadAt.IsZero() && !push.CompletedAt.IsZero() && !e.InputReadAt.Before(push.CompletedAt)
+	return !e.PassAt.IsZero() && !push.CompletedAt.IsZero() && !e.PassAt.Before(push.CompletedAt)
 }
 
 func (b *Bot) holdsForReadiness(ctx context.Context, s Staging, push StagingPush) (held, moved bool, err error) {
