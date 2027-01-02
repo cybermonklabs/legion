@@ -86,15 +86,8 @@ func (h AdvisoryHold) String() string {
 	return fmt.Sprintf("backend %d held it %s over %d samples, running %q", h.PID, h.Held().Round(time.Microsecond), h.Samples, h.Query)
 }
 
-const sampleEvery = time.Millisecond
-
-func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop func() []AdvisoryHold) {
-	t.Helper()
-	return SampleAdvisoryHoldsEvery(t, pool, sampleEvery, key1, key2)
-}
-
-// SampleAdvisoryHoldsEvery is SampleAdvisoryHolds for a test that times its holds: each read of pg_locks takes every
-// partition of the lock table, so a short interval slows the holder.
+// SampleAdvisoryHoldsEvery reads which backends hold the lock, once in each interval, until stop answers what it saw. Each
+// read of pg_locks takes every partition of the lock table, so a short interval slows the holder.
 func SampleAdvisoryHoldsEvery(t testing.TB, pool *store.Pool, every time.Duration, key1, key2 int32) (stop func() []AdvisoryHold) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
