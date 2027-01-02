@@ -431,3 +431,29 @@ func TestAPutRefusesAVerdictThatIsNoBooleanBeforeItReadsTheWriter(t *testing.T) 
 		})
 	}
 }
+
+func TestProbeTheDaemonOfAPersonOffTheList(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	holds := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.BrokerTestProject)
+	holds.Person = "outsider@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, holds.Person, "full", "")
+	rig.Broker.Says("probe", holds)
+	path := "/api/v2/issues/" + rig.Issue(t, nil, "", "")
+	send := func(method, path, key string, body map[string]any) {
+		request := caller.Presenting(t, method, path, "probe", body)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		answer := rig.Serve(request)
+		t.Logf("PROBE %s %s key %q: %d replayed %t %.120s", method, path, key, answer.Code, apitest.Replayed(answer), answer.Body.String())
+	}
+	gates := map[string]any{"design_gates": []any{}, "design_gates_open": true}
+	send(http.MethodPatch, path, "before", gates)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
+	send(http.MethodGet, path, "", nil)
+	send(http.MethodPatch, path, "", map[string]any{"title": "Another title"})
+	send(http.MethodPatch, path, "after", gates)
+	send(http.MethodPatch, path, "before", gates)
+}
