@@ -229,6 +229,7 @@ go_test(
         "live_previous_test.go",
         "live_secrets_pure_test.go",
         "live_secrets_test.go",
+        "live_secrets_unit_test.go",
         "live_sessions_test.go",
         "live_setup_pure_test.go",
         "live_setup_test.go",
