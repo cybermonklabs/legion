@@ -4,7 +4,8 @@
 -- server or a migration writes. To load it again replaces it.
 --
 -- A statement that names the column node_kind says itself which node its row has, and each insert of the
--- server does. Its rows stay as they are, so a server that forgets a node is not hidden.
+-- server does. Its rows stay as they are, so a server that forgets a node is not hidden. For comments the
+-- name counts anywhere in the statement, so a copy that reads node_kind of another table gives no node.
 --
 -- The facts name no event (source_event 0), and the links in a row's words are not among them.
 
@@ -168,7 +169,8 @@ end $$;
 
 create function by_hand.read_statement() returns trigger language plpgsql as $$
 begin
-  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* ('insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M'))::text, true);
+  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* case tg_table_name when 'comments' then '\mnode_kind\M'
+    else 'insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M' end)::text, true);
   return null;
 end $$;
 
@@ -198,8 +200,10 @@ begin
     return new;
   end if;
   if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then
-    new.node_kind := item;
-    new.node_address := new.id::text;
+    if item = 'ask' then
+      new.node_kind := item;
+      new.node_address := new.id::text;
+    end if;
     return new;
   end if;
   if item = 'ask' then block := new.block_artifact_id; end if;

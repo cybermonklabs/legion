@@ -6,7 +6,7 @@
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
 // kept, as on a deployment. The graph holds who wrote an ask or a comment, when and about which
-// document, and the ask's answer, and the database refuses a row without its node: while the seed
+// document, and the ask's answer, and the database refuses an ask without its node: while the seed
 // writes these rows, the triggers of facts.HandWrittenRows give each one its node and its facts. The
 // one exception is a document's version: the module reads and writes a version's text only through
 // internal/dispatch/versions, so the seed writes each version, with its form row, by that package's

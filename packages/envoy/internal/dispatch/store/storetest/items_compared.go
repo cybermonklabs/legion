@@ -11,8 +11,8 @@ import (
 
 const itemsCompared = 20270101000200
 
-// RequireItemsFollowTheGraph runs the migration that compares every comment, question, answer and
-// follower with the graph, and fails the test where it stops. It connects by itself, because the
+// RequireItemsFollowTheGraph runs the migration that compares every question, answer and follower
+// with the graph, and fails the test where it stops. It connects by itself, because the
 // store's pool refuses a do block. A test of a program that writes such rows drops the facts of
 // hand-written rows (facts.DropHandWrittenRows) before the program runs, or the database gives those
 // rows what the program left out.

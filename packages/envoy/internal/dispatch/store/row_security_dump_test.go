@@ -11,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate counts the rows of every table with row security as the
@@ -21,7 +19,6 @@ import (
 func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	tables := readNames(t, database.Pool, `select relname::text from pg_class where relnamespace = 'public'::regnamespace
 		and relkind in ('r', 'p') and relrowsecurity order by 1`)
 	for _, asked := range []string{"projects", "project_privacy_preparations"} {

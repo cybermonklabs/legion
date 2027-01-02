@@ -4,8 +4,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func keyFilledTables() []string {
@@ -58,7 +56,6 @@ func TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries(t *testing.T) {
 func TestASavedCommentLeavesNoWordsInAQueue(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `alter table comments set (autovacuum_enabled = false)`)
 	queued := func() (pages int64) {

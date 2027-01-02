@@ -1,11 +1,11 @@
--- 20270101000200_items_compared.up.sql - each comment, each question, each answer and each follower says
--- what the graph says.
+-- 20270101000200_items_compared.up.sql - each question, each answer and each follower says what the graph
+-- says.
 --
 -- pgmigrate:statement-timeout 3h
 --
 -- The comparison has the form of 20261230193001, and that file says why it is a file of its own and why
--- a write beside it is seen whole or not at all. It reads every comment and every question, which can
--- outlast the limit of a statement.
+-- a write beside it is seen whole or not at all. It reads every question, which can outlast the limit of a
+-- statement.
 --
 -- The file repairs nothing. It stops and lists each row that differs from the graph, and never a value,
 -- because the address of a document is a path. What it compares as the guards do:
@@ -26,18 +26,6 @@ declare
   differs text;
 begin
   select string_agg(line, '; ' order by line) into differs from (
-    select 'comment ' || c.id || ' ' || case when copies.author is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
-        case when c.node_kind is distinct from 'comment' then 'node_kind' end,
-        case when c.node_address is distinct from c.id::text then 'node_address' end,
-        case when c.author is distinct from copies.author then 'author' end,
-        case when c.created_at is distinct from copies.created_at then 'created_at' end,
-        case when c.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
-        case when (c.anchor ->> 'artifact_id')::uuid is distinct from copies.anchor_artifact_id then 'anchor' end) end as line
-    from public.comments c
-    left join lateral public.comment_copies(c.id) copies on true
-    where (c.node_kind, c.node_address, c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid)
-      is distinct from ('comment', c.id::text, copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id)
-    union all
     select 'question ' || a.id || ' ' || case when copies.author is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
         case when a.node_kind is distinct from 'ask' then 'node_kind' end,
         case when a.node_address is distinct from a.id::text then 'node_address' end,
@@ -46,7 +34,7 @@ begin
         case when a.state is distinct from copies.state then 'state' end,
         case when a.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when a.block_artifact_id is distinct from copies.block_artifact_id then 'block_artifact_id' end,
-        case when quoted.held is distinct from quoted.stated then 'anchor' end) end
+        case when quoted.held is distinct from quoted.stated then 'anchor' end) end as line
     from public.asks a
     left join lateral public.ask_copies(a.id) copies on true
     cross join lateral (

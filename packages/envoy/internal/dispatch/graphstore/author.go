@@ -340,7 +340,9 @@ func AuthorOnlyKinds() []string {
 // first statement (checkBaseValues): a node of kind and id at visibility author is refused with a
 // VisibilityNotAdmittedError naming the kind the graph addresses it by (AddressKind), unless the
 // read registry admitted that kind (AdmitAuthorOnly). Any other visibility passes, the values the
-// attribute takes being CheckAttributeValue's to hold.
+// attribute takes being CheckAttributeValue's to hold. A writer that keeps a thing out of the
+// store and so reaches no node write - a comment past the address bound (api's CommentStored) -
+// asks it itself, so the thing is refused as its node would have been.
 func CheckVisibilityAdmitted(kind, id, visibility string) error {
 	if visibility != VisibilityAuthor {
 		return nil
