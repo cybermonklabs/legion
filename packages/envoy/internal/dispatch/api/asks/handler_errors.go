@@ -5,5 +5,9 @@ import (
 )
 
 func init() {
-	apirefusal.Forwards(AskKit.Refuse)
+	apirefusal.Forwards(
+		AskKit.Refuse,
+		AskKit.Decode,
+		AskKit.ReadBody,
+	)
 }

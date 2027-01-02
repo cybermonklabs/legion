@@ -61,12 +61,6 @@ func DismissedScaleMessagePairs(t *testing.T, shape *DismissedScaleShape, label 
 	if tag.RowsAffected() != int64(count) {
 		t.Fatalf("seeded %d %s replies, want %d", tag.RowsAffected(), label, count)
 	}
-	SeedExec(t, shape.Database, "the "+label+" messages' nodes", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:' || $1::text, target]
-		from messages where target = 'session:' || $2::text and starts_with(body, $3::text || ' ')
-		on conflict do nothing
-	`, DismissedScaleLogin, DismissedScaleSession, label)
 }
 
 func MarkDismissedScaleThreads(t *testing.T, shape *DismissedScaleShape, count int) {

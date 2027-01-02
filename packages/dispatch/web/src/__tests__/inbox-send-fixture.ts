@@ -1,10 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Comment, InboxRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the Inbox motion hold reads bare pointermove and pointerleave.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, api } from "../api/client";
-import type { Comment, InboxRow } from "../api/types";
 import { focusLost } from "../components/focus-place";
 import {
   installInboxApiMocks,

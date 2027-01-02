@@ -475,8 +475,7 @@ export type GithubAging =
       readonly ageMs: number;
     }
   | { readonly kind: "token"; readonly githubUserId: number; readonly expiresInMs: number }
-  | { readonly kind: "pending_link"; readonly person: string; readonly ageMs: number }
-  | { readonly kind: "read_claim" };
+  | { readonly kind: "pending_link"; readonly person: string; readonly ageMs: number };
 
 export async function ageGithubState(
   aging: GithubAging,
