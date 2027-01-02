@@ -69,13 +69,20 @@ type boundariesEvidence struct {
 
 func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	r := s.r
-	architect := s.childArchitectAtWork(t)
-	plan := r.documentOf(s.child, "tasks.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: s.child, ArtifactID: plan, Version: 1}, false); status != http.StatusOK {
-		t.Fatalf("the child's architect registers the child's plan = %d %s, want 200", status, body)
+	planned := s.worker != nil
+	from := s.unparkChild(t)
+	if !planned {
+		architect := s.childArchitect(t, from, true)
+		plan := r.documentOf(s.child, "tasks.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: architect.grant(), Issue: s.child, ArtifactID: plan, Version: 1}, false); status != http.StatusOK {
+			t.Fatalf("the child's architect registers the child's plan = %d %s, want 200", status, body)
+		}
 	}
 	worker, identity := s.childTaskTurn(t)
+	if planned {
+		s.childArchitect(t, from, false)
+	}
 	s.worker = worker
 	before := s.childEvidence(t, worker, identity)
 
@@ -168,26 +175,39 @@ func (e boundariesEvidence) same(o boundariesEvidence) bool {
 		e.saved.TaskLaunch == o.saved.TaskLaunch && e.saved.Claim == o.saved.Claim && e.saved.Session == o.saved.Session && slices.Equal(e.steps, o.steps)
 }
 
-func (s *boundariesRun) childArchitectAtWork(t *testing.T) *stepClaimant {
+func (s *boundariesRun) unparkChild(t *testing.T) int {
 	t.Helper()
 	r := s.r
 	var issue struct {
-		Status string   `json:"status"`
-		Labels []string `json:"labels"`
+		Status string `json:"status"`
 	}
 	s.read(t, "/api/v1/issues/"+s.child, &issue)
 	from := len(r.rt.Calls())
+	for token, c := range r.claims {
+		if c.issue == s.child && c.role != claim.RoleArchitect {
+			r.ended[token] = true
+		}
+	}
 	if issue.Status != "todo" && issue.Status != "in_progress" {
 		if status, answer := s.person(t, http.MethodPatch, "/api/v1/issues/"+s.child, map[string]any{"status": "todo", "labels": []string{"legion"}}); status != http.StatusOK {
 			t.Fatalf("the person's todo of %s = %d %s, want 200", s.child, status, answerNote(answer))
 		}
 	}
+	return from
+}
+
+func (s *boundariesRun) childArchitect(t *testing.T, from int, wait bool) *stepClaimant {
+	t.Helper()
+	r := s.r
 	token := r.tokenOf(s.child, claim.RoleArchitect)
 	c, known := r.claims[token]
-	if !known {
+	launches := launchesSince(r.rt, token, from)
+	switch {
+	case !known && (wait || len(launches) != 0):
 		return r.workerOf(s.child, claim.RoleArchitect)
-	}
-	if launches := launchesSince(r.rt, token, from); len(launches) != 0 {
+	case !known:
+		return nil
+	case len(launches) != 0:
 		c.attach(launches[len(launches)-1].Spec)
 	}
 	return c
@@ -213,12 +233,23 @@ func (s *boundariesRun) childTaskTurn(t *testing.T) (*stepClaimant, reportTaskId
 		}
 		return false
 	})
-	text, body, ok := strings.Cut(brief.Message, "\n\nTask report identity: ")
 	var identity reportTaskIdentity
-	if !ok || !strings.HasPrefix(text, "Work on task ") || json.Unmarshal([]byte(body), &identity) != nil || identity.Run == "" || identity.Launch == 0 {
-		t.Fatalf("the child's worker %s was briefed with %q, want a task with its launch identity", worker.token, brief.Message)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's launch of the child's task on "+worker.session, func() bool {
+		for _, attempt := range readTypedPlan(t, s.client, s.child).Attempts {
+			for _, launch := range attempt.Launches {
+				if launch.Session == worker.session && launch.EndedAt == nil {
+					identity.Run, identity.Launch = attempt.ID, launch.Number
+				}
+			}
+		}
+		return identity.Run != ""
+	})
+	if before, begun := worker.begunAt(brief); begun {
+		worker.awaitTurn(brief, before)
+	} else {
+		worker.startTurn(brief)
 	}
-	worker.startTurn(brief)
+	t.Logf("the child's worker %s took %q in attempt %s launch %d", worker.token, strings.SplitN(brief.Message, "\n", 2)[0], identity.Run, identity.Launch)
 	return worker, identity
 }
 
