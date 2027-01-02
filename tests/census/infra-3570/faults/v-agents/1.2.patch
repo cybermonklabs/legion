@@ -1,0 +1,19 @@
+Fault: The daemon drops the agent key of a task that needs an earlier task of the same key, so D runs in an agent of its own instead of the session of its key cd
+Expect: the two cd tasks share one session: D ran as \S+-task-[0-9a-f]+ in session ses_task-\S+ on attempt \S+, and C as \S+-cd in session ses_cd_\S+ on attempt \S+
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -773,6 +773,13 @@
+ 		return string(claim.RoleArchitect)
+ 	}
+ 	key := taskAgentIdentity(attempt.Definition.Agent)
++	for _, need := range attempt.Definition.Needs {
++		for _, other := range snapshot.Attempts {
++			if other.Definition.ID == need && other.Definition.Agent == attempt.Definition.Agent && key != string(claim.RoleArchitect) {
++				key = ""
++			}
++		}
++	}
+ 	for prior := attempt.Previous; prior != ""; {
+ 		a, found := taskAttemptOf(snapshot, prior)
+ 		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
