@@ -117,3 +117,25 @@ func TestMigrationBindsPositionalAndFlagOperands(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationRegisteredLeafUsesRowsForRemovedFlags(t *testing.T) {
+	for _, args := range [][]string{{"read", "--issue", "DSP-7"}, {"read", "--issue=DSP-7"}} {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, func(name string) string {
+			t.Errorf("Retired flag read a setting: %s", name)
+			return ""
+		}, Stdio{Stdout: &stdout, Stderr: &stderr}, nil, func(r Registrar) {
+			r.Migrate(clikit.MigrationRow{
+				Old:   "dispatch read --issue KEY",
+				Class: clikit.MigrationSplit,
+				New:   []string{"dispatch issue inspect KEY", "dispatch artifact inspect KEY/spec"},
+			})
+			r.Add(r.Root(), &cobra.Command{Use: "read REF", Run: func(*cobra.Command, []string) {
+				t.Error("Retired flag ran the leaf")
+			}}, Command{Declaration: clikit.Declaration{Right: clikit.NoRight, Arguments: []clikit.Argument{{Name: "REF", Required: true}}}})
+		})
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "dispatch issue inspect DSP-7") || !strings.Contains(stderr.String(), "dispatch artifact inspect DSP-7/spec") {
+			t.Errorf("dispatch %v exit %d, stdout %q, stderr %q", args, code, stdout.String(), stderr.String())
+		}
+	}
+}

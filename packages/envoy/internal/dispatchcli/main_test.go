@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit"
@@ -133,5 +136,44 @@ func TestProgramFixture(t *testing.T) {
 		} else {
 			t.Logf("dispatch %v exit %d, stdout %q, stderr %q", row.args, row.exit, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestProgramBuiltInSteps(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/probe" {
+			t.Errorf("Built-in operation: %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	env := map[string]string{"DISPATCH_URL": server.URL, "DISPATCH_TOKEN": "fixture", "DISPATCH_STATE_DIR": dir}
+	group := func(r Registrar) {
+		cmd := &cobra.Command{Use: "view STEP", Short: "Read a built-in resource"}
+		r.Add(r.Group("sample", "Work with samples"), cmd, Command{
+			Declaration: clikit.Declaration{Right: clikit.NoRight, Arguments: []clikit.Argument{{Name: "STEP", Required: true}}},
+			Steps:       []tools.Step{{Name: "probe", Role: tools.Main, Route: tools.Route{Method: http.MethodGet, Path: "/probe", Document: tools.Unlisted}}},
+			Run: func(ctx context.Context, x Exec, args []string) error {
+				_, err := x.Step(ctx, args[0], StepInput{}, nil)
+				return err
+			},
+		})
+	}
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, func(name string) string { return env[name] }, Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+		return code, stdout.String(), stderr.String()
+	}
+	if code, stdout, stderr := run("help", "--json"); code != 0 || !strings.Contains(stdout, `"name":"probe","role":"main"`) || stderr != "" || calls.Load() != 0 {
+		t.Errorf("Built-in help exit %d, calls %d, stdout %q, stderr %q", code, calls.Load(), stdout, stderr)
+	}
+	if code, _, stderr := run("sample", "view", "probe"); code != 0 || stderr != "" || calls.Load() != 1 {
+		t.Errorf("Declared step exit %d, calls %d, stderr %q", code, calls.Load(), stderr)
+	}
+	if code, _, stderr := run("sample", "view", "wrong"); code != 1 || !strings.Contains(stderr, "UNDECLARED_STEP") || calls.Load() != 1 {
+		t.Errorf("Undeclared step exit %d, calls %d, stderr %q", code, calls.Load(), stderr)
 	}
 }
