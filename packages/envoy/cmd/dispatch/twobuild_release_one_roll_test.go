@@ -469,7 +469,7 @@ func awaitReleaseOnePassRecorded(t *testing.T, database *store.Store, lease, wha
 func releaseOneTableDigests(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	tables := releaseOneStrings(t, database, "list the tables",
-		`select tablename from pg_tables where schemaname = 'public' and tablename <> all($1) order by tablename`, releaseOneRetiredTables)
+		`select tablename from pg_tables where schemaname = 'public' order by tablename`)
 	digests := map[string]string{}
 	for _, table := range tables {
 		var digest string
@@ -479,12 +479,6 @@ func releaseOneTableDigests(t *testing.T, database *store.Store) map[string]stri
 		digests[table] = digest
 	}
 	return digests
-}
-
-// releaseOneRetiredTables are the tables that the worker drops, or drops columns of, while it removes the older search
-// upkeep (store.RetireSearchUpkeep). It does so at a time of its own, so a digest could find one gone.
-var releaseOneRetiredTables = []string{
-	"embedding_issue_sources", "embeddings", "search_coverage_counts", "search_coverage_deltas", "search_coverage_issues",
 }
 
 func releaseOneQuietTables(t *testing.T, database *store.Store, span time.Duration) map[string]string {

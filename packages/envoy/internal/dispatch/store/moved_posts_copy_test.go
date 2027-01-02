@@ -17,10 +17,17 @@ import (
 
 const movedFirstPost = "00000000-0000-0000-0000-000000000001"
 
+func openMovedPostsBase(t *testing.T) *store.Store {
+	t.Helper()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	storetest.FinishOlderUpkeepRemoval(t, database.Pool.Config().ConnString())
+	return database
+}
+
 func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShapes) {
 	t.Helper()
 	ctx := context.Background()
-	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	database := openMovedPostsBase(t)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
@@ -426,7 +433,7 @@ func TestACopyRunResumesWhereItStopped(t *testing.T) {
 func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	database := openMovedPostsBase(t)
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
@@ -501,7 +508,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			database := openMovedPostsBase(t)
 			exec := func(sql string, args ...any) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
@@ -555,7 +562,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			database := openMovedPostsBase(t)
 			exec := func(sql string, args ...any) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {

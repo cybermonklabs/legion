@@ -111,7 +111,7 @@ func (frame CapturedFrame) Post() string {
 
 const ReleaseOneUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
-const EmbedQueueColumns = `{embedding,model,embedded_hash,embedded_at,attempt_count,confirmed_failures,next_attempt_at,pending_since,dead,dead_model}`
+const EmbedQueueColumns = `{embedding,model,embedded_hash,embedded_at,pending_since}`
 
 var AuditedRows = map[string]struct{ Post, Of string }{
 	"messages":                       {Post: `$1->>'id'`},

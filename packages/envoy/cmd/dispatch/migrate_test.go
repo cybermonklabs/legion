@@ -506,7 +506,10 @@ func copiedPostsBase(t *testing.T) *store.Store {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, base)
+		if err := storetest.MigrateThrough(ctx, database, base); err != nil {
+			return err
+		}
+		return storetest.RemoveOlderUpkeep(ctx, databaseURL)
 	})
 	migrateSQL(t, db, migrateProject)
 	return db

@@ -33,7 +33,10 @@ func openMovedPostsBase(t *testing.T) *store.Store {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, base)
+		if err := storetest.MigrateThrough(ctx, database, base); err != nil {
+			return err
+		}
+		return storetest.RemoveOlderUpkeep(ctx, databaseURL)
 	})
 	movedExec(t, database.Pool, `
 		insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice');
