@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 type GoingDeps struct {
 	// Answerer answers one question from what Dispatch holds, for the three going

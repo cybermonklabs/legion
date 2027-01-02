@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 import (
 	"encoding/json"
@@ -6,11 +6,10 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-
 	"strconv"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -49,7 +48,7 @@ func readGoingPages[T any](query url.Values, key func(T) string, read func(url.V
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return nil, answer, err
 		}
-		var page Page[T]
+		var page wirekit.Page[T]
 		if err := json.Unmarshal(answer.Body, &page); err != nil {
 			return nil, agentwire.CallAnswer{}, fmt.Errorf("decode a page of a list: %w", err)
 		}
