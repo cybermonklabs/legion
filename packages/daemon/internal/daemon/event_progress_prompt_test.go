@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -19,9 +18,13 @@ func TestAPromptReachesAnAgentWhileAModelTotalsReadOfAnotherFactIsHeld(t *testin
 	var watch atomic.Pointer[eventProgressRequest]
 	r := newEventProgressRig(t, &watch, nil)
 	worker := r.worker(claim.RoleArchitect)
-	worker.awaitAlone(worker.workedAlone())
-	worker.waitState(supervise.StateReady)
-	launch := r.d.claim(worker.token).Generation
+	worker.awaitAlone(1)
+	var launch uint64
+	testwait.Eventually(t, "the architect to be free for an operator task after its startup turn", func() bool {
+		held := r.d.claim(worker.token)
+		launch = held.Generation
+		return freeForAnOperatorTask(held)
+	})
 	clock := holdReadClock(r.stepRecordsRig)
 	held := watchEventProgress(&watch, worker)
 	close(held.release)
