@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,25 @@ type TextCut struct {
 	Limit  int
 	Dir    string
 	Capped func() bool
+}
+
+// SpillIndexName is the file in a TextCut's Dir that lists each file the cut wrote there, one
+// SpillIndexLine of JSON on each line.
+const SpillIndexName = "index.jsonl"
+
+// SpillIndexVersion is the version of SpillIndexLine, which each line of the spill index names in
+// its v field.
+const SpillIndexVersion = 1
+
+// SpillIndexLine declares one line of the spill index; TextCut is its one writer. V is
+// SpillIndexVersion, File is the name of the spill file in the index's directory, Limit is the
+// number of characters the printed output kept, and Bytes is the size of the rest that the file
+// holds.
+type SpillIndexLine struct {
+	V     int    `json:"v"`
+	File  string `json:"file"`
+	Limit int    `json:"limit"`
+	Bytes int    `json:"bytes"`
 }
 
 // AddOutputFlags adds --json and --fields to a result command.
@@ -203,7 +223,10 @@ func (c *TextCut) apply(text string) string {
 	}
 	out, rest := start(fmt.Sprintf("[The answer is longer than %d characters; the rest is in %s]\n", c.Limit, file.Name()))
 	_, err = io.WriteString(file, rest)
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err = errors.Join(err, file.Close()); err == nil {
+		err = c.index(file.Name(), len(rest))
+	}
+	if err != nil {
 		_ = os.Remove(file.Name())
 		return unsaved(err)
 	}
@@ -218,6 +241,19 @@ func (c *TextCut) create() (*os.File, error) {
 		return nil, err
 	}
 	return os.CreateTemp(c.Dir, "answer-*.txt")
+}
+
+func (c *TextCut) index(file string, size int) error {
+	line, err := json.Marshal(SpillIndexLine{V: SpillIndexVersion, File: filepath.Base(file), Limit: c.Limit, Bytes: size})
+	if err != nil {
+		return err
+	}
+	index, err := os.OpenFile(filepath.Join(c.Dir, SpillIndexName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = index.Write(append(line, '\n'))
+	return errors.Join(err, index.Close())
 }
 
 func decodePointerToken(token string) (string, bool) {
