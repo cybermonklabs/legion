@@ -1,4 +1,6 @@
-// Package mergebot holds the JSON shapes of what Dispatch answers of the merge bot.
+// Package mergebot holds the JSON shapes of what Dispatch answers of the merge bot. Its database holds
+// rows in the shapes BuildObjectRef, BuildContainerEnd, BaseRun and BuildTargetReportBatch, so a member
+// that changes its JSON name there is lost in the rows already stored.
 package mergebot
 
 import "time"
