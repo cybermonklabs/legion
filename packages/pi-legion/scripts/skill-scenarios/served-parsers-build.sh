@@ -37,6 +37,7 @@ for served in "$@"; do
     if [ -f "$work/sources/$name/go.work" ]; then export GOWORK=$work/sources/$name/go.work; fi
   else
     cp -RL "$source/packages/envoy" "$work/sources/$name/packages/envoy"
+    if [ -d "$source/dispatch" ]; then cp -RL "$source/dispatch" "$work/sources/$name/dispatch"; fi
     chmod -R u+w "$work/sources/$name"
     export GOWORK=off
   fi

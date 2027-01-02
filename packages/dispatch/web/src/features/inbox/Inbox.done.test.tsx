@@ -13,6 +13,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -28,6 +29,7 @@ import {
   answerAskAnswers,
   answerInboxDismisses,
   answerIssueComments,
+  answerRoute,
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -36,7 +38,9 @@ import { pressMadeIn } from "../../components/focus-place";
 import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { replyRow } from "../threads/replies-fixture";
+import { agentRow, replyRow } from "../threads/replies-fixture";
+import { writesOf } from "../writes/useWrites";
+import { threadMark } from "./dismiss-fixture";
 import {
   answerEntry,
   answeredAsk,
@@ -60,7 +64,7 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
-import { answeredReferenceRoute } from "./list-row";
+import { answeredReferenceRoute, rowId } from "./list-row";
 import { clearReplyDraft } from "./reply-drafts";
 
 pressEachControlAtItsOwnPlace();
@@ -160,6 +164,10 @@ function askRead(ask: Ask, answers: AskAnswer[]): AskRead {
   };
 }
 
+function muteRoute() {
+  return answerRoute<(body: unknown) => Promise<MarkV2>>("PATCH", "/api/v2/me/marks/thread/*");
+}
+
 function row(id: string): HTMLElement {
   return shortRow(id);
 }
@@ -245,6 +253,298 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
       row("reply:c1").querySelector('[data-inbox-dismiss="reply:c1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: A dismissed root");
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("Done offers Move to Inbox on a muted ask reassigned to the reader", async () => {
+  const user = userEvent.setup();
+  const restored = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  doneReads({
+    answers: () => answersPage([replyEntry({ ask_state: "open", waiting_on_person: "alice" })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T06:00:00Z", {
+        muted: true,
+        subject: "Which release path?",
+      }),
+    ],
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+    const thread = within(row("reply:ask-1"));
+    expect(thread.getByText("Muted", { exact: true })).toBeInTheDocument();
+    await user.click(thread.getByRole("button", { name: "Move to Inbox: Which release path?" }));
+    await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
+    expect(restored.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:ask-1"] });
+  } finally {
+    unmount();
+  }
+});
+
+test("e cannot restore the same Done row while its Mute's answer is out", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<MarkV2>();
+  const mute = muteRoute().mockReturnValue(answer.promise);
+  const restore = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  const id = "reply:c1";
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [
+      replyRow("c1", {
+        dismissed_at: "2026-10-08T06:00:00Z",
+        muted: false,
+        subject: "Replay window",
+      }),
+    ],
+  });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([id]));
+    act(() => row(id).focus());
+    await user.keyboard("m");
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+    act(() => row(id).focus());
+    await user.keyboard("e");
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .filter(({ subject }) => subject === "dismiss:dismissed")
+    ).toHaveLength(1);
+    expect(restore).not.toHaveBeenCalled();
+    expect(rowIds()).toEqual([id]);
+
+    await act(async () => answer.resolve(threadMark("c1", true)));
+    await waitFor(() =>
+      expect(
+        within(row(id)).getByRole("button", { name: "Move to Inbox: Replay window" })
+      ).not.toHaveAttribute("aria-disabled")
+    );
+    act(() => row(id).focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+    expect(restore.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [id] });
+  } finally {
+    await act(async () => answer.resolve(threadMark("c1", true)));
+    unmount();
+  }
+});
+
+test("Done rows from a server that sends no muted draw no Mute and keep their restore actions", async () => {
+  const user = userEvent.setup();
+  const mute = muteRoute().mockResolvedValue(threadMark("c1", true));
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" })],
+  });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    const ordinary = within(row("reply:c1"));
+    await within(pane()).findByRole("button", { name: "Move to Inbox: Replay window" });
+    expect(screen.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
+    expect(screen.queryByText("Muted", { exact: true })).toBeNull();
+    expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
+    act(() => row("reply:c1").focus());
+    await user.keyboard("m");
+    expect(mute).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+function headOf(place: HTMLElement): HTMLElement {
+  const head = place.querySelector<HTMLElement>("[data-ask-head-controls]");
+  if (head === null) throw new Error("the card draws no head controls");
+  return head;
+}
+
+function threadControls(head: HTMLElement): string[] {
+  return [...head.querySelectorAll("button")]
+    .filter((button) => button.closest("[data-ask-more-menu]") === null)
+    .map((button) => button.getAttribute("aria-label") ?? "")
+    .filter((name) => /^(Mute|Dismiss|Move to Inbox): /u.test(name));
+}
+
+test.each([
+  ["the head", "button"],
+  ["More", "menuitem"],
+] as const)(
+  "the open thread's card draws Mute before Dismiss in its head, and as a row of More where the head hides it, and Mute in %s mutes the thread",
+  async (_place, role) => {
+    const user = userEvent.setup();
+    const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
+      "PATCH",
+      "/api/v2/me/marks/thread/c1"
+    ).mockResolvedValue(threadMark("c1", true));
+    const thread = replyRow("c1", { muted: false, subject: "Replay window" });
+    doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+    const restoreViewport = besideTheColumn();
+    restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
+    const { unmount } = renderInbox("/");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+      await within(pane()).findByRole("button", { name: "Dismiss: Replay window" });
+      const head = headOf(pane());
+      expect(threadControls(head)).toEqual(["Mute: Replay window", "Dismiss: Replay window"]);
+      const inHead = within(head).getByRole("button", { name: "Mute: Replay window" });
+      const place = inHead.closest<HTMLElement>("[data-head-mute]");
+      if (place === null) throw new Error("Mute in the head has no place that gives way");
+      const more = within(head).getByRole("button", { name: /^More/u });
+      await user.click(more);
+      const shown = await screen.findByRole("menu", { name: /^More/u });
+      await within(shown).findByRole("menuitem", { name: "Open page" });
+      expect(within(shown).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+      await user.click(more);
+      if (role === "button") {
+        await user.click(inHead);
+      } else {
+        restores.push(spyOn(place, "getClientRects").mockReturnValue([] as unknown as DOMRectList));
+        await user.click(more);
+        const menu = await screen.findByRole("menu", { name: /^More/u });
+        const row = await within(menu).findByRole("menuitem", { name: "Mute: Replay window" });
+        expect(row).not.toHaveAttribute("data-inbox-mute");
+        await user.click(row);
+      }
+      await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+      expect(mute.mock.calls[0]?.[0]).toEqual({ muted: true, version: thread.version });
+    } finally {
+      unmount();
+      restoreViewport();
+    }
+  }
+);
+
+test("a question's thread opened in the pane draws no Mute in its head and offers Mute as a row of its More", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
+    "PATCH",
+    "/api/v2/me/marks/thread/q1"
+  ).mockResolvedValue(threadMark("q1", true));
+  const thread = replyRow("q1", { kind: "ask", muted: false, subject: "Hand the lease back?" });
+  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})));
+  const { unmount } = renderInbox("/");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:q1"]));
+    await within(pane()).findByRole("button", { name: "Dismiss: Hand the lease back?" });
+    const head = headOf(pane());
+    expect(threadControls(head)).toEqual(["Dismiss: Hand the lease back?"]);
+    expect(head.querySelector("[data-head-mute], [data-inbox-mute]")).toBeNull();
+    await user.click(within(head).getByRole("button", { name: /^More/u }));
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    await user.click(
+      await within(menu).findByRole("menuitem", { name: "Mute: Hand the lease back?" })
+    );
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+    expect(mute.mock.calls[0]?.[0]).toEqual({ muted: true, version: thread.version });
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("a thread from a server that sends no muted draws nothing of Mute in its head or its More", async () => {
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [replyRow("c1", { subject: "Replay window" })],
+  });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
+  const { unmount } = renderInbox("/");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    await within(pane()).findByRole("button", { name: "Dismiss: Replay window" });
+    const head = headOf(pane());
+    expect(threadControls(head)).toEqual(["Dismiss: Replay window"]);
+    expect(head.querySelector("[data-head-mute], [data-inbox-mute]")).toBeNull();
+    const more = head.querySelector<HTMLElement>("[data-ask-more]");
+    if (more === null) throw new Error("the head draws no More");
+    await user.click(more);
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    expect((await within(menu).findAllByRole("menuitem")).length).toBeGreaterThan(0);
+    expect(within(menu).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("an Agent conversation offers no Mute: its head, its More and m leave it alone", async () => {
+  const user = userEvent.setup();
+  const mute = muteRoute().mockResolvedValue(threadMark("a1", true));
+  const thread = agentRow("a1");
+  const id = rowId({ kind: "thread", thread });
+  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+  const restoreViewport = besideTheColumn();
+  restores.push(
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const { unmount } = renderInbox("/");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([id]));
+    await within(pane()).findByRole("button", { name: /^Dismiss: / });
+    const head = headOf(pane());
+    expect(threadControls(head)).toHaveLength(1);
+    expect(head.querySelector("[data-head-mute], [data-inbox-mute]")).toBeNull();
+    const more = head.querySelector<HTMLElement>("[data-ask-more]");
+    if (more === null) throw new Error("the head draws no More");
+    await user.click(more);
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    expect((await within(menu).findAllByRole("menuitem")).length).toBeGreaterThan(0);
+    expect(within(menu).queryByRole("menuitem", { name: /^Mute/u })).toBeNull();
+    await user.keyboard("{Escape}");
+    act(() => row(id).focus());
+    await user.keyboard("m");
+    await afterFrameAndTasks();
+    expect(mute).not.toHaveBeenCalled();
+    expect(rowIds()).toEqual([id]);
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("in Done a muted thread's head says Muted in its status place and offers no Mute, and an ordinary dismissal's head offers Mute", async () => {
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [
+      replyRow("c2", { dismissed_at: "2026-10-08T06:00:00Z", muted: true, subject: "Stays muted" }),
+      replyRow("c1", {
+        dismissed_at: "2026-10-08T05:00:00Z",
+        muted: false,
+        subject: "Replay window",
+      }),
+    ],
+  });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c2", "reply:c1"]));
+    await within(pane()).findByRole("button", { name: "Move to Inbox: Stays muted" });
+    const muted = headOf(pane());
+    expect(threadControls(muted)).toEqual(["Move to Inbox: Stays muted"]);
+    expect(muted.querySelector("[data-ask-head-status] [data-inbox-muted]")).toHaveTextContent(
+      "Muted"
+    );
+    await user.click(row("reply:c1"));
+    await within(pane()).findByRole("button", { name: "Move to Inbox: Replay window" });
+    const ordinary = headOf(pane());
+    expect(threadControls(ordinary)).toEqual([
+      "Mute: Replay window",
+      "Move to Inbox: Replay window",
+    ]);
+    expect(ordinary.querySelector("[data-inbox-muted]")).toBeNull();
   } finally {
     unmount();
     restoreViewport();

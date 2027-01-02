@@ -71,7 +71,10 @@ func editTokenTourSteps() []TourStep {
 			}
 			if stale {
 				for _, op := range []map[string]any{{"op": "replace", "find": "Nothing yet", "with": "Something now"}, {"op": "delete", "block": "note"}} {
-					apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK)
+					apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
+						"ops":          []map[string]any{op},
+						"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, document).Token},
+					}, http.StatusOK)
 				}
 				AwaitSettled(t, tour.Database, document)
 			}

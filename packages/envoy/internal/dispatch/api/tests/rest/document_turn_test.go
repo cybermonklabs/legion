@@ -17,7 +17,7 @@ import (
 )
 
 func turnRebuild(artifactID, name string) turnRequest {
-	return turnRequest{name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/rebuild", body: map[string]any{}}
+	return turnRequest{name: name, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/rebuilds", body: map[string]any{}}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -103,7 +103,7 @@ func TestARebuildThatWaitedJudgesTheDocumentItFindsThen(t *testing.T) {
 		process, busy, _ := open(t)
 		document := apitest.EmptyDocument(t, process.handler, busy.Key, "Draft notes").ID
 		holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
-		removal := process.send(t, turnRequest{name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + document})
+		removal := process.send(t, turnRequest{name: "the removal", method: http.MethodDelete, target: "/api/v2/artifacts/" + document})
 		if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
 			t.Errorf("behind a writer of its issue the removal is not in memory: %s", place)
 		}

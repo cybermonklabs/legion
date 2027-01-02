@@ -64,6 +64,10 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
   A token file hands on both fields.
   This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.
 
+- An answer says with `envoy_sends` that the stack lets the session store its own messages to agents, and the one word that means so is `own`.
+  Without it a host sends them through the listener, so no machine needs a setting for it.
+  A token file hands this on, too.
+
 - A client whose host names mail paths also asks for the word `member` in its token's rights (`envoy_member`): `full` for a person who sees every public project, `limited` for one who sees only the projects that name them.
   It has no option of its own, since only the services of the new mail path read the word.
   A host that names no path does not ask for it, because a role service that does not know the word refuses rights that have it.

@@ -26,55 +26,64 @@ func seesUnknownReplySource(ctx context.Context, q Queryer, viewer model.Viewer)
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, q Queryer, events []model.Event, viewer, planViewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, q Queryer, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
-	var cuts []EventCut
-	var plans []recordedPlan
+	var page eventPage
 	for i := range events {
 		event, reader := &events[i], viewer
-		isPlan := event.Type == model.PlanRecordedEventType
-		if isPlan {
+		if event.Type == model.PlanRecordedEventType {
 			reader = planViewer
 		}
 		if access.SeesEveryRow(reader) {
 			continue
 		}
-		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
-		hideWorkflowEventActor(event, reader)
-		switch {
-		case !ReadsReceipt(reader, *event):
-			withhold(event)
-		case isPlan:
-			plan, err := decodeRecordedPlan(event)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, plan)
-		case contracts.IsDispatchChildEvent(event.Type):
-			withheld, err := withholdHiddenChild(event, sees)
-			if err != nil {
-				return err
-			}
-			if !withheld {
-				projectChildEventParent(event, reader)
-			}
-		default:
-			cut, cuttable, err := EventCutOf(event)
-			if err != nil {
-				return err
-			}
-			if cuttable {
-				cuts = append(cuts, cut)
-			}
+		if err := page.add(event, reader); err != nil {
+			return err
 		}
 	}
-	if err := s.cutEventPayloads(ctx, q, viewer, cuts); err != nil {
+	if err := s.cutEventPayloads(ctx, q, viewer, page.cuts, seesEveryProject); err != nil {
 		return err
 	}
-	_, err := projectRecordedPlans(ctx, q, plans, planViewer)
+	_, err := projectRecordedPlans(ctx, q, page.plans, planViewer)
 	return err
+}
+
+type eventPage struct {
+	cuts  []EventCut
+	plans []recordedPlan
+}
+
+func (p *eventPage) add(event *model.Event, reader model.Viewer) error {
+	hideWorkflowEventActor(event, reader)
+	switch {
+	case !ReadsReceipt(reader, *event):
+		withhold(event)
+	case event.Type == model.PlanRecordedEventType:
+		plan, err := decodeRecordedPlan(event)
+		if err != nil {
+			return err
+		}
+		p.plans = append(p.plans, plan)
+	case contracts.IsDispatchChildEvent(event.Type):
+		withheld, err := withholdHiddenChild(event, func(project string) bool { return slices.Contains(reader.Sees, project) })
+		if err != nil {
+			return err
+		}
+		if !withheld {
+			projectChildEventParent(event, reader)
+		}
+	default:
+		cut, cuttable, err := EventCutOf(event)
+		if err != nil {
+			return err
+		}
+		if cuttable {
+			p.cuts = append(p.cuts, cut)
+		}
+	}
+	return nil
 }
 
 func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool,

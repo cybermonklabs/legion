@@ -37,10 +37,14 @@ var (
 //
 // Taken says whether an order is taken at all before ctx ends. It gives none.
 // TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
+//
+// TaskWaits says that the daemon's notice of launch reached the agent's Envoy session, by a way that need not pass
+// through the runner. The runner then holds the launch as it holds one whose notice it gave the agent itself.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
 	Taken(ctx context.Context) bool
+	TaskWaits(conversation string, launch journal.Launch) error
 	TurnAdmission
 }
 
@@ -89,6 +93,16 @@ func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (boo
 	default:
 		return false, ErrNotKnown
 	}
+}
+
+func (r *runner) TaskWaits(conversation string, launch journal.Launch) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing || conversation != r.conversation {
+		return ErrStale
+	}
+	r.waitsFor(launch)
+	return nil
 }
 
 func (r *runner) Compact(ctx context.Context, conversation, instructions string) (Compaction, error) {
