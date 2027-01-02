@@ -38,15 +38,15 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	require.NoError(t, err)
 	daemon.Publish = append(slices.Clone(daemon.Publish), natsgrant.Daemon().Publish...)
 	words := natslayout.StoreAccountWords()
-	dispatch := natsgrant.Dispatch(testMachine, words)
-	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
-	atNative := func(kind string, grant natsgrant.Permissions, families natsgrant.FamilyGrant) natsgrant.Permissions {
+	atNative := func(kind string, families natsgrant.FamilyGrant) natsgrant.Permissions {
+		grant, err := natsgrant.ListenerEntry(kind, testMachine, words, true, nil)
+		require.NoError(t, err)
 		return natslayout.AtNative(kind, natsgrant.FamilyDeny(grant, families))
 	}
 	return map[string]natsgrant.Permissions{
-		natsgrant.KindDispatch:        atNative(natsgrant.KindDispatch, dispatch, natsgrant.FamilyGrantDispatch),
-		natsgrant.KindListener:        atNative(natsgrant.KindListener, natsgrant.Listener(testMachine, words), natsgrant.FamilyGrantListener),
-		natsgrant.KindWebhookListener: atNative(natsgrant.KindWebhookListener, natsgrant.WebhookListener(testMachine, words), natsgrant.FamilyGrantListener),
+		natsgrant.KindDispatch:        atNative(natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch),
+		natsgrant.KindListener:        atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
+		natsgrant.KindWebhookListener: atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
 		natsgrant.KindDaemon:          daemon,
 		natslayout.KindSession:        session,
 		natslayout.KindProgram:        program,

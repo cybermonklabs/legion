@@ -62,7 +62,7 @@ func declaredStreams() []string {
 
 func nativeStores(streams []string) ([]nativeStore, error) {
 	placed := []nativeStore{
-		{bus.Stream, JetStreamAccount, append(bus.StreamCapturableSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")},
+		{bus.Stream, JetStreamAccount, append(bus.StreamCapturableSubjects(), native.SessionListPrefix+"*", native.DeadLetterPrefix+"*.*")},
 		{native.MailboxStream, MailboxesAccount, []string{native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}},
 	}
 	for n := range topology.RoleMailStreams {
@@ -311,7 +311,11 @@ func (n *nativeBuilder) clients() {
 		{kvStream + bus.MergeStateBucket, []string{purgeByPattern + "%s"}},
 	}
 	for _, bucket := range watchedBuckets {
-		reaches = append(reaches, reach{kvStream + bucket, []string{info, get, keys, create, control, jsAPI + "CONSUMER.DELETE.%s.>"}})
+		calls := []string{info, get, create, control, jsAPI + "CONSUMER.DELETE.%s.>"}
+		if bucket != bus.PrivateProjectsBucket {
+			calls = append(calls, keys)
+		}
+		reaches = append(reaches, reach{kvStream + bucket, calls})
 	}
 	for _, r := range reaches {
 		for _, call := range r.calls {

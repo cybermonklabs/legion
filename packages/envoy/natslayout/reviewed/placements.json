@@ -58,7 +58,6 @@
   { "step": "first-hold", "kind": "role-service", "user": "role-service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "session", "user": "", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "static", "user": "", "account": "CLIENTS" },
-
   { "step": "containment", "kind": "clickhouse", "user": "clickhouse", "account": "CLICKHOUSE" },
   { "step": "containment", "kind": "operator", "user": "service", "account": "CLIENTS" },
   {
@@ -204,5 +203,37 @@
   { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
   { "step": "native", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "native", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
-  { "step": "native", "kind": "static", "user": "", "account": "$G" }
+  { "step": "native", "kind": "static", "user": "", "account": "$G" },
+  {
+    "step": "native",
+    "kind": "operator",
+    "user": "operator-notifications",
+    "account": "JETSTREAM"
+  },
+  { "step": "native", "kind": "backup", "user": "backup-notifications", "account": "JETSTREAM" },
+  {
+    "step": "native",
+    "kind": "jsread",
+    "user": "jsread-notifications",
+    "account": "READER_JETSTREAM"
+  },
+  { "step": "native", "kind": "operator", "user": "operator-cistate", "account": "CISTATE" },
+  { "step": "native", "kind": "backup", "user": "backup-cistate", "account": "CISTATE" },
+  { "step": "native", "kind": "jsread", "user": "jsread-cistate", "account": "READER_CISTATE" },
+  { "step": "native", "kind": "listener", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
+  { "step": "native", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "daemon", "user": "service", "account": "DAEMON" },
+  { "step": "native", "kind": "clickhouse", "user": "clickhouse", "account": "CLICKHOUSE" },
+  { "step": "native", "kind": "wake-advisories", "user": "service", "account": "WAKES" },
+  { "step": "native", "kind": "audit-drill", "user": "audit-drill", "account": "AUDIT_DRILL" },
+  {
+    "step": "native",
+    "kind": "audit-drill-control",
+    "user": "audit-drill-control",
+    "account": "AUDIT_DRILL"
+  }
 ]

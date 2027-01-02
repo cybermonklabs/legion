@@ -866,6 +866,9 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}
+	if layout.Step == natslayout.StepNative {
+		grant = natslayout.AtNative(string(entry.Kind), grant)
+	}
 	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
 }
 
