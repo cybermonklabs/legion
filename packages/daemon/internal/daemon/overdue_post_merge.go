@@ -70,10 +70,7 @@ func (w *workflowRuntime) tellOverduePostMergeChecks(ctx context.Context, snapsh
 			if err != nil {
 				return err
 			}
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return err
-			}
-			queued = true
+			_ = row // E control c-routed-actions overdue: the route to the issue's architect is deleted.
 		}
 		return nil
 	})
