@@ -658,21 +658,7 @@ func TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay(t *testing.T) {
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 
-	response := f.send(t, http.MethodGet, checkInTarget(f.Issue)+"?include=timeline", nil, "alice")
-	requireStatus(t, "read the timeline", response, http.StatusOK, "")
-	var underWay []string
-	for _, task := range apitest.DecodeBody[struct {
-		Timeline struct {
-			Tasks []struct {
-				Key      string `json:"key"`
-				UnderWay bool   `json:"under_way"`
-			} `json:"tasks"`
-		} `json:"timeline"`
-	}](t, response).Timeline.Tasks {
-		if task.UnderWay {
-			underWay = append(underWay, task.Key)
-		}
-	}
+	underWay := f.timelineUnderWay(t, "alice")
 	form := f.reportForm(t, f.Issue)
 	var listed []string
 	for _, task := range form.Tasks {
@@ -702,4 +688,50 @@ func TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay(t *testing.T) {
 	if !slices.ContainsFunc(advice, func(line string) bool { return strings.Contains(line, "Pat Builder sees task names") }) {
 		t.Fatalf("the report's advice does not name Pat Builder: %q", advice)
 	}
+}
+
+func (f checkInFixture) timelineUnderWay(t *testing.T, who string) []string {
+	t.Helper()
+	response := f.send(t, http.MethodGet, checkInTarget(f.Issue)+"?include=timeline", nil, who)
+	requireStatus(t, who+" reads the timeline", response, http.StatusOK, "")
+	var underWay []string
+	for _, task := range apitest.DecodeBody[struct {
+		Timeline struct {
+			Tasks []struct {
+				Key      string `json:"key"`
+				UnderWay bool   `json:"under_way"`
+			} `json:"tasks"`
+		} `json:"timeline"`
+	}](t, response).Timeline.Tasks {
+		if task.UnderWay {
+			underWay = append(underWay, task.Key)
+		}
+	}
+	return underWay
+}
+
+// The plan and the run of a private project's agent on a public issue are hidden from a reader who
+// does not see that project. The form asks only for the lines that the report takes, so it lists no
+// task that such a reader does not see under way.
+func TestTheReportFormListsNoTaskThatAReaderOfTheIssueMayNotSee(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	f.planTasks(t, f.Issue)
+	apitest.SeedExec(t, f.Database, "a private project's agent made the plan and the run", `
+		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-agent', 'project', 'PRIV')
+		where kind in ('plan', 'step') and attributes->>'issue' = $1`, f.Issue)
+	if alice, mallory := f.timelineUnderWay(t, "alice"), f.timelineUnderWay(t, "mallory"); !slices.Equal(alice, []string{taskBuilding}) || len(mallory) != 0 {
+		t.Fatalf("the timeline marks %v under way for alice and %v for mallory, want [%s] and none", alice, mallory, taskBuilding)
+	}
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	if form := f.reportForm(t, f.Issue); len(form.Tasks) != 0 {
+		t.Fatalf("alice's form lists %+v, want no task: mallory does not see %s", form.Tasks, taskBuilding)
+	}
+	wide := personTokenListing(t, f, "alice", "ANS", "PRIV")
+	response := f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
+		map[string]any{"check_in_id": view.ID, "fields": reportFields("On time."), "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
+	requireStatus(t, "the session reports with no line of the hidden task", response, http.StatusCreated, "")
 }
