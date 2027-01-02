@@ -3,7 +3,7 @@ body: |-
   The merge bot keeps, with a push's first lost work, the check wait configured at that moment
   (`DISPATCH_MERGE_BOT_CHECK_WAIT`, 10 minutes where unset), rounded up to a whole microsecond: the
   new column `merge_bot_staging_pushes.cancel_check_wait` (an interval; migration
-  `20270102051900_merge_bot_staging_cancel_check_wait`). The bot waits twice that wait only before
+  `20270102061100_merge_bot_staging_cancel_check_wait`). The bot waits twice that wait only before
   it gives up on a listed check that has not reported; it records the same wait when it stores lost
   work for another reason, such as a run that ended with no result. A resumed recovery keeps the
   first wait. The store refuses lost work that names no work, or whose wait is not above zero.

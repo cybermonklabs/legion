@@ -64,7 +64,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"merge_window_repairs": {"AccessExclusiveLock"},
 		},
 		"20261231234500_event_actor_reader": {},
-		"20270102051900_merge_bot_staging_cancel_check_wait": {
+		"20270102061100_merge_bot_staging_cancel_check_wait": {
 			"merge_bot_staging_pushes": {"AccessExclusiveLock"},
 		},
 		"20261231202300_graph_edges_block_membership": {
