@@ -3,7 +3,7 @@ import { autolinkHandlers } from "./autolink-address.js";
 import { codeSpanHandlers } from "./code-span-breaks.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { blankBeforeClosingFenceJoin, nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { noteFootnotes, readInPlace } from "./engine-reader.js";
 import { footnoteHandlers, noteFootnoteReferences } from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
@@ -89,5 +89,5 @@ export const markdownWriterSettings = {
     paragraph: plainWhereItReadsAlike(everyEscapeHandlers.paragraph),
     heading: plainWhereItReadsAlike(everyEscapeHandlers.heading),
   },
-  join: [nonInterruptingSublistJoin],
+  join: [nonInterruptingSublistJoin, blankBeforeClosingFenceJoin],
 };
