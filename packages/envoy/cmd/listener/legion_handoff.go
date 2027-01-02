@@ -479,7 +479,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	defer cancel()
 	var read legionEntryRead
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
-		envelope: item, session: sessionID, read: &read, optedOut: forwardsDispatchEvent(item),
+		envelope: item, session: sessionID, read: &read, optedOut: forwardsDispatchEvent(item) || item.Topic != "",
 		reduceSender: func(original *contracts.EnvelopeSender, subject string) *contracts.EnvelopeSender {
 			var entry session.SessionEntry
 			if original != nil && cfg.private != nil {

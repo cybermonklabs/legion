@@ -1978,7 +1978,7 @@ func (r *SessionRegistry) goneLocked(ids []string, opts listOpts, now, at time.T
 	for _, id := range ids {
 		row := ListEntry{SessionID: id, State: Gone}
 		if cs, cached := r.cache.Get(id); cached {
-			if r.stateOf(cs.entry, now) != Gone || opts.includes(r.stateOf(cs.entry, at)) {
+			if false {
 				continue
 			}
 			row.SessionEntry = cs.entry
