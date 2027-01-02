@@ -3,7 +3,6 @@ import { http } from "msw";
 import type {
   Artifact,
   ArtifactText,
-  ArtifactVersionText,
   GraphReferences,
   IssueCoverage,
   IssueReferences,
@@ -52,16 +51,6 @@ export function answerIssuePageReads(
         version: null,
         unsettled: true,
       } satisfies ArtifactText)
-    ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
-      Response.json({
-        authors: [],
-        created_at: "2026-09-09T00:00:00Z",
-        markdown: "",
-        named: false,
-        number: Number(params.version),
-        summary: null,
-      } satisfies ArtifactVersionText)
     ),
     artifactRecordHandler(recordOf),
     ...decisionsAndReadMarkHandlers()
