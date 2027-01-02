@@ -91,6 +91,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			}
 			replay := func(t *testing.T, lost bool) {
 				next, delayed := 0, 0
+				var waited time.Duration
 				conn := requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 					if next >= len(replies) || subject != replies[next].subject || !sameBody(string(data), replies[next].body) {
 						t.Fatalf("unexpected request %d: %s %s", next, subject, data)
@@ -100,7 +101,9 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 					if strings.HasPrefix(subject, tc.prefix) && strings.Contains(string(data), tc.contains) {
 						delayed++
 						if lost {
+							sent := time.Now()
 							<-ctx.Done()
+							waited = time.Since(sent)
 							return nil, ctx.Err()
 						}
 						return delayReply(ctx, reply)
@@ -114,8 +117,8 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 				if lost {
 					if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || reconcile.IsMomentary(err) ||
 						!strings.Contains(err.Error(), tc.prefix) || !strings.Contains(err.Error(), "may have been applied") ||
-						delayed != 1 || time.Since(start) != 10*time.Second {
-						t.Fatalf("Apply with lost %s: error %v, caller %v, sends %d, elapsed %s; want one ambiguous write after 10s without retry", tc.name, err, ctx.Err(), delayed, time.Since(start))
+						delayed != 1 || waited != 10*time.Second {
+						t.Fatalf("Apply with lost %s: error %v, caller %v, sends %d, waited %s; want one ambiguous write after 10s without retry", tc.name, err, ctx.Err(), delayed, waited)
 					}
 					return
 				}

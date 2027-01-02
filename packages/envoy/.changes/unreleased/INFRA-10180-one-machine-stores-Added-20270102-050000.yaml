@@ -1,11 +1,15 @@
 kind: Added
 body: |-
   The one-machine setup (`single-node.compose.yml`) makes the stores of Envoy's other programs at
-  each `up`, with one copy each and at most 1 GiB. **The first `up` needs 20 GiB of free disk for
-  them.** The messages of an existing setup get the limit of 1 GiB too, unless they take more than 70%
-  of it already. A new step, `envoy-infra single-node init`, first makes the login that the stores are
+  each `up`, with one copy each and at most 1 GiB. Empty, they take almost nothing; full, they take
+  14 GiB at most. **The messages of an existing setup get the limit of 1 GiB too,** unless they take
+  more than 70% of it already. Past it, NATS takes no new message until an old one is past its 72
+  hours. A higher limit that you set yourself stays. NATS no longer measures the free disk before it
+  makes a store. A new step, `envoy-infra single-node init`, first makes the login that the stores are
   made with, and keeps it on later starts. NATS still takes a connection without a credential. It now
-  refuses one that gives a credential it does not know, which it ignored before.
+  refuses a user, a password or a token, which it ignored before. After you update the checkout, run
+  `docker compose -f single-node.compose.yml up -d --wait` at once: a NATS container from before lacks
+  a file that the new settings name, and does not start again without it.
 time: 2027-01-02T05:00:00Z
 custom:
   Issue: INFRA-10180

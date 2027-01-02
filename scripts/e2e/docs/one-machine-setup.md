@@ -25,13 +25,13 @@ In each case the receiver is away when the message is sent, so the message waits
 The first case that fails ends the run.
 
 `testdata/limits.compose.yml` beside the driver limits each container: NATS has 1 CPU and 512 MiB, `init`, `buckets` and `stores` 1 CPU and 256 MiB each, and the listener 2 CPUs and 1 GiB.
-The evidence directory gets the script's transcript, the image build's log, the containers' logs (`compose.log`) and how each container stood at the end (`containers.json`).
+The evidence directory gets the script's transcript, the image build's log, the driver's output (`driver.log`), the containers' logs (`compose.log`) and how each container stood at the end (`containers.json`).
 
 | case | what it holds |
 | :--- | :--- |
 | `move-in-place` | the setup first runs as it did before its server had a settings file; after the next `up`, NATS reports that it forces each message to disk before it answers, and the message that waited arrives |
 | `stores` | `envoy-infra topology check` finds every store that this release declares, each with one copy, with the login that `init` made |
-| `second-up` | NATS runs on, `init` keeps that login, `buckets` leaves each bucket as it is, and the message that waited arrives |
+| `second-up` | NATS runs on, `init` keeps that login, and the message that waited arrives |
 | `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and both the message that waited and a new one arrive |
 
 `move-in-place` starts NATS and `buckets` anew.

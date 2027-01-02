@@ -22,3 +22,7 @@ services:
         condition: service_healthy
       buckets:
         condition: service_completed_successfully
+
+volumes:
+  nats-data:
+    name: envoy-single-node_nats-data

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -133,6 +134,24 @@ func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 			require.Equal(t, held, string(kept))
 			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
 		})
+	}
+}
+
+func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
+	t.Parallel()
+	first := newFirstStart(t)
+	another := os.Getuid() + 1
+	code, out := first.run(fmt.Sprintf("--owner=%d:%d", another, os.Getgid()))
+	if os.Geteuid() != 0 {
+		require.Equal(t, 1, code, "init kept to itself what it may not give away: %s", out)
+		require.Contains(t, out, "chown "+first.seed)
+		return
+	}
+	require.Zero(t, code, out)
+	for _, path := range []string{first.seed, filepath.Join(first.seed, "stores.seed")} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.EqualValues(t, another, info.Sys().(*syscall.Stat_t).Uid, path)
 	}
 }
 

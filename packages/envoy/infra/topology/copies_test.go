@@ -3,6 +3,7 @@ package topology_test
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -65,23 +66,43 @@ func TestTopologyMakesEveryStoreOnAHubOfOneServerWithOneCopy(t *testing.T) {
 	require.Contains(t, differences, "num_replicas is 1, declared 3")
 }
 
-// A machine with 20 GiB free has room for the one-machine setup's stores, also where an earlier
-// setup's listener made the notification stream without a limit: the server lets its stores reserve
-// three quarters of what is free.
-func TestEveryStoreUnderACapFitsAMachineWith20GiBFree(t *testing.T) {
-	js, run := startOneServer(t, 15<<30)
-	_, err := js.AddStream(&nats.StreamConfig{Name: topology.Stream, Subjects: []string{"notifications.agent.>"}, Discard: nats.DiscardNew, AllowDirect: true})
-	require.NoError(t, err)
+func TestACapIsTheFirstLimitOfAStoreThatStandsWithoutOne(t *testing.T) {
+	const message = 100 << 10
+	for _, c := range []struct {
+		name     string
+		cap      int64
+		messages int
+		limit    int64
+		says     string
+		check    int
+	}{
+		{"an-empty-log", 1 << 30, 0, 1 << 30, "set max_bytes from -1 to 1073741824, below the declared %d", 0},
+		{"a-log-past-70-percent", 1 << 20, 8, -1, "max_bytes is -1, capped at 1048576, below the declared %d: owed", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			js, run := startOneServer(t, 15<<30)
+			_, err := js.AddStream(&nats.StreamConfig{Name: topology.Stream, Subjects: []string{"notifications.agent.>"}, Discard: nats.DiscardNew, AllowDirect: true})
+			require.NoError(t, err)
+			for range c.messages {
+				_, err := js.Publish("notifications.agent.one", make([]byte, message))
+				require.NoError(t, err)
+			}
 
-	flags := []string{"--copies=1", "--max-store-bytes=1073741824"}
-	code, _, problems := run("apply", flags...)
-	require.Equal(t, 0, code, problems)
-	stream, err := js.StreamInfo(topology.Stream)
-	require.NoError(t, err)
-	require.EqualValues(t, 1<<30, stream.Config.MaxBytes, "the notification stream's first limit is not the cap")
-	code, differences, problems := run("check", flags...)
-	require.Equal(t, 0, code, "%s\n%s", differences, problems)
-	requireOwedOnly(t, differences)
+			flags := []string{"--copies=1", fmt.Sprintf("--max-store-bytes=%d", c.cap)}
+			code, done, problems := run("apply", flags...)
+			require.Equal(t, 0, code, problems)
+			declared := topology.Declared()
+			row := slices.IndexFunc(declared, func(row topology.Store) bool { return row.Name() == topology.Stream })
+			require.Contains(t, done, "stream "+topology.Stream+": "+fmt.Sprintf(c.says, declared[row].Config().MaxBytes))
+			stream, err := js.StreamInfo(topology.Stream)
+			require.NoError(t, err)
+			require.Equal(t, c.limit, stream.Config.MaxBytes)
+			require.EqualValues(t, c.messages, stream.State.Msgs)
+			code, differences, problems := run("check", flags...)
+			require.Equal(t, c.check, code, "%s\n%s", differences, problems)
+			requireOwedOnly(t, differences)
+		})
+	}
 }
 
 func TestTopologyRefusesANumberOfCopiesThatNoServerKeeps(t *testing.T) {

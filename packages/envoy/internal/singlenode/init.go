@@ -19,12 +19,12 @@ import (
 
 const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --stores-seed <dir> --hub-logins <dir>
   init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
-  each start of the setup: what an earlier run wrote stays as it is.
+  each start of the setup: a later run keeps that login.
   --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by --owner. Where the
     file is there and holds no seed of a user, init ends with an error and changes nothing.
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
-    may do everything.
+    may do everything. init writes the file again where its text differs from that.
   Exit codes: 0 done; 1 a file could not be read or written; 2 usage.
 `
 
@@ -126,7 +126,7 @@ func storesLogin(path string, o owner, log io.Writer) (string, error) {
 	if err == nil {
 		public, err := publicKey(kept)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w; delete it and run init again for a new login", path, err)
+			return "", fmt.Errorf("%s: %w; for a new login, delete it, run init again and restart the hub", path, err)
 		}
 		_, _ = fmt.Fprintf(log, "kept %s\n", path)
 		return public, own(path, o, 0o600)

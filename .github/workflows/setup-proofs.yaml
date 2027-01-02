@@ -6,9 +6,12 @@ on:
     paths:
       - .github/workflows/setup-proofs.yaml
       - packages/envoy/deploy/compose/buckets.Dockerfile*
-      - packages/envoy/deploy/compose/single-node.*
+      - packages/envoy/deploy/compose/single-node.compose.yml
+      - packages/envoy/deploy/compose/single-node.nats.conf
       - packages/envoy/docker/Dockerfile*
-      - packages/envoy/internal/singlenodetest/**
+      - packages/envoy/internal/singlenode/*.go
+      - packages/envoy/internal/singlenodetest/setup_test.go
+      - packages/envoy/internal/singlenodetest/testdata/**
       - scripts/e2e/lib/run-verdict.sh
       - scripts/e2e/lib/transcript.sh
       - scripts/e2e/one-machine-setup.sh

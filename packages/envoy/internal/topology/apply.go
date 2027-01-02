@@ -21,9 +21,11 @@ type Change struct {
 	Stream   string
 	Consumer string
 	// Field is empty for a stream or consumer that was made. From and To are then empty too, but for a stream
-	// made under a cap below its declared byte limit, where From is that limit and To the cap.
+	// made under a cap below its declared byte limit, where To is the cap.
 	Field    string
 	From, To string
+	// Uncapped is the row's own byte limit where a run's cap puts the lower one of To in its place.
+	Uncapped string
 	// Owed is why Apply left the change to another step: a store it left unmade (Field ""), or a
 	// field it left as the hub holds it (From) where its row declares To.
 	Owed string
@@ -59,7 +61,7 @@ const (
 func madeStream(store topology.Store, limit int64) Change {
 	change := Change{Stream: store.Name()}
 	if declared := store.Config().MaxBytes; limit != declared {
-		change.From, change.To = show(declared), show(limit)
+		change.To, change.Uncapped = show(limit), show(declared)
 	}
 	return change
 }
@@ -71,13 +73,13 @@ func (c Change) String() string {
 	case c.Owed != "" && c.Field == "":
 		return "left " + named(c.Stream, c.Consumer) + " unmade: " + c.Owed
 	case c.Owed != "":
-		return fmt.Sprintf("left %s: %s is %s, declared %s: owed, %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To, c.Owed)
+		return fmt.Sprintf("left %s: %s is %s, %s: owed, %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, wanted(c.To, c.Uncapped), c.Owed)
 	case c.Field == "" && c.To != "":
-		return fmt.Sprintf("made %s with max_bytes %s, below the declared %s", named(c.Stream, c.Consumer), c.To, c.From)
+		return fmt.Sprintf("made %s with max_bytes %s", named(c.Stream, c.Consumer), belowDeclared(c.To, c.Uncapped))
 	case c.Field == "":
 		return "made " + named(c.Stream, c.Consumer)
 	}
-	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To)
+	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, belowDeclared(c.To, c.Uncapped))
 }
 
 const reservedHeld = "the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"
@@ -616,7 +618,7 @@ func owedChanges(owed []Difference) []Change {
 	changes := make([]Change, 0, len(owed))
 	for _, difference := range owed {
 		changes = append(changes, Change{Stream: difference.Stream, Consumer: difference.Consumer, Field: difference.Field,
-			From: difference.Deployed, To: difference.Declared, Owed: difference.Owed, Owing: difference.Owing})
+			From: difference.Deployed, To: difference.Declared, Uncapped: difference.Uncapped, Owed: difference.Owed, Owing: difference.Owing})
 	}
 	return changes
 }
@@ -855,7 +857,7 @@ func setFields[C any](f fields[C], stream, consumer string, config *C) ([]Change
 			continue
 		}
 		field.set(config)
-		changes = append(changes, Change{Stream: stream, Consumer: consumer, Field: field.name, From: field.deployed, To: field.declared})
+		changes = append(changes, Change{Stream: stream, Consumer: consumer, Field: field.name, From: field.deployed, To: field.declared, Uncapped: field.uncapped})
 	}
 	return changes, refusals
 }

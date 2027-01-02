@@ -2,8 +2,9 @@ kind: Changed
 body: |-
   `envoy-infra topology apply --max-store-bytes` gives a store that stands without a byte limit the cap
   as its first limit, and no longer the store's whole declared limit. A hub on a small disk refused
-  that one. A store that holds more than 70% of the cap keeps no limit, and `apply` and `check` name it
-  as owed.
+  that one. A store that holds more than 70% of the cap keeps no limit. `apply` and `check` then name it
+  as owed, and `check` ends with 1, until the store holds less or the cap is higher. Both commands name
+  the declared limit beside the cap.
 time: 2027-01-02T06:40:00Z
 custom:
   Issue: INFRA-10180

@@ -47,15 +47,22 @@ type machine struct {
 	volumes  map[string]string
 }
 
+type composeFile struct {
+	Services map[string]service
+	Volumes  map[string]any
+}
+
+func readCompose(t *testing.T, path string) (file composeFile) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(data, &file))
+	return file
+}
+
 func newMachine(t *testing.T) machine {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(composeDir, "single-node.compose.yml"))
-	require.NoError(t, err)
-	var file struct {
-		Services map[string]service
-		Volumes  map[string]any
-	}
-	require.NoError(t, yaml.Unmarshal(data, &file))
+	file := readCompose(t, filepath.Join(composeDir, "single-node.compose.yml"))
 	m := machine{services: file.Services, volumes: map[string]string{}}
 	for name := range file.Volumes {
 		m.volumes[name] = t.TempDir()
@@ -129,6 +136,7 @@ func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", opts.Host, "only this machine reaches the setup's server, which takes connections without a credential")
 	require.Contains(t, []string{"", opts.Host}, opts.HTTPHost, "only this machine reaches the server's monitoring port")
+	require.Equal(t, [6]int{}, [6]int{opts.HTTPSPort, opts.Websocket.Port, opts.MQTT.Port, opts.LeafNode.Port, opts.Gateway.Port, opts.Cluster.Port}, "the server opens a port that other machines may reach")
 	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
 	server, stop = testnats.StartOptions(t, opts)
 	return server, testnats.Connect(t, server.ClientURL()), stop
@@ -137,9 +145,9 @@ func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
 func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing.T) {
 	setup := newMachine(t)
-	earlier := []string{"--name=envoy-nats", "--addr=127.0.0.1", "--jetstream", "--store_dir=" + setup.volumes["nats-data"]}
+	earlier := machine{services: readCompose(t, "testdata/earlier.compose.yml").Services, volumes: setup.volumes}
 
-	server, conn, stop := startHub(t, earlier)
+	server, conn, stop := startHub(t, earlier.command(t, "nats"))
 	require.False(t, server.JetStreamConfig().SyncAlways, "the earlier setup's server already syncs each write, so this test shows nothing")
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
@@ -153,6 +161,7 @@ func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing
 	setup.init(t)
 	server, conn, _ = startHub(t, setup.command(t, "nats"))
 	require.True(t, server.JetStreamConfig().SyncAlways, "the setup's server answers a write before it is on disk")
+	require.EqualValues(t, 1<<40, server.JetStreamConfig().MaxStore, "the setup's server refuses stores on a machine with a small disk")
 	seed, err := os.ReadFile(flagValue(t, setup.command(t, "stores"), "--seed-file"))
 	require.NoError(t, err)
 	stores, err := testnats.ConnectSeed(t, server.ClientURL(), string(seed))

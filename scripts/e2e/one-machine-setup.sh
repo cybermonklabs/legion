@@ -30,8 +30,11 @@ cleanup() {
   if [ -n "$made" ]; then
     docker compose -p "$project" logs --timestamps >"$evidence/compose.log" 2>&1 || :
     docker compose -p "$project" ps --all --format json >"$evidence/containers.json" || :
-    docker compose -p "$project" down --volumes || :
     docker image rm -f "$image" >/dev/null 2>&1 || :
+    if ! docker compose -p "$project" down --volumes --rmi local && run_passed "$status"; then
+      check="the removal of the setup"
+      status=1
+    fi
   fi
   run_verdict "$status" "one machine setup e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "one machine setup e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -44,7 +47,9 @@ done
 docker compose version || fail "docker compose is not installed"
 docker version --format 'Docker {{.Server.Version}}, client {{.Client.Version}}' || fail "Docker does not answer"
 sudo -n true || fail "sudo asks for a password, and the proof restarts Docker"
-[ -z "$(of_project ps -aq)$(of_project volume ls -q)" ] ||
+containers=$(of_project ps -aq) || fail "Docker does not list its containers"
+volumes=$(of_project volume ls -q) || fail "Docker does not list its volumes"
+[ -z "$containers$volumes" ] ||
   fail "this machine holds containers or a volume of $project: the proof makes and removes them, so it runs on a machine without the setup"
 made=1
 
@@ -58,7 +63,9 @@ check=setup
 (
   cd "$root/packages/envoy"
   ENVOY_IMAGE_TAG=$tag ENVOY_MACHINE_ID=one-machine \
-    go test -tags onemachine -count=1 -timeout 45m -run '^TestTheOneMachineSetup$' -v ./internal/singlenodetest
-)
+    go test -tags onemachine -count=1 -timeout 20m -run '^TestTheOneMachineSetup$' -v ./internal/singlenodetest
+) | tee "$evidence/driver.log"
+grep -q '^    --- PASS: TestTheOneMachineSetup/docker-restart ' "$evidence/driver.log" ||
+  fail "the driver's last case did not run"
 
 run_end

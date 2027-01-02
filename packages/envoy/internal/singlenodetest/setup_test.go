@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,12 +15,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -30,12 +31,8 @@ const (
 
 	sender   = "ses_sender"
 	receiver = "ses_receiver"
-
-	upBound    = 15 * time.Minute
-	readyBound = 2 * time.Minute
 )
 
-// setup is the override files with which Compose starts single-node.compose.yml.
 type setup []string
 
 // TestTheOneMachineSetup starts the setup with Docker Compose on a machine that holds none.
@@ -58,7 +55,7 @@ func TestTheOneMachineSetup(t *testing.T) {
 			send(t, "before the move")
 			current.compose(t, "up", "-d", "--wait")
 			require.True(t, readHub(t).syncsEachWrite, "NATS answers a write before it is on disk")
-			attend(t).receive(t, "before the move")
+			receive(t, attend(t), "before the move")
 		}},
 		{"stores", func(t *testing.T) {
 			current.compose(t, "run", "--rm", "--no-deps", "stores", "topology", "check", "--servers="+hubURL,
@@ -66,32 +63,31 @@ func TestTheOneMachineSetup(t *testing.T) {
 		}},
 		{"second-up", func(t *testing.T) {
 			send(t, "before the second up")
-			before, second := readHub(t), time.Now().UTC().Format(time.RFC3339Nano)
+			before := readHub(t)
 			current.compose(t, "up", "-d", "--wait")
 			require.Equal(t, before, readHub(t), "the second up started NATS anew")
-			log := current.compose(t, "logs", "--no-log-prefix", "--since", second, "buckets")
-			for _, bucket := range []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions"} {
-				require.Equal(t, 1, strings.Count(log, bucket+" present at 1 copies with its own configuration: left as it is"), "the second up says once of %s that it left it as it is:\n%s", bucket, log)
-			}
 			require.Contains(t, current.compose(t, "logs", "--no-log-prefix", "init"), "kept /run/envoy/stores-seed/stores.seed")
-			attend(t).receive(t, "before the second up")
+			receive(t, attend(t), "before the second up")
 		}},
 		{"docker-restart", func(t *testing.T) {
 			send(t, "before Docker stopped")
 			before := readHub(t)
-			command(t, upBound, "sudo", "-n", "systemctl", "restart", "docker")
-			eventually(t, "the setup runs again after Docker's restart", func(ctx context.Context) error {
-				if now, err := askHub(ctx); err != nil || now.start == before.start {
-					return fmt.Errorf("NATS still runs from %s, or does not answer: %w", before.start, err)
+			command(t, "sudo", "-n", "systemctl", "restart", "docker")
+			testwait.Until(t, "the setup runs again after Docker's restart", func() (error, bool) {
+				now, err := askHub(t.Context())
+				if err == nil && now.start == before.start {
+					err = errors.New("NATS still runs from " + before.start)
 				}
-				_, err := answer(ctx, http.MethodGet, listenerURL+"/readyz", nil)
-				return err
+				if err == nil {
+					_, err = answer(t.Context(), http.MethodGet, listenerURL+"/readyz", nil)
+				}
+				return err, err == nil
 			})
 			require.True(t, readHub(t).syncsEachWrite, "NATS lost its settings file with Docker's restart")
 			session := attend(t)
-			session.receive(t, "before Docker stopped")
+			receive(t, session, "before Docker stopped")
 			send(t, "after Docker's restart")
-			session.receive(t, "after Docker's restart")
+			receive(t, session, "after Docker's restart")
 		}},
 	} {
 		if !t.Run(c.name, c.run) {
@@ -102,37 +98,18 @@ func TestTheOneMachineSetup(t *testing.T) {
 
 func (s setup) compose(t *testing.T, args ...string) string {
 	t.Helper()
-	all := []string{"compose", "-f", filepath.Join(composeDir, "single-node.compose.yml")}
+	all := []string{"compose", "-p", "envoy-single-node", "-f", filepath.Join(composeDir, "single-node.compose.yml")}
 	for _, file := range s {
 		all = append(all, "-f", file)
 	}
-	return command(t, upBound, "docker", append(all, args...)...)
+	return command(t, "docker", append(all, args...)...)
 }
 
-func command(t *testing.T, bound time.Duration, name string, args ...string) string {
+func command(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), bound)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	out, err := exec.CommandContext(testwait.Context(t), name, args...).CombinedOutput()
 	require.NoError(t, err, "%s %s:\n%s", name, strings.Join(args, " "), out)
 	return string(out)
-}
-
-func eventually(t *testing.T, what string, try func(context.Context) error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), readyBound)
-	defer cancel()
-	for {
-		err := try(ctx)
-		if err == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("%s: not within %s: %v", what, readyBound, err)
-		case <-time.After(time.Second):
-		}
-	}
 }
 
 func answer(ctx context.Context, method, url string, body any) ([]byte, error) {
@@ -200,9 +177,9 @@ func register(t *testing.T, session string) {
 		SessionID: session, Dir: "/work", Topics: []string{"notifications.agent." + session}, Title: session,
 		Capabilities: []string{}, Delivery: &listenerwire.SubscribeDelivery{Consumer: true},
 	}
-	eventually(t, "the registration of "+session, func(ctx context.Context) error {
-		_, err := answer(ctx, http.MethodPost, listenerURL+"/v1/interests/subscribe", body)
-		return err
+	testwait.Until(t, "the registration of "+session, func() (error, bool) {
+		_, err := answer(t.Context(), http.MethodPost, listenerURL+"/v1/interests/subscribe", body)
+		return err, err == nil
 	})
 }
 
@@ -216,40 +193,20 @@ func send(t *testing.T, message string) {
 	require.NoError(t, err)
 }
 
-type attending struct {
-	frames chan string
-}
-
-func attend(t *testing.T) attending {
+func attend(t *testing.T) *listenertest.StandIn {
 	t.Helper()
-	conn, err := nats.Connect(hubURL)
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	session := attending{frames: make(chan string, 64)}
-	_, err = conn.Subscribe(bus.DeliverSubject(receiver), func(msg *nats.Msg) {
-		if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
-			defer func() { session.frames <- string(msg.Data) }()
-		}
-		_ = msg.Respond([]byte(bus.RelayReplyDone))
-	})
-	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	session := listenertest.StartStandIn(t, testnats.Connect(t, hubURL), receiver, listenertest.Done)
 	register(t, receiver)
 	return session
 }
 
-func (a attending) receive(t *testing.T, message string) {
+func receive(t *testing.T, session *listenertest.StandIn, message string) {
 	t.Helper()
-	late := time.After(readyBound)
 	for {
-		select {
-		case frame := <-a.frames:
-			if strings.Contains(frame, message) {
-				return
-			}
-			t.Logf("%s got another message first: %s", receiver, frame)
-		case <-late:
-			t.Fatalf("the listener sent %s no message %q within %s", receiver, message, readyBound)
+		frame := string(session.Next(t).Msg.Data)
+		if strings.Contains(frame, message) {
+			return
 		}
+		t.Logf("%s got another message first: %s", receiver, frame)
 	}
 }
