@@ -90,6 +90,9 @@ func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 		tag, err := tx.Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at)
 			values ($1, $2, $3, $4, $5, $6, $7) on conflict (session, turn) do nothing`,
 			ended.Session, ended.End.Turn, string(token), int64(ended.Generation), int64(ended.End.Number), storetext.JSON(record), at)
+		if err == nil && onCommit != nil {
+			pg.OnCommit(ctx, onCommit)
+		}
 		if err != nil || tag.RowsAffected() != 1 {
 			return err
 		}
@@ -98,9 +101,6 @@ func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 			if err := recordTurnModel(ctx, tx, token, launch, ended.End.Model); err != nil {
 				return err
 			}
-		}
-		if onCommit != nil {
-			pg.OnCommit(ctx, onCommit)
 		}
 		return nil
 	})
