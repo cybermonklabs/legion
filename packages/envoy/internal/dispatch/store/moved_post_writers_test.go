@@ -572,7 +572,10 @@ const (
 // the stamps of the schema before the direct posts.
 func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
-	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, olderRequest, carolWrites)
+	ends := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', $3)`, olderRequest, carolWrites, ends)
+	changeRow(t, database, `update graph_nodes set attributes = attributes || '{"words":"words"}' where kind = 'interaction' and id = $1`, olderRequest)
+	facts.EndRequest(t, database.Pool, olderRequest, ends)
 	for _, row := range []struct {
 		insert string
 		args   []any

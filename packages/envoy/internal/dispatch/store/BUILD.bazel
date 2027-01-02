@@ -82,7 +82,7 @@ _STATE_FOLLOWS = [
     "TestTheStateFollowsItsFactsWhereTheLowerNumberWaits",
     "TestTheStateFollowsItsFactsWhereTwoWritersMeet",
     "TestTheStateFollowsItsFactsWithAPartForTheNamedSnoozerAlone",
-    "TestTheStateFollowsItsFactsWithNoAnswerInTheRow",
+    "TestTheStateFollowsItsFactsWithNoAnswerBesideThem",
     "TestTheStateFollowsItsFactsWithOneWrite",
     "TestTheStateFollowsItsFactsWithTheAnswerOfTheView",
     "TestTheStateFollowsItsFactsWithTheHighestNumber",
