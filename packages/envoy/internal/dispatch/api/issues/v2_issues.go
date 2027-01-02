@@ -423,7 +423,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

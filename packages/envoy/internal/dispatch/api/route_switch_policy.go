@@ -14,9 +14,8 @@ import (
 )
 
 func codesOf(route core.ApiRoute, list func(routing.Policy, RouteFacts) []apicode.Code) []apicode.Code {
-	form := route.RefusalFormForAPI()
 	if !route.HasCases() {
-		return codesIn(form, list(mountedPolicy(route), routeFactsOf(route)))
+		return list(mountedPolicy(route), routeFactsOf(route))
 	}
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.InvalidBody}
 	switch route.By.Value {
@@ -34,7 +33,7 @@ func codesOf(route core.ApiRoute, list func(routing.Policy, RouteFacts) []apicod
 	for _, entry := range route.Entries {
 		codes = append(codes, list(mountedPolicy(entry.Route), routeFactsOf(entry.Route))...)
 	}
-	return codesIn(form, codes)
+	return codes
 }
 
 func pastTimesOfCases(route core.ApiRoute) string {
@@ -44,7 +43,7 @@ func pastTimesOfCases(route core.ApiRoute) string {
 		if !answersAtACut(entry.Route) {
 			continue
 		}
-		text := entry.Route.AsOfDescription()
+		text := routing.AsOfDescription(entry.Route.Read, entry.Route.AbsentFields)
 		if cases[text] == nil {
 			texts = append(texts, text)
 		}

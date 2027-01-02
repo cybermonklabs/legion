@@ -55,7 +55,7 @@ func fenceRefuses(p core.Policy, facts RouteFacts) bool {
 }
 
 func heldToRefusals(route core.ApiRoute) bool {
-	return route.RefusalFormForAPI().Problem()
+	return route.RefusalFormForAPI() == apirefusal.V2Problem
 }
 
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {

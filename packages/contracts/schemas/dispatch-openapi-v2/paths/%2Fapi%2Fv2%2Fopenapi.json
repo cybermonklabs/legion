@@ -79,9 +79,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
-                },
-                {
-                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }
@@ -92,7 +89,9 @@
     "x-auth": "public",
     "x-refusal-codes": {
       "INTERNAL": 500,
-      "INVALID_INPUT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NUL_CHARACTER": 400,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,

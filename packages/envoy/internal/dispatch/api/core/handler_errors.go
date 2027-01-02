@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,15 +215,8 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
-		name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), apiErr.Code)
-		if name == apicode.InvalidInput.Name() {
-			WriteBody(w, r, apiErr.Code, 0, func(name string) any {
-				return routing.InputRefusedBody{Code: name, Error: apiErr.Message, Input: apiErr.Input}
-			})
-		} else {
-			WriteError(w, r, apiErr.Code, apiErr.Message)
-		}
-		if status == http.StatusInternalServerError && !unlogged {
+		WriteError(w, r, apiErr.Code, apiErr.Message)
+		if name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
 			s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return

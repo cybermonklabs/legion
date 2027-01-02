@@ -181,6 +181,7 @@ const (
 var ClosedSets = routing.ClosedSets
 
 var (
+	AsOfDescription     = routing.AsOfDescription
 	CompileQuery        = routing.CompileQuery
 	IncludedPageDefault = routing.IncludedPageDefault
 	IncludedPageText    = routing.IncludedPageText

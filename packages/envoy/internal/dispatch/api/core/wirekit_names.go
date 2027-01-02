@@ -373,10 +373,6 @@ func IncludedPageLimitText(bounds routing.ListBounds, query any) string {
 	return wirekit.IncludedPageLimitText(bounds, query)
 }
 
-func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
-	return wirekit.InputErrorf(input, code, format, args...)
-}
-
 func IssueBelowForComment(commentProject string, key string) string {
 	return wirekit.IssueBelowForComment(commentProject, key)
 }
@@ -561,15 +557,15 @@ func UnstorableJSON(prefix string, data []byte) *apicode.Refused {
 	return wirekit.UnstorableJSON(prefix, data)
 }
 
-func UnstorableText(input, words, value string) *apicode.Refused {
-	return wirekit.UnstorableText(input, words, value)
+func UnstorableText(field string, value string) *apicode.Refused {
+	return wirekit.UnstorableText(field, value)
 }
 
-func UnstorableTextReader(input, words string, value interface {
+func UnstorableTextReader(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
 }) (*apicode.Refused, error) {
-	return wirekit.UnstorableTextReader(input, words, value)
+	return wirekit.UnstorableTextReader(field, value)
 }
 
 func UnsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {

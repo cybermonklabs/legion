@@ -32,7 +32,6 @@ interface Refused {
   readonly code: string;
   readonly status: number;
   readonly asOf: string;
-  readonly input?: string;
   readonly whoamiCut?: string;
   readonly words: string;
 }
@@ -51,13 +50,6 @@ const REFUSALS: readonly Refused[] = [
     words: "Dispatch cannot read yesterday as a past time",
   },
   {
-    code: "INVALID_INPUT",
-    status: 400,
-    asOf: "yesterday",
-    input: "as_of",
-    words: "Dispatch cannot read yesterday as a past time",
-  },
-  {
     code: DISPATCH_AS_OF_TOKEN_NOT_SERVED,
     status: 403,
     asOf: CUT,
@@ -67,12 +59,12 @@ const REFUSALS: readonly Refused[] = [
 ];
 
 describe("a refusal of a read at a cut is printed in words", () => {
-  for (const { code, status, asOf, input, whoamiCut, words } of REFUSALS) {
+  for (const { code, status, asOf, whoamiCut, words } of REFUSALS) {
     for (const argv of READ_COMMANDS) {
       test(`dispatch ${argv.join(" ")} --as-of ${asOf}: ${code}`, async () => {
         const run = await standIn.run([...argv, "--as-of", asOf], {
           ...(whoamiCut === undefined ? {} : { whoamiCut }),
-          refuseAtCut: () => refusal(status, code, "as_of: the server refuses this read", input),
+          refuseAtCut: () => refusal(status, code, "as_of: the server refuses this read"),
         });
         expect({
           code: run.code,
@@ -83,17 +75,6 @@ describe("a refusal of a read at a cut is printed in words", () => {
       });
     }
   }
-
-  test("a refusal of another value keeps the server's words alone", async () => {
-    const run = await standIn.run([...READ_FORMS.search, "--as-of", CUT], {
-      refuseAtCut: () => refusal(400, "INVALID_INPUT", "q: the server refuses this read", "q"),
-    });
-    expect({
-      code: run.code,
-      said: output(run).includes("INVALID_INPUT: q: the server refuses this read"),
-      cut: output(run).includes("as a past time"),
-    }).toEqual({ code: 1, said: true, cut: false });
-  });
 
   test("a search the keyword table does not reach yet names the time it reaches", async () => {
     const run = await standIn.run([...READ_FORMS.search, "--as-of", CUT], {

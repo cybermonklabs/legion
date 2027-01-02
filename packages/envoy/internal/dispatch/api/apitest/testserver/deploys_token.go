@@ -9,12 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func RefusesInProblems(table []core.ApiRouteForTest, method, path string) bool {
 	mux := http.NewServeMux()
 	for _, route := range table {
-		if core.ApiRouteRefusalFormForTest(route).Problem() {
+		if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) {})
 		}
 	}

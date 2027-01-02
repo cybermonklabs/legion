@@ -1397,16 +1397,17 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if undecodable != nil {
-			s.refuseAsOf(w, r, undecodableAsOf, undecodable)
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
 			return
 		}
 		if len(values) > 1 {
-			s.refuseAsOf(w, r, "as_of is in the request %d times: send one as_of", len(values))
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
+				"as_of is in the request %d times: send one as_of", len(values)))
 			return
 		}
 		cut, err := asof.ParseCut(values[0])
 		if err != nil {
-			s.refuseAsOf(w, r, "%v", err)
+			core.WriteError(w, r, apicode.InvalidAsOf, err.Error())
 			return
 		}
 		// The database's present time, read once a request. The context carries no cut yet, so
@@ -1417,8 +1418,9 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if cut.Time().After(now) {
-			s.refuseAsOf(w, r, "as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
-				cut, core.CutText(now))
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
+				"as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
+				cut, core.CutText(now)))
 			return
 		}
 		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {

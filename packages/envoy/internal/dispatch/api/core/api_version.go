@@ -32,10 +32,7 @@ func ContextAPIVersion(ctx context.Context) ApiVersion {
 }
 
 func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
-	switch {
-	case route.FollowsTheCases():
-		return refusalform.V2Cases
-	case route.Version == ApiV2 && route.Columns:
+	if route.Version == ApiV2 && route.Columns {
 		return refusalform.V2Problem
 	}
 	return route.Version.RefusalForm()

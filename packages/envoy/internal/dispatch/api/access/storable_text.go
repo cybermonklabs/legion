@@ -21,9 +21,12 @@ func unstorableKey(raw string) (key string, refusal *apicode.Refused) {
 	}
 	query, _ := url.ParseQuery(raw)
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		shown := nuljson.NulEscaped(name)
-		for _, sent := range slices.Concat([]string{name}, query[name]) {
-			if refusal := core.UnstorableText(shown, "query parameter "+shown, sent); refusal != nil {
+		field := "query parameter " + nuljson.NulEscaped(name)
+		if refusal := core.UnstorableText(field, name); refusal != nil {
+			return name, refusal
+		}
+		for _, value := range query[name] {
+			if refusal := core.UnstorableText(field, value); refusal != nil {
 				return name, refusal
 			}
 		}
@@ -64,7 +67,7 @@ func UnstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
 
 func unstorableParameter(r *http.Request, wildcards []string) (name string, refusal *apicode.Refused) {
 	for _, wildcard := range wildcards {
-		if refusal := core.UnstorableText(wildcard, "path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
+		if refusal := core.UnstorableText("path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
 			return wildcard, refusal
 		}
 	}
