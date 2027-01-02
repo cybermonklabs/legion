@@ -119,13 +119,13 @@ test("line-closed: a post and a question that are not saved when another person 
     const tree = tab.getByRole("tree");
     await expect(tree.getByText(NOTE), "the page has read the stored post").toBeVisible();
     await expect(tree.getByText(POST), "the post stands once before its answer").toHaveCount(1);
-    await expect(tab.locator("[data-tree-line]")).toContainText([QUESTION]);
-    await expect(tab.locator("[data-tree-line]")).toContainText([WAITS]);
   }
   answerPost();
   for (const tab of [page, other]) {
     await expect(tab.locator("[data-tree-row]").getByText(POST)).toBeVisible();
     await expect(tab.getByRole("tree").getByText(POST)).toHaveCount(1);
+    await expect(tab.locator("[data-tree-line]")).toContainText([QUESTION]);
+    await expect(tab.locator("[data-tree-line]")).toContainText([WAITS]);
   }
 
   const asked = await answerLate(context);
