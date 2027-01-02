@@ -94,7 +94,7 @@ func (w *fillWorld) note(kind string, began time.Time, err error) {
 	w.mu.Unlock()
 }
 
-func together(n int, run func(n int) error) error {
+func fillTogether(n int, run func(n int) error) error {
 	errs := make([]error, n)
 	var all sync.WaitGroup
 	for i := range n {
@@ -163,7 +163,7 @@ func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 			w.asks = append(w.asks, (&agreementScene{b: b, issue: issue}).question(t, p, fmt.Sprintf("Does lane %d of issue %d ship?", q, n)))
 		}
 	}
-	if err := together(fillIssues, func(n int) error {
+	if err := fillTogether(fillIssues, func(n int) error {
 		for _, doc := range w.docs[n*fillDocsOfIssue : (n+1)*fillDocsOfIssue] {
 			if err := w.upload(p, doc); err != nil {
 				return err
@@ -178,7 +178,7 @@ func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 	first := agreer{login: "first"}
 	w.people = append(w.people, first.login)
 	logs := make([]agreementLog, fillIssues)
-	if err := together(fillIssues, func(n int) error {
+	if err := fillTogether(fillIssues, func(n int) error {
 		logs[n] = agreementLog{}
 		for _, doc := range w.docs[n*fillDocsOfIssue : (n+1)*fillDocsOfIssue] {
 			made, err := w.scene(doc).keep(p, first, doc.name+"a", postKeep)
@@ -764,7 +764,7 @@ func TestTesterRollbackInAPausedFill(t *testing.T) {
 		block, lead := doc.name+"a", time.Duration(random.IntN(12))*time.Millisecond
 		made := make([]agreementRow, len(people))
 		keeps := make([]error, len(people))
-		_ = together(len(people)+1, func(k int) error {
+		_ = fillTogether(len(people)+1, func(k int) error {
 			if k == len(people) {
 				time.Sleep(lead)
 				at := time.Now()
