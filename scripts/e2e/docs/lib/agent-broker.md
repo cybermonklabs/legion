@@ -28,6 +28,9 @@ What the caller does with the result:
 - `dispatchEnv`, `listenerEnv` and `daemonEnv`: add them to the environment of each program.
   The daemon gets no other `AGENT_SECRETS_*` variable.
 
+- NATS runs with the keys in `nats.keys` before the broker starts, and asks the broker about each connection.
+  The listener, Dispatch and the daemon log in with a ServiceAccount token for the audience `envoy-nats`, and an agent with the identity of its pod.
+
 - `daemonConfig`: merge it into the daemon's `legion.yaml`, which then names a `dispatch_url` and no `dispatch_token_file`.
 
 - `stop()` and `start()`: end the broker and start it again, at the same address and with the same database.

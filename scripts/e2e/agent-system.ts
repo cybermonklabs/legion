@@ -19,6 +19,7 @@ import { githubNames, startGithub } from "./lib/agent-system/github";
 import { freePort, ownAddress, Processes, tell } from "./lib/agent-system/processes";
 import {
   keep,
+  machines,
   type Ports,
   random,
   type Services,
@@ -233,7 +234,7 @@ async function start() {
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
-  const [stores, cluster] = await Promise.all([startStores(settings), startCluster(own)]);
+  const [stores, cluster] = await Promise.all([startStores(settings, true), startCluster(own)]);
   const party = (account: string, at = "services") => ({ namespace: at, account });
   for (const name of ["services", namespace])
     await cluster.api.make("/api/v1/namespaces", {
@@ -259,6 +260,7 @@ async function start() {
     workers: party("legion-worker", namespace),
     dispatch: party("dispatch"),
     listener: party("envoy-listener"),
+    nats: { url: stores.nats, keys: stores.natsKeys, machines },
   });
   atEnd.push(() => broker.stop());
   await writeTokens(cluster, broker);
