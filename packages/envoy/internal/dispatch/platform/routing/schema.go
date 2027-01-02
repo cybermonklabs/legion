@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 type AnswerSet struct {
@@ -383,12 +385,68 @@ func MultipartSchema(writesContent bool) map[string]any {
 	}
 }
 
+// FormFields is each member of a JSON body that a form can give, and whether its field is plain text.
+type FormFields map[string]bool
+
+// FormFieldsOf is the one rule by which the server reads a form, a client writes it and the document states
+// it: the field of a member is plain text where the member's schema is a string, as that of a time, an id or
+// bytes is, and the member's JSON where it is anything else.
+func FormFieldsOf(body reflect.Type) FormFields {
+	fields := FormFields{}
+	for name, member := range bodySchema(body).Properties {
+		fields[name] = member.Type == huma.TypeString
+	}
+	return fields
+}
+
+// TakesText says that the field name is plain text, as one that the body does not declare is.
+func (fields FormFields) TakesText(name string) bool {
+	text, declared := fields[name]
+	return text || !declared
+}
+
+func bodySchema(body reflect.Type) *huma.Schema {
+	registry := huma.NewMapRegistry(SchemaPrefix, func(t reflect.Type, _ string) string {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		return t.PkgPath() + " " + t.String()
+	})
+	schema := registry.Schema(body, true, "")
+	if schema.Ref != "" {
+		return registry.SchemaFromRef(schema.Ref)
+	}
+	return schema
+}
+
+// formFault says why a form cannot give what the JSON of body gives, or nil.
+func formFault(body RequestBody) error {
+	if body.Type == nil {
+		return errors.New("its input has a File and no Body, whose members are the fields of the form")
+	}
+	if body.Sensitive {
+		return errors.New("its body is Sensitive, which the server takes as JSON alone, and its input has a File")
+	}
+	schema := bodySchema(reflect.TypeOf(body.Type))
+	if schema.Type != huma.TypeObject || len(schema.OneOf)+len(schema.AnyOf)+len(schema.AllOf) > 0 {
+		return errors.New("the schema of its body is no plain list of members, but a oneOf or the like, and a form has a field for each member alone")
+	}
+	for _, part := range []string{"file", contracts.DispatchUploadSourceField} {
+		if schema.Properties[part] != nil {
+			return fmt.Errorf("its body has the member %s, and a form has a part of that name for its file: name the member otherwise", part)
+		}
+	}
+	return nil
+}
+
 // FormSchema is the form of an upload whose fields Huma reads, where body is the schema of the JSON that the
 // operation takes as well. Each member of body is a field. Text, a number and a boolean keep their schema,
 // and the field of any other member takes the member's JSON.
 func FormSchema(body map[string]any) map[string]any {
-	parts := MultipartSchema(false)["properties"].(map[string]any)
-	fields := map[string]any{"file": parts["file"], contracts.DispatchUploadSourceField: parts[contracts.DispatchUploadSourceField]}
+	fields := map[string]any{
+		"file":                              map[string]any{"type": "string", "format": "binary", "description": "the uploaded bytes"},
+		contracts.DispatchUploadSourceField: MultipartSchema(false)["properties"].(map[string]any)[contracts.DispatchUploadSourceField],
+	}
 	members, _ := body["properties"].(map[string]any)
 	for name, member := range members {
 		stated, _ := member.(map[string]any)

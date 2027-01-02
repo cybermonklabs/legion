@@ -23,9 +23,9 @@ import (
 )
 
 // Request is what the chain read of one request before the operation's handler, from which the
-// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
-// version and the caller resolver, and the decoder's read at an address that the decoder reads
-// (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
+// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw) and members
+// (Members), an upload's file (File), the API version and the caller resolver, and the decoder's read at an
+// address that the decoder reads (Query, Values, Body). Huma hands a typed handler a context alone, so the chain puts
 // the value there (WithRequest); a handler outside package api that takes the request itself reads it
 // from the request's context (RequestOf).
 //

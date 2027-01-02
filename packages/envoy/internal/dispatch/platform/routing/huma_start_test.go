@@ -28,6 +28,14 @@ type PageKeys struct {
 	PageToken Optional[string] `query:"page_token"`
 }
 
+type eitherBody struct {
+	Name string `json:"name"`
+}
+
+func (eitherBody) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{OneOf: []*huma.Schema{{Type: huma.TypeObject}, {Type: huma.TypeObject, MinProperties: new(1)}}}
+}
+
 func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) {
 	union := BodyForm{Kind: BodyKindUnion, Arms: map[string]reflect.Type{"a": reflect.TypeFor[boundBody]()}}
 	orders := func(names ...string) Policy {
@@ -53,6 +61,27 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 			Body boundBody
 			File UploadFile
 		}](Policy{}, BodyForm{}, nil), "", ""},
+		{"an upload whose body is a oneOf", startsWith[struct {
+			Body eitherBody
+			File UploadFile
+		}](Policy{}, BodyForm{}, nil), "a oneOf", ""},
+		{"an upload whose body has a member file", startsWith[struct {
+			Body struct {
+				File string `json:"file"`
+			}
+			File UploadFile
+		}](Policy{}, BodyForm{}, nil), "the member file", ""},
+		{"an upload whose body has a member upload_source", startsWith[struct {
+			Body struct {
+				Source string `json:"upload_source"`
+			}
+			File UploadFile
+		}](Policy{}, BodyForm{}, nil), "the member upload_source", ""},
+		{"an upload whose body is sensitive", startsWith[struct {
+			Body boundBody
+			File UploadFile
+		}](Policy{}, BodyForm{Sensitive: true}, nil), "Sensitive", ""},
+		{"an upload with no body", startsWith[struct{ File UploadFile }](Policy{}, BodyForm{}, nil), "no Body", ""},
 		{"a request that its module reads", startsWith[struct{}](Policy{Undecoded: true}, BodyForm{}, nil).WithInputReader(func(*http.Request) (any, error) { return nil, nil }), "Undecoded", ""},
 		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "judge", ""},
 		{"a hidden operation", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Huma.Hidden = true }), "Hidden", ""},

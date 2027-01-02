@@ -129,7 +129,10 @@ func addDecal(_ context.Context, in *scratchops.AddDecalInput) (*scratchops.Deca
 	if err != nil {
 		return nil, err
 	}
-	return &scratchops.DecalOutput{Body: scratchops.Decal{Swatch: swatch, Gloss: in.Body.Finish.Gloss, Members: slices.Sorted(maps.Keys(in.Members()))}}, nil
+	return &scratchops.DecalOutput{Body: scratchops.Decal{
+		Swatch: swatch, Gloss: in.Body.Finish.Gloss, MadeAt: in.Body.MadeAt, Batch: in.Body.Batch, Digest: in.Body.Digest,
+		Members: slices.Sorted(maps.Keys(in.Members())),
+	}}, nil
 }
 
 func readDrying(_ context.Context, in *scratchops.ReadDryingInput) (*scratchops.DryingOutput, error) {

@@ -205,13 +205,16 @@ func holdsTheFieldsOfADecal(t *testing.T, operation json.RawMessage) {
 	}
 	form := stated.RequestBody.Content["multipart/form-data"].Schema
 	fields := slices.Sorted(maps.Keys(form.Properties))
-	if want := []string{"content", "file", "finish", "name", contracts.DispatchUploadSourceField}; !slices.Equal(fields, want) || !slices.Equal(form.Required, []string{"name"}) {
+	if want := []string{"batch", "content", "digest", "file", "finish", "made_at", "name", contracts.DispatchUploadSourceField}; !slices.Equal(fields, want) || !slices.Equal(form.Required, []string{"name"}) {
 		t.Fatalf("the form of a decal has the fields %v and requires %v, want %v and the name: %s", fields, form.Required, want, operation)
 	}
 	for field, want := range map[string]string{
 		"name":    `{"type":"string","minLength":1,"maxLength":20}`,
 		"content": `{"type":"string"}`,
 		"finish":  `{"type":"string","description":"Send its JSON, as the JSON body holds it."}`,
+		"made_at": `{"type":"string","format":"date-time"}`,
+		"batch":   `{"type":"string"}`,
+		"digest":  `{"type":"string","format":"base64"}`,
 	} {
 		if !sameJSON(t, form.Properties[field], json.RawMessage(want)) {
 			t.Errorf("the form of a decal states %s as %s, want %s", field, form.Properties[field], want)
