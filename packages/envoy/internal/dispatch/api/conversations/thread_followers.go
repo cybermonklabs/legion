@@ -257,6 +257,12 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	if follow {
+		if err := apiasks.RefuseUnreachedFollower(r, tx, sessionID, s.ProjectOfComment); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+	}
 	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

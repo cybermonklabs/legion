@@ -94,6 +94,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A compaction and a command that the program answers itself end no wait, as in the daemon.
   Dispatch can still take such a wait late, from a request that was on its way when the later turn began.
   So the launcher then gives the daemon the end of the turn that saved the wait, and the daemon ends exactly that wait as interrupted.
+  If the later turn has declared a wait of its own by then, Dispatch stores the late one as interrupted and the newer one stands: the ID of a wait is a UUID of version 7, which carries the time of its save.
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 

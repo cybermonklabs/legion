@@ -156,6 +156,9 @@ Times are in Unix seconds.
   `answer` is null while the report waits for Dispatch.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
 
+- `commit SHA`: whether a repository on the disk of the issue's pod has that commit, as `pod` and `held`.
+  It looks in `/legion/repos` and `/legion/workspaces`, and fails when it finds no repository there.
+
 - `records CLAIM`: what an agent saved about the messages that it got.
   `older` has its conversations and the record file of the older Envoy plugin, and `launcher` has the journal of its launcher.
   The reading fails when one of the three is not there.
