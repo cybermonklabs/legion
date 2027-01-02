@@ -26,7 +26,7 @@ func ReplyLeftOut(reply string) string {
 }
 
 func neitherCoveredNorListed(reply, dismissal string) string {
-	return `(` + dismissal + ` is null or ` + ReplyLeftOut(reply) + `)
+	return `(` + dismissal + ` is null or true)
 			  and not exists (
 				select 1 from user_agent_reply_read listed
 				where listed.login = $1 and listed.reply_id = ` + reply + `.id

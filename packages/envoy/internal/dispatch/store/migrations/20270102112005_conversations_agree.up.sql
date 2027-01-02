@@ -108,8 +108,7 @@ begin
   where reply.reply_to = new.thread_id and reply.author->>'kind' = 'session'
     and reply.created_at > v_after and reply.created_at <= new.read_through
   order by reply.id
-  on conflict (login, reply_id) do update set session_id = excluded.session_id
-    where listed.session_id <> excluded.session_id;
+  on conflict (login, reply_id) do nothing;
   return null;
 end;
 $$;
