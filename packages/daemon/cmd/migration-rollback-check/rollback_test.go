@@ -4414,27 +4414,68 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	}
 }
 
-// TestTheReplayWritesNoWayBackThroughALinkInTheCandidatesTree gives the candidate's migrations
-// directory a link of the ways back's name to the index list, as a commit of the candidate can. The
-// replay refuses to write the ways back there, as it refuses an index list of that name, so the index
-// list keeps the checks it holds.
-func TestTheReplayWritesNoWayBackThroughALinkInTheCandidatesTree(t *testing.T) {
+// TestALinkInTheCandidatesTreeLeavesTheIndexListWhole plants in the candidate's migrations directory,
+// as a commit of the candidate can, a link of the ways back's name beside the list of index checks that
+// the replay wrote there. The candidate's one new migration carries no way back, so a write through a
+// link to that list would leave it as [], and the index check would check nothing. The replay refuses
+// such a link and leaves the list, and a file outside the tree, as they were. A tree with no link gets
+// its ways back and keeps its list.
+func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 	t.Parallel()
-	const firstReading = "20270101045242_outbox_first_reading.up.sql"
-	previous, candidate := t.TempDir(), t.TempDir()
-	const indexes = `[{"migration":"20270101045242_outbox_first_reading.up.sql"}]`
-	writeTree(t, candidate, map[string]string{
-		firstReading:        "-- begin;\n-- alter table outbox drop column first_reading;\n-- commit;\nalter table outbox add column first_reading bigint;\n",
-		replayIndexManifest: indexes,
-	})
-	if err := os.Symlink(replayIndexManifest, filepath.Join(candidate, replayWaysBack)); err != nil {
+	const noWayBack = "20270101045300_a_migration_with_no_way_back.up.sql"
+	want := []indexCheck{{Migration: noWayBack, SQL: "create index outbox_kind on outbox (kind);", Schema: "public", Table: "outbox",
+		Name: "outbox_kind", Method: "btree", Columns: []string{"kind"}}}
+	checks, err := json.Marshal(want)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReplayWaysBack(candidate, previous, 1); err == nil || !strings.Contains(err.Error(), replayWaysBack) {
-		t.Errorf("writeReplayWaysBack through a link of the ways back's name = %v, want a refusal that names %s", err, replayWaysBack)
-	}
-	if got, err := os.ReadFile(filepath.Join(candidate, replayIndexManifest)); err != nil || string(got) != indexes {
-		t.Errorf("the index list after writeReplayWaysBack through a link = %q, %v, want %q", got, err, indexes)
+	for _, tc := range []struct{ name, link string }{
+		{name: "a tree with no link"},
+		{name: "the ways back's name linked to the index list", link: "the index list"},
+		{name: "the ways back's name linked to a file outside the tree", link: "outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			previous, candidate, outside := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "outside.json")
+			writeTree(t, candidate, map[string]string{
+				noWayBack:           "-- The migration carries no way back.\ncreate index outbox_kind on outbox (kind);\n",
+				replayIndexManifest: string(checks),
+			})
+			if err := os.WriteFile(outside, checks, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var link error
+			switch tc.link {
+			case "the index list":
+				link = os.Symlink(replayIndexManifest, filepath.Join(candidate, replayWaysBack))
+			case "outside":
+				link = os.Symlink(outside, filepath.Join(candidate, replayWaysBack))
+			}
+			if link != nil {
+				t.Fatal(link)
+			}
+			err := writeReplayWaysBack(candidate, previous, 1)
+			switch {
+			case tc.link == "" && err != nil:
+				t.Fatalf("writeReplayWaysBack with no link = %v", err)
+			case tc.link == "":
+				if got, err := os.ReadFile(filepath.Join(candidate, replayWaysBack)); err != nil || string(got) != "[]" {
+					t.Errorf("the candidate's ways back = %q, %v, want []", got, err)
+				}
+			case err == nil || !strings.Contains(err.Error(), replayWaysBack):
+				t.Errorf("writeReplayWaysBack through a link to %s = %v, want a refusal that names %s", tc.link, err, replayWaysBack)
+			}
+			for _, path := range []string{filepath.Join(candidate, replayIndexManifest), outside} {
+				data, err := os.ReadFile(path)
+				var got []indexCheck
+				if err == nil {
+					err = json.Unmarshal(data, &got)
+				}
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s after writeReplayWaysBack holds %s (%v), want the index check %s", filepath.Base(path), data, err, checks)
+				}
+			}
+		})
 	}
 }
 
