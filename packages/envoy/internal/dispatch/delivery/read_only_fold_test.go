@@ -717,7 +717,7 @@ func describeNewestHead(head NewestHead, found bool) string {
 	if !found {
 		return "no head"
 	}
-	return fmt.Sprintf("%s#%d at %.7s", head.Repo, head.Number, head.HeadSHA)
+	return fmt.Sprintf("%s#%d of %s at %.7s", head.Repo, head.Number, head.RowRepo(), head.HeadSHA)
 }
 
 func describeFoldTime(moment *time.Time) string {

@@ -79,7 +79,7 @@ func checkStatesReadOf(head checkkit.CheckStateHead) checkStatesRead {
 			continue
 		}
 		if len(read.numbers) == 0 || pr.Number < read.at.Number {
-			read.at.Number = pr.Number
+			read.at.PullRepo, read.at.Number = pr.RowRepo, pr.Number
 		}
 		labels = append(labels, "#"+strconv.Itoa(pr.Number))
 		read.numbers = append(read.numbers, pr.Number)
