@@ -196,6 +196,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			index:            indexUnlessLarge,
 			keptEditor:       keptEditor,
 			staged:           &st.staged,
+			before:           st.latest.before(ctx, room),
 		})
 		if writeErr != nil {
 			return false, writeErr

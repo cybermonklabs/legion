@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "versions",
     srcs = [
+        "changed_window.go",
         "delta.go",
         "nohooks.go",
         "pass.go",
@@ -29,6 +30,7 @@ go_library(
 go_test(
     name = "versions_test",
     srcs = [
+        "changed_window_test.go",
         "export_hooks_test.go",
         "export_test.go",
         "pass_hooks_test.go",
