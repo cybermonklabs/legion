@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -28,12 +29,13 @@ type taskwayRelaunchBoard struct {
 	dispatch.RunReports
 	store *store.Store
 	texts map[claim.TaskLaunch]*report.SavedTaskText
+	task  string
 
 	retired []uint64
 }
 
 func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
-	key := claim.TaskLaunch{Issue: issue, Task: "build", Attempt: attempt, Launch: number}
+	key := claim.TaskLaunch{Issue: issue, Task: cmp.Or(b.task, "build"), Attempt: attempt, Launch: number}
 	row, err := b.store.ReadTaskLaunch(ctx, key, input.TeamRun)
 	if err != nil || row.BindingID != input.BindingID || input.ReadinessRevision != 6 {
 		return report.Confirmation{}, fmt.Errorf("confirmation does not match its reservation: %+v, %v", input, err)
