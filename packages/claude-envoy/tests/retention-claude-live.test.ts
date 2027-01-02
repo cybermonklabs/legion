@@ -851,8 +851,14 @@ describe.skipIf(skipped)("over NATS", () => {
           obs.attemptedRegistrations(),
         )
 
+        await child.turn("Private check 2, after the refusal")
         const exitCode = await child.end()
         expect(exitCode).toBe(0)
+        expect(setup.standin.messages.length - requestsBefore).toBe(1)
+        const added = (await readFile(transcript, "utf8")).slice(transcriptBefore.length)
+        expect(added.split("\n").filter((row) => row.includes('"plugin":"claude-envoy"'))).toEqual(
+          [],
+        )
         console.log("RETENTION_COMPLETION", "claude", round, exitCode)
       } else {
         await child.turn(`Private check ${round}`)
