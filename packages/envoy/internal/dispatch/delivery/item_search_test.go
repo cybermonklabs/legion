@@ -214,7 +214,7 @@ func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 		values ('HIDE-2', 'HIDE', 2, 'The hidden parent', 'todo', '{"kind":"system","id":"test"}', 'HIDE-2', 'acme/gadgets')`)
 	fake := newFakeGitHub(t)
 	for _, number := range []int{withItem, without} {
-		serveFirstSourcePull(t, fake, number, &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: the work\n\nIssue: " + hiddenIssue}})
+		serveFirstSourcePull(t, fake, number, &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: the work\n\nDispatch: " + hiddenIssue}})
 		rig.refresh(t, fake, number)
 	}
 	claimMarkExec(t, rig.pool, `update pull_request_heads set issue_key = $2, attribution_source = 'title' where repo = $1`, gadgetsRepo, rig.own)

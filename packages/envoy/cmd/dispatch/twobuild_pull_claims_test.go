@@ -41,6 +41,7 @@ type pullClaimsRoll struct {
 	sent      int
 	named     []string
 	longest   time.Duration
+	slowPush  time.Duration
 }
 
 func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
@@ -81,7 +82,10 @@ func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 		stop(t, old)
 		r.round(t, current)
 		r.require(t, "the newer build came back after the older one had run alone")
-		t.Logf("the longest write of an issue took %s", r.longest)
+		t.Logf("the longest write of an issue took %s, and the longest wait until a build had taken a push %s", r.longest, r.slowPush)
+		if r.longest > rollWriteWithin {
+			t.Errorf("a write of an issue took %s, want %s at most", r.longest, rollWriteWithin)
+		}
 
 		stop(t, current)
 		for _, process := range r.served {
@@ -191,6 +195,7 @@ func (r *pullClaimsRoll) push(t *testing.T, number int, action, issue string) {
 	if len(envelopes) != 1 {
 		t.Fatalf("the %s of #%d makes %d envelopes, want one", action, number, len(envelopes))
 	}
+	began := time.Now()
 	ack, err := r.publisher.PublishAckWithin(t.Context(), envelopes[0])
 	if err != nil {
 		t.Fatalf("publish the %s of #%d: %v", action, number, err)
@@ -202,6 +207,7 @@ func (r *pullClaimsRoll) push(t *testing.T, number int, action, issue string) {
 		}
 		return info.AckFloor.Stream, info.AckFloor.Stream >= ack.Sequence
 	})
+	r.slowPush = max(r.slowPush, time.Since(began))
 }
 
 func (r *pullClaimsRoll) require(t *testing.T, when string) {
