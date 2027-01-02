@@ -2035,11 +2035,7 @@ async function targetOf(issue: string, who: string, role: string, pod: Pod): Pro
   if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
     throw new Error(`nobody is called ${who}`);
   const work = await workOf(issue);
-  const running = await runningIn(
-    issue,
-    work,
-    processesIn(await inPod(pod, "bun", "-e", listing))
-  );
+  const running = await runningIn(issue, work, processesIn(await inPod(pod, "bun", "-e", listing)));
   return { who, role, agents: slotsOf(running, agentsIn(work, role)) };
 }
 const signalOf = (who: string) => (who === "launcher" ? "SIGABRT" : "SIGKILL");
@@ -3537,10 +3533,14 @@ async function selfTest() {
     journalOf("place-1", { conversation: { id: "s1" } }),
     journalOf("place-2", {}),
   ]);
-  same("the sessions in the journals", [...inJournals], [
-    ["place-1", "s1"],
-    ["place-2", undefined],
-  ]);
+  same(
+    "the sessions in the journals",
+    [...inJournals],
+    [
+      ["place-1", "s1"],
+      ["place-2", undefined],
+    ]
+  );
   type Asked = Parameters<typeof namesBy>[2];
   const namedWith = (slots: string[], daemon: Asked, disk: Asked = async () => inJournals) =>
     namesBy(slots, launched(agentOne), daemon, disk).then(
