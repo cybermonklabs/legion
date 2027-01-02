@@ -255,6 +255,18 @@ class BiomeSelectionTest(RequiredFixture):
         self.assertIn('The comparison base is not a commit', result.stderr)
 
 
+class CredentialScanSelectionTest(RequiredFixture):
+    def test_a_change_outside_the_daemon_requires_the_credential_scan(self):
+        self.write('.github/scripts/ci-required.py', selector_text(always_required=True))
+        self.base = self.commit()
+        self.write('docs/credential-control.md')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        actual = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/daemon/internal/textcheck:textcheck_test', actual)
+
+
 class RequiredTest(RequiredFixture):
     MUTATED = 'packages/envoy/sub'
     ENVOY_VETS = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']

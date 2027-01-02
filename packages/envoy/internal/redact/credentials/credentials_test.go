@@ -229,6 +229,7 @@ func TestSpansFindsATokenThatAnUnderscoreGluesToAWord(t *testing.T) {
 // curl line that ends in no \.
 func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	t.Parallel()
+	const proxyVariable = "$HTTPS_PROXY"
 	for _, row := range []struct {
 		text    string
 		secrets []string
@@ -237,7 +238,7 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 		{"curl -u me:pw1 --proxy-user you:pw2 https://h", []string{"me:pw1", "you:pw2"}},
 		{"curl -oindex -b sid=c00k1e https://h", []string{"-b", "sid=c00k1e"}},
 		{"curl -s -b 'sid=a b' -u me:pw1 --oauth2-bearer t0k3n https://h", []string{"sid=a b", "me:pw1", "t0k3n"}},
-		{"curl -x $HTTPS_PROXY -b sid=c00k1e https://h", []string{"$HTTPS_PROXY", "sid=c00k1e"}},
+		{"curl -x " + proxyVariable + " -b sid=c00k1e https://h", []string{proxyVariable, "sid=c00k1e"}},
 		{"curl -u $ME -b sid=c00k1e https://h", []string{"$ME", "sid=c00k1e"}},
 		{"curl -b /tmp/jar -U joe:pw1 h", []string{"/tmp/jar", "joe:pw1"}},
 		{"curl -b x -U joe:pw1 h", []string{"x", "joe:pw1"}},

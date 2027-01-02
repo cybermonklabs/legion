@@ -350,6 +350,7 @@ NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_REA
                 for name in names for label in label_places(f'//{package}:{name}')}
 
 ALWAYS_REQUIRED = {
+    '//packages/daemon/internal/textcheck:textcheck_test',
     '//packages/envoy:edited_migrations',
     '//packages/envoy:squawk_migrations',
     '//scripts:check_biome_tree_daemon',

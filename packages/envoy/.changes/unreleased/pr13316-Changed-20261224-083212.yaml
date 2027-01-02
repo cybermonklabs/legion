@@ -21,10 +21,10 @@ body: |-
   mark beyond ASCII follows (`auth=…, ok`). A JWT in base64 is hidden whole, not only its
   header's first characters. It reads each line that holds the word curl from that word to the
   line's end, each option that takes a credential, whatever gitleaks' allowlist makes of an
-  earlier value (`curl -x $HTTPS_PROXY -b …`); a value may start with `-` and is then read as an
-  option too, and a value of quoted and unquoted parts is hidden whole (`joe:"my pass"`). A
-  `--cookie` on a line of its own is read too. The line also leaves out each token of a form
-  Dispatch's logs mask (`internal/credentialform`).
+  earlier value (a proxy variable after `-x`, then `-b …`); a value may start with `-` and is
+  then read as an option too, and a value of quoted and unquoted parts is hidden whole
+  (`joe:"my pass"`). A `--cookie` on a line of its own is read too. The line also leaves out each
+  token of a form Dispatch's logs mask (`internal/credentialform`).
   Each run of such words leaves one `…` in its place. The detector reads the first 4 KiB of a
   text and hides the rest from the word that limit runs through. Dispatch no longer reads its
   projects' keys or its own hosts to write the line. A CI run is named by every word of its name,

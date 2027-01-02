@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    size = "small",
+    srcs = ["credential_argument_test.go"],
+    data = ["//:tree"],  # keep
+    embed = [":textcheck"],
+    deps = ["//packages/daemon/internal/testwait"],
+)

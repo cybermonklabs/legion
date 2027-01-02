@@ -431,8 +431,7 @@ var curlWord = stdregexp.MustCompile(`\bcurl\b`)
 // line from the word curl to the line's end (curlValues), and on each line after a curl line that
 // ends in a \, which a shell joins to it (curl \ then -4b sid=… on the next line). It reads a line
 // whatever the rules find on it: gitleaks' global allowlist drops a value such as $HTTPS_PROXY,
-// /tmp/jar or x, and a rule matches once from the word curl, so a reader that started from a rule's
-// finding would print the later values of curl -x $HTTPS_PROXY -b sid=…. On a line that holds
+// /tmp/jar or x, and a rule matches once from the word curl. On a line that holds
 // --cookie, it also reads each --cookie alone (cookieOptionAt) over the whole line, with or without
 // the word curl before it, as a command a log prints over several lines puts one on a line of its
 // own, also at the line's start and after a quoted value; a cookie that holds the word curl
