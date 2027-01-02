@@ -1165,6 +1165,9 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 }
 
 func containDockerd(cover RoleCover) error {
+	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
+		return fmt.Errorf("end with the process that started it: %w", err)
+	}
 	if err := containCovered(cover, procOwn, false); err != nil {
 		return err
 	}
@@ -1214,7 +1217,7 @@ func startDockerdInit(marker string) (int, error) {
 	init := exec.Command(self, os.Args[1:]...)
 	init.Env = append(os.Environ(), marker+"=1")
 	init.Stdin, init.Stdout, init.Stderr = os.Stdin, os.Stdout, os.Stderr
-	init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
+	init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(signals)
