@@ -2,6 +2,11 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+nats_version=v2.15.4
+
 build_scratch_dispatch() {
   local binary=$1 build_info
   CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks -o "$binary" ./cmd/dispatch || return
@@ -16,8 +21,26 @@ build_scratch_dispatch() {
 if [ "${1:-}" = --preflight ]; then
   [ "$#" -eq 1 ] || exit 2
   preflight=$(mktemp -d)
-  trap 'rm -rf -- "$preflight"' EXIT
+  pg=automatic-upgrade-preflight-$$
+  trap 'docker rm -fv "$pg" >/dev/null 2>&1 || true; rm -rf -- "$preflight"' EXIT
   build_scratch_dispatch "$preflight/dispatch"
+  nats_stamp=$(nats_server_stamp "$root/packages/envoy")
+  mapfile -t nats_flags <<< "$nats_stamp"
+  CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$preflight/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$preflight/nats-server"
+  docker run -d --init --name "$pg" -e POSTGRES_PASSWORD=p -p 127.0.0.1::5432 \
+    "$pg_image" postgres -c max_connections=400 >/dev/null
+  for _ in {1..60}; do
+    if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 1
+  done
+  docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+  address=$(docker port "$pg" 5432/tcp)
+  LEGION_TEST_PG_DSN="postgres://postgres:p@$address/postgres?sslmode=disable" \
+    LEGION_E2E_PREBUILT_ENVOY="$preflight" LEGION_E2E_NATS_BIN="$preflight/nats-server" LEGION_E2E_REPO_ROOT="$root" \
+    CGO_ENABLED=1 go -C "$root/packages/daemon" test "${nats_flags[@]}" -tags e2e -count=1 -timeout=4m -v \
+      -run '^TestAutomaticUpgradeDispatchFixtureLive$' ./internal/daemon | tee "$preflight/proof.log"
+  grep -Fq -- '--- PASS: TestAutomaticUpgradeDispatchFixtureLive (' "$preflight/proof.log"
   exit
 fi
 
@@ -34,11 +57,6 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
-. "$root/scripts/e2e/lib/nats-server.sh"
-
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-nats_version=v2.15.4
 upgrade_test=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 test_name=$upgrade_test
 

@@ -18,7 +18,7 @@ cache-mode: read
 
 jobs:
   preflight:
-    name: Build and verify the scratch Dispatch executable
+    name: Verify scratch Dispatch and its task plan before Kind
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

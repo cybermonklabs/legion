@@ -5,17 +5,20 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -31,12 +34,36 @@ type upgradeTask struct {
 	Binding string `json:"binding"`
 }
 
+//nolint:paralleltest // It owns the live fixture environment.
+func TestAutomaticUpgradeDispatchFixtureLive(t *testing.T) {
+	if os.Getenv(rigNATSBinEnv) == "" {
+		t.Skip("run the automatic upgrade preflight for its NATS and scratch Dispatch")
+	}
+	fixtureenv.Live(t)
+	work := t.TempDir()
+	const host = "127.0.0.1"
+	tools := &roleProfileRun{t: t, evidence: work, work: work, host: host, bind: host}
+	r := &upgradeRun{t: t, project: "UPGRADE", issue: "UPGRADE-1", generation: 1, host: host}
+	r.natsURL = upgradeNATSURL(t, tools.startNATS(), "192.0.2.1")
+	r.startDispatch()
+}
+
+func upgradeNATSURL(t *testing.T, raw, host string) string {
+	t.Helper()
+	address, err := url.Parse(raw)
+	if err != nil || address.Port() == "" {
+		t.Fatalf("read the fixture NATS port from %q: %v", raw, err)
+	}
+	address.Host = net.JoinHostPort(host, address.Port())
+	return address.String()
+}
+
 func (r *upgradeRun) startDispatch() {
 	t := r.t
 	t.Helper()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
-		root: roleProfileEnv(t, testbuild.RootEnv), binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"),
-		database: testdb.PlainDatabase(t, "dispatch_upgrade"), natsURL: r.natsURL,
+		natsURL: upgradeNATSURL(t, r.natsURL, "127.0.0.1"),
+		env:     []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
 	})
 	r.dispatchURL = podURLForward(t, r.host, board.base)
 	board.acceptProofsAt(r.dispatchURL)
@@ -65,7 +92,7 @@ func (r *upgradeRun) startDispatch() {
 			{ID: upgradeTaskName, Role: upgradeTaskName, Type: string(roles[upgradeTaskName].Type), Agent: upgradeTaskName, Needs: []string{}, Merges: new(false)},
 		},
 	})
-	if err != nil || len(selected.Tasks) != 1 {
+	if err != nil || len(selected.Tasks) != 1 || selected.Tasks[0].Role != upgradeTaskName {
 		t.Fatalf("select the implementer's plan in scratch Dispatch: %v, plan %+v", err, selected)
 	}
 	r.dispatchBase = board.base
