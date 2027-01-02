@@ -79,6 +79,7 @@ const (
 	jobDisplayTreeFill
 	jobVersionPass
 	jobGraphCopy
+	jobVersionFold
 	jobVersionWords
 	jobHNSWFreeze
 	jobEditNotices
@@ -185,6 +186,7 @@ var jobs = [...]struct {
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
 	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
+	jobVersionFold:                    {"version fold", workerRole, nil, nil},
 	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
