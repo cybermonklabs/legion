@@ -247,6 +247,15 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RoleImplementer: 2, claim.RoleReviewer: 1}) {
 		t.Fatalf("after the report the daemon started %v, want the two implementations and the context reviewer alone", started)
 	}
+	var holderAttempt string
+	var holderCurrent bool
+	if err := s.database.QueryRow(t.Context(), `select coalesce(a.id::text, ''),
+		(s.closed_at is null and not s.cancelled and a.id is not null and a.task->'revoked_by_fold' is distinct from 'true'::jsonb)
+		from workflow_task_slots s left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
+		where s.issue_key = $1 and s.task_key = '@plan'`, r.key).Scan(&holderAttempt, &holderCurrent); err != nil {
+		t.Fatalf("read the plan holder's slot: %v", err)
+	}
+	t.Logf("after the report the plan holder's slot holds attempt %q, current %t", holderAttempt, holderCurrent)
 	s.refuse(t, "dropping the last check of reported work", []refusalTask{work, needsOnly, extra, secondReview}, uncheckedCause("work"))
 	t.Run("the reported work keeps its receipt and pull request", func(t *testing.T) {
 		kept, err := client.RunReportReceipt(t.Context(), r.key, running.start.Run, receipt.ID)

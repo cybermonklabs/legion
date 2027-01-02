@@ -187,6 +187,15 @@ func TestLaunchRefusalsAndMissingChecksReachTheRightArchitectAcrossTwoTeams(t *t
 
 	var running attestationTask
 	t.Run("the plan holder's unrelated work starts", func(t *testing.T) {
+		if !testwait.Holds(twoTeamWait, testwait.Poll, func() bool { return runtimeStartsOf(r, claim.RoleImplementer) > 0 }) {
+			var calls []string
+			for _, call := range r.rt.Calls() {
+				calls = append(calls, call.Method+" "+string(call.Spec.Role)+" "+call.Spec.Issue)
+			}
+			slot := typedPlanSlot(t, readTypedPlan(t, client, holder), "work")
+			t.Fatalf("the plan holder's unrelated work did not start after the refused launches: %s; work slot %+v; runtime calls %v",
+				s.state(t), slot, calls)
+		}
 		running = takeAttestationTask(r, client, "work", claim.RoleImplementer, "", 0)
 	})
 
