@@ -15341,6 +15341,28 @@ in_order "heads=$(grep -n '^pr-heads ' "$fake/runner-starts" | cut -d: -f1)" "ta
 pass "shape counts the planned requests that find no item on its clone after the pull request heads are written and before a Dispatch is up, with the replay's own flags and the warm-up at its bound"
 }
 
+targets_count_of() {
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    ends=$((clock_start + $1))
+    RUN_DIR=$tmp/targets-slow COPY_DIR=/work/copy COPY_DSN_ENV_PREFIX="" RUNNER_POD=$runner_pod SHAPE_CACHE_WARMUP_SECONDS=7200
+    declare -A OPT=([mix]=$replay_mix_file [rate-multiple]=1 [session-multiple]=1 [mix-hour]=peak [duration]=1h)
+    mkdir -p "$RUN_DIR/logs"
+    printf '%s\n' "$clock_start" >"$tmp/targets-clock"
+    timer_now() { NOW=$(<"$tmp/targets-clock"); }
+    sleep() { printf '%s\n' "$(($(<"$tmp/targets-clock") + 300))" >"$tmp/targets-clock"; }
+    runner_exec() { :; }
+    runner_put() { :; }
+    runner_start() { :; }
+    runner_stop() { :; }
+    runner_ended() { return 1; }
+    server_log_stopped() { return 1; }
+    kube_read() { (($(<"$tmp/targets-clock") >= ends)) && echo 0; }
+    shape_targets_check
+  ) >"$tmp/out" 2>&1
+}
+
 part_shape_targets_refused() {
 
 shape_targets_setup
@@ -15350,6 +15372,11 @@ FAKE_RC_FAIL_JOB=mix-targets run_cluster shape "${up_args[@]}" --dispatch-commit
   fail "shape went on after loadgen mix-targets named a route with too few items (exit $RC): $(tail -n 5 "$tmp/out")"
 ! grep -qE '^(reuse-seed-finish|replay-mix-shape) ' "$fake/runner-starts" || fail "shape brought up the copy's servers or its load after mix-targets failed: $(grep -oE '^[a-z-]+ ' "$fake/runner-starts" | tr -d '\n')"
 pass "shape starts no Dispatch and no load where loadgen mix-targets names a route with too few items"
+
+targets_count_of 6000 || fail "shape ended a count of 100 minutes that found its items: $(tail -n 3 "$tmp/out")"
+! targets_count_of 7800 || fail "shape waited 130 minutes for loadgen mix-targets"
+grep -qF 'shape: loadgen mix-targets ended with timeout' "$tmp/out" || fail "shape does not name the count that ran out of time: $(tail -n 3 "$tmp/out")"
+pass "shape waits for a count of 100 minutes and ends one of 130"
 }
 
 part_shape_start_by_passed() {
