@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -255,7 +256,7 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 		})
 	}
 	type issueRead struct {
-		Progress model.IssueProgress `json:"progress"`
+		Progress model.IssueProgressV2 `json:"progress"`
 		Timeline struct {
 			Tasks []taskRead `json:"tasks"`
 		} `json:"timeline"`
@@ -269,6 +270,33 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 		response := apitest.WantStatus(t, "read the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
 			"/api/v2/issues/"+key+"?include=progress,timeline,milestones", nil, "alice"), http.StatusOK)
 		return apitest.DecodeBody[issueRead](t, response)
+	}
+	type listedIssue struct {
+		Key      string                `json:"key"`
+		Progress model.IssueProgressV2 `json:"progress"`
+	}
+	requireListedProgress := func(want model.IssueProgressV2) {
+		t.Helper()
+		project := rig.ProjectOf(t, rig.Issue)
+		for _, target := range []string{
+			"/api/v2/issues?project=" + project,
+			"/api/v2/issues?key=" + rig.Issue.Key,
+			"/api/v2/issues?key=" + rig.Issue.Key + "&changed_after=0",
+			"/api/v2/projects/" + project + "/issues",
+		} {
+			listed := apitest.DecodeBody[struct {
+				Items []listedIssue `json:"items"`
+			}](t, apitest.WantStatus(t, "read "+target,
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+			index := slices.IndexFunc(listed.Items, func(item listedIssue) bool { return item.Key == rig.Issue.Key })
+			if index == -1 {
+				t.Errorf("%s omitted %s", target, rig.Issue.Key)
+				continue
+			}
+			if got := listed.Items[index].Progress; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: progress = %+v, want %+v", target, got, want)
+			}
+		}
 	}
 	withoutClaim := readIssue(rig.Issue.Key)
 	if len(withoutClaim.Timeline.Tasks) != 2 || findTask(withoutClaim.Timeline.Tasks, "document-task") == -1 {
@@ -296,6 +324,7 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 		findTask(withClaim.Timeline.Tasks, "claim/shared-task") == -1 {
 		t.Errorf("timeline should retain document tasks and use the claim for a shared task: %+v", withClaim)
 	}
+	requireListedProgress(withClaim.Progress)
 	if i := findTask(withClaim.Timeline.Tasks, "claim/shared-task"); i != -1 {
 		if needs := withClaim.Timeline.Tasks[i].Needs; !slices.Equal(needs, []string{"claim/claim-task", "document-task"}) {
 			t.Errorf("the shared task should keep dependencies from both sources: %v", needs)
@@ -312,6 +341,7 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 	if after.Progress.ClaimSteps != nil || !sameTasks(after.Timeline.Tasks, withoutClaim.Timeline.Tasks) {
 		t.Errorf("the transfer should show the plan document and stop counting claim steps: %+v", after)
 	}
+	requireListedProgress(after.Progress)
 	if parentTimeline := readIssue(parent).Timeline.Tasks; !sameTasks(parentTimeline, withoutClaim.Timeline.Tasks) {
 		t.Errorf("the parent's timeline should list only the child's plan document after the transfer: %+v", parentTimeline)
 	}

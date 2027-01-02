@@ -1,4 +1,5 @@
-import type { IssueProgress, ProgressCount } from "@legion/contracts";
+import type { ProgressCount } from "@legion/contracts";
+import type { IssueProgressV2 } from "@legion/contracts/dispatch-api-v2";
 import type { ReactNode } from "react";
 import { pillClassName } from "../../components/Pill";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
@@ -28,7 +29,7 @@ export function ProgressChips({
   progress,
   bar = false,
 }: {
-  progress?: IssueProgress;
+  progress?: IssueProgressV2;
   bar?: boolean;
 }): ReactNode {
   if (progress === undefined) {

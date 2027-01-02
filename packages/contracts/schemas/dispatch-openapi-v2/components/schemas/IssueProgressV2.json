@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "children": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProgressCount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "claim_steps": {
+      "$ref": "#/components/schemas/ProgressCount",
+      "description": "Completed and total steps in the current claim plan, excluding dropped steps."
+    },
+    "tasks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProgressCount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "tasks",
+    "children"
+  ],
+  "type": "object"
+}

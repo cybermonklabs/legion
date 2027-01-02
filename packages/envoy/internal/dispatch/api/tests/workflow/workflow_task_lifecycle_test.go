@@ -346,7 +346,7 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	read := rig.RequestFor(t, http.MethodGet, "", person, nil)
 	read.URL.RawQuery = "include=timeline,progress"
 	issue := apitest.DecodeBody[struct {
-		Progress *model.IssueProgress
+		Progress *model.IssueProgressV2
 		Timeline *struct{ Tasks []struct{ Key string } }
 	}](t, apitest.WantStatus(t, "read the timeline and progress", rig.Serve(read), http.StatusOK))
 	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 3 || issue.Progress == nil || issue.Progress.Tasks != nil ||

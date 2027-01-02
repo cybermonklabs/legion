@@ -34,10 +34,19 @@ func claimPlanCanBeCurrent(ctx context.Context, q store.Queryer, issue string) (
 
 var claimPlanCanBeCurrentStatement = `select ` + claimPlanCurrentClause("$1")
 
-var currentClaimPlansStatement = `
-	select n.id, n.attributes->'` + graphstore.KindClaimPlan + `'
+const claimPlanAttributes = `n.attributes->'` + graphstore.KindClaimPlan + `'`
+
+func currentClaimPlanRows(match string) string {
+	return `
 	from workflow_nodes n
-	where n.kind = '` + graphstore.KindClaimPlan + `' and n.id = any($1) and ` + claimPlanCurrentClause("n.id")
+	where n.kind = '` + graphstore.KindClaimPlan + `' and ` + match + ` and ` + claimPlanCurrentClause("n.id")
+}
+
+var currentClaimPlansStatement = `select n.id, ` + claimPlanAttributes + currentClaimPlanRows(`n.id = any($1)`)
+
+func CurrentClaimPlanAttributesSQL(issueKey string) string {
+	return `(select ` + claimPlanAttributes + currentClaimPlanRows(`n.id = `+issueKey) + `)`
+}
 
 func readCurrentClaimPlan(ctx context.Context, q store.Queryer, issue string) (*workflowstore.ClaimPlan, error) {
 	plans, err := readCurrentClaimPlans(ctx, q, []string{issue})
@@ -70,7 +79,7 @@ func scanCurrentClaimPlans(rows pgx.Rows) (map[string]*workflowstore.ClaimPlan, 
 	return plans, rows.Err()
 }
 
-func queueClaimProgress(batch *pgx.Batch, issue string, progress *model.IssueProgress) {
+func queueClaimProgress(batch *pgx.Batch, issue string, progress *model.IssueProgressV2) {
 	batch.Queue(currentClaimPlansStatement, []string{issue}).Query(func(rows pgx.Rows) error {
 		plans, err := scanCurrentClaimPlans(rows)
 		if plan := plans[issue]; plan != nil {
